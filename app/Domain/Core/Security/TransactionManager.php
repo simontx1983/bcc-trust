@@ -59,26 +59,49 @@ class TransactionManager {
         self::initConfig();
         global $wpdb; // Exemption: transaction control statements (BEGIN/COMMIT/ROLLBACK/SAVEPOINT) cannot be abstracted behind a repository.
 
-        // --- Stale-depth recovery (audit MED-1) ---------------------------
-        // $transactionDepth is a static int.  On PHP-FPM worker reuse, if a
-        // previous request died with an uncaught fatal (OOM, SIGKILL) while
-        // the depth was > 0, the counter persists into the next request.
-        // We'd then treat ourselves as nested, issue SAVEPOINT against a
-        // non-existent outer tx, and corrupt the isInRunTransaction() gate
-        // in repositories — opening a lost-update window on score rows.
+        // --- Ask the CONNECTION, on every entry ----------------------------
+        // $transactionDepth only counts run() calls. Whether a transaction is
+        // actually open is the connection's answer, from bcc-core's
+        // ChallengeRepository::transactionState(): a SAVEPOINT / RELEASE
+        // probe that answers the same way on MySQL and MariaDB.
         //
-        // Detect the stale state: if the counter claims we're nested but
-        // MySQL reports we're NOT in a transaction, reset.  @@in_transaction
-        // returns 1 while a txn is open, 0 otherwise, and has no side
-        // effects; using it as a liveness probe is cheap.
-        if (self::$transactionDepth > 0) {
-            $inTx = $wpdb->get_var('SELECT @@in_transaction');
-            if ($inTx === null || (int) $inTx === 0) {
-                \BCC\Core\Log\Logger::warning('[BCC Trust Transaction] Stale transactionDepth reset', [
-                    'stale_depth' => self::$transactionDepth,
-                ]);
-                self::$transactionDepth = 0;
-            }
+        //   depth > 0, OUTSIDE        the counter is stale (audit MED-1: on
+        //                             PHP-FPM worker reuse a request that died
+        //                             mid-run leaves it > 0): reset it.
+        //   depth > 0, INSIDE/UNKNOWN stay nested (a SAVEPOINT). A new
+        //                             transaction is never opened when unsure.
+        //   depth 0,   OUTSIDE        open the transaction.
+        //   depth 0,   INSIDE         refused: a transaction this class did
+        //                             not open is already active on the
+        //                             connection; it is neither nested in
+        //                             nor started over.
+        //   depth 0,   UNKNOWN        refused, retryable: the connection could
+        //                             not be asked.
+        $state = \BCC\Core\Wallet\ChallengeRepository::transactionState();
+
+        if (self::$transactionDepth > 0 && $state === \BCC\Core\Wallet\ChallengeRepository::TX_OUTSIDE) {
+            \BCC\Core\Log\Logger::warning('[BCC Trust Transaction] Stale transactionDepth reset', [
+                'stale_depth' => self::$transactionDepth,
+            ]);
+            self::$transactionDepth = 0;
+        }
+
+        if (self::$transactionDepth === 0 && $state === \BCC\Core\Wallet\ChallengeRepository::TX_INSIDE) {
+            \BCC\Core\Log\Logger::error('[BCC Trust Transaction] run() refused: a transaction it did not open is already active on the connection', [
+                'probe' => $state,
+            ]);
+            throw new \LogicException(
+                '[TransactionManager] a transaction TransactionManager did not open is already active; refusing to start or nest one'
+            );
+        }
+
+        if (self::$transactionDepth === 0 && $state !== \BCC\Core\Wallet\ChallengeRepository::TX_OUTSIDE) {
+            \BCC\Core\Log\Logger::error('[BCC Trust Transaction] run() refused: could not tell whether a transaction is open', [
+                'probe' => $state,
+            ]);
+            throw new \RuntimeException(
+                '[TransactionManager] could not tell whether a transaction is open on the connection; retry'
+            );
         }
 
         // --- Nested call: use a SAVEPOINT instead of a new transaction. ---

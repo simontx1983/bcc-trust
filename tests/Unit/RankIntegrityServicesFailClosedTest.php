@@ -97,19 +97,31 @@ final class RankIntegrityServicesFailClosedTest extends TestCase
     public function testAReadableClusterZeroCreditsANonRepresentative(): void
     {
         // TransactionManager::run() talks to $wpdb directly; a minimal one.
+        // It first asks the connection whether a transaction is open
+        // (bcc-core's SAVEPOINT / RELEASE probe): outside one, RELEASE fails
+        // with "does not exist", as MySQL and MariaDB answer.
         $GLOBALS['wpdb'] = new class {
             public string $last_error = '';
+            private bool $open = false;
 
-            public function get_var(string $sql): string
+            public function suppress_errors(bool $suppress = true): bool
             {
-                unset($sql);
-                return '0';
+                unset($suppress);
+                return false;
             }
 
-            /** @return int */
+            /** @return int|false */
             public function query(string $sql)
             {
-                unset($sql);
+                $this->last_error = '';
+                if ($sql === 'START TRANSACTION') {
+                    $this->open = true;
+                } elseif ($sql === 'COMMIT' || $sql === 'ROLLBACK') {
+                    $this->open = false;
+                } elseif (!$this->open && str_starts_with($sql, 'RELEASE SAVEPOINT ')) {
+                    $this->last_error = 'SAVEPOINT ' . substr($sql, 18) . ' does not exist';
+                    return false;
+                }
                 return 1;
             }
         };

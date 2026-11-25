@@ -39,12 +39,14 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
 // dozens of suites load it. Resolved through CoreSibling, so a missing sibling
 // FAILS the test in CI and SKIPS it locally, exactly like a per-test require.
-// Narrow on purpose: only these two (both self-contained, and stubbed by no
-// suite); every other bcc-core file is still required explicitly.
+// Narrow on purpose: only these (self-contained, and stubbed by no suite);
+// every other bcc-core file is still required explicitly. ChallengeRepository
+// is TransactionManager::run()'s transaction probe (transactionState()).
 spl_autoload_register(static function (string $class): void {
     $files = [
         'BCC\\Core\\Repositories\\ProbesReads'  => 'src/Repositories/ProbesReads.php',
         'BCC\\Core\\Feed\\GroupSyndicationGate' => 'src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);
