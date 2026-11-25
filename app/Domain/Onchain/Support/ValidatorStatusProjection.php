@@ -8,22 +8,34 @@ if (!defined('ABSPATH')) {
 
 /**
  * F-584: the validator status a member sees is the one the chain last
- * reported, and only while BCC can still reach that chain.
+ * reported, and only while BCC can still reach that chain, and still sees
+ * that validator.
  *
  * `bcc_onchain_validators.status` is written only when a fetch returns the
- * row. When a chain's fetches keep failing, every validator on it keeps its
- * last value ("active") indefinitely. So a reader that shows the status to
- * members passes it through here, and a chain with no successful provider
- * call in STALE_AFTER reads `unknown`.
+ * row. So a stored status goes stale in two ways, and a reader that shows
+ * the status to members passes it through here to catch both:
  *
- * The signal is {@see OnchainCircuitBreaker::getStaleChains()} (any
- * successful call for the chain advances it), the same one behind the admin
- * "Chain data is stale" notice. That notice warns at its own 48 h default,
- * so admins hear about a chain a day before members see `unknown`. A chain
- * with no recorded success, or an unknown chain id, counts as stale.
+ *  1. THE CHAIN STOPPED ANSWERING. Every validator on it keeps its last
+ *     value ("active") indefinitely. A chain with no successful provider
+ *     call in STALE_AFTER reads `unknown`. The signal is
+ *     {@see OnchainCircuitBreaker::getStaleChains()} (any successful call for
+ *     the chain advances it), the same one behind the admin "Chain data is
+ *     stale" notice. That notice warns at its own 48 h default, so admins
+ *     hear about a chain a day before members see `unknown`. A chain with no
+ *     recorded success, or an unknown chain id, counts as stale.
+ *
+ *  2. THE CHAIN ANSWERS, BUT NO LONGER LISTS THE VALIDATOR. A validator that
+ *     left the set (or a row from an endpoint the chain no longer serves)
+ *     is never returned again, so it too keeps its last value. A row that
+ *     UNSEEN_RUNS consecutive clean index runs of its chain did not return
+ *     reads `unknown`: its `last_indexed_at` (stamped by every clean run that
+ *     returns it) is older than the UNSEEN_RUNS-th most recent clean run
+ *     ({@see ValidatorIndexCleanRuns}). A chain with fewer recorded clean
+ *     runs than that judges no row this way yet.
  *
  * Nothing is written. The stored row keeps the provider's value, so a chain
- * that answers again reads its real status on the next request.
+ * that answers again, or a validator a clean run returns again, reads its
+ * real status on the next request.
  *
  * Raw on purpose, never passed through here: admin views, the operator's
  * own `chain_reported_status` (MeValidatorPagesEndpoint), and every writer.
@@ -35,11 +47,21 @@ final class ValidatorStatusProjection
     /** 72 hours: 18 missed runs of the 4-hourly validator index. */
     public const STALE_AFTER = 259200;
 
+    /**
+     * A row that this many consecutive clean index runs of its chain did not
+     * return reads `unknown`. Two, so one run that misses a row (a set that
+     * changed between pages, say) never hides a validator by itself.
+     */
+    public const UNSEEN_RUNS = 2;
+
     /** What a stale chain's validators read. */
     public const UNKNOWN = 'unknown';
 
     /** @var array<int, bool> chain id => stale, for this request */
     private static array $stale = [];
+
+    /** @var array<int, string|null> chain id => unseen cutoff, for this request */
+    private static array $cutoff = [];
 
     /** Is $chainId's data too old to show its validators' status? */
     public static function isStale(int $chainId): bool
@@ -51,10 +73,44 @@ final class ValidatorStatusProjection
         return self::$stale[$chainId] ??= OnchainCircuitBreaker::getStaleChains([$chainId], self::STALE_AFTER) !== [];
     }
 
-    /** The status a member sees: the stored one, or `unknown` on a stale chain. */
-    public static function effective(string $status, int $chainId): string
+    /**
+     * The instant a row's `last_indexed_at` must reach to count as still
+     * listed on $chainId: the UNSEEN_RUNS-th most recent clean run. Null
+     * while the chain has fewer clean runs recorded, so no row is judged.
+     */
+    public static function unseenCutoff(int $chainId): ?string
     {
-        return self::isStale($chainId) ? self::UNKNOWN : $status;
+        if ($chainId <= 0) {
+            return null;
+        }
+        if (!array_key_exists($chainId, self::$cutoff)) {
+            self::$cutoff[$chainId] = ValidatorIndexCleanRuns::forChain($chainId)[self::UNSEEN_RUNS - 1] ?? null;
+        }
+
+        return self::$cutoff[$chainId];
+    }
+
+    /**
+     * Did the last UNSEEN_RUNS clean runs of $chainId all leave this row out?
+     * A row never stamped (null) counts as unseen once the chain has a cutoff.
+     */
+    public static function isUnseen(int $chainId, ?string $lastIndexedAt): bool
+    {
+        $cutoff = self::unseenCutoff($chainId);
+
+        return $cutoff !== null && ($lastIndexedAt === null || $lastIndexedAt < $cutoff);
+    }
+
+    /**
+     * The status a member sees: the stored one, or `unknown` on a stale chain
+     * or for a row its chain no longer lists.
+     *
+     * ⚠ $lastIndexedAt IS REQUIRED, not defaulted: a reader that forgot to
+     * select the column must not silently skip the second check.
+     */
+    public static function effective(string $status, int $chainId, ?string $lastIndexedAt): string
+    {
+        return self::isStale($chainId) || self::isUnseen($chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
     }
 
     /**
@@ -77,9 +133,31 @@ final class ValidatorStatusProjection
         return array_keys($current);
     }
 
+    /**
+     * The unseen cutoff of each chain in $chainIds that has one, for an SQL
+     * filter: a row on such a chain matches only when its `last_indexed_at`
+     * is at or after its chain's cutoff.
+     *
+     * @param list<int> $chainIds
+     * @return array<int, string>
+     */
+    public static function unseenCutoffs(array $chainIds): array
+    {
+        $cutoffs = [];
+        foreach ($chainIds as $chainId) {
+            $cutoff = self::unseenCutoff((int) $chainId);
+            if ($cutoff !== null) {
+                $cutoffs[(int) $chainId] = $cutoff;
+            }
+        }
+
+        return $cutoffs;
+    }
+
     /** Forget this request's answers (tests, long-running CLI). */
     public static function reset(): void
     {
-        self::$stale = [];
+        self::$stale  = [];
+        self::$cutoff = [];
     }
 }

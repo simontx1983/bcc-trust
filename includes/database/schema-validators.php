@@ -52,6 +52,7 @@ function bcc_onchain_create_validators_table(): void {
         logo_url VARCHAR(2048) DEFAULT NULL,
         logo_source_ref VARCHAR(2048) DEFAULT NULL,
         logo_checked_at DATETIME DEFAULT NULL,
+        last_indexed_at DATETIME DEFAULT NULL,
         PRIMARY KEY (id),
         KEY wallet_link_id (wallet_link_id),
         KEY chain_id (chain_id),
@@ -60,7 +61,8 @@ function bcc_onchain_create_validators_table(): void {
         KEY expires_at (expires_at),
         KEY status (status),
         KEY voting_power_rank (voting_power_rank),
-        KEY idx_enrichment_schedule (next_enrichment_at, retry_after)
+        KEY idx_enrichment_schedule (next_enrichment_at, retry_after),
+        KEY idx_chain_last_indexed (chain_id, last_indexed_at)
     ) {$charset_collate};";
 
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';

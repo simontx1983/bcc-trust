@@ -72,6 +72,9 @@ final class PageDiscoveryRepository
      * @param string[] $types
      * @param array<int, int|string> $status_chain_ids the chains whose validator status is
      *        current (F-584); used only with a `status` filter, where none matches nothing.
+     * @param array<int, string> $status_unseen_cutoffs chain id => the instant a validator's
+     *        `last_indexed_at` must reach to count as still listed on that chain; used only
+     *        with a `status` filter, for chains in $status_chain_ids.
      * @return array{rows: list<object>, total: int, pages: int, page: int}
      * @phpstan-return array{
      *   rows: list<object{
@@ -112,7 +115,8 @@ final class PageDiscoveryRepository
         string $chain_slug = '',
         string $status = '',
         ?float $min_self_stake = null,
-        array $status_chain_ids = []
+        array $status_chain_ids = [],
+        array $status_unseen_cutoffs = []
     ): array {
         global $wpdb;
 
@@ -201,8 +205,32 @@ final class PageDiscoveryRepository
             if ($chainIds === []) {
                 $where[] = '1 = 0';
             } else {
-                $where[] = 'v_chain.chain_id IN (' . implode(',', array_fill(0, count($chainIds), '%d')) . ')';
-                $params  = array_merge($params, $chainIds);
+                // A chain with an unseen cutoff matches only the validators
+                // its clean index runs still list (ValidatorStatusProjection);
+                // every other current chain matches as before.
+                $plain      = [];
+                $pairTerms  = [];
+                $pairParams = [];
+                foreach ($chainIds as $chainId) {
+                    $cutoff = $status_unseen_cutoffs[$chainId] ?? null;
+                    if (is_string($cutoff) && $cutoff !== '') {
+                        $pairTerms[]  = '(v_chain.chain_id = %d AND v_chain.last_indexed_at >= %s)';
+                        $pairParams[] = $chainId;
+                        $pairParams[] = $cutoff;
+                    } else {
+                        $plain[] = $chainId;
+                    }
+                }
+                $inTerm = $plain !== []
+                    ? 'v_chain.chain_id IN (' . implode(',', array_fill(0, count($plain), '%d')) . ')'
+                    : null;
+                if ($pairTerms === []) {
+                    $where[] = (string) $inTerm;
+                } else {
+                    // Placeholders in the order they appear: the IN list, then each pair.
+                    $where[] = '(' . implode(' OR ', $inTerm !== null ? array_merge([$inTerm], $pairTerms) : $pairTerms) . ')';
+                }
+                $params = array_merge($params, $plain, $pairParams);
             }
         }
         if ($min_self_stake !== null) {

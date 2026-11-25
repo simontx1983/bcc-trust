@@ -14,6 +14,7 @@ use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\CollectionService;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
+use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 
 /**
@@ -534,6 +535,11 @@ class ChainRefreshService
                 $priorStats = [];
             }
 
+            // ONE INSTANT FOR THE RUN. A clean chain stamps it on every row it
+            // returned AND records it as that chain's clean run, so "this row
+            // was returned by that run" is exactly last_indexed_at >= it.
+            $runAt = current_time('mysql', true);
+
             foreach ($chains as $chain) {
                 $chainId = (int) $chain->id;
 
@@ -711,6 +717,23 @@ class ChainRefreshService
                         ));
 
                         if (!$isPartialFetch) {
+                            // Rows this clean run returned are still listed;
+                            // ValidatorStatusProjection reads a row the last
+                            // two clean runs left out as `unknown`. The run
+                            // counts only if every stamp landed: a failed
+                            // write must never make listed rows read unseen.
+                            $listed = [];
+                            foreach ($validators as $v) {
+                                if (isset($v['operator_address']) && is_string($v['operator_address'])) {
+                                    $listed[] = $v['operator_address'];
+                                }
+                            }
+                            if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
+                                ValidatorIndexCleanRuns::record($chainId, $runAt);
+                            } else {
+                                \BCC\Core\Log\Logger::warning('[Onchain] Could not stamp last_indexed_at for ' . $chain->name . '; this run is not counted as a clean run.');
+                            }
+
                             OnchainCircuitBreaker::recordSuccess($chainId);
 
                             // ⚠⚠ PAGE CREATION ALSO REQUIRES A VERIFIED BASELINE.

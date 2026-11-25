@@ -56,12 +56,16 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'chain_id'        => '7',
                 'page_slug'       => null,
                 'page_title'      => null,
+                'last_indexed_at' => '2026-11-24 12:00:00',
             ]];
 
             $rows = ValidatorRepository::findCommunityStatsByIds([4]);
 
             self::assertSame(7, $rows[4]->chain_id ?? null);
             self::assertContains('v.chain_id', self::selectList($GLOBALS['wpdb']->sql[0] ?? ''));
+            // The unseen check needs it too (ValidatorStatusProjection::isUnseen).
+            self::assertSame('2026-11-24 12:00:00', $rows[4]->last_indexed_at ?? null);
+            self::assertContains('v.last_indexed_at', self::selectList($GLOBALS['wpdb']->sql[0] ?? ''));
         }
 
         public function testTheCardSignalsReadSelectsTheChainId(): void

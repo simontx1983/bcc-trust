@@ -164,10 +164,16 @@ class PageDiscoveryService {
             ))
             : [];
 
+        // …and on those chains, only validators the chain's clean index runs
+        // still list (a row they no longer return reads `unknown` too).
+        $statusCutoffs = $statusChainIds !== []
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($statusChainIds)
+            : [];
+
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds
+            $statusChainIds, $statusCutoffs
         );
 
         $rows = $result['rows'];

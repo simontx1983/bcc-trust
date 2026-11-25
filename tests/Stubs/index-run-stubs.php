@@ -44,6 +44,9 @@ namespace {
         /** @var list<int> chain ids whose circuit breaker is resting (F-157) */
         public static array $resting = [];
 
+        /** @var list<int> chain ids whose last_indexed_at stamp fails */
+        public static array $stampFails = [];
+
         /** @var list<int> chain ids whose fetch notes a provider refusal on its receipt before it answers */
         public static array $refusals = [];
 
@@ -54,6 +57,7 @@ namespace {
             self::$options      = [];
             self::$calls        = [];
             self::$resting      = [];
+            self::$stampFails   = [];
             self::$refusals     = [];
         }
 
@@ -152,6 +156,13 @@ namespace BCC\Trust\Onchain\Repositories {
                 return ['total' => $n, 'new' => $n, 'updated' => 0, 'unchanged' => 0, 'refreshed' => 0];
             }
 
+            /** @param list<string> $operatorAddresses */
+            public static function markIndexed(int $chainId, array $operatorAddresses, string $runAt): bool
+            {
+                \IndexRunRecorder::record('validators.markIndexed', [$chainId, count($operatorAddresses), $runAt]);
+                return !in_array($chainId, \IndexRunRecorder::$stampFails, true);
+            }
+
             /**
              * @param list<string> $operatorAddresses
              * @return list<int>
@@ -230,6 +241,27 @@ namespace BCC\Trust\Onchain\Support {
             {
                 \IndexRunRecorder::record('breaker.recordSuccess', $chainId);
             }
+        }
+    }
+
+    // ValidatorIndexCleanRuns lives in this namespace and keeps its history in
+    // an option: the same namespace-local shadows as the service's, over the
+    // same recorder, so a clean run's record is observable here too.
+    if (!function_exists(__NAMESPACE__ . '\get_option')) {
+        function get_option(string $name, mixed $default = false): mixed
+        {
+            return array_key_exists($name, \IndexRunRecorder::$options)
+                ? \IndexRunRecorder::$options[$name]
+                : $default;
+        }
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\update_option')) {
+        function update_option(string $name, mixed $value, mixed $autoload = null): bool
+        {
+            \IndexRunRecorder::record('update_option', $name);
+            \IndexRunRecorder::$options[$name] = $value;
+            return true;
         }
     }
 }
