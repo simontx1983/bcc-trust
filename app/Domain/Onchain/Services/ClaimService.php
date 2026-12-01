@@ -140,8 +140,11 @@ class ClaimService {
             return ['success' => false, 'message' => 'Invalid entity type.'];
         }
 
-        // Check for existing claim by this user.
-        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::ENTITY_CLAIM_ROLES);
+        // Check for an existing claim by this user. Only the roles claim()
+        // records count; a row in another role goes through the match, so a
+        // holder gets `holder_not_owner` and a creator can still claim.
+        // Rationale: F-604 (private tracker).
+        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
         if ($existing && $existing->status === 'verified') {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
