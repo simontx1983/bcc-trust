@@ -311,6 +311,31 @@ final class ProfileGroupsFlagFailClosedTest extends TestCase
         self::assertSame([self::OWNER, self::VIEWER], UserMetaRepository::$calls[0]['users']);
     }
 
+    /**
+     * ⚠ N+1 GUARD for the per-Hall hide list, the twin of the groups-flag
+     * prime above.
+     *
+     * F-610 moved that read off `get_user_meta()`, which
+     * `MemberSummaryPrefetcher` covered for a whole page with
+     * `update_meta_cache()`, and onto the guarded reader -- whose memo that
+     * cache does NOT fill. Every member row with a home Hall then cost its
+     * own query, invisibly, because every answer stayed correct.
+     */
+    public function testThePrimeCoversTheHideListKey(): void
+    {
+        UserMetaRepository::$calls = [];
+
+        ProfileAccess::primeHiddenHallIds([self::OWNER, self::VIEWER]);
+
+        self::assertNotSame([], UserMetaRepository::$calls, 'the prime must issue a call');
+        self::assertSame(1, count(UserMetaRepository::$calls), 'one batch, not one per member');
+        self::assertContains(
+            ProfileAccess::META_HIDDEN_HALL_IDS,
+            UserMetaRepository::$calls[0]['keys']
+        );
+        self::assertSame([self::OWNER, self::VIEWER], UserMetaRepository::$calls[0]['users']);
+    }
+
     // ── helpers ────────────────────────────────────────────────────────
 
     private function store(string $value): void

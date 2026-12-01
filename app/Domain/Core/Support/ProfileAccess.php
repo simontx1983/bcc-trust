@@ -693,6 +693,55 @@ final class ProfileAccess
     }
 
     /**
+     * Read the hide-list key for a LIST of members in one statement.
+     *
+     * ⚠⚠ WITHOUT THIS A LIST IS N+1, and F-610 is what made it so.
+     * `hiddenHallIdsOrUnknown()` reads through
+     * `UserMetaRepository::valuesOrUnknown()`, which memoizes per
+     * (user, key) -- but `update_meta_cache()` does NOT fill that memo, and
+     * that cache is what {@see MemberSummaryPrefetcher::primeFor()} used to
+     * cover this read with when it was a `get_user_meta()`. Nothing else
+     * primes this key: `PrivacySettings::prime()` reads the `bcc_privacy_*`
+     * keys and `ProfileSectionVisibility::prime()` the `bcc_show_*` ones.
+     *
+     * So every member row with a home Hall cost its own query, for any
+     * signed-in non-admin viewer, on the directory, card lists, group
+     * rosters and suggestions.
+     *
+     * This is a PRIME, not a cache of its own: the call populates
+     * `UserMetaRepository`'s memo and the return value is deliberately
+     * ignored. Every later `hiddenHallIdsOrUnknown()` for a primed member
+     * is a memo hit.
+     *
+     * ⚠ An UNTRUSTED read memoizes nothing, by design, so each member
+     * then reads for itself and every caller gets the fail-closed answer.
+     * Slower and private, rather than fast and wrong.
+     *
+     * ⚠ Chunked at `BATCH_MAX`, because `valuesOrUnknown()` REFUSES more
+     * than that rather than truncating -- a truncated prime would leave the
+     * tail unprimed and silently N+1 again.
+     *
+     * @param list<int> $ownerIds
+     */
+    public static function primeHiddenHallIds(array $ownerIds): void
+    {
+        $ids = [];
+        foreach ($ownerIds as $id) {
+            $intId = (int) $id;
+            if ($intId > 0) {
+                $ids[$intId] = true;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+
+        foreach (array_chunk(array_keys($ids), UserMetaRepository::BATCH_MAX) as $chunk) {
+            UserMetaRepository::valuesOrUnknown($chunk, [self::META_HIDDEN_HALL_IDS]);
+        }
+    }
+
+    /**
      * F-341 PR 3 — the Halls this owner has hidden individually.
      *
      * ⚠ Returns the WHOLE stored list, never a truncated one. This is a

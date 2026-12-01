@@ -183,6 +183,38 @@ final class ProfileGroupVisibilityTest extends TestCase
     }
 
     /**
+     * ⚠⚠ THE HOME-HALL CHIP, when the hide list cannot be read.
+     *
+     * A fail-open mutant here survived the suite: PrimaryHallChipWiringTest
+     * is a static wiring check, so nothing exercised the answer. One id,
+     * one safe answer -- "we cannot tell whether this Hall is hidden"
+     * withholds the chip.
+     */
+    public function testAnUnreadableHideListWithholdsTheHomeHallChip(): void
+    {
+        \BCC\Core\Repositories\UserMetaRepository::$unreadableKeys = [
+            \BCC\Trust\Core\Support\ProfileAccess::META_HIDDEN_HALL_IDS => true,
+        ];
+
+        self::assertTrue(
+            ProfileGroupVisibility::hidesPrimaryHall(self::OWNER, self::G_HALL, self::VIEWER)
+        );
+    }
+
+    /**
+     * ⭐ CONTROL: with the list READABLE and that Hall not in it, the chip
+     * shows. Without this, a gate that always withheld would pass above.
+     */
+    public function testAReadableHideListWithoutThatHallShowsTheChip(): void
+    {
+        \BCC\Core\Repositories\UserMetaRepository::$unreadableKeys = [];
+
+        self::assertFalse(
+            ProfileGroupVisibility::hidesPrimaryHall(self::OWNER, self::G_HALL, self::VIEWER)
+        );
+    }
+
+    /**
      * ⭐ CONTROL for the case above. With the read WORKING and nothing
      * stored, the kinds the other rules allow still survive -- so that
      * assertion is about the failed read, not about `filter()` dropping

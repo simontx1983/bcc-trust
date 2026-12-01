@@ -385,6 +385,29 @@ final class HiddenHallIdsPrefsTest extends TestCase
     }
 
     /**
+     * ⚠⚠ THE PATCH ECHO REFUSES TOO, which no test covered: both 503
+     * tests drove the GET, so a mutant that let the PATCH echo report an
+     * empty hide list survived.
+     *
+     * It matters more than the GET: the PATCH may have SAVED before the
+     * echo's read fails, so reporting [] there would tell the member their
+     * hide list is empty immediately after a successful write. A retry is
+     * safe -- the write is idempotent.
+     */
+    public function testThePatchEchoAlsoRefusesWhenTheHideListCannotBeRead(): void
+    {
+        self::rows([12, 7]);
+        UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        $response = (new MyProfilePrefsEndpoint())->patch(
+            new \WP_REST_Request(['show_about_on_profile' => false])
+        );
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
+    }
+
+    /**
      * ⭐ CONTROL for the pair above: with the read WORKING, the GET answers
      * 200 and carries the stored list. Without this, an endpoint that always
      * refused would satisfy the refusal test.

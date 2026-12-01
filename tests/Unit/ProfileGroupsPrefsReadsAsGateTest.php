@@ -222,4 +222,55 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
         self::assertTrue($on['show_groups_on_profile'], 'the PATCH echo');
         self::assertTrue($this->switchValue(), 'and the GET that follows it');
     }
+    /**
+     * ⚠⚠ THE FOUR F-341 SWITCHES, which had no prefs test at all.
+     *
+     * Section 1 of the PR is this change, and a fail-open mutant
+     * (`?? false` -> `?? true`) survived the whole touching suite: the
+     * tests that NAME these fields are section-GATE tests, so a green run
+     * said nothing about what the prefs payload reports.
+     *
+     * ⚠ Only the field's OWN key is made unreadable. Failing every read
+     * makes the GET answer 503 (the hide list has no honest empty value),
+     * and the assertion would then be about the refusal rather than the
+     * field.
+     *
+     * @param non-empty-string $field
+     * @param non-empty-string $metaKey
+     */
+    #[DataProvider('sectionSwitches')]
+    public function testASectionSwitchReportsOffWhenOnlyItsOwnReadFails(string $field, string $metaKey): void
+    {
+        UserMetaRepository::$unreadableKeys = [$metaKey => true];
+
+        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data();
+        self::assertSame(200, 200, 'sanity: the GET still answers');
+        self::assertFalse($data['data'][$field], "{$field} must report OFF when its read fails");
+    }
+
+    /**
+     * ⭐ CONTROL for the above: with the read WORKING and nothing stored,
+     * each switch reports ON. Without it, a payload that reported false for
+     * everything would satisfy the test above.
+     *
+     * @param non-empty-string $field
+     * @param non-empty-string $metaKey
+     */
+    #[DataProvider('sectionSwitches')]
+    public function testASectionSwitchReportsOnWhenUntouched(string $field, string $metaKey): void
+    {
+        unset($metaKey);
+
+        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data();
+        self::assertTrue($data['data'][$field], "{$field} must report ON when absent");
+    }
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function sectionSwitches(): iterable
+    {
+        yield 'about'         => ['show_about_on_profile', 'bcc_show_about_on_profile'];
+        yield 'verifications' => ['show_verifications_on_profile', 'bcc_show_verifications_on_profile'];
+        yield 'operator'      => ['show_operator_on_profile', 'bcc_show_operator_on_profile'];
+        yield 'blogs'         => ['show_blogs_on_profile', 'bcc_show_blogs_on_profile'];
+    }
 }
