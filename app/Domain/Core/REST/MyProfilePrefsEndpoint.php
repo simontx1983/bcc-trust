@@ -514,6 +514,26 @@ final class MyProfilePrefsEndpoint
             );
         }
 
+        // ⚠⚠ THE HIDE-LIST READ IS A PHASE-1 PRECONDITION (F-97). The
+        // response echoes the whole settings form, so a hide list that
+        // cannot be read has to refuse -- but refusing from the ECHO, where
+        // this check used to sit, answered 503 after Phase 2 had already
+        // committed. The member was told "Couldn't save" about a change that
+        // WAS saved, and a member who then discards believes nothing
+        // changed. Reading it here keeps the rule stated at the top of this
+        // method: a 422 or 503 writes nothing.
+        //
+        // It is the LAST validation, after the "nothing provided" 422, so an
+        // empty request still hears that it sent nothing.
+        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
+        if ($hiddenHallIds === null) {
+            return ApiResponse::error(
+                'bcc_unavailable',
+                'Your profile preferences could not be read. Try again.',
+                503
+            );
+        }
+
         // ── Phase 2: every field validated; write them ───────────────────
         // Each write is CHECKED (#449 review, M1) through DbWriteCheck: the
         // database's last error is cleared before it and read after it. The return value cannot be
@@ -594,21 +614,14 @@ final class MyProfilePrefsEndpoint
             }
         }
 
-        // ⚠ F-610: refuse rather than report a hide list we could not read.
-        // Retryable, and it is the whole payload rather than one field,
-        // because this is a settings FORM: showing the other fields beside a
-        // silently-empty hide list is how an owner concludes they un-hid
-        // something they did not.
-        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
-        if ($hiddenHallIds === null) {
-            return ApiResponse::error(
-                'bcc_unavailable',
-                'Your profile preferences could not be read. Try again.',
-                503
-            );
-        }
-
-        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHallIds));
+        // ⚠⚠ NOT A SECOND READ. The hide list was proved readable in
+        // Phase 1; re-reading it here would put the 503 back after the
+        // writes, which is the whole defect this fixes. The echo uses the
+        // list this request STORED when it stored one -- exactly the
+        // validated value, and update_metadata() writes every row for the
+        // key, so a later GET's UNION reads back the same list -- and the
+        // Phase-1 read otherwise.
+        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHalls ?? $hiddenHallIds));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }

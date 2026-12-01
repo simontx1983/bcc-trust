@@ -385,19 +385,25 @@ final class HiddenHallIdsPrefsTest extends TestCase
     }
 
     /**
-     * ⚠⚠ THE PATCH ECHO REFUSES TOO, which no test covered: both 503
-     * tests drove the GET, so a mutant that let the PATCH echo report an
-     * empty hide list survived.
+     * ⚠⚠ THE PATCH REFUSES **AND WRITES NOTHING** (F-97).
      *
-     * It matters more than the GET: the PATCH may have SAVED before the
-     * echo's read fails, so reporting [] there would tell the member their
-     * hide list is empty immediately after a successful write. A retry is
-     * safe -- the write is idempotent.
+     * This test used to assert only the 503, and its own docblock described
+     * the defect as acceptable: "the PATCH may have SAVED before the echo's
+     * read fails". It may not. The method states the rule at the top of
+     * itself -- a 422 or 503 writes nothing -- and a 503 after the writes
+     * commit tells the member "Couldn't save" about a change that WAS
+     * saved. A member who then discards their edits believes they reverted
+     * something that is still stored.
+     *
+     * So the read is a PHASE-1 PRECONDITION now, and the assertion is on
+     * the STORED VALUES, not only on the write log: a write that bypassed
+     * `bcc_prefs_write()` would still show up here.
      */
-    public function testThePatchEchoAlsoRefusesWhenTheHideListCannotBeRead(): void
+    public function testAnUnreadableHideListRefusesThePatchAndWritesNothing(): void
     {
         self::rows([12, 7]);
         UserMetaRepository::$unreadable[self::USER_ID] = true;
+        $before = $GLOBALS['__bcc_prefs_meta'];
 
         $response = (new MyProfilePrefsEndpoint())->patch(
             new \WP_REST_Request(['show_about_on_profile' => false])
@@ -405,6 +411,44 @@ final class HiddenHallIdsPrefsTest extends TestCase
 
         self::assertSame(503, $response->get_status());
         self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_prefs_writes'], 'a 503 must write nothing');
+        self::assertSame($before, $GLOBALS['__bcc_prefs_meta'], 'no stored value may change');
+    }
+
+    /**
+     * ⭐ CONTROL for the test above. With the read WORKING the same PATCH
+     * writes and answers 200, so an endpoint that refused everything -- or
+     * one that wrote nothing at all -- cannot satisfy both.
+     */
+    public function testAReadablePatchStillWritesAndEchoesTheStoredList(): void
+    {
+        self::rows([12, 7]);
+
+        $response = (new MyProfilePrefsEndpoint())->patch(
+            new \WP_REST_Request(['show_about_on_profile' => false])
+        );
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame([12, 7], $response->get_data()['data']['hidden_hall_ids']);
+        self::assertNotSame([], $GLOBALS['__bcc_prefs_writes'], 'the control must actually write');
+    }
+
+    /**
+     * ⚠ THE ECHO USES WHAT THIS REQUEST STORED, which is the branch that
+     * replaced the post-write re-read. Without it the response would carry
+     * the PRE-WRITE list and a settings form would show the member the hide
+     * list they had just replaced.
+     */
+    public function testAPatchThatSetsTheHideListEchoesWhatItSet(): void
+    {
+        self::rows([12, 7]);
+
+        $response = (new MyProfilePrefsEndpoint())->patch(
+            new \WP_REST_Request(['hidden_hall_ids' => [5, 9]])
+        );
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame([5, 9], $response->get_data()['data']['hidden_hall_ids']);
     }
 
     /**
