@@ -168,9 +168,30 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
      */
     public function testAnUnreadableRowReportsOff(): void
     {
-        UserMetaRepository::$unreadable[self::USER_ID] = true;
+        // ⚠ Only THIS key's read fails. Failing every read for the member
+        // makes the whole GET refuse with 503 (F-610, the hide list has no
+        // honest empty value), which is right but says nothing about this
+        // field. Scoping the failure keeps the assertion about the switch.
+        UserMetaRepository::$unreadableKeys = [self::SHOW_META => true];
 
         self::assertFalse($this->switchValue());
+    }
+
+    /**
+     * ⚠⚠ And when the read fails for EVERYTHING, the GET refuses outright
+     * rather than reporting this field at all (F-610).
+     *
+     * The hide list in the same payload cannot report an honest empty value:
+     * [] round-trips into a write that un-hides every Hall. A bool canreport its strict side safely; a deny list cannot.
+     */
+    public function testTheWholeGetRefusesWhenNothingCanBeRead(): void
+    {
+        UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
     }
 
     /** The ungated reader says null, which is what the endpoint folds. */

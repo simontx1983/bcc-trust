@@ -7,6 +7,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\MyProfilePrefsEndpoint;
 use BCC\Trust\Core\Services\MentorListingService;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Support\ProfileAccess;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -103,9 +104,9 @@ final class HiddenHallIdsPrefsTest extends TestCase
         );
         // Anti-vacuity: the value the gate's own reader gets back, not
         // merely the value the stub was handed. A write under a different
-        // key, or in a shape hiddenHallIds() rejects, would satisfy the
+        // key, or in a shape the reader rejects, would satisfy the
         // assertion above and still hide nothing.
-        self::assertSame([12, 7], ProfileAccess::hiddenHallIds(self::USER_ID));
+        self::assertSame([12, 7], ProfileAccess::hiddenHallIdsOrUnknown(self::USER_ID));
     }
 
     public function testNumericStringIdsAreAcceptedAndStoredAsInts(): void
@@ -117,7 +118,7 @@ final class HiddenHallIdsPrefsTest extends TestCase
 
         self::assertSame(200, $response->get_status());
         self::assertSame([12, 7], self::stored());
-        self::assertSame([12, 7], ProfileAccess::hiddenHallIds(self::USER_ID));
+        self::assertSame([12, 7], ProfileAccess::hiddenHallIdsOrUnknown(self::USER_ID));
     }
 
     public function testDuplicateIdsAreStoredOnce(): void
@@ -141,7 +142,7 @@ final class HiddenHallIdsPrefsTest extends TestCase
         // a member un-hides their last Hall, so it must reach the write.
         self::assertSame(200, $response->get_status());
         self::assertSame([], self::stored());
-        self::assertSame([], ProfileAccess::hiddenHallIds(self::USER_ID));
+        self::assertSame([], ProfileAccess::hiddenHallIdsOrUnknown(self::USER_ID));
     }
 
     public function testAnAbsentFieldLeavesTheStoredListAlone(): void
@@ -344,5 +345,68 @@ final class HiddenHallIdsPrefsTest extends TestCase
         $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data()['data'];
 
         self::assertSame([9, 4], $data['hidden_hall_ids']);
+    }
+    /**
+     * ⚠⚠ AN UNREADABLE HIDE LIST IS NOT AN EMPTY ONE (F-610).
+     *
+     * The reader answered [] on a failed read, which is the same answer as
+     * "nothing hidden" -- so a transient failure published every Hall the
+     * member had chosen to hide. It now answers null and each caller
+     * decides.
+     */
+    public function testAnUnreadableHideListAnswersNullNotAnEmptyList(): void
+    {
+        self::rows([12, 7]);
+        UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        self::assertNull(ProfileAccess::hiddenHallIdsOrUnknown(self::USER_ID));
+    }
+
+    /**
+     * ⚠⚠ AND THE PREFS GET REFUSES rather than reporting a list it cannot
+     * vouch for.
+     *
+     * This is the one place a deny list differs from a bool. A bool can
+     * report its strict side and round-trip safely: saving "hidden" back
+     * keeps the member hidden. An empty LIST round-trips into a WRITE THAT
+     * UN-HIDES EVERY HALL -- the form would show nothing hidden, the member
+     * would save some unrelated toggle, and the hide list would be cleared
+     * by a read that never worked.
+     */
+    public function testThePrefsGetRefusesWhenTheHideListCannotBeRead(): void
+    {
+        self::rows([12, 7]);
+        UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
+    }
+
+    /**
+     * ⭐ CONTROL for the pair above: with the read WORKING, the GET answers
+     * 200 and carries the stored list. Without this, an endpoint that always
+     * refused would satisfy the refusal test.
+     */
+    public function testAReadableHideListStillAnswersTwoHundred(): void
+    {
+        self::rows([12, 7]);
+
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame([12, 7], $response->get_data()['data']['hidden_hall_ids']);
+    }
+
+    /**
+     * Store the hide list as the DATABASE holds it: one serialized row.
+     *
+     * @param list<int> $ids
+     */
+    private static function rows(array $ids): void
+    {
+        $GLOBALS['__bcc_prefs_meta'][self::USER_ID][ProfileAccess::META_HIDDEN_HALL_IDS] = $ids;
+        UserMetaRepository::$rows[self::USER_ID][ProfileAccess::META_HIDDEN_HALL_IDS] = [serialize($ids)];
     }
 }

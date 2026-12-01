@@ -105,7 +105,18 @@ namespace BCC\Trust\Core\REST {
         /** @return mixed */
         function get_user_meta(int $userId, string $key = '', bool $single = false)
         {
-            return $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+            $value = $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+
+            // ⚠⚠ AN ARRAY IS RETURNED SERIALIZED, as the database holds it.
+            // WordPress stores an array meta value through maybe_serialize(),
+            // and since F-610 the per-Hall hide list is read through the
+            // guarded reader, which sees raw column text. Returning the array
+            // itself made the repository double stringify it to '' -- it keeps
+            // only scalars -- so every stored-hide-list case read as empty and
+            // the assertions proved nothing.
+            //
+            // Scalars pass through untouched, which is every other key here.
+            return is_array($value) ? serialize($value) : $value;
         }
     }
 
@@ -161,7 +172,18 @@ namespace BCC\Trust\Core\Support {
         {
             unset($single);
 
-            return $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+            $value = $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+
+            // ⚠⚠ AN ARRAY IS RETURNED SERIALIZED, as the database holds it.
+            // WordPress stores an array meta value through maybe_serialize(),
+            // and since F-610 the per-Hall hide list is read through the
+            // guarded reader, which sees raw column text. Returning the array
+            // itself made the repository double stringify it to '' -- it keeps
+            // only scalars -- so every stored-hide-list case read as empty and
+            // the assertions proved nothing.
+            //
+            // Scalars pass through untouched, which is every other key here.
+            return is_array($value) ? serialize($value) : $value;
         }
     }
 

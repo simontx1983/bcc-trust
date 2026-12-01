@@ -148,7 +148,38 @@ final class ProfileGroupVisibilityTest extends TestCase
 
         $out = self::ids(ProfileGroupVisibility::filter(self::allKinds(), self::OWNER, self::VIEWER));
 
-        self::assertSame([self::G_HALL], $out);
+        // ⚠⚠ NOTHING survives, not just the Halls (F-610). An unreadable
+        // read takes the per-Hall HIDE LIST with it, and an unreadable deny
+        // list cannot show any Hall to be permitted -- so the toggle-OFF
+        // rule keeps Halls and the hide-list rule then withholds them all.
+        //
+        // This tightens what F-270 pinned here. While the hide list still
+        // read as [] on failure, "an unreadable toggle leaves Halls" was the
+        // whole story; it was also the hole F-610 closes, because that []
+        // published every Hall the member had chosen to hide.
+        self::assertSame([], $out);
+    }
+
+    /**
+     * ⭐ The two reads are INDEPENDENT, which is the only way to tell the
+     * case above from a gate that simply drops everything on any failure.
+     *
+     * A readable toggle (absent, so ON) with an unreadable HIDE LIST keeps
+     * every non-Hall group and withholds the Halls -- the deny list is the
+     * only rule that cannot be evaluated.
+     */
+    public function testAnUnreadableHideListWithholdsOnlyTheHalls(): void
+    {
+        \BCC\Core\Repositories\UserMetaRepository::$unreadable = [];
+        // Readable everywhere EXCEPT the hide-list key.
+        \BCC\Core\Repositories\UserMetaRepository::$unreadableKeys = [
+            \BCC\Trust\Core\Support\ProfileAccess::META_HIDDEN_HALL_IDS => true,
+        ];
+
+        $out = self::ids(ProfileGroupVisibility::filter(self::allKinds(), self::OWNER, self::VIEWER));
+
+        self::assertNotContains(self::G_HALL, $out, 'the Halls cannot be vouched for');
+        self::assertContains(self::G_PLAIN, $out, 'everything else is unaffected');
     }
 
     /**

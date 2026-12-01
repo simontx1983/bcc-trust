@@ -129,9 +129,14 @@ final class ProfileAccess
      * ⚠⚠ ENFORCED ON WRITE, NEVER ON READ, and the asymmetry is the
      * point. For a DENY list, truncating is the unsafe direction: it
      * would silently un-hide the Halls past the cap and publish exactly
-     * what the member asked to hide. So {@see hiddenHallIds()} returns
-     * everything stored, however long, and the endpoint refuses to store
-     * more than this.
+     * what the member asked to hide. So
+     * {@see hiddenHallIdsOrUnknown()} returns everything stored, however
+     * long, and the endpoint refuses to store more than this.
+     *
+     * ⚠ The same reasoning is why that reader can answer NULL (F-610). A
+     * read that failed is not an empty deny list: treating it as one
+     * publishes every Hall the member chose to hide, which is the exact
+     * outcome this cap exists to prevent.
      *
      * Contrast {@see FILTER_VISIBLE_MAX} and the §F-02 friend-id cap,
      * which guard an ALLOW list — there, dropping entries hides more,
@@ -701,31 +706,80 @@ final class ProfileAccess
      * the write path is the only thing that can hide a Hall, and it
      * validates. Same absent-means-permissive rule as the rest of F-341.
      *
-     * @return list<int> unique, positive, in stored order
+     * ⚠⚠ AN UNREADABLE ROW IS A DIFFERENT ANSWER (F-610), and this is the
+     * one place the permissive default must not apply. Absent means
+     * "nothing hidden" because the member never hid anything; a failed
+     * read means we DO NOT KNOW what they hid, and answering [] there
+     * publishes every Hall on the list. So this answers null, and each
+     * caller decides -- the gates hide, and the owner's own prefs form
+     * refuses rather than showing a list it cannot vouch for.
+     *
+     * Several stored rows are UNIONED, not first-row-wins: for a deny
+     * list the strict direction is to honour every id any row names.
+     *
+     * @return list<int>|null unique, positive; null when the read failed
      */
-    public static function hiddenHallIds(int $ownerId): array
+    public static function hiddenHallIdsOrUnknown(int $ownerId): ?array
     {
         if ($ownerId <= 0) {
             return [];
         }
 
-        $raw = get_user_meta($ownerId, self::META_HIDDEN_HALL_IDS, true);
-        if (!is_array($raw)) {
-            return [];
+        $values = UserMetaRepository::valuesOrUnknown([$ownerId], [self::META_HIDDEN_HALL_IDS]);
+        if ($values === null) {
+            return null;
         }
 
+        $rows = $values[$ownerId][self::META_HIDDEN_HALL_IDS] ?? [];
+
         $ids = [];
-        foreach ($raw as $id) {
-            if (!is_int($id) && !(is_string($id) && $id !== '' && ctype_digit($id))) {
-                continue;
-            }
-            $value = (int) $id;
-            if ($value > 0) {
+        foreach ($rows as $raw) {
+            foreach (self::decodeHallIdList($raw) as $value) {
                 $ids[$value] = true;
             }
         }
 
         return array_keys($ids);
+    }
+
+    /**
+     * One stored hide-list row to a list of positive ids.
+     *
+     * ⚠ WordPress stores an array meta value through `maybe_serialize()`,
+     * and this read comes back as the RAW column text rather than through
+     * `get_user_meta()`, so it has to be decoded here.
+     *
+     * ⚠⚠ `allowed_classes => false` is deliberate. The only writer is the
+     * validated prefs path, so this is defence in depth rather than a fix --
+     * but a read that can be reached from stored text should not be able to
+     * instantiate anything, and `maybe_unserialize()` would.
+     *
+     * @return list<int>
+     */
+    private static function decodeHallIdList(string $raw): array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        /** @var mixed $decoded */
+        $decoded = @unserialize($raw, ['allowed_classes' => false]);
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $out = [];
+        foreach ($decoded as $id) {
+            if (!is_int($id) && !(is_string($id) && $id !== '' && ctype_digit($id))) {
+                continue;
+            }
+            $value = (int) $id;
+            if ($value > 0) {
+                $out[] = $value;
+            }
+        }
+
+        return $out;
     }
 
     /**

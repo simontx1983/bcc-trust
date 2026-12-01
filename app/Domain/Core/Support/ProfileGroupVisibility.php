@@ -121,7 +121,16 @@ final class ProfileGroupVisibility
         // ONE read for the whole page, after the owner and admin
         // short-circuits above — neither of them is filtered, so neither
         // should pay for this.
-        $hiddenHalls = ProfileAccess::hiddenHallIds($ownerId);
+        // ⚠⚠ F-610: null means the hide list could not be READ, which is not
+        // the same as an empty one. Answering [] here published every Hall
+        // the member had chosen to hide. With the list unknown no Hall can
+        // be shown to be permitted, so none is shown -- the same direction
+        // the write-path cap exists to protect.
+        $hiddenHalls   = ProfileAccess::hiddenHallIdsOrUnknown($ownerId);
+        $hideEveryHall = $hiddenHalls === null;
+        if ($hideEveryHall) {
+            $hiddenHalls = [];
+        }
 
         $secretIds = [];
         foreach ($contexts as $groupId => $ctx) {
@@ -136,9 +145,9 @@ final class ProfileGroupVisibility
             // promise in the docblock: every in-memory drop happens
             // before the membership read, so a hidden secret Hall never
             // reaches it.
-            if ($hiddenHalls !== []
-                && $ctx->type === GroupType::Hall
-                && in_array($groupId, $hiddenHalls, true)
+            if ($ctx->type === GroupType::Hall
+                && ($hideEveryHall
+                    || ($hiddenHalls !== [] && in_array($groupId, $hiddenHalls, true)))
             ) {
                 unset($contexts[$groupId]);
                 continue;
@@ -242,6 +251,11 @@ final class ProfileGroupVisibility
             return false;
         }
 
-        return in_array($groupId, ProfileAccess::hiddenHallIds($ownerId), true);
+        // ⚠ F-610: an unreadable hide list withholds the chip. The chip is
+        // one id, so "we cannot tell whether this Hall is hidden" has only
+        // one safe answer.
+        $hidden = ProfileAccess::hiddenHallIdsOrUnknown($ownerId);
+
+        return $hidden === null || in_array($groupId, $hidden, true);
     }
 }

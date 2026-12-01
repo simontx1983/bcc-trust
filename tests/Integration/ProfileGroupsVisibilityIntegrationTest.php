@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\REST\UserGroupsEndpoint;
 use BCC\Trust\Core\REST\UsersEndpoint;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileGroupVisibility;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -180,7 +181,95 @@ final class ProfileGroupsVisibilityIntegrationTest extends TestCase
         self::assertSame($all, $this->hallsFieldIds());
     }
 
+    // ── the per-Hall hide list (F-610) ──────────────────────────────────
+
+    /**
+     * ⚠⚠ A REAL SERIALIZED ROW, decoded end to end.
+     *
+     * The hide list is an ARRAY meta value, so WordPress stores
+     * maybe_serialize() output. F-610 reads it through the guarded reader,
+     * which returns the raw column text rather than a PHP array -- the
+     * same seam that made #915's fixture stale and that both unit stubs
+     * had to start serializing. A stub cannot vouch for the decode; only a
+     * real row can.
+     *
+     * The UNREADABLE case is unit-tested, where the repository double can
+     * fail a read on demand. This is the readable half.
+     */
+    public function testAHiddenHallIsWithheldFromOthersAndKeptForTheOwner(): void
+    {
+        self::storeHiddenHalls([self::G_HALL]);
+
+        foreach ([self::STRANGER, self::FELLOW, 0] as $viewer) {
+            $this->actAs($viewer, false);
+            self::assertNotContains(
+                self::G_HALL,
+                $this->groupsTabIds(),
+                "groups tab, viewer {$viewer}"
+            );
+            self::assertNotContains(
+                self::G_HALL,
+                $this->hallsFieldIds(),
+                "halls field, viewer {$viewer}"
+            );
+        }
+
+        // ⭐ The owner is never hidden from: they chose the setting and must
+        // see what it is doing.
+        $this->actAs(self::OWNER, false);
+        self::assertContains(self::G_HALL, $this->groupsTabIds(), 'the owner still sees it');
+    }
+
+    /**
+     * ⭐ CONTROL. With NOTHING stored, that same Hall is visible to the same
+     * viewers -- so the assertions above are about the stored row, not about
+     * a Hall that was never going to appear.
+     */
+    public function testTheSameHallIsVisibleWithNothingHidden(): void
+    {
+        $this->actAs(self::STRANGER, false);
+
+        self::assertContains(self::G_HALL, $this->groupsTabIds());
+        self::assertContains(self::G_HALL, $this->hallsFieldIds());
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
+
+    /**
+     * Store the owner's per-Hall hide list as the database holds it: ONE
+     * serialized row.
+     *
+     * @param list<int> $ids
+     */
+    private static function storeHiddenHalls(array $ids): void
+    {
+        global $wpdb;
+        $key = ProfileAccess::META_HIDDEN_HALL_IDS;
+
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+            self::OWNER,
+            $key
+        ));
+        $wpdb->insert($wpdb->usermeta, [
+            'user_id'    => self::OWNER,
+            'meta_key'   => $key,
+            'meta_value' => serialize($ids),
+        ]);
+
+        // ⭐ Non-vacuity: an insert that silently failed would read as "no
+        // hide list", the Hall would appear, and the failure would look like
+        // a policy bug rather than a fixture one.
+        self::assertSame(
+            serialize($ids),
+            (string) $wpdb->get_var($wpdb->prepare(
+                "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+                self::OWNER,
+                $key
+            )),
+            'fixture: the hide list must be stored serialized in the real wp_usermeta'
+        );
+    }
 
     private function actAs(int $viewer, bool $admin): void
     {
@@ -307,11 +396,13 @@ final class ProfileGroupsVisibilityIntegrationTest extends TestCase
         $in = implode(',', array_map('intval', self::ALL));
         // The real switch row, so a toggle-off case cannot leak into the next
         // test's default-ON expectations.
-        $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
-            self::OWNER,
-            ProfileGroupVisibility::META_SHOW_GROUPS
-        ));
+        foreach ([ProfileGroupVisibility::META_SHOW_GROUPS, ProfileAccess::META_HIDDEN_HALL_IDS] as $ownerKey) {
+            $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+                self::OWNER,
+                $ownerKey
+            ));
+        }
         $wpdb->query("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
