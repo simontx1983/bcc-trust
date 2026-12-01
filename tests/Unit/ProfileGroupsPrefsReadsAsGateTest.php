@@ -168,9 +168,30 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
      */
     public function testAnUnreadableRowReportsOff(): void
     {
-        UserMetaRepository::$unreadable[self::USER_ID] = true;
+        // ⚠ Only THIS key's read fails. Failing every read for the member
+        // makes the whole GET refuse with 503 (F-610, the hide list has no
+        // honest empty value), which is right but says nothing about this
+        // field. Scoping the failure keeps the assertion about the switch.
+        UserMetaRepository::$unreadableKeys = [self::SHOW_META => true];
 
         self::assertFalse($this->switchValue());
+    }
+
+    /**
+     * ⚠⚠ And when the read fails for EVERYTHING, the GET refuses outright
+     * rather than reporting this field at all (F-610).
+     *
+     * The hide list in the same payload cannot report an honest empty value:
+     * [] round-trips into a write that un-hides every Hall. A bool canreport its strict side safely; a deny list cannot.
+     */
+    public function testTheWholeGetRefusesWhenNothingCanBeRead(): void
+    {
+        UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
     }
 
     /** The ungated reader says null, which is what the endpoint folds. */
@@ -200,5 +221,61 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
             ->get_data()['data'];
         self::assertTrue($on['show_groups_on_profile'], 'the PATCH echo');
         self::assertTrue($this->switchValue(), 'and the GET that follows it');
+    }
+    /**
+     * ⚠⚠ THE FOUR F-341 SWITCHES, which had no prefs test at all.
+     *
+     * Section 1 of the PR is this change, and a fail-open mutant
+     * (`?? false` -> `?? true`) survived the whole touching suite: the
+     * tests that NAME these fields are section-GATE tests, so a green run
+     * said nothing about what the prefs payload reports.
+     *
+     * ⚠ Only the field's OWN key is made unreadable. Failing every read
+     * makes the GET answer 503 (the hide list has no honest empty value),
+     * and the assertion would then be about the refusal rather than the
+     * field.
+     *
+     * @param non-empty-string $field
+     * @param non-empty-string $metaKey
+     */
+    #[DataProvider('sectionSwitches')]
+    public function testASectionSwitchReportsOffWhenOnlyItsOwnReadFails(string $field, string $metaKey): void
+    {
+        UserMetaRepository::$unreadableKeys = [$metaKey => true];
+
+        // ⚠ The 200 matters and used to be asserted vacuously
+        // (`assertSame(200, 200)`): only this field's own key is unreadable,
+        // so the GET must answer 200 and report the field OFF -- not the 503
+        // it gives when the hide list cannot be read.
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+        $data     = $response->get_data();
+        self::assertSame(200, $response->get_status(), 'only this field is unreadable, so not a 503');
+        self::assertFalse($data['data'][$field], "{$field} must report OFF when its read fails");
+    }
+
+    /**
+     * ⭐ CONTROL for the above: with the read WORKING and nothing stored,
+     * each switch reports ON. Without it, a payload that reported false for
+     * everything would satisfy the test above.
+     *
+     * @param non-empty-string $field
+     * @param non-empty-string $metaKey
+     */
+    #[DataProvider('sectionSwitches')]
+    public function testASectionSwitchReportsOnWhenUntouched(string $field, string $metaKey): void
+    {
+        unset($metaKey);
+
+        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data();
+        self::assertTrue($data['data'][$field], "{$field} must report ON when absent");
+    }
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function sectionSwitches(): iterable
+    {
+        yield 'about'         => ['show_about_on_profile', 'bcc_show_about_on_profile'];
+        yield 'verifications' => ['show_verifications_on_profile', 'bcc_show_verifications_on_profile'];
+        yield 'operator'      => ['show_operator_on_profile', 'bcc_show_operator_on_profile'];
+        yield 'blogs'         => ['show_blogs_on_profile', 'bcc_show_blogs_on_profile'];
     }
 }

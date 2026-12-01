@@ -271,7 +271,21 @@ final class MyProfilePrefsEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        $resp = ApiResponse::ok(self::readAll($userId));
+        // ⚠ F-610: refuse rather than report a hide list we could not read.
+        // Retryable, and it is the whole payload rather than one field,
+        // because this is a settings FORM: showing the other fields beside a
+        // silently-empty hide list is how an owner concludes they un-hid
+        // something they did not.
+        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
+        if ($hiddenHallIds === null) {
+            return ApiResponse::error(
+                'bcc_unavailable',
+                'Your profile preferences could not be read. Try again.',
+                503
+            );
+        }
+
+        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHallIds));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
@@ -438,7 +452,7 @@ final class MyProfilePrefsEndpoint
             }
 
             // ⚠ The WRITE path REFUSES a malformed id; the READER
-            // ({@see ProfileAccess::hiddenHallIds()}) SKIPS one. The
+            // ({@see ProfileAccess::hiddenHallIdsOrUnknown()}) SKIPS one. The
             // asymmetry is deliberate: a client sending junk has a bug and
             // should hear about it, while a corrupt stored row must not
             // blank a member's profile. Silently dropping an id here would
@@ -497,6 +511,26 @@ final class MyProfilePrefsEndpoint
                 'bcc_invalid_request',
                 'No profile preferences provided.',
                 422
+            );
+        }
+
+        // ⚠⚠ THE HIDE-LIST READ IS A PHASE-1 PRECONDITION (F-97). The
+        // response echoes the whole settings form, so a hide list that
+        // cannot be read has to refuse -- but refusing from the ECHO, where
+        // this check used to sit, answered 503 after Phase 2 had already
+        // committed. The member was told "Couldn't save" about a change that
+        // WAS saved, and a member who then discards believes nothing
+        // changed. Reading it here keeps the rule stated at the top of this
+        // method: a 422 or 503 writes nothing.
+        //
+        // It is the LAST validation, after the "nothing provided" 422, so an
+        // empty request still hears that it sent nothing.
+        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
+        if ($hiddenHallIds === null) {
+            return ApiResponse::error(
+                'bcc_unavailable',
+                'Your profile preferences could not be read. Try again.',
+                503
             );
         }
 
@@ -580,7 +614,14 @@ final class MyProfilePrefsEndpoint
             }
         }
 
-        $resp = ApiResponse::ok(self::readAll($userId));
+        // ⚠⚠ NOT A SECOND READ. The hide list was proved readable in
+        // Phase 1; re-reading it here would put the 503 back after the
+        // writes, which is the whole defect this fixes. The echo uses the
+        // list this request STORED when it stored one -- exactly the
+        // validated value, and update_metadata() writes every row for the
+        // key, so a later GET's UNION reads back the same list -- and the
+        // Phase-1 read otherwise.
+        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHalls ?? $hiddenHallIds));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
@@ -620,8 +661,12 @@ final class MyProfilePrefsEndpoint
      *   mentor_eligibility_reason: string|null,
      *   handle_next_change_at: string|null
      * }
+     *
+     * @param list<int> $hiddenHallIds already read, and vouched for, by the
+     *                                 caller (F-610) -- see `hidden_hall_ids`
+     *                                 below for why it is not read here
      */
-    private static function readAll(int $userId): array
+    private static function readAll(int $userId, array $hiddenHallIds): array
     {
         // §21.4 mentor listing state — opt-in flag + live-composed
         // listing verdict (never materialized; a tier/rank/recovery
@@ -681,16 +726,30 @@ final class MyProfilePrefsEndpoint
             'show_groups_on_profile'    => ProfileAccess::showsGroupsOnProfileOrUnknown($userId) ?? false,
             // F-341 — all default ON. ⚠ The last two are INVERTED reads of
             // §K2 flags, not their own storage; see the header.
-            'show_about_on_profile'         => self::flag($userId, 'bcc_show_about_on_profile', true),
-            'show_verifications_on_profile' => self::flag($userId, 'bcc_show_verifications_on_profile', true),
-            'show_operator_on_profile'      => self::flag($userId, 'bcc_show_operator_on_profile', true),
-            'show_blogs_on_profile'         => self::flag($userId, 'bcc_show_blogs_on_profile', true),
+            // ⚠⚠ F-610: through the SAME reader the section gates use, with
+            // an unreadable read reporting OFF. These four used self::flag()
+            // -- get_user_meta, first row, absent OR unreadable meaning ON --
+            // while their gates have been fail-closed since #887. So a failed
+            // read told the owner "shown" at the moment their own profile was
+            // hiding the section. Same fix and same direction as
+            // show_groups_on_profile below.
+            'show_about_on_profile'         => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_about_on_profile') ?? false,
+            'show_verifications_on_profile' => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_verifications_on_profile') ?? false,
+            'show_operator_on_profile'      => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_operator_on_profile') ?? false,
+            'show_blogs_on_profile'         => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_blogs_on_profile') ?? false,
             'show_reviews_on_profile'       => !PrivacySettings::flag($userId, 'reviews_hidden'),
             'show_disputes_on_profile'      => !PrivacySettings::flag($userId, 'disputes_hidden'),
             // F-341 PR 3 — read through the SAME reader the gate uses, so
             // a client can never be shown a list that differs from the one
             // actually being enforced on its profile.
-            'hidden_hall_ids'               => ProfileAccess::hiddenHallIds($userId),
+            //
+            // ⚠⚠ F-610: passed IN, already read, because an unreadable list
+            // has no honest value for this field. A bool can report its
+            // strict side; a DENY LIST cannot be enumerated at all, and []
+            // would tell the owner nothing is hidden at the very moment every
+            // hidden Hall is being withheld. Both callers refuse with 503
+            // instead, so this is always a list the reader vouched for.
+            'hidden_hall_ids'               => $hiddenHallIds,
             'mentor_opt_in'             => $mentor['opted_in'],
             'mentor_listed'             => $mentor['listed'],
             'mentor_eligibility_reason' => $mentor['reason'],

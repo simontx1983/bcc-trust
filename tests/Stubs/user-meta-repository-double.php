@@ -43,6 +43,20 @@ if (!class_exists(UserMetaRepository::class, false)) {
         /** @var array<int, true> members whose read fails */
         public static array $unreadable = [];
 
+        /**
+         * @var array<string, true> meta keys whose CALL fails
+         *
+         * ⚠ Core fails a whole call, never a single key, and so does this:
+         * if any key the call asks for is listed, the call answers null. The
+         * point is to choose WHICH READER fails, since each one makes its own
+         * call -- the groups switch and the per-Hall hide list are separate
+         * reads, and a transient failure can take one and not the other.
+         * `$unreadable` cannot express that: it fails every read for a member.
+         *
+         * Empty by default, so suites that never set it are unaffected.
+         */
+        public static array $unreadableKeys = [];
+
         /** @var list<array{users: list<int>, keys: list<string>, fresh: bool}> every call, in order */
         public static array $calls = [];
 
@@ -133,6 +147,11 @@ if (!class_exists(UserMetaRepository::class, false)) {
                 foreach (array_keys($toRead) as $id) {
                     if (isset(self::$unreadable[$id])) {
                         return null;
+                    }
+                    foreach ($keys as $askedKey) {
+                        if (isset(self::$unreadableKeys[$askedKey])) {
+                            return null;
+                        }
                     }
                     foreach ($keys as $key) {
                         if (isset(self::$rows[$id][$key])) {

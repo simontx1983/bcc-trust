@@ -121,7 +121,16 @@ final class ProfileGroupVisibility
         // ONE read for the whole page, after the owner and admin
         // short-circuits above — neither of them is filtered, so neither
         // should pay for this.
-        $hiddenHalls = ProfileAccess::hiddenHallIds($ownerId);
+        // ⚠⚠ F-610: null means the hide list could not be READ, which is not
+        // the same as an empty one. Answering [] here published every Hall
+        // the member had chosen to hide. With the list unknown no Hall can
+        // be shown to be permitted, so none is shown -- the same direction
+        // the write-path cap exists to protect.
+        $hiddenHalls   = ProfileAccess::hiddenHallIdsOrUnknown($ownerId);
+        $hideEveryHall = $hiddenHalls === null;
+        if ($hideEveryHall) {
+            $hiddenHalls = [];
+        }
 
         $secretIds = [];
         foreach ($contexts as $groupId => $ctx) {
@@ -136,9 +145,9 @@ final class ProfileGroupVisibility
             // promise in the docblock: every in-memory drop happens
             // before the membership read, so a hidden secret Hall never
             // reaches it.
-            if ($hiddenHalls !== []
-                && $ctx->type === GroupType::Hall
-                && in_array($groupId, $hiddenHalls, true)
+            if ($ctx->type === GroupType::Hall
+                && ($hideEveryHall
+                    || ($hiddenHalls !== [] && in_array($groupId, $hiddenHalls, true)))
             ) {
                 unset($contexts[$groupId]);
                 continue;
@@ -226,10 +235,21 @@ final class ProfileGroupVisibility
      * direction — rule 4's type scope exists to stop the hide list
      * reaching OTHER groups, not to protect this one id.
      *
-     * ⚠ Costs no query on a list path: the hidden-list read is
-     * `get_user_meta`, and WP caches a user's whole meta row set on
-     * first touch — `MemberSummaryPrefetcher::primeFor()` primes it for
-     * the entire page via `update_meta_cache()`, and `getSummary()`
+     * ⚠⚠ COSTS NO QUERY ON A LIST PATH ONLY BECAUSE THE KEY IS PRIMED,
+     * and that is no longer `update_meta_cache()`'s doing. Until F-610 the
+     * read was a `get_user_meta()` and WP's whole-row meta cache covered
+     * it; now it goes through `UserMetaRepository::valuesOrUnknown()`,
+     * whose memo that cache does NOT fill. So
+     * {@see ProfileAccess::primeHiddenHallIds()} is called by
+     * {@see MemberSummaryPrefetcher::primeFor()} for the whole page.
+     *
+     * ⛔ Remove that prime and every member row with a home Hall costs its
+     * own query again, invisibly, because every answer stays correct. The
+     * previous version of this comment claimed the read was free by way of
+     * a mechanism that had stopped applying, which is worse than no comment
+     * at all: it tells the next reader not to look.
+     *
+     * The old mechanism, for the record — `getSummary()`
      * reads privacy meta for the row before reaching this.
      */
     public static function hidesPrimaryHall(int $ownerId, int $groupId, int $viewerId): bool
@@ -242,6 +262,11 @@ final class ProfileGroupVisibility
             return false;
         }
 
-        return in_array($groupId, ProfileAccess::hiddenHallIds($ownerId), true);
+        // ⚠ F-610: an unreadable hide list withholds the chip. The chip is
+        // one id, so "we cannot tell whether this Hall is hidden" has only
+        // one safe answer.
+        $hidden = ProfileAccess::hiddenHallIdsOrUnknown($ownerId);
+
+        return $hidden === null || in_array($groupId, $hidden, true);
     }
 }

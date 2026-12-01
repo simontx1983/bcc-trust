@@ -164,7 +164,19 @@ namespace BCC\Trust\Core\Support {
             // saw "nothing hidden" and the rule could not refuse anything.
             // A green suite would then have been proving nothing.
             if ($key === ProfileAccess::META_HIDDEN_HALL_IDS) {
-                return \bcc_pgv_fixture()['hidden_halls'][$userId] ?? '';
+                // ⚠⚠ RETURNED SERIALIZED, as the database holds it. The hide
+                // list is an ARRAY meta value, so WordPress stores
+                // maybe_serialize() output -- and since F-610 the guarded
+                // reader sees that raw column text instead of a PHP array.
+                // Handing back an array made the repository double stringify
+                // it to '' (it keeps only scalars), so every hide-list case
+                // read as "nothing hidden" and proved nothing.
+                //
+                // A non-array passes through untouched, so a test can still
+                // store a deliberately malformed value.
+                $hidden = \bcc_pgv_fixture()['hidden_halls'][$userId] ?? '';
+
+                return is_array($hidden) ? serialize($hidden) : $hidden;
             }
             if ($key !== ProfileAccess::META_SHOW_GROUPS) {
                 return '';
