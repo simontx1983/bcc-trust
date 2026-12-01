@@ -22,7 +22,10 @@
  * THE RULES (user decisions, 2026-11-12):
  *
  *   0. The owner always sees their own groups. Admins keep the F-02
- *      exemption, via `ProfileAccess::viewerIsExemptFromVisibility()`.
+ *      exemption, via `ProfileAccess::exemptFor($viewerId)` -- resolved for
+ *      the VIEWER BEING SERVED, not for whoever is signed in. It read the
+ *      request's user until F-270, which handed an admin's exemption to any
+ *      viewer a response happened to be composed for.
  *   1. "Show my groups on my profile" OFF ⇒ other viewers see only HALLS.
  *      Halls are auto-provisioned one-per-chain with open membership, so
  *      they disclose nothing private, and keeping them preserves the
@@ -109,7 +112,11 @@ final class ProfileGroupVisibility
             return $contexts;
         }
 
-        $showGroups = ProfileAccess::showsGroupsOnProfile($ownerId);
+        // ⚠ The viewer goes with it, so an unreadable flag hides
+        // rather than publishing the groups of a member who opted out.
+        // viewerSeesEverything() has already answered the owner and the
+        // exempt, so this is the strict answer by the time it is asked.
+        $showGroups = ProfileAccess::showsGroupsOnProfile($ownerId, $viewerId);
         $anonymous  = $viewerId <= 0;
         // ONE read for the whole page, after the owner and admin
         // short-circuits above — neither of them is filtered, so neither
@@ -191,7 +198,14 @@ final class ProfileGroupVisibility
             return true;
         }
 
-        return ProfileAccess::viewerIsExemptFromVisibility();
+        // ⚠ Resolved for the VIEWER BEING SERVED. This read the
+        // REQUEST's user, which is the right answer only when the two
+        // are the same person. `getSummary($id, 0)` deliberately
+        // composes for an anonymous viewer while an admin may be the
+        // one asking, and the request user's exemption then skipped
+        // this whole filter for a viewer who has none. See
+        // {@see ProfileAccess::exemptFor()}, the one copy of the rule.
+        return ProfileAccess::exemptFor($viewerId);
     }
 
     /**

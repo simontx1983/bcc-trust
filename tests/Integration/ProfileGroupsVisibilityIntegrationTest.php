@@ -151,7 +151,21 @@ final class ProfileGroupsVisibilityIntegrationTest extends TestCase
 
     public function testWithTheToggleOffOthersSeeHallsOnlyOnBothSurfaces(): void
     {
-        $GLOBALS['__bcc_pg']['meta'][self::OWNER][ProfileGroupVisibility::META_SHOW_GROUPS] = '0';
+        // ⚠⚠ A REAL `wp_usermeta` ROW, not the get_user_meta() stub global.
+        // The switch is read through bcc-core's UserMetaRepository, which
+        // queries this table directly -- see the note in
+        // tests/Integration/bootstrap.php, which says in as many words that
+        // suites backing user meta with a stub never reach it. Writing only
+        // the stub global left the real read finding NO row, absent means ON,
+        // and the toggle hid nothing: both integration jobs went red at
+        // 5d2653a7.
+        //
+        // ⚠ The stub write it replaces is deliberately NOT kept beside this
+        // one. A test satisfied by either source would pass again the next
+        // time this read moves off the real table, which is exactly how it
+        // got here. `hiddenHallIds()` still reads through the stub, but this
+        // test sets no hide-list key, so nothing here needs it.
+        self::storeShowGroups('0');
 
         foreach ([self::STRANGER, self::FELLOW, 0] as $viewer) {
             $this->actAs($viewer, false);
@@ -248,10 +262,56 @@ final class ProfileGroupsVisibilityIntegrationTest extends TestCase
         }
     }
 
+    /**
+     * Store the owner's "show my groups" switch where the gate actually reads
+     * it: a real `wp_usermeta` row.
+     *
+     * Deletes first so a re-store within one test replaces rather than adds a
+     * second row -- `update_user_meta()` rewrites every row for a key, and the
+     * strictest-row fold means a stale '1' beside a new '0' would not be the
+     * state under test.
+     */
+    private static function storeShowGroups(string $value): void
+    {
+        global $wpdb;
+        $key = ProfileGroupVisibility::META_SHOW_GROUPS;
+
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+            self::OWNER,
+            $key
+        ));
+        $wpdb->insert($wpdb->usermeta, [
+            'user_id'    => self::OWNER,
+            'meta_key'   => $key,
+            'meta_value' => $value,
+        ]);
+
+        // ⭐ Non-vacuity: if the row never landed, the gate would read absent
+        // (= ON) and this test would fail for a reason that looks like a
+        // policy bug instead of a fixture one. Say which it is.
+        self::assertSame(
+            $value,
+            (string) $wpdb->get_var($wpdb->prepare(
+                "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+                self::OWNER,
+                $key
+            )),
+            'fixture: the show-groups row must be stored in the real wp_usermeta'
+        );
+    }
+
     private function purge(): void
     {
         global $wpdb;
         $in = implode(',', array_map('intval', self::ALL));
+        // The real switch row, so a toggle-off case cannot leak into the next
+        // test's default-ON expectations.
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+            self::OWNER,
+            ProfileGroupVisibility::META_SHOW_GROUPS
+        ));
         $wpdb->query("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
