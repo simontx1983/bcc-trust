@@ -243,8 +243,13 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
     {
         UserMetaRepository::$unreadableKeys = [$metaKey => true];
 
-        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data();
-        self::assertSame(200, 200, 'sanity: the GET still answers');
+        // ⚠ The 200 matters and used to be asserted vacuously
+        // (`assertSame(200, 200)`): only this field's own key is unreadable,
+        // so the GET must answer 200 and report the field OFF -- not the 503
+        // it gives when the hide list cannot be read.
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+        $data     = $response->get_data();
+        self::assertSame(200, $response->get_status(), 'only this field is unreadable, so not a 503');
         self::assertFalse($data['data'][$field], "{$field} must report OFF when its read fails");
     }
 
