@@ -160,6 +160,47 @@ final class ProfileGroupsFlagFailClosedTest extends TestCase
         self::assertFalse(ProfileAccess::showsGroupsOnProfile(self::OWNER, self::VIEWER));
     }
 
+    /**
+     * ⚠⚠ THE SHAPE THIS WHOLE CHANGE IS ABOUT: a response composed FOR an
+     * anonymous viewer while a signed-in ADMIN makes the request.
+     *
+     * `AnnouncementCommentService::author()` does exactly this --
+     * `getSummary($id, 0)` -- and a card list does the equivalent for one
+     * member while another is signed in. The request user's exemption must
+     * not travel into it: viewer 0 has no exemption, so the owner's OFF
+     * switch still hides.
+     *
+     * Before F-270 the gate asked `viewerIsExemptFromVisibility()`, which
+     * reads the REQUEST's user, so this returned "shown".
+     */
+    public function testAnAnonymousViewerIsNotExemptDuringAnAdminsRequest(): void
+    {
+        $GLOBALS['__bcc_psv']['request_user'] = self::ADMIN;
+        $GLOBALS['__bcc_psv']['admin_ids']    = [self::ADMIN];
+        $GLOBALS['__bcc_psv']['is_admin']     = true;
+        $this->store('0');
+
+        self::assertFalse(
+            ProfileAccess::showsGroupsOnProfile(self::OWNER, 0),
+            'an admin making the request does not make viewer 0 exempt'
+        );
+    }
+
+    /**
+     * ⭐ CONTROL for the case above: the SAME admin, viewing as themselves,
+     * still sees everything. Without this, a gate that simply ignored the
+     * exemption would satisfy the assertion above.
+     */
+    public function testTheAdminViewingAsThemselvesStillSeesTheGroups(): void
+    {
+        $GLOBALS['__bcc_psv']['request_user'] = self::ADMIN;
+        $GLOBALS['__bcc_psv']['admin_ids']    = [self::ADMIN];
+        $GLOBALS['__bcc_psv']['is_admin']     = true;
+        $this->store('0');
+
+        self::assertTrue(ProfileAccess::showsGroupsOnProfile(self::OWNER, self::ADMIN));
+    }
+
     // ── several stored rows ────────────────────────────────────────────
 
     /**
