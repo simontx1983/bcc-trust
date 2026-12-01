@@ -22,7 +22,10 @@
  * THE RULES (user decisions, 2026-11-12):
  *
  *   0. The owner always sees their own groups. Admins keep the F-02
- *      exemption, via `ProfileAccess::viewerIsExemptFromVisibility()`.
+ *      exemption, via `ProfileAccess::exemptFor($viewerId)` -- resolved for
+ *      the VIEWER BEING SERVED, not for whoever is signed in. It read the
+ *      request's user until F-270, which handed an admin's exemption to any
+ *      viewer a response happened to be composed for.
  *   1. "Show my groups on my profile" OFF ⇒ other viewers see only HALLS.
  *      Halls are auto-provisioned one-per-chain with open membership, so
  *      they disclose nothing private, and keeping them preserves the

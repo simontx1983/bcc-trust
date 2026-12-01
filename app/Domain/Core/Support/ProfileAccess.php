@@ -666,8 +666,19 @@ final class ProfileAccess
      * the REQUEST's user, which is only the right answer when the viewer
      * being served IS the request's user. Asked about anybody else it
      * grants the request user's exemption to a viewer who does not have
-     * it — and that direction DISCLOSES. One copy, shared by every gate
-     * in this class and by the two that delegate to it.
+     * it -- and that direction DISCLOSES.
+     *
+     * One copy, shared by the GROUP and PROFILE-SECTION gates:
+     * {@see ProfileGroupVisibility::viewerSeesEverything()} and
+     * {@see ProfileSectionVisibility::hides()}.
+     *
+     * ⚠ NOT every gate in this class. `hiddenOnlyByProfileLevel()`,
+     * `postVisibilityArgs()` (which carries its own documented
+     * `$viewerIsExempt` override), `hiddenBySuspension()` and
+     * `filterSuspendedFromListing()` still resolve the REQUEST's user.
+     * That is correct where the gate is request-scoped by construction, so
+     * they are deliberately left alone -- but a new per-viewer gate should
+     * come here rather than copy one of them.
      */
     public static function exemptFor(int $viewerId): bool
     {
