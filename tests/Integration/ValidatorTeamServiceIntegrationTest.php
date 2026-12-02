@@ -469,6 +469,37 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame('team_invite_declined', self::log()[0]['action']);
     }
 
+    public function testAnInviteeWhoBecameTheOwnerCannotAcceptATeamRole(): void
+    {
+        global $wpdb;
+        $id = self::seedMember(self::REP, 'representative', 'invited');
+        // They own the page through the validator claim (the page row stays their invite).
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::REP, 'entity_type' => 'validator', 'entity_id' => $this->validatorId,
+            'wallet_address' => 'cosmos1rep', 'chain_id' => 7, 'claim_role' => 'operator', 'status' => 'verified',
+            'verification_method' => 'wallet', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        self::assertSame(self::refusal('is_owner', 409), Team::accept(self::REP, $id));
+        self::assertSame('invited', self::row(self::REP)['status']);
+    }
+
+    public function testTheRepositoryNeverWritesATeamRowOverAnOwnerRow(): void
+    {
+        global $wpdb;
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => 'cosmos1c', 'chain_id' => 7,
+            'claim_role' => 'creator', 'status' => 'verified', 'verification_method' => 'wallet',
+        ]);
+
+        $result = \BCC\Trust\Core\Security\TransactionManager::run(
+            static fn (): array => ClaimRepository::inviteTeamMember(self::OTHER, self::PAGE, 'representative', self::OWNER, false, false, time())
+        );
+
+        self::assertSame(['ok' => false, 'reason' => 'is_owner'], $result);
+        self::assertSame(['creator', 'verified'], [self::row(self::OTHER)['claim_role'], self::row(self::OTHER)['status']]);
+    }
+
     // ── removing, leaving, visibility ───────────────────────────────────
 
     public function testRemovingAnAdministratorNeedsTheOwnersPasswordBoundToThatMember(): void
@@ -538,6 +569,16 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame('left', self::log()[1]['payload']['reason']);
         self::assertSame(self::refusal('membership_not_found', 404), Team::setVisibility(self::REP, self::PAGE, false));
         self::assertSame(self::refusal('membership_not_found', 404), Team::leave(self::REP, self::PAGE));
+    }
+
+    public function testAnInviteeDoesNotLeaveTheyDecline(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::OTHER, 'representative', 'invited');
+
+        self::assertSame(self::refusal('membership_not_found', 404), Team::leave(self::OTHER, self::PAGE));
+        self::assertSame(self::refusal('membership_not_found', 404), Team::setVisibility(self::OTHER, self::PAGE, true));
+        self::assertSame('invited', self::row(self::OTHER)['status']);
     }
 
     // ── staff (D3) ──────────────────────────────────────────────────────
