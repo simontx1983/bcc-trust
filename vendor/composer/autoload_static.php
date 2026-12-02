@@ -313,6 +313,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Repositories\\FraudAnalysisRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/FraudAnalysisRepository.php',
         'BCC\\Trust\\Core\\Repositories\\GifRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GifRepository.php',
         'BCC\\Trust\\Core\\Repositories\\GitHubRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GitHubRepository.php',
+        'BCC\\Trust\\Core\\Repositories\\GroupCoverUrlRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GroupCoverUrlRepository.php',
         'BCC\\Trust\\Core\\Repositories\\GroupPostPolicyRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GroupPostPolicyRepository.php',
         'BCC\\Trust\\Core\\Repositories\\HelpfulMarkRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/HelpfulMarkRepository.php',
         'BCC\\Trust\\Core\\Repositories\\HiddenActivityRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/HiddenActivityRepository.php',

@@ -157,6 +157,7 @@ return array(
     'BCC\\Trust\\Core\\Repositories\\FraudAnalysisRepository' => $baseDir . '/app/Domain/Core/Repositories/FraudAnalysisRepository.php',
     'BCC\\Trust\\Core\\Repositories\\GifRepository' => $baseDir . '/app/Domain/Core/Repositories/GifRepository.php',
     'BCC\\Trust\\Core\\Repositories\\GitHubRepository' => $baseDir . '/app/Domain/Core/Repositories/GitHubRepository.php',
+    'BCC\\Trust\\Core\\Repositories\\GroupCoverUrlRepository' => $baseDir . '/app/Domain/Core/Repositories/GroupCoverUrlRepository.php',
     'BCC\\Trust\\Core\\Repositories\\GroupPostPolicyRepository' => $baseDir . '/app/Domain/Core/Repositories/GroupPostPolicyRepository.php',
     'BCC\\Trust\\Core\\Repositories\\HelpfulMarkRepository' => $baseDir . '/app/Domain/Core/Repositories/HelpfulMarkRepository.php',
     'BCC\\Trust\\Core\\Repositories\\HiddenActivityRepository' => $baseDir . '/app/Domain/Core/Repositories/HiddenActivityRepository.php',

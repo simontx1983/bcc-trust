@@ -104,8 +104,9 @@ if (!defined('ABSPATH')) {
  * producers (GroupsDiscoveryEndpoint list rows, GroupsService::getGroup
  * detail composition) have every key in hand before calling — the
  * composer performs ZERO queries (pure composition), so adding a card
- * to a page of discovery items costs nothing beyond the one batched
- * membership lookup the endpoint already does.
+ * to a page of discovery items costs nothing beyond the two batched
+ * per-page reads the endpoint already does: viewer membership, and the
+ * group covers ({@see GroupCoverUrlRepository::forGroups()}).
  *
  * @phpstan-type CommunityGroupData array{
  *   group_id: int,
@@ -116,6 +117,7 @@ if (!defined('ABSPATH')) {
  *   member_count: int,
  *   description: string|null,
  *   image_url: string|null,
+ *   cover_photo_url?: string|null,
  *   verification: array{kind: string, label: string}|null,
  *   collection_stats: array<string, mixed>|null,
  *   chain_tag: string|null,
@@ -1141,15 +1143,18 @@ final class CardViewService
             // is strictly tighter, so nothing regresses. '' when
             // unset, matching the page/member convention.
             'bio'                 => self::truncateBio((string) ($groupData['description'] ?? '')),
-            // ⚠ ALWAYS null FOR NOW, and deliberately so: the field is
-            // shape-stable on every kind from here, and `null` is the
-            // designed empty state (the frontend keeps its dot pattern).
-            // A group's cover is PRODUCER-SUPPLIED in the follow-up,
-            // because this builder's contract is pure composition with
-            // zero extra queries — a meta read here would be one query
-            // per card in a bounded discovery loop. `image_url` above
-            // already arrives that way.
-            'cover_photo_url'     => null,
+            // The group's cover, PRODUCER-SUPPLIED exactly as `image_url`
+            // above is, because this builder's contract is pure
+            // composition with zero queries: a meta read here would be
+            // one query per card in a bounded discovery loop. Both
+            // producers read it once per page
+            // ({@see GroupCoverUrlRepository::forGroups()}).
+            //
+            // ⚠ An ABSENT key stays `null`, and that is load-bearing: it
+            // is the designed empty state (the frontend draws its
+            // halftone pattern), so a producer not yet taught this field
+            // emits a valid envelope rather than a broken card.
+            'cover_photo_url'     => $groupData['cover_photo_url'] ?? null,
             'trust_score'         => 0,
             'reputation_tier'     => 'neutral',
             'reputation_tier_label' => null,
