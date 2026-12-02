@@ -11,6 +11,10 @@
  *   - update: a topic Hall's name, description and topic label; a chain
  *     Hall's description only (its name and chain come from the chain
  *     registry). A Hall's address never changes.
+ *   - archive / unarchive (step 3b): a published Hall becomes `private`
+ *     (unpublished: its address, date, members and posts are kept) and
+ *     back. Archive re-asks the admin's password, and a chain Hall can be
+ *     archived only once its chain is retired.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -21,10 +25,13 @@ use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\REST\AccountCredentialCheck;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Onchain\OnchainPlugin;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\HallTopicRules;
 
 if (!defined('ABSPATH')) {
@@ -42,27 +49,103 @@ if (!defined('ABSPATH')) {
  *   chain: string|null,
  *   member_count: int,
  *   editable: array{name: bool, description: bool, topic_label: bool},
+ *   archived: bool,
+ *   can_archive: array{allowed: bool, reason_code: 'already_archived'|'not_published'|'chain_active'|'chain_unknown'|'unavailable'|null},
  *   links: array{self: string}
  * }
+ * @phpstan-type AdminError array{error: string, message: string, data?: array<string, int|string>}
  */
 final class AdminHallsService
 {
-    /** Audit action for an edit. Fits VARCHAR(50). */
-    public const AUDIT_UPDATED = 'admin_hall_updated';
+    /** Audit actions. Each fits VARCHAR(50). */
+    public const AUDIT_UPDATED    = 'admin_hall_updated';
+    public const AUDIT_ARCHIVED   = 'admin_hall_archived';
+    public const AUDIT_UNARCHIVED = 'admin_hall_unarchived';
+
+    /** The list's `status` filter. */
+    public const STATUSES = ['active', 'archived'];
+
+    /** Archive's password re-check: attempts per admin per window (the validator step-up's numbers). */
+    public const PASSWORD_LIMIT  = 10;
+    public const PASSWORD_WINDOW = 900;
+
+    /** The one status a live Hall has. */
+    private const PUBLISHED = 'publish';
 
     /**
-     * Every published Hall, filtered as GET /halls is (kind, chain, name),
-     * through the same reads, so the page and its total agree.
+     * `active` (the default): every published Hall, filtered as GET /halls
+     * is (kind, chain, name), through the same reads, so the page and its
+     * total agree. `archived`: every archived Hall, by name, with the same
+     * three filters.
      *
      * @param 'chain'|'topic'|null $kind
-     * @return array{items: list<AdminHall>, pagination: array{page: int, page_size: int, total: int, total_pages: int}}
+     * @param 'active'|'archived'  $status
+     * @return array{items: list<AdminHall>, pagination: array{page: int, page_size: int, total: int, total_pages: int}}|AdminError
      */
-    public function list(int $page, int $pageSize, ?string $kind, ?string $chain, string $query): array
+    public function list(int $page, int $pageSize, ?string $kind, ?string $chain, string $query, string $status = 'active'): array
     {
+        if ($status === 'archived') {
+            return $this->listArchived($page, $pageSize, $kind, $chain, $query);
+        }
+
         $payload = Plugin::instance()->hallsService()->getHalls(0, $page, $pageSize, $chain, $query, $kind);
         $ids     = array_map(static fn (array $item): int => (int) $item['id'], $payload['items']);
+        $items   = $this->adminHalls($ids);
+        if ($items === null) {
+            return self::unavailable("The Halls couldn't be read just now.");
+        }
 
-        return ['items' => $this->adminHalls($ids), 'pagination' => $payload['pagination']];
+        return ['items' => $items, 'pagination' => $payload['pagination']];
+    }
+
+    /**
+     * The archived Halls, by name. There are few of them (each was a live
+     * Hall an admin archived), so the bounded read takes them all and the
+     * kind and chain filters run here; a list too long to read whole is
+     * refused rather than shown short.
+     *
+     * @param 'chain'|'topic'|null $kind
+     * @return array{items: list<AdminHall>, pagination: array{page: int, page_size: int, total: int, total_pages: int}}|AdminError
+     */
+    private function listArchived(int $page, int $pageSize, ?string $kind, ?string $chain, string $query): array
+    {
+        $unreadable = self::unavailable("The archived Halls couldn't be read just now.");
+        try {
+            $ids = HallRepository::archivedHallIds($query);
+        } catch (RepositoryReadFailure) {
+            return $unreadable;
+        }
+        if ($ids === null) {
+            return $unreadable;
+        }
+
+        if ($kind !== null && $ids !== []) {
+            $facts = HallRepository::kindFactsForHalls($ids);
+            if ($facts === null) {
+                return $unreadable;
+            }
+            $ids = array_values(array_filter($ids, static fn (int $id): bool => ($facts[$id]['hall_kind'] ?? null) === $kind));
+        }
+        if ($chain !== null && $ids !== []) {
+            $slugs = ChainRepository::resolveSlugsForGroups($ids);
+            $ids   = array_values(array_filter($ids, static fn (int $id): bool => ($slugs[$id] ?? null) === $chain));
+        }
+
+        $total = count($ids);
+        $items = $this->adminHalls(array_slice($ids, ($page - 1) * $pageSize, $pageSize));
+        if ($items === null) {
+            return $unreadable;
+        }
+
+        return [
+            'items'      => $items,
+            'pagination' => [
+                'page'        => $page,
+                'page_size'   => $pageSize,
+                'total'       => $total,
+                'total_pages' => $total === 0 ? 0 : (int) ceil($total / $pageSize),
+            ],
+        ];
     }
 
     /**
@@ -103,7 +186,11 @@ final class AdminHallsService
         if ($isHall === null) {
             return ['error' => 'bcc_unavailable', 'message' => "This Hall couldn't be read just now."];
         }
-        $hall = $isHall ? ($this->adminHalls([$groupId])[0] ?? null) : null;
+        $halls = $isHall ? $this->adminHalls([$groupId]) : [];
+        if ($halls === null) {
+            return ['error' => 'bcc_unavailable', 'message' => "This Hall couldn't be read just now."];
+        }
+        $hall = $halls[0] ?? null;
         if ($hall === null) {
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
@@ -202,6 +289,260 @@ final class AdminHallsService
     }
 
     /**
+     * Archive a published Hall: it becomes `private`, so it leaves every
+     * list, every door by its id answers 404 (GroupContextResolver), and its
+     * posts leave every feed (bcc-core's deny list). Its address, date,
+     * members, posts and meta are kept, so unarchive() brings all of it back.
+     *
+     * Checked in this order, each a refusal of its own:
+     *   1. a Hall (404) that can be read (503);
+     *   2. already archived: 200, nothing written (a retry is safe);
+     *      not published (a draft, trash): 409 `not_published`;
+     *   3. a chain Hall's chain is retired (`is_active = 0`), read
+     *      fail-closed: 409 `chain_active` / `chain_unknown`, 503;
+     *   4. the admin's current password (`current_password`), as the
+     *      validator step-up checks it: 403 `bcc_step_up_failed` (an account
+     *      with no password, none sent, or a wrong one), 429 past
+     *      PASSWORD_LIMIT attempts in PASSWORD_WINDOW;
+     *   5. the write, read back before it is reported.
+     *
+     * @param \WP_REST_Request<array<string, mixed>> $request carries `current_password`
+     * @return array{hall: AdminHall, audit_degraded: bool}|AdminError
+     */
+    public function archive(int $groupId, \WP_REST_Request $request, int $adminId): array
+    {
+        $current = $this->currentState($groupId);
+        if (isset($current['error'])) {
+            return $current;
+        }
+        if ($current['status'] === HallRepository::STATUS_ARCHIVED) {
+            return $this->unchanged($groupId);
+        }
+        if ($current['status'] !== self::PUBLISHED) {
+            return self::conflict('not_published', 'Only a published Hall can be archived.');
+        }
+
+        $refused = self::chainRefusal($groupId, $current['kind']) ?? self::passwordRefusal($request, $adminId);
+        if ($refused !== null) {
+            return $refused;
+        }
+
+        return $this->writeStatus($groupId, HallRepository::STATUS_ARCHIVED, self::AUDIT_ARCHIVED, $current['kind'], $adminId);
+    }
+
+    /**
+     * Bring an archived Hall back: `private` → `publish`. Only what archive()
+     * did is undone: a published Hall is a 200 with nothing written, and any
+     * other status is 409 `not_archived`. A retired chain's Hall may come
+     * back (a retired chain's Hall stays listed, as Kujira's does).
+     *
+     * @return array{hall: AdminHall, audit_degraded: bool}|AdminError
+     */
+    public function unarchive(int $groupId, int $adminId): array
+    {
+        $current = $this->currentState($groupId);
+        if (isset($current['error'])) {
+            return $current;
+        }
+        if ($current['status'] === self::PUBLISHED) {
+            return $this->unchanged($groupId);
+        }
+        if ($current['status'] !== HallRepository::STATUS_ARCHIVED) {
+            return self::conflict('not_archived', 'Only an archived Hall can be brought back.');
+        }
+
+        return $this->writeStatus($groupId, self::PUBLISHED, self::AUDIT_UNARCHIVED, $current['kind'], $adminId);
+    }
+
+    /**
+     * A Hall's post status and kind, read fail-closed.
+     *
+     * @return array{status: string, kind: 'chain'|'topic'|null}|AdminError
+     */
+    private function currentState(int $groupId): array
+    {
+        $unreadable = self::unavailable("This Hall couldn't be read just now. Nothing was changed.");
+
+        $isHall = HallRepository::isHallOrUnknown($groupId);
+        if ($isHall === false) {
+            return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
+        }
+        if ($isHall === null) {
+            return $unreadable;
+        }
+        try {
+            $status = HallRepository::postStatuses([$groupId])[$groupId] ?? null;
+        } catch (RepositoryReadFailure) {
+            return $unreadable;
+        }
+        if ($status === null) {
+            return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
+        }
+        $facts = HallRepository::kindFactsForHalls([$groupId]);
+        if ($facts === null) {
+            return $unreadable;
+        }
+
+        return ['status' => $status, 'kind' => $facts[$groupId]['hall_kind'] ?? null];
+    }
+
+    /**
+     * Why a chain Hall cannot be archived yet, or null. Its chain must be
+     * in the registry and retired; the chain is read past every cache and
+     * fail-closed, so neither an outage nor a stale cached state lets an
+     * active chain's Hall go.
+     *
+     * @param 'chain'|'topic'|null $kind
+     * @return AdminError|null
+     */
+    private static function chainRefusal(int $groupId, ?string $kind): ?array
+    {
+        if ($kind !== 'chain') {
+            return null;
+        }
+
+        $unreadable = self::unavailable("This Hall's chain couldn't be read just now. Nothing was changed.");
+        $chainIds   = HallRepository::chainIdsForHalls([$groupId]);
+        if ($chainIds === null) {
+            return $unreadable;
+        }
+        try {
+            $chain = ChainRepository::findByIdAnyStateStrict($chainIds[$groupId] ?? 0);
+        } catch (RepositoryReadFailure) {
+            return $unreadable;
+        }
+
+        if ($chain === null) {
+            return self::conflict('chain_unknown', "This Hall's chain isn't in the chain registry, so it can't be archived.");
+        }
+        if ((int) $chain->is_active !== 0) {
+            return self::conflict('chain_active', 'A chain Hall can be archived only once its chain is retired.');
+        }
+
+        return null;
+    }
+
+    /**
+     * The admin's current password, re-asked before an archive. Same checks,
+     * in the same order, as the validator step-up's password leg: an account
+     * known to have a password and a non-empty `current_password`, then the
+     * per-admin rate limit, then the password itself.
+     *
+     * @param \WP_REST_Request<array<string, mixed>> $request
+     * @return AdminError|null
+     */
+    private static function passwordRefusal(\WP_REST_Request $request, int $adminId): ?array
+    {
+        $refused = [
+            'error'   => 'bcc_step_up_failed',
+            'message' => 'Confirm with your current password to archive a Hall.',
+            'data'    => ['reason' => 'password'],
+        ];
+
+        $password = $request->get_param('current_password');
+        if (AccountRecoveryService::hasPassword($adminId) !== true || !is_string($password) || $password === '') {
+            return $refused;
+        }
+
+        $key = 'hall_archive_password:' . $adminId;
+        if (!RateLimiter::allowByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW)) {
+            return [
+                'error'   => 'bcc_rate_limited',
+                'message' => 'Too many attempts. Try again later.',
+                'data'    => ['retry_after' => max(1, RateLimiter::retryAfterByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW))],
+            ];
+        }
+
+        // 'verify' / 'password': AccountCredentialCheck::PURPOSE_VERIFY and
+        // BY_PASSWORD, spelled as ValidatorStepUpService spells them.
+        if (AccountCredentialCheck::confirm($request, $adminId, 'verify') !== 'password') {
+            return $refused;
+        }
+
+        return null;
+    }
+
+    /**
+     * Move a Hall to `$to`, read it back, and record it. A WordPress post
+     * write, pinned (it drives no post through the request). The write is
+     * reported only once the database shows it; otherwise 503, and resending
+     * completes it.
+     *
+     * @param 'chain'|'topic'|null $kind
+     * @return array{hall: AdminHall, audit_degraded: bool}|AdminError
+     */
+    private function writeStatus(int $groupId, string $to, string $action, ?string $kind, int $adminId): array
+    {
+        $failed = self::unavailable("The Hall couldn't be changed just now. Try again.");
+
+        try {
+            $result = PeepSoAddPostGuard::pinOnly(
+                [], // a status change drives no post through the request
+                static function () use ($groupId, $to): int|\WP_Error {
+                    return wp_update_post(['ID' => $groupId, 'post_status' => $to], true);
+                }
+            );
+        } catch (\Throwable $e) {
+            Logger::error('[bcc-trust] admin Hall status change failed', ['group_id' => $groupId, 'to' => $to, 'error' => $e->getMessage()]);
+            clean_post_cache($groupId);
+            return $failed;
+        }
+        clean_post_cache($groupId);
+        if ($result instanceof \WP_Error) {
+            Logger::error('[bcc-trust] admin Hall status change refused', ['group_id' => $groupId, 'to' => $to, 'code' => $result->get_error_code()]);
+            return $failed;
+        }
+
+        try {
+            $now = HallRepository::postStatuses([$groupId])[$groupId] ?? null;
+        } catch (RepositoryReadFailure) {
+            $now = null;
+        }
+        if ($now !== $to) {
+            Logger::error('[bcc-trust] admin Hall status change not confirmed', ['group_id' => $groupId, 'to' => $to]);
+            return $failed;
+        }
+
+        $auditId = AuditLogger::logChecked($action, $groupId, ['group_id' => $groupId, 'hall_kind' => $kind ?? 'none'], 'hall', $adminId);
+        if ($auditId === null) {
+            Logger::error('[bcc-trust] admin Hall status changed but its checked audit could not be written', ['group_id' => $groupId, 'to' => $to]);
+        }
+
+        $hall = $this->adminHalls([$groupId])[0] ?? null;
+        if ($hall === null) {
+            return self::unavailable("The Hall was changed but couldn't be read back. Reload to see it.");
+        }
+
+        return ['hall' => $hall, 'audit_degraded' => $auditId === null];
+    }
+
+    /**
+     * Nothing to do (already in the asked state): the Hall as it is.
+     *
+     * @return array{hall: AdminHall, audit_degraded: bool}|AdminError
+     */
+    private function unchanged(int $groupId): array
+    {
+        $hall = $this->adminHalls([$groupId])[0] ?? null;
+
+        return $hall === null
+            ? self::unavailable("This Hall couldn't be read just now.")
+            : ['hall' => $hall, 'audit_degraded' => false];
+    }
+
+    /** @return AdminError */
+    private static function conflict(string $reason, string $message): array
+    {
+        return ['error' => 'bcc_conflict', 'message' => $message, 'data' => ['reason' => $reason]];
+    }
+
+    /** @return AdminError */
+    private static function unavailable(string $message): array
+    {
+        return ['error' => 'bcc_unavailable', 'message' => $message];
+    }
+
+    /**
      * Why these changes are refused for a Hall of this kind, or null: a
      * message, and `data` with a machine-readable `reason` (`unknown_field`,
      * `not_editable`, or `invalid_value` with the field and its rule).
@@ -266,30 +607,39 @@ final class AdminHallsService
 
     /**
      * The admin view of each Hall, in the order given, in any post status.
-     * Three bounded reads for the whole list; a Hall that no longer exists is
+     * Four bounded reads for the whole list; a Hall that no longer exists is
      * left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
-     * then only the description is editable.
+     * then only the description is editable. Null when the status read
+     * cannot be verified: `archived` is never a guess.
      *
      * @param list<int> $groupIds
-     * @return list<AdminHall>
+     * @return list<AdminHall>|null
      */
-    private function adminHalls(array $groupIds): array
+    private function adminHalls(array $groupIds): ?array
     {
         if ($groupIds === []) {
             return [];
         }
 
+        try {
+            $statuses = HallRepository::postStatuses($groupIds);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
         $rows   = PeepSoGroupRepository::findManyByIds($groupIds);
         $facts  = HallRepository::kindFactsForHalls($groupIds);
         $chains = ChainRepository::resolveSlugsForGroups($groupIds);
+        $active = array_flip(array_map(static fn (object $c): string => (string) $c->slug, ChainRepository::getActive()));
 
         $out = [];
         foreach ($groupIds as $id) {
-            $row = $rows[$id] ?? null;
-            if ($row === null) {
+            $row    = $rows[$id] ?? null;
+            $status = $statuses[$id] ?? null;
+            if ($row === null || $status === null) {
                 continue;
             }
             $kind  = $facts === null ? null : ($facts[$id]['hall_kind'] ?? null);
+            $chain = $chains[$id] ?? null;
             $out[] = [
                 'id'           => $id,
                 'slug'         => (string) $row->post_name,
@@ -297,13 +647,39 @@ final class AdminHallsService
                 'description'  => (string) $row->post_content,
                 'hall_kind'    => $kind,
                 'topic'        => $facts === null ? null : ($facts[$id]['topic'] ?? null),
-                'chain'        => $chains[$id] ?? null,
+                'chain'        => $chain,
                 'member_count' => (int) $row->member_count,
                 'editable'     => self::editable($kind),
+                'archived'     => $status === HallRepository::STATUS_ARCHIVED,
+                'can_archive'  => self::canArchive($status, $facts !== null, $kind, $chain === null ? null : isset($active[$chain])),
                 'links'        => ['self' => '/communities/' . $row->post_name],
             ];
         }
 
         return $out;
+    }
+
+    /**
+     * Whether the admin UI should offer Archive, and why not: a disabled
+     * button says its reason rather than vanishing. ADVISORY: the chain's
+     * state here comes from the cached active-chain list, and archive()
+     * re-reads it fail-closed before it writes.
+     *
+     * @param 'chain'|'topic'|null $kind
+     * @param bool|null $chainActive null when the Hall's chain isn't in the registry
+     * @return array{allowed: bool, reason_code: 'already_archived'|'not_published'|'chain_active'|'chain_unknown'|'unavailable'|null}
+     */
+    public static function canArchive(string $status, bool $kindKnown, ?string $kind, ?bool $chainActive): array
+    {
+        $reason = match (true) {
+            $status === HallRepository::STATUS_ARCHIVED => 'already_archived',
+            $status !== self::PUBLISHED                 => 'not_published',
+            !$kindKnown                                 => 'unavailable',
+            $kind === 'chain' && $chainActive === null  => 'chain_unknown',
+            $kind === 'chain' && $chainActive           => 'chain_active',
+            default                                     => null,
+        };
+
+        return ['allowed' => $reason === null, 'reason_code' => $reason];
     }
 }

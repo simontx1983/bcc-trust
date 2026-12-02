@@ -92,7 +92,14 @@ final class AdminHallsEndpointTest extends TestCase
         }
         sort($seen);
 
-        self::assertSame(['GET /admin/halls', 'GET /admin/halls/(?P<id>\d+)', 'PATCH /admin/halls/(?P<id>\d+)', 'POST /admin/halls'], $seen, 'anti-vacuity: all four were registered');
+        self::assertSame([
+            'GET /admin/halls',
+            'GET /admin/halls/(?P<id>\d+)',
+            'PATCH /admin/halls/(?P<id>\d+)',
+            'POST /admin/halls',
+            'POST /admin/halls/(?P<id>\d+)/archive',
+            'POST /admin/halls/(?P<id>\d+)/unarchive',
+        ], $seen, 'anti-vacuity: all six were registered');
     }
 
     // ── the handlers' own gate ──────────────────────────────────────────
@@ -100,7 +107,14 @@ final class AdminHallsEndpointTest extends TestCase
     /** @return array<string, array{string}> */
     public static function handlers(): array
     {
-        return ['GET /admin/halls' => ['list'], 'POST /admin/halls' => ['create'], 'GET /admin/halls/:id' => ['show'], 'PATCH /admin/halls/:id' => ['update']];
+        return [
+            'GET /admin/halls'                  => ['list'],
+            'POST /admin/halls'                 => ['create'],
+            'GET /admin/halls/:id'              => ['show'],
+            'PATCH /admin/halls/:id'            => ['update'],
+            'POST /admin/halls/:id/archive'     => ['archive'],
+            'POST /admin/halls/:id/unarchive'   => ['unarchive'],
+        ];
     }
 
     #[DataProvider('handlers')]
@@ -122,6 +136,54 @@ final class AdminHallsEndpointTest extends TestCase
     }
 
     // ── bad input, before the service ───────────────────────────────────
+
+    /** Topic Halls 3b: the list's `status` is active (default) or archived, nothing else. */
+    public function testAnUnknownStatusIsA400(): void
+    {
+        self::signIn(true);
+
+        $res = self::call('list', ['status' => 'deleted']);
+
+        self::assertSame([400, 'bcc_invalid_request', 'no-store'], [$res['status'], $res['code'], $res['cache']]);
+        self::assertSame('status must be one of: active, archived.', $res['message']);
+        self::assertSame(['reason' => 'invalid_value', 'field' => 'status', 'rule' => 'format'], $res['data']);
+    }
+
+    /** @return array<string, array{array<string, mixed>, int, ?string, mixed}> */
+    public static function statusChanges(): array
+    {
+        return [
+            'done'              => [['hall' => ['id' => 601], 'audit_degraded' => false], 200, null, null],
+            'the password'      => [['error' => 'bcc_step_up_failed', 'message' => 'x', 'data' => ['reason' => 'password']], 403, 'bcc_step_up_failed', ['reason' => 'password']],
+            'rate limited'      => [['error' => 'bcc_rate_limited', 'message' => 'x', 'data' => ['retry_after' => 120]], 429, 'bcc_rate_limited', ['retry_after' => 120]],
+            'an active chain'   => [['error' => 'bcc_conflict', 'message' => 'x', 'data' => ['reason' => 'chain_active']], 409, 'bcc_conflict', ['reason' => 'chain_active']],
+            'not a Hall'        => [['error' => 'bcc_not_found', 'message' => 'x'], 404, 'bcc_not_found', null],
+            'unreadable'        => [['error' => 'bcc_unavailable', 'message' => 'x'], 503, 'bcc_unavailable', null],
+        ];
+    }
+
+    /**
+     * Topic Halls 3b: an archive / unarchive result's HTTP status and
+     * envelope, every one `no-store`; a rate limit also says when to retry.
+     *
+     * @param array<string, mixed> $result
+     */
+    #[DataProvider('statusChanges')]
+    public function testAnArchiveResultMapsToItsStatus(array $result, int $http, ?string $code, mixed $data): void
+    {
+        $res     = AdminHallsEndpoint::statusChange($result);
+        $body    = $res->get_data();
+        $error   = is_array($body) && is_array($body['error'] ?? null) ? $body['error'] : [];
+        $headers = $res->get_headers();
+
+        self::assertSame($http, $res->get_status());
+        self::assertSame($code, $error['code'] ?? null);
+        if ($data !== null) {
+            self::assertSame($data, $error['data'] ?? null);
+        }
+        self::assertSame('no-store', $headers['Cache-Control'] ?? null);
+        self::assertSame($code === 'bcc_rate_limited' ? '120' : null, $headers['Retry-After'] ?? null);
+    }
 
     public function testAnUnknownKindIsA400(): void
     {
