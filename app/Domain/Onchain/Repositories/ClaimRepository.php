@@ -1299,11 +1299,17 @@ class ClaimRepository {
     ): int {
         global $wpdb;
 
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the multi-table delete in autocommit with no
             // rollback if a later step fails.
-            if ($wpdb->query('START TRANSACTION') === false) {
+            if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
@@ -1492,9 +1498,10 @@ class ClaimRepository {
      *
      * Idempotent: a claim that is not (or no longer) verified is a no-op.
      *
-     * ⚠ NEVER call this inside TransactionManager::run(). It opens its own
-     * transaction, and a START TRANSACTION inside an open one implicitly
-     * COMMITS the outer one. That is refused up front (F-14 PR B1).
+     * ⚠ NEVER call this inside an open transaction (TransactionManager::run()
+     * or any other). It opens its own transaction, and a START TRANSACTION
+     * inside an open one implicitly COMMITS the outer one. That is refused up
+     * front, by asking the connection (F-14 PR B1, F-599).
      *
      * `bound_page_ids` are every page bound to the claim's entity; the
      * caller resyncs their read model (`has_verified_claim`).
@@ -1502,21 +1509,24 @@ class ClaimRepository {
      * @return array{revoked: bool, user_id: int, entity_type: string, entity_id: int, claim_role: string, mirror_page_ids: list<int>, bound_page_ids: list<int>}
      * @throws RepositoryReadFailure on a failed read
      * @throws \RuntimeException on a failed transaction or write
-     * @throws \LogicException when called inside a TransactionManager run
+     * @throws \LogicException when a transaction is already open
      */
     public static function revoke(int $claimId): array
     {
         global $wpdb;
 
-        if (\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
-            throw new \LogicException('ClaimRepository::revoke() must not run inside a TransactionManager transaction');
-        }
+        // Refused first, whatever the claim id, when any transaction is
+        // already open: the connection is asked, not a counter.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
 
         if ($claimId <= 0) {
             return self::NOT_REVOKED;
         }
 
-        if ($wpdb->query('START TRANSACTION') === false) {
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 

@@ -429,11 +429,24 @@ final class ChainCheckpointRepository
         // Single statement: reset to %d if the date has changed, else
         // increment. We can't use a CASE without a SELECT so we do this
         // in two steps inside one transaction.
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            // The connection could not say whether a transaction is open: not
+            // started, nothing rolled back, the same 0 as a failed start.
+            Logger::error('[ChainCheckpointRepository] addCuUsage not started — CU usage not recorded', [
+                'chain_id' => $chainId,
+                'cu'       => $cu,
+                'db_error' => 'START TRANSACTION not sent: transaction state unknown',
+            ]);
+            return 0;
+        }
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the FOR UPDATE below as a plain read, losing
             // the row lock that serialises concurrent CU increments.
-            if ($wpdb->query('START TRANSACTION') === false) {
+            if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $sql = (string) $wpdb->prepare(
