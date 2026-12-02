@@ -353,7 +353,8 @@ final class ValidatorGroupsEndpoint
      *     native_token: string|null,
      *     chain_name?: string|null,
      *     chain_id?: int,
-     *     page_slug: string|null
+     *     page_slug: string|null,
+     *     last_indexed_at?: string|null
      * }|null $row
      * @return array{
      *     moniker: string|null,

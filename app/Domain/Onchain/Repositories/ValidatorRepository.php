@@ -116,7 +116,8 @@ if (!defined('ABSPATH')) {
  *     moniker: string,
  *     chain_id: int|numeric-string,
  *     chain_type: string,
- *     native_token: string|null
+ *     native_token: string|null,
+ *     last_indexed_at: string|null
  * }
  *
  * @phpstan-type ValidatorAggregateStats object{
