@@ -209,6 +209,7 @@ return array(
     'BCC\\Trust\\Core\\Security\\RateLimiter' => $baseDir . '/app/Domain/Core/Security/RateLimiter.php',
     'BCC\\Trust\\Core\\Security\\RestRouteAllowlist' => $baseDir . '/app/Domain/Core/Security/RestRouteAllowlist.php',
     'BCC\\Trust\\Core\\Security\\SuspendedWriteGate' => $baseDir . '/app/Domain/Core/Security/SuspendedWriteGate.php',
+    'BCC\\Trust\\Core\\Security\\TransactionGuard' => $baseDir . '/app/Domain/Core/Security/TransactionGuard.php',
     'BCC\\Trust\\Core\\Security\\TransactionManager' => $baseDir . '/app/Domain/Core/Security/TransactionManager.php',
     'BCC\\Trust\\Core\\Security\\TrustGraph' => $baseDir . '/app/Domain/Core/Security/TrustGraph.php',
     'BCC\\Trust\\Core\\Security\\TurnstileVerifier' => $baseDir . '/app/Domain/Core/Security/TurnstileVerifier.php',

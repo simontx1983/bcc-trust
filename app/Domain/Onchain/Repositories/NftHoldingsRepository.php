@@ -896,11 +896,14 @@ final class NftHoldingsRepository
         global $wpdb;
         $touchedWallets = [];
 
+        // Asked BEFORE the try: its catch rolls back, so a refusal raised
+        // inside it would roll back a transaction that was already open.
+        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the batch in autocommit, defeating the
             // mid-batch rollback this wrapper provides.
-            if ($wpdb->query('START TRANSACTION') === false) {
+            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             if ($upserts !== []) {

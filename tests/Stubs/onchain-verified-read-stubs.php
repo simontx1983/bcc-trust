@@ -38,8 +38,11 @@ namespace {
     if (!class_exists('BccOnchainReadFakeWpdb', false)) {
         class BccOnchainReadFakeWpdb
         {
+            // The connection probe TransactionGuard asks before a START
+            // TRANSACTION (F-599); also declares $last_error.
+            use \BCC\Trust\Tests\Support\TxProbeAnswers;
+
             public string $prefix     = 'wp_';
-            public string $last_error = '';
 
             /** @var list<object> */
             public array $last_result = [];
@@ -95,6 +98,10 @@ namespace {
 
             public function query(string $sql): int|false
             {
+                $probe = $this->answerTxProbe($sql);
+                if ($probe !== null) {
+                    return $probe;
+                }
                 $this->sent[] = $sql;
 
                 if ($this->bailOn !== null && str_contains($sql, $this->bailOn)) {

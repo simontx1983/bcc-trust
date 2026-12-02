@@ -1786,8 +1786,11 @@ class DisputeRepository
             array_merge($reporterDisputeIds, $voterDisputeIds)
         )));
 
+        // Asked BEFORE the try: its catch rolls back, so a refusal raised
+        // inside it would roll back a transaction that was already open.
+        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
         try {
-            if (!DisputeRepositorySupport::beginTx()) {
+            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
                 throw new \RuntimeException(
                     '[bcc-disputes] START TRANSACTION failed in cleanupForDeletedUser: ' . (string) $wpdb->last_error
                 );
