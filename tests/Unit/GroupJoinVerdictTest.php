@@ -235,4 +235,57 @@ final class GroupJoinVerdictTest extends TestCase
         self::assertSame($allowed, $v['allowed']);
         self::assertSame($reason, $v['reason_code']);
     }
+
+    // ── suspension (topic Halls 2b: the card matches the join door) ──
+
+    /** @return array<string, array{GroupType}> */
+    public static function openJoinables(): array
+    {
+        return ['an open Hall' => [GroupType::Hall], 'an open community' => [GroupType::User]];
+    }
+
+    /**
+     * ⭐ Every join door refuses a suspended account (HallsEndpoint::join,
+     * MyGroupsEndpoint), so the card must not offer Join. The doors' own
+     * setting: no admin bypass.
+     */
+    #[DataProvider('openJoinables')]
+    public function testASuspendedViewerIsNotOfferedJoin(GroupType $type): void
+    {
+        $GLOBALS['__bcc_gjr']['suspended'] = [self::VIEWER];
+
+        $f = $this->fields(self::ctx(PeepSoPrivacy::Open, $type), null);
+
+        self::assertSame(['allowed' => false, 'unlock_hint' => 'Your account is suspended.', 'reason_code' => 'suspended'], $f['can_join']);
+        self::assertSame([false], array_values(array_unique($GLOBALS['__bcc_gjr']['bypass_args'] ?? [])), 'no admin bypass, as the join doors');
+    }
+
+    /** An unknown suspension state is `unavailable`: never a guessed Join, never a false "suspended". */
+    public function testAnUnknownSuspensionStateIsUnavailable(): void
+    {
+        $GLOBALS['__bcc_gjr']['suspension_unknown'] = [self::VIEWER];
+
+        $f = $this->fields(self::ctx(PeepSoPrivacy::Open, GroupType::Hall), null);
+
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $f['can_join']);
+    }
+
+    public function testABanIsReportedBeforeASuspension(): void
+    {
+        $GLOBALS['__bcc_gjr']['suspended'] = [self::VIEWER];
+
+        self::assertSame('removed', $this->fields(self::ctx(PeepSoPrivacy::Open, GroupType::Hall), 'banned')['can_join']['reason_code']);
+    }
+
+    public function testAMemberIsStillAMemberWhenSuspended(): void
+    {
+        $GLOBALS['__bcc_gjr']['suspended'] = [self::VIEWER];
+
+        self::assertSame('already_member', $this->fields(self::ctx(PeepSoPrivacy::Open, GroupType::Hall), 'member')['can_join']['reason_code']);
+    }
+
+    public function testAViewerWhoIsNotSuspendedIsOfferedJoin(): void
+    {
+        self::assertTrue($this->fields(self::ctx(PeepSoPrivacy::Open, GroupType::Hall), null)['can_join']['allowed']);
+    }
 }
