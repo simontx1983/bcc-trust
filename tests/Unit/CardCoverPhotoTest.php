@@ -27,10 +27,12 @@ use ReflectionMethod;
  *   non-empty, so it can never report "no cover": every page would receive
  *   PeepSo's default image and nothing downstream could tell a real cover
  *   from a placeholder;
- * - **community** — `null` for now. The field is shape-stable on every kind
- *   from this change on, and a group's cover arrives producer-supplied in
- *   the follow-up, because `getCommunityCardFromGroupData()`'s contract is
- *   pure composition with zero extra queries.
+ * - **community** — PRODUCER-SUPPLIED, read in one batch by
+ *   `GroupCoverUrlRepository::forGroups()` and passed in on
+ *   `CommunityGroupData`, because `getCommunityCardFromGroupData()`'s
+ *   contract is pure composition with zero extra queries. An ABSENT key
+ *   is `null`, so a producer that does not supply one still emits a valid
+ *   envelope.
  *
  * ## Levels, stated plainly
  *
@@ -145,14 +147,59 @@ final class CardCoverPhotoTest extends TestCase
     // ── community ───────────────────────────────────────────────────────
 
     /**
-     * The field is PRESENT on a community card and `null`, which is the
-     * designed empty state. Driven for real, so a kind cannot quietly lose
-     * the key and leave clients with an inconsistent envelope.
+     * ⭐ An ABSENT `cover_photo_url` on the group data emits `null`, not a
+     * missing key. Driven for real, so a kind cannot quietly lose the key
+     * and leave clients with an inconsistent envelope.
+     *
+     * ⚠ This is also what keeps a producer that has not been taught the
+     * field — `HallsService` is next — from emitting a broken card.
      */
-    public function testACommunityCardCarriesTheFieldAsNull(): void
+    public function testACommunityCardWithNoSuppliedCoverIsNull(): void
     {
         $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
         $card    = $service->getCommunityCardFromGroupData(self::groupData(), 0);
+
+        self::assertArrayHasKey('cover_photo_url', $card);
+        self::assertNull($card['cover_photo_url']);
+    }
+
+    /**
+     * ⭐ A SUPPLIED cover reaches the emitted card. Driven for real, so the
+     * one line in the composer is covered by behaviour rather than by
+     * reading the diff.
+     *
+     * ⚠ The value here is already a finished URL: the composer does NOT
+     * rebase or validate it, because it may not query and the rebase
+     * belongs to the producer's read. `GroupCoverUrlOriginTest` is where
+     * that rule is pinned.
+     */
+    public function testACommunityCardEmitsASuppliedCover(): void
+    {
+        $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
+        $card    = $service->getCommunityCardFromGroupData(
+            ['cover_photo_url' => 'https://cms.example.test/wp-content/peepso/groups/12/abc-cover.jpg']
+            + self::groupData(),
+            0
+        );
+
+        self::assertSame(
+            'https://cms.example.test/wp-content/peepso/groups/12/abc-cover.jpg',
+            $card['cover_photo_url']
+        );
+    }
+
+    /**
+     * ⚠ CONTROL: an explicit `null` is not confused with an absent key —
+     * both emit `null`, which is what lets a producer pass the key through
+     * unconditionally.
+     */
+    public function testACommunityCardEmitsAnExplicitNullCover(): void
+    {
+        $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
+        $card    = $service->getCommunityCardFromGroupData(
+            ['cover_photo_url' => null] + self::groupData(),
+            0
+        );
 
         self::assertArrayHasKey('cover_photo_url', $card);
         self::assertNull($card['cover_photo_url']);
