@@ -24,6 +24,9 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/**
+ * @phpstan-import-type ValidatorCountByChain from ValidatorRepository
+ */
 final class HallCardFacts {
 
     /**
@@ -59,7 +62,7 @@ final class HallCardFacts {
      * could not be read, or the chain no longer resolves). A chain with no
      * validators is a real 0.
      *
-     * @param array<int, object{cnt: numeric-string|int}>|null $counts
+     * @param array<int, ValidatorCountByChain>|null $counts
      */
     private static function validatorCount(?array $counts, ?string $chainSlug): ?int {
         if ($counts === null || $chainSlug === null || $chainSlug === '') {
