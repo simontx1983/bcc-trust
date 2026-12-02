@@ -33,23 +33,25 @@ require_once __DIR__ . '/../vendor/autoload.php';
 // plugin — fails in CI, skips locally. No autoload-dev, so required here.
 require_once __DIR__ . '/Support/CoreSibling.php';
 
-// F-461: the two bcc-core files PostGroupFactsRepository needs, on demand:
+// F-461: bcc-core files loaded on demand. PostGroupFactsRepository needs two:
 // the ProbesReads trait it reads through and GroupSyndicationGate, which owns
 // the privacy-at-post meta key it selects. Every group gate (reports,
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
-// dozens of suites load it. Resolved through CoreSibling, so a missing sibling
-// FAILS the test in CI and SKIPS it locally, exactly like a per-test require.
-// Narrow on purpose: only these two (both self-contained, and stubbed by no
-// suite); every other bcc-core file is still required explicitly.
-//
-// F-599: and DB\TransactionState, the connection probe TransactionGuard asks
-// before every direct START TRANSACTION (self-contained; it reads through
-// ProbesReads). A suite reaching a guarded start drives it through its $wpdb
-// double: tests/Support/TxProbeAnswers.php.
+// dozens of suites load it. The third is Crypto\Bech32, the strict decoder
+// every Cosmos address caller (CosmosFetcher, ClaimService, the tx-inclusion
+// fetcher, NftCollectionIdentifier) now uses. The fourth is DB\TransactionState
+// (F-599), the connection probe TransactionGuard asks before every direct
+// START TRANSACTION; a suite reaching a guarded start drives it through its
+// $wpdb double (tests/Support/TxProbeAnswers.php). Resolved through
+// CoreSibling, so a missing sibling FAILS the test in CI and SKIPS it locally,
+// exactly like a per-test require. Narrow on purpose: only these four (all
+// self-contained, and stubbed by no suite); every other bcc-core file is
+// still required explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
         'BCC\\Core\\Repositories\\ProbesReads'  => 'src/Repositories/ProbesReads.php',
         'BCC\\Core\\Feed\\GroupSyndicationGate' => 'src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Crypto\\Bech32'           => 'src/Crypto/Bech32.php',
         'BCC\\Core\\DB\\TransactionState'       => 'src/DB/TransactionState.php',
     ];
     if (isset($files[$class])) {

@@ -24,7 +24,9 @@
  *   - stats[uptime|commission|*]  → omitted              (validator-specific signals deferred)
  *
  * Previously stubbed, now wired (kept for changelog clarity):
- *   - flags     → buildFlags() routes through UserViewService::resolveFlags;
+ *   - flags     → buildFlags() routes through UserViewService::
+ *                 flagsForViewer (VIEWER-GATED — the member and admins
+ *                 only, F-582), never resolveFlags directly;
  *                 page cards derive from `post_author` (the page owner),
  *                 member cards from the user themselves. V1 contract is
  *                 `string[]` of slugs (NOT the legacy {code,message,severity}
@@ -117,8 +119,8 @@ if (!defined('ABSPATH')) {
  *   chain_tag: string|null,
  *   trust_min: int|null,
  *   viewer_is_member: bool,
- *   posts_last_7d: int,
- *   active_members_7d?: int,
+ *   posts_last_7d: int|null,
+ *   active_members_7d?: int|null,
  *   can_join?: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
  *   can_request_join?: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
  *   viewer_membership_status?: string|null
@@ -432,7 +434,7 @@ final class CardViewService
             'rank_label'          => null,
             'current_rank_label'  => null,
             'is_in_good_standing' => self::isInGoodStanding($tier),
-            'flags'               => self::buildFlags((int) $post->post_author),
+            'flags'               => self::buildFlags((int) $post->post_author, $viewerId),
             'is_claimed'          => $isClaimed,
             // On-chain claim-verified: true when this page has a verified
             // operator/creator claim. Read straight from the read-model row
@@ -872,7 +874,7 @@ final class CardViewService
             'current_rank_label'  => $summary['current_rank_label'],
             'member_state'        => $summary['member_state'],
             'is_in_good_standing' => self::isInGoodStanding($tier),
-            'flags'               => self::buildFlags($userId),
+            'flags'               => self::buildFlags($userId, $viewerId),
             // §V1.5 endorse fields stay present on member cards for
             // contract uniformity, but always null/false — endorsements
             // target page cards only.
@@ -1076,8 +1078,10 @@ final class CardViewService
         $chainTag    = $groupData['chain_tag'];
         $imageUrl    = $groupData['image_url'];
         $memberCount = $groupData['member_count'];
+        // Null when the moderated posts could not be read: no Posts or
+        // Active stat then, never a guessed number (GroupActivityHeatService).
         $posts7d     = $groupData['posts_last_7d'];
-        $actives     = (int) ($groupData['active_members_7d'] ?? 0);
+        $actives     = $groupData['active_members_7d'] ?? null;
         // Defensive: membership is only meaningful for authed viewers.
         $viewerIsMember = $viewerId > 0 && $groupData['viewer_is_member'];
 
@@ -1185,16 +1189,21 @@ final class CardViewService
             // difference between a room and a mailing list. Window is 7d
             // rather than 30d because it rides free on that query; the
             // label deliberately omits the duration.
-            'stats'               => [
+            //
+            // Both counts exclude moderated posts. When those could not be
+            // read, the two stats are left out rather than shown as a guess.
+            'stats'               => array_values(array_filter([
                 ['key' => 'members',  'label' => 'Members',    'value' => (string) $memberCount, 'raw' => $memberCount, 'format' => 'count'],
-                ['key' => 'posts_7d', 'label' => 'Posts (7d)', 'value' => (string) $posts7d,     'raw' => $posts7d,     'format' => 'count'],
-                ['key' => 'active',   'label' => 'Active',     'value' => (string) $actives,     'raw' => $actives,     'format' => 'count'],
+                $posts7d === null ? null
+                    : ['key' => 'posts_7d', 'label' => 'Posts (7d)', 'value' => (string) $posts7d, 'raw' => $posts7d, 'format' => 'count'],
+                $actives === null ? null
+                    : ['key' => 'active',   'label' => 'Active',     'value' => (string) $actives, 'raw' => $actives, 'format' => 'count'],
                 // Access is a word, not a number — but it answers "can I
                 // get in?", which is the first thing anyone asks of a
                 // community. Server-rendered so the client never derives
                 // the gate (§A2).
                 ['key' => 'access',   'label' => 'Access',     'value' => self::communityAccessLabel($groupData), 'format' => 'text'],
-            ],
+            ], static fn (?array $stat): bool => $stat !== null)),
             'permissions'         => self::communityPermissions(),
             'social_proof'        => null,
             'links'               => ['self' => CardUrlMap::groupUrl($groupData['type'], $slug)],
@@ -1789,9 +1798,20 @@ final class CardViewService
      *
      * @return list<string>
      */
-    private static function buildFlags(int $ownerId): array
+    /**
+     * ⚠ THE GATE LIVES HERE, not at the two call sites, because this is
+     * the single place both card payloads get their flags. One copy of
+     * the rule; add a third card and it inherits it.
+     *
+     * ⚠⚠ An empty result is AMBIGUOUS — "no flags" or "not yours to
+     * see" — so nothing downstream may read emptiness as a statement
+     * about the owner. See `UserViewService::flagsForViewer()`.
+     *
+     * @return list<string>
+     */
+    private static function buildFlags(int $ownerId, int $viewerId): array
     {
-        return UserViewService::resolveFlags($ownerId);
+        return UserViewService::flagsForViewer($ownerId, $viewerId);
     }
 
     // ──────────────────────────────────────────────────────────────────
