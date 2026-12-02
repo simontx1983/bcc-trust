@@ -315,7 +315,7 @@ class VoteRepository {
     public function lockActiveForDispute(int $voteId): bool
     {
         // Runtime guard: SELECT … FOR UPDATE below requires an active transaction.
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new Exception(
                 'VoteRepository::lockActiveForDispute() must be called inside TransactionManager::run(). '
                 . 'SELECT … FOR UPDATE without a transaction will not lock correctly.'
@@ -606,7 +606,7 @@ class VoteRepository {
         // race the method's docblock warns about. The in-file comment at
         // line 362 is the only prior enforcement; this guard is the
         // belt-and-braces.
-        if ( ! \BCC\Trust\Core\Security\TransactionManager::isInRunTransaction() ) {
+        if ( ! \BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__) ) {
             throw new \LogicException(
                 'VoteRepository::upsertRaw() must be called inside TransactionManager::run(). '
                 . 'Its FOR UPDATE lock is a no-op under autocommit.'
@@ -693,7 +693,7 @@ class VoteRepository {
         // adjudicator must wrap delete + score reversal atomically; a
         // crash between the two leaves vote-count in the read model out
         // of sync with the scored state until the next recalc cron tick.
-        if ( ! \BCC\Trust\Core\Security\TransactionManager::isInRunTransaction() ) {
+        if ( ! \BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__) ) {
             throw new \LogicException(
                 'VoteRepository::deleteByDispute must be called inside TransactionManager::run()'
             );
@@ -752,7 +752,7 @@ class VoteRepository {
 
         // Audit MED-3: require caller to own a run() transaction (same
         // reason as deleteByDispute).
-        if ( ! \BCC\Trust\Core\Security\TransactionManager::isInRunTransaction() ) {
+        if ( ! \BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__) ) {
             throw new \LogicException(
                 'VoteRepository::deleteOneByDispute must be called inside TransactionManager::run()'
             );

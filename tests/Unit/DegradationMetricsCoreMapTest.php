@@ -57,6 +57,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'contribution_recovery',
         'cosmos_tx_proof',
         'cron_dispatch',
+        'db_transaction',
         'elite_eligibility',
         'gated_group_provision',
         'helius_dedup',

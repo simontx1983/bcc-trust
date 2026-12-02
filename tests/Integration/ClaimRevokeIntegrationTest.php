@@ -296,11 +296,34 @@ final class ClaimRevokeIntegrationTest extends TestCase
             });
             self::fail('revoke() inside TransactionManager::run must be refused');
         } catch (\LogicException $e) {
-            self::assertStringContainsString('TransactionManager', $e->getMessage());
+            self::assertStringContainsString('must not run inside an open one', $e->getMessage());
         }
 
         self::assertSame('verified', $this->claimStatus($claim), 'refused before any write');
         self::assertFalse(\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction());
+    }
+
+    public function testRevokeRefusesToRunInsideAnyOpenTransaction(): void
+    {
+        // Not only a TransactionManager one: the connection is asked (F-599),
+        // and before the claim id is looked at.
+        global $wpdb;
+        $v     = $this->validator($this->linkWallet(self::PAGE_V));
+        $claim = $this->claim(self::USER, 'validator', $v, 'operator');
+
+        foreach ([$claim, 0] as $id) {
+            self::assertNotFalse($wpdb->query('START TRANSACTION'));
+            try {
+                ClaimRepository::revoke($id);
+                self::fail("revoke({$id}) inside an open transaction must be refused");
+            } catch (\LogicException $e) {
+                self::assertStringContainsString('ClaimRepository::revoke', $e->getMessage());
+            }
+            self::assertSame(\BCC\Core\DB\TransactionState::INSIDE, \BCC\Core\DB\TransactionState::current(), 'the open transaction is left open');
+            $wpdb->query('ROLLBACK');
+        }
+
+        self::assertSame('verified', $this->claimStatus($claim), 'refused before any write');
     }
 
     // ── F-89 ──────────────────────────────────────────────────────────

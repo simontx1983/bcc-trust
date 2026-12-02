@@ -39,9 +39,12 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
 // dozens of suites load it. The third is Crypto\Bech32, the strict decoder
 // every Cosmos address caller (CosmosFetcher, ClaimService, the tx-inclusion
-// fetcher, NftCollectionIdentifier) now uses. Resolved through CoreSibling,
-// so a missing sibling FAILS the test in CI and SKIPS it locally, exactly like
-// a per-test require. Narrow on purpose: only these three (all
+// fetcher, NftCollectionIdentifier) now uses. The fourth is DB\TransactionState
+// (F-599), the connection probe TransactionGuard asks before every direct
+// START TRANSACTION; a suite reaching a guarded start drives it through its
+// $wpdb double (tests/Support/TxProbeAnswers.php). Resolved through
+// CoreSibling, so a missing sibling FAILS the test in CI and SKIPS it locally,
+// exactly like a per-test require. Narrow on purpose: only these four (all
 // self-contained, and stubbed by no suite); every other bcc-core file is
 // still required explicitly.
 spl_autoload_register(static function (string $class): void {
@@ -49,6 +52,7 @@ spl_autoload_register(static function (string $class): void {
         'BCC\\Core\\Repositories\\ProbesReads'  => 'src/Repositories/ProbesReads.php',
         'BCC\\Core\\Feed\\GroupSyndicationGate' => 'src/Feed/GroupSyndicationGate.php',
         'BCC\\Core\\Crypto\\Bech32'           => 'src/Crypto/Bech32.php',
+        'BCC\\Core\\DB\\TransactionState'       => 'src/DB/TransactionState.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);
@@ -59,6 +63,7 @@ require_once __DIR__ . '/Support/PostGroupFactsWpdb.php';
 require_once __DIR__ . '/Support/GateOrder.php';
 require_once __DIR__ . '/Support/EngagementWriteRoutes.php';
 require_once __DIR__ . '/Support/BootFileScope.php';
+require_once __DIR__ . '/Support/TxProbeAnswers.php';
 
 // F-460 / F-463: group privacy comes from bcc-core's PeepSoGroupPrivacy, and
 // a group's kind, trust weighting and trust minimum from its

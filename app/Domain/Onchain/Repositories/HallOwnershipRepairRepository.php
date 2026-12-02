@@ -55,7 +55,7 @@ final class HallOwnershipRepairRepository
      */
     private static function assertInTransaction(string $method): void
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside($method)) {
             throw new \RuntimeException(
                 $method . ' must run inside TransactionManager::run(); '
                 . 'SELECT … FOR UPDATE outside a transaction takes no lock and silently succeeds.'

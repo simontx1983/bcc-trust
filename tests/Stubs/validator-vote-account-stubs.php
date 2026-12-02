@@ -48,6 +48,10 @@ namespace {
      */
     final class BccVoteAccountFakeWpdb
     {
+        // The connection probe TransactionGuard asks before bulkUpsert's
+        // START TRANSACTION (F-599).
+        use \BCC\Trust\Tests\Support\TxProbeAnswers;
+
         public string $prefix = 'wp_';
 
         /** @var list<string> */
@@ -77,8 +81,12 @@ namespace {
             return $this->existing;
         }
 
-        public function query(string $sql): int
+        public function query(string $sql): int|false
         {
+            $probe = $this->answerTxProbe($sql);
+            if ($probe !== null) {
+                return $probe;
+            }
             $this->queries[] = $sql;
             return 1;
         }
