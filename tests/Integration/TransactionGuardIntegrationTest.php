@@ -288,6 +288,23 @@ final class TransactionGuardIntegrationTest extends TestCase
         }
     }
 
+    /**
+     * The cost: each question is two statements (SAVEPOINT, RELEASE
+     * SAVEPOINT) and nothing else. A vote write asks twice (VoteWriter:
+     * upsertRaw() and applyVelocityCap()), so four statements per vote.
+     */
+    public function testEachQuestionCostsTwoStatements(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->query('START TRANSACTION'));
+
+        $before = $wpdb->queryCount;
+        self::assertTrue(TransactionGuard::inside(self::SITE));
+        self::assertSame(2, $wpdb->queryCount - $before);
+
+        $wpdb->query('ROLLBACK');
+    }
+
     public function testInsideRefusesWhenTheProbeCannotTell(): void
     {
         $wpdb = $GLOBALS['wpdb'];
