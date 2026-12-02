@@ -564,13 +564,6 @@ final class MyProfilePrefsEndpoint
                 do_action('bcc_profile_visibility_changed', $userId, $profileAcc);
             }
         }
-        // ⚠ BEFORE the writes: the listing-visible fields in this loop
-        // are written DIRECTLY (and the opt-out through its own writer),
-        // so they never reach PrivacySettings::writePartial's change
-        // detection. Captured here so each purge key is covered by
-        // exactly one mechanism. {@see LISTING_VISIBLE_META}
-        $listingBefore = self::readListingVisibleBefore($userId, $meta);
-
         foreach ($meta as $metaKey => $value) {
             $field = self::META_FIELDS[$metaKey];
             // F-519: hide_from_search goes through its one writer, which also
@@ -584,15 +577,6 @@ final class MyProfilePrefsEndpoint
             }
             $saved[] = $field;
         }
-
-        // Only the listing-visible fields that actually MOVED. A settings
-        // form resends every value, so firing on a mere save would purge
-        // the members tag every time anybody touched any preference.
-        $listingChanged = self::listingVisibleChanged($meta, $listingBefore);
-        if ($listingChanged !== []) {
-            do_action('bcc_member_listing_fields_changed', $userId, $listingChanged);
-        }
-
         foreach ($privacyFlags as $flag => $hidden) {
             // One flag per call, so `saved`/`failed` can name the REQUEST
             // field that failed — the v1.108 partial-failure contract.
@@ -821,127 +805,6 @@ final class MyProfilePrefsEndpoint
         'bcc_show_operator_on_profile'             => 'show_operator_on_profile',
         'bcc_show_blogs_on_profile'                => 'show_blogs_on_profile',
     ];
-
-    /**
-     * The meta keys this endpoint writes DIRECTLY that a cached member
-     * LISTING renders, mapped to the key name the cache layer uses.
-     *
-     * ⚠ Only these two. Everything else in `$meta` changes the profile
-     * payload, not a member card, and the §K2 flags are covered by
-     * `PrivacySettings::writePartial`. One key, one mechanism — so
-     * adding a key here means checking it is not already covered there.
-     *
-     * The opt-out is reported under its PUBLIC name,
-     * `discovery_optout`, rather than the `hide_from_search` request
-     * field, so the cache layer keeps one vocabulary
-     * ({@see EdgeCache::MEMBER_LISTING_KEYS}).
-     *
-     * @var array<string, string>
-     */
-    private const LISTING_VISIBLE_META = [
-        'bcc_show_about_on_profile'                => 'show_about_on_profile',
-        PrivacySettings::HIDE_FROM_LISTING_META     => 'discovery_optout',
-    ];
-
-    /**
-     * The stored state of each listing-visible key this save will write,
-     * read through THE SAME READER that enforces it.
-     *
-     * `null` means the before-state could not be trusted, and
-     * {@see listingVisibleChanged()} then treats every such key as
-     * changed — over-purging costs a cache miss, under-purging serves a
-     * stale listing to everyone for the rest of its TTL.
-     *
-     * ⚠⚠ NEITHER READ IS HAND-ROLLED, and that is the point. Each key
-     * already has an owner that defines its semantics, so this asks that
-     * owner rather than keeping a second copy of the defaults:
-     *
-     *   - the F-341 show flag → `ProfileAccess::showFlagOrUnknown()`,
-     *     which is what the profile gate itself uses (absent or '' is ON,
-     *     the permissive default; an unrecognised value hides);
-     *   - the opt-out → `PrivacySettings::flagOrUnknown()` under its
-     *     public name, which answers AS SEARCH APPLIES IT — including
-     *     the legacy key, while the fold migration still has it read
-     *     ({@see PrivacySettings::searchOptOut()}).
-     *
-     * This replaced an inline read that re-derived both defaults and took
-     * the FIRST meta row per key. Two consequences, in order of how much
-     * they matter:
-     *
-     *   1. The defaults are no longer defined twice. A second copy cannot
-     *      drift from the gate it is supposed to agree with, because
-     *      there is no second copy.
-     *   2. Duplicate rows for one key now read the same way here as
-     *      everywhere else — STRICTEST wins, not first. First-row could
-     *      answer "shown" where the gate answers "hidden", and a save
-     *      that moved the gate's answer would then look unchanged and
-     *      purge nothing. Reachable only through a direct
-     *      `add_user_meta()`, so this is agreement rather than a bug
-     *      being fixed.
-     *
-     * ⚠ Not a free read, but close to it: both readers go through
-     * `UserMetaRepository::valuesOrUnknown()`, which memoizes per (user,
-     * key), and this endpoint ALREADY reads the About flag through
-     * `ProfileAccess` when it builds the response. One read serves both.
-     *
-     * @param  array<string, string> $meta
-     * @return array<string, bool>|null
-     */
-    private static function readListingVisibleBefore(int $userId, array $meta): ?array
-    {
-        $keys = array_values(array_intersect(
-            array_keys(self::LISTING_VISIBLE_META),
-            array_keys($meta)
-        ));
-        if ($keys === []) {
-            return [];
-        }
-
-        $before = [];
-        foreach ($keys as $key) {
-            // Both answer in the SAME polarity as the value being written:
-            // the show flag is true-means-SHOWN and is written '1' to show;
-            // the opt-out is true-means-HIDDEN and is written '1' to hide.
-            $state = $key === PrivacySettings::HIDE_FROM_LISTING_META
-                ? PrivacySettings::flagOrUnknown($userId, 'discovery_optout')
-                : ProfileAccess::showFlagOrUnknown($userId, $key);
-
-            if ($state === null) {
-                return null;
-            }
-
-            $before[$key] = $state;
-        }
-
-        return $before;
-    }
-
-    /**
-     * Which listing-visible keys this save actually moved, under the
-     * cache layer's names.
-     *
-     * @param  array<string, string>    $meta
-     * @param  array<string, bool>|null $before
-     * @return list<string>
-     */
-    private static function listingVisibleChanged(array $meta, ?array $before): array
-    {
-        $changed = [];
-        foreach (self::LISTING_VISIBLE_META as $metaKey => $publicKey) {
-            if (!array_key_exists($metaKey, $meta)) {
-                continue;
-            }
-            if ($before === null) {
-                $changed[] = $publicKey;
-                continue;
-            }
-            if (($before[$metaKey] ?? null) !== ($meta[$metaKey] === '1')) {
-                $changed[] = $publicKey;
-            }
-        }
-
-        return $changed;
-    }
 
     /**
      * Run one write and report whether the database accepted it, via

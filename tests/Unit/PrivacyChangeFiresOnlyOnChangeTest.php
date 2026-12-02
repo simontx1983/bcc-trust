@@ -6,7 +6,6 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
-use BCC\Trust\Infrastructure\EdgeCache;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -14,30 +13,29 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * `bcc_privacy_settings_changed` fires for the keys that MOVED, and the
- * members tag is purged only then.
+ * `bcc_privacy_settings_changed` fires for the keys that MOVED.
  *
- * ## Why the distinction is the whole feature
+ * ## Why the distinction matters
  *
  * The action used to carry every key a save TOUCHED
  * (`array_intersect(array_keys($partial), ALL_KEYS)`), and a settings form
  * resends every value — so it fired on every save. Its comment said "only
  * the keys this call actually wrote", which reads as change-detection and
- * was not. One listener existed (`FeedRankingService`, on
- * `real_name_hidden`) and it dropped a cache entry for nothing each time.
+ * was not: a comment describing a guarantee the code does not give is
+ * worse than no comment, because the next listener is written against it.
  *
- * That is affordable for one cache entry. It is not affordable for the
- * edge cache's MEMBERS tag, which is what this change adds a listener for:
- * purging it on every preference save would throw away every anonymous
- * member listing whenever anybody toggled anything.
+ * There is exactly one listener today, `FeedRankingService` on
+ * `real_name_hidden`, and it dropped a cache entry for nothing on every
+ * save. Firing only on a real change makes it strictly more accurate.
  *
- * ⚠ And the fail direction is asymmetric, which is why the unknown case
- * has its own test: over-firing costs a cache miss, under-firing serves a
- * stale listing to everyone for the rest of its TTL.
+ * ⚠ The fail direction is asymmetric, which is why the unknown case has
+ * its own test: an unknown before-read reports EVERY touched key. A
+ * listener acting on a change that did not happen does redundant work; one
+ * that misses a change that did happen is stale until something else
+ * moves.
  */
 #[Group('unit')]
 #[CoversClass(PrivacySettings::class)]
-#[CoversClass(EdgeCache::class)]
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 final class PrivacyChangeFiresOnlyOnChangeTest extends TestCase
@@ -49,7 +47,7 @@ final class PrivacyChangeFiresOnlyOnChangeTest extends TestCase
         parent::setUp();
         require_once dirname(__DIR__) . '/Stubs/privacy-change-stubs.php';
 
-        $GLOBALS['__bcc_pcs'] = ['meta' => [], 'fired' => [], 'purged' => []];
+        $GLOBALS['__bcc_pcs'] = ['meta' => [], 'fired' => []];
 
         UserMetaRepository::$memoize   = false;
         UserMetaRepository::$unreadable = [];
@@ -78,7 +76,6 @@ final class PrivacyChangeFiresOnlyOnChangeTest extends TestCase
         ]);
 
         self::assertSame([], $this->fired(), 'a resend of the same values fired the action');
-        self::assertSame([], $this->purged(), 'a resend of the same values purged the members tag');
     }
 
     /** ⭐ A real change fires with EXACTLY the keys that moved. */
@@ -114,56 +111,6 @@ final class PrivacyChangeFiresOnlyOnChangeTest extends TestCase
         self::assertSame([['real_name_hidden', 'watching_hidden']], $this->fired());
     }
 
-    // ── the purge decision ──────────────────────────────────────────────
-
-    /** A listing-visible key purges the members tag. */
-    public function testAListingVisibleKeyPurgesTheMembersTag(): void
-    {
-        EdgeCache::registerMemberListingHooks();
-
-        do_action('bcc_privacy_settings_changed', self::USER, ['real_name_hidden']);
-
-        self::assertSame([EdgeCache::TAG_MEMBERS], $this->purged());
-    }
-
-    /**
-     * ⚠ ANTI-VACUITY CONTROL: a privacy key that no listing renders does
-     * NOT purge. Without this, a listener that purged on anything at all
-     * would pass every other assertion here.
-     */
-    public function testAPrivacyKeyNoListingRendersDoesNotPurge(): void
-    {
-        EdgeCache::registerMemberListingHooks();
-
-        do_action('bcc_privacy_settings_changed', self::USER, ['email_hidden', 'delegations_hidden']);
-
-        self::assertSame([], $this->purged());
-    }
-
-    /** The endpoint's own action reaches the same decision. */
-    public function testTheDirectWriteActionAlsoPurges(): void
-    {
-        EdgeCache::registerMemberListingHooks();
-
-        do_action('bcc_member_listing_fields_changed', self::USER, ['show_about_on_profile']);
-
-        self::assertSame([EdgeCache::TAG_MEMBERS], $this->purged());
-    }
-
-    /** And one purge per fire, not one per matching key. */
-    public function testSeveralMatchingKeysPurgeOnce(): void
-    {
-        EdgeCache::registerMemberListingHooks();
-
-        do_action('bcc_privacy_settings_changed', self::USER, [
-            'real_name_hidden',
-            'watching_hidden',
-            'reviews_hidden',
-        ]);
-
-        self::assertSame([EdgeCache::TAG_MEMBERS], $this->purged());
-    }
-
     // ── helpers ─────────────────────────────────────────────────────────
 
     /** @param array<string, string> $meta */
@@ -181,12 +128,4 @@ final class PrivacyChangeFiresOnlyOnChangeTest extends TestCase
         return $f;
     }
 
-    /** @return list<string> every purged tag, in order */
-    private function purged(): array
-    {
-        /** @var list<string> $p */
-        $p = $GLOBALS['__bcc_pcs']['purged'] ?? [];
-
-        return $p;
-    }
 }

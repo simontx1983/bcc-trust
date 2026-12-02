@@ -5,9 +5,9 @@
  * ⚠⚠ SUBPROCESS-ONLY. The consuming test is
  * `#[RunTestsInSeparateProcesses]` + `#[PreserveGlobalState(false)]`.
  *
- * ⭐ `PrivacySettings` and `EdgeCache` are the REAL classes — the point is
- * whether THEY decide correctly. What is doubled is only the world around
- * them: the meta store, WordPress's action API, and LiteSpeed's purge hook.
+ * ⭐ `PrivacySettings` is the REAL class — the point is whether IT decides
+ * correctly. What is doubled is only the world around it: the meta store
+ * and WordPress's action API.
  *
  * The `UserMetaRepository` double is the shared one `tests/bootstrap.php`
  * autoloads; it reads through the `BCC\Trust\Core\Support\get_user_meta()`
@@ -16,15 +16,14 @@
  * Fixture ($GLOBALS['__bcc_pcs']):
  *   meta[<uid>][<meta_key>] => string   stored value (absent = unset)
  *   fired                   => list<list<string>>  each action fire's keys
- *   purged                  => list<string>        each purged tag
  */
 
 declare(strict_types=1);
 
 namespace {
     if (!isset($GLOBALS['__bcc_pcs'])) {
-        /** @var array{meta: array<int, array<string, string>>, fired: list<list<string>>, purged: list<string>} */
-        $GLOBALS['__bcc_pcs'] = ['meta' => [], 'fired' => [], 'purged' => []];
+        /** @var array{meta: array<int, array<string, string>>, fired: list<list<string>>} */
+        $GLOBALS['__bcc_pcs'] = ['meta' => [], 'fired' => []];
     }
 
     /** Registered listeners, by hook. @var array<string, list<callable>> */
@@ -42,20 +41,15 @@ namespace {
 
     if (!function_exists('do_action')) {
         /**
-         * Records the two actions under test, then dispatches to whatever
+         * Records the action under test, then dispatches to whatever
          * registered — so a test can assert on the FIRE and on what a
          * listener did with it, separately.
          */
         function do_action(string $hook, ...$args): void
         {
-            if ($hook === 'bcc_privacy_settings_changed' || $hook === 'bcc_member_listing_fields_changed') {
+            if ($hook === 'bcc_privacy_settings_changed') {
                 $keys = $args[1] ?? [];
                 $GLOBALS['__bcc_pcs']['fired'][] = is_array($keys) ? array_values($keys) : [];
-            }
-
-            // LiteSpeed's purge hook, which EdgeCache::purge() fires.
-            if ($hook === 'litespeed_purge') {
-                $GLOBALS['__bcc_pcs']['purged'][] = (string) ($args[0] ?? '');
             }
 
             foreach ($GLOBALS['__bcc_pcs_hooks'][$hook] ?? [] as $fn) {
