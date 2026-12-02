@@ -718,7 +718,7 @@ add_action(
     \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
     [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
 );
-// F-618: age out the digest send ledger (28-day TTL + row cap).
+// F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:
 // a new hook would need registering in the drift detector and the cron
