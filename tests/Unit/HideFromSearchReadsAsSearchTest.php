@@ -184,7 +184,27 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
     /** An unreadable setting shows as on (hidden), as /me/privacy shows it. */
     public function testAnUnreadableSettingShowsAsOn(): void
     {
+        // ⚠ The guarantee is the READER's: an unreadable opt-out reads as
+        // hidden. Asserted there, because since F-610 an all-reads failure
+        // makes the prefs GET refuse (503) before it reports any field, so
+        // the payload can no longer show this property.
         UserMetaRepository::$unreadable[self::USER_ID] = true;
+
+        self::assertTrue(PrivacySettings::readAll(self::USER_ID)['discovery_optout']);
+        self::assertTrue(PrivacySettings::flag(self::USER_ID, 'discovery_optout'));
+    }
+
+    /**
+     * ⭐ CONTROL: the switch still reads as hidden THROUGH the payload when
+     * only this setting's read fails, so the guarantee above is still
+     * observable where a client sees it.
+     */
+    public function testTheSwitchStillShowsAsOnWhenOnlyItsOwnReadFails(): void
+    {
+        UserMetaRepository::$unreadableKeys = [
+            'bcc_privacy_discovery_optout' => true,
+            'peepso_is_hide_profile_from_user_listing' => true,
+        ];
 
         self::assertTrue($this->hideFromSearch());
     }

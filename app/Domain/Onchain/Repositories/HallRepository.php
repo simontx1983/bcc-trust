@@ -34,6 +34,14 @@ final class HallRepository {
     public const META_CHAIN_TAG = '_bcc_chain_tag';
 
     /**
+     * A topic Hall's topic: its slug and the label an admin gave it. A topic
+     * Hall has a topic and no chain tag naming a chain (paired with bcc-core
+     * PeepSoGroupRepository's Hall-kind filter, which reads the same keys).
+     */
+    public const META_TOPIC       = '_bcc_hall_topic';
+    public const META_TOPIC_LABEL = '_bcc_hall_topic_label';
+
+    /**
      * Repair marker — set when a Hall was created but its ownership could
      * NOT be moved to the intended deterministic owner.
      *
@@ -289,5 +297,172 @@ final class HallRepository {
         }
 
         return get_post_meta($groupId, self::META_OWNER_INCOMPLETE, true) === '1';
+    }
+
+    /**
+     * Each Hall's kind and topic, by the same rule as bcc-core's Hall-kind
+     * filter (PeepSoGroupRepository::listHalls() `$hallKind`), so a Hall's
+     * `hall_kind` always matches the filter that listed it:
+     *  - 'chain': a `_bcc_chain_tag` value naming a chain (a positive id);
+     *  - 'topic': a non-empty `_bcc_hall_topic` value and no such chain tag;
+     *  - null: neither (a chainless Hall from before topic Halls).
+     * `topic` is set only for a topic Hall: the first non-empty topic value,
+     * labelled by the first non-empty label value (the slug when it has none).
+     *
+     * One batched, bounded read through bcc-core's PostMetaRepository. Every
+     * requested id is in the result; null when that read cannot be trusted.
+     *
+     * @param list<int> $groupIds
+     * @return array<int, array{hall_kind: 'chain'|'topic'|null, topic: array{slug: string, label: string}|null}>|null
+     */
+    public static function kindFactsForHalls(array $groupIds): ?array {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $groupIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        $meta = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown(
+            $ids,
+            [self::META_CHAIN_TAG, self::META_TOPIC, self::META_TOPIC_LABEL]
+        );
+        if ($meta === null) {
+            return null;
+        }
+
+        // The raw values, as the core filter compares them.
+        $first = static fn (array $values): string => (string) (array_values(array_filter(
+            $values,
+            static fn (string $v): bool => $v !== ''
+        ))[0] ?? '');
+
+        $out = [];
+        foreach ($ids as $id) {
+            $rows  = $meta[$id] ?? [];
+            $chain = array_filter(
+                $rows[self::META_CHAIN_TAG] ?? [],
+                static fn (string $v): bool => preg_match('/^[1-9][0-9]*$/', $v) === 1
+            ) !== [];
+            $topic = $first($rows[self::META_TOPIC] ?? []);
+            $label = $first($rows[self::META_TOPIC_LABEL] ?? []);
+
+            if ($chain) {
+                $out[$id] = ['hall_kind' => 'chain', 'topic' => null];
+            } elseif ($topic !== '') {
+                $out[$id] = ['hall_kind' => 'topic', 'topic' => ['slug' => $topic, 'label' => $label !== '' ? $label : $topic]];
+            } else {
+                $out[$id] = ['hall_kind' => null, 'topic' => null];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Reverse lookup: the Hall that owns a topic (`_bcc_hall_topic`), in any
+     * post status, so an archived topic Hall keeps its topic. The topic
+     * provisioner's idempotency check, run inside its per-topic lock, as
+     * findHallForChain() is for a chain. Bounded LIMIT 1.
+     *
+     * Verified: a read that cannot be trusted throws, so the provisioner never
+     * reads "no Hall" from a failed query and creates a second one.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function findHallForTopic(string $topicSlug): ?int {
+        if ($topicSlug === '') {
+            return null;
+        }
+
+        global $wpdb;
+        $id = self::runReadVar((string) $wpdb->prepare(
+            "SELECT pm_topic.post_id
+               FROM {$wpdb->postmeta} pm_topic
+         INNER JOIN {$wpdb->postmeta} pm_kind ON pm_kind.post_id = pm_topic.post_id
+              WHERE pm_topic.meta_key   = %s
+                AND pm_topic.meta_value = %s
+                AND pm_kind.meta_key    = %s
+                AND pm_kind.meta_value  = %s
+              ORDER BY pm_topic.post_id ASC
+              LIMIT 1",
+            self::META_TOPIC,
+            $topicSlug,
+            self::META_KIND,
+            self::KIND_HALL
+        ), __FUNCTION__, true);
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    /**
+     * Whether any `peepso-group`, in any post status, already has this
+     * address (`post_name`). Bounded LIMIT 1.
+     *
+     * @throws RepositoryReadFailure when the read cannot be verified
+     */
+    public static function groupSlugInUse(string $slug): bool {
+        global $wpdb;
+
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = %s LIMIT 1",
+            'peepso-group',
+            $slug
+        ), __FUNCTION__, true) !== null;
+    }
+
+    /**
+     * A group's address (`post_name`), read back from the database; null when
+     * there is no such group.
+     *
+     * @throws RepositoryReadFailure when the read cannot be verified
+     */
+    public static function groupSlug(int $groupId): ?string {
+        if ($groupId <= 0) {
+            return null;
+        }
+
+        global $wpdb;
+
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT post_name FROM {$wpdb->posts} WHERE ID = %d AND post_type = %s LIMIT 1",
+            $groupId,
+            'peepso-group'
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * Mark a group as a topic Hall: the Hall kind, the topic's slug and its
+     * label. The caller passes values it has already validated and trimmed
+     * (HallProvisioningService::provisionTopic()).
+     */
+    public static function writeTopicHallMeta(int $groupId, string $topicSlug, string $topicLabel): void {
+        update_post_meta($groupId, self::META_KIND, self::KIND_HALL);
+        update_post_meta($groupId, self::META_TOPIC, $topicSlug);
+        update_post_meta($groupId, self::META_TOPIC_LABEL, $topicLabel);
+    }
+
+    /** Rename a topic Hall's topic (its label; the slug never changes). */
+    public static function writeTopicLabel(int $groupId, string $topicLabel): void {
+        update_post_meta($groupId, self::META_TOPIC_LABEL, $topicLabel);
+    }
+
+    /**
+     * Whether a group is a Hall, in any post status (the admin edit reaches
+     * archived Halls too): a `_bcc_group_kind` value of 'hall' and no value
+     * of any other kind, the publishedHallIds() rule without the status and
+     * privacy legs. Null when the read cannot be trusted.
+     */
+    public static function isHallOrUnknown(int $groupId): ?bool {
+        if ($groupId <= 0) {
+            return false;
+        }
+
+        $meta = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown([$groupId], [self::META_KIND]);
+        if ($meta === null) {
+            return null;
+        }
+
+        $kinds = $meta[$groupId][self::META_KIND] ?? [];
+
+        return $kinds !== [] && array_diff($kinds, [self::KIND_HALL]) === [];
     }
 }

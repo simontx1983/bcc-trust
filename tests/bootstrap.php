@@ -33,19 +33,24 @@ require_once __DIR__ . '/../vendor/autoload.php';
 // plugin — fails in CI, skips locally. No autoload-dev, so required here.
 require_once __DIR__ . '/Support/CoreSibling.php';
 
-// F-461: the two bcc-core files PostGroupFactsRepository needs, on demand:
+// F-461: bcc-core files loaded on demand. PostGroupFactsRepository needs two:
 // the ProbesReads trait it reads through and GroupSyndicationGate, which owns
 // the privacy-at-post meta key it selects. Every group gate (reports,
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
-// dozens of suites load it. Resolved through CoreSibling, so a missing sibling
-// FAILS the test in CI and SKIPS it locally, exactly like a per-test require.
-// Narrow on purpose: only these (self-contained, and stubbed by no suite);
-// every other bcc-core file is still required explicitly. ChallengeRepository
-// is TransactionManager::run()'s transaction probe (transactionState()).
+// dozens of suites load it. The third is Crypto\Bech32, the strict decoder
+// every Cosmos address caller (CosmosFetcher, ClaimService, the tx-inclusion
+// fetcher, NftCollectionIdentifier) now uses. The fourth is
+// Wallet\ChallengeRepository, whose transactionState() TransactionManager::
+// run() asks before starting or nesting a transaction. Resolved through
+// CoreSibling, so a missing sibling FAILS the test in CI and SKIPS it
+// locally, exactly like a per-test require. Narrow on purpose: only these
+// four (stubbed by no suite); every other bcc-core file is still required
+// explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
-        'BCC\\Core\\Repositories\\ProbesReads'  => 'src/Repositories/ProbesReads.php',
-        'BCC\\Core\\Feed\\GroupSyndicationGate' => 'src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Repositories\\ProbesReads'   => 'src/Repositories/ProbesReads.php',
+        'BCC\\Core\\Feed\\GroupSyndicationGate'  => 'src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Crypto\\Bech32'              => 'src/Crypto/Bech32.php',
         'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
     ];
     if (isset($files[$class])) {
