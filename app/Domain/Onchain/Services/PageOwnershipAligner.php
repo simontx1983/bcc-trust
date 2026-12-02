@@ -125,13 +125,24 @@ final class PageOwnershipAligner
         return $outcome;
     }
 
-    /** Cron: discover departed owners' pages, then retry a bounded batch of pages still to align. */
+    /**
+     * Cron: discover departed owners' pages, then retry a bounded batch of
+     * pages still to align. A page the batch could not align goes to the
+     * BACK of the list, so pages stuck for good (a banned owner, ambiguous
+     * claims, an author the claims never named) cannot hold the front and
+     * starve every page behind them: each sweep reaches the next batch.
+     */
     public static function sweep(): void
     {
         self::discover();
+        $notAligned = [];
         foreach (array_slice(self::pending(), 0, self::SWEEP_BATCH) as $pageId) {
-            self::align($pageId);
+            $outcome = self::align($pageId);
+            if ($outcome !== self::OUTCOME_ALIGNED && $outcome !== self::OUTCOME_NOOP) {
+                $notAligned[] = $pageId;
+            }
         }
+        self::moveToBack($notAligned);
     }
 
     /**
@@ -154,7 +165,8 @@ final class PageOwnershipAligner
     }
 
     /**
-     * Pages still waiting to be aligned (oldest first), for the health view.
+     * Pages still waiting to be aligned, in retry order (the next sweep
+     * takes the front), for the health view.
      *
      * @return list<int>
      */
@@ -297,6 +309,34 @@ final class PageOwnershipAligner
             $kept    = array_values(array_filter($pending, static fn (int $id): bool => $id !== $pageId));
             if ($kept !== $pending) {
                 update_option(self::PENDING, $kept, false);
+            }
+        });
+    }
+
+    /**
+     * Move $pageIds behind every other pending page, in the order given, in
+     * one write. Only pages still listed move: a page another process forgot
+     * (aligned) in the meantime is never put back.
+     *
+     * @param list<int> $pageIds
+     */
+    private static function moveToBack(array $pageIds): void
+    {
+        if ($pageIds === []) {
+            return;
+        }
+        self::withPendingLock(static function () use ($pageIds): void {
+            $pending = self::freshPending();
+            $back    = array_values(array_filter($pageIds, static fn (int $id): bool => in_array($id, $pending, true)));
+            if ($back === []) {
+                return;
+            }
+            $rotated = array_merge(
+                array_values(array_filter($pending, static fn (int $id): bool => !in_array($id, $back, true))),
+                $back
+            );
+            if ($rotated !== $pending) {
+                update_option(self::PENDING, $rotated, false);
             }
         });
     }

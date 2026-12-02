@@ -308,4 +308,54 @@ final class PageOwnershipAlignerTest extends TestCase
 
         self::assertCount(A::SWEEP_BATCH, array_filter(\AlignWorld::$calls, static fn (string $c): bool => str_starts_with($c, 'release:')));
     }
+
+    /**
+     * A full batch of pages stuck for good (here: a living author the claims
+     * never named) must not hold the front of the list: each goes to the
+     * back, so the next sweep reaches the page behind them.
+     */
+    public function testStuckPagesGoToTheBackSoThePagesBehindThemAreReached(): void
+    {
+        \AlignWorld::$options[A::PENDING] = [];
+        $stuck = range(3000, 3000 + A::SWEEP_BATCH); // one more than a batch
+        foreach ($stuck as $p) {
+            A::schedule($p);
+            \AlignWorld::$author[$p] = 7; // living, never named: misaligned every time
+        }
+        A::schedule(4000);
+        \AlignWorld::$author[4000] = 9;
+        \AlignWorld::$deletedUsers = [9]; // departed: released, so aligned
+
+        A::sweep();
+        $tried = array_slice($stuck, 0, A::SWEEP_BATCH);
+        self::assertSame(array_merge([3000 + A::SWEEP_BATCH, 4000], $tried), A::pending(), 'the stuck batch moved behind the untried pages, in order');
+        self::assertNotContains('release:4000:9', \AlignWorld::$calls);
+
+        A::sweep();
+        self::assertContains('release:4000:9', \AlignWorld::$calls, 'reached on the next sweep');
+        self::assertNotContains(4000, A::pending(), 'aligned, so forgotten');
+        self::assertCount(count($stuck), A::pending(), 'every stuck page is still listed for the health view');
+    }
+
+    /** Only pages still listed move, and a page another process forgot is never put back. */
+    public function testMovingToTheBackNeverReAddsAForgottenPage(): void
+    {
+        \AlignWorld::$options[A::PENDING] = [11, 12, 13];
+        $move = new \ReflectionMethod(A::class, 'moveToBack');
+
+        $move->invoke(null, [12, 99]);
+
+        self::assertSame([11, 13, 12], A::pending());
+    }
+
+    public function testMovingToTheBackWritesNothingWithoutTheLock(): void
+    {
+        \AlignWorld::$options[A::PENDING] = [11, 12, 13];
+        \AlignWorld::$busyLocks           = ['bcc_validator_pages_to_align'];
+        $move = new \ReflectionMethod(A::class, 'moveToBack');
+
+        $move->invoke(null, [11]);
+
+        self::assertSame([11, 12, 13], \AlignWorld::$options[A::PENDING], 'the stored list is untouched');
+    }
 }
