@@ -344,6 +344,21 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['operator', 'verified'], [self::row(self::OWNER)['claim_role'], self::row(self::OWNER)['status']]);
     }
 
+    public function testAnOwnerThroughTheValidatorClaimAloneIsNeverInvited(): void
+    {
+        global $wpdb;
+        // The page's only owner, by a staff-approved validator claim with no page row of their own.
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'validator', 'entity_id' => $this->validatorId,
+            'wallet_address' => '', 'chain_id' => 0, 'claim_role' => 'operator', 'status' => 'verified',
+            'verification_method' => 'staff', 'verified_by' => self::STAFF, 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        self::assertFalse(Team::teamLockedForStaff(self::PAGE), 'control: a staff-approved owner');
+
+        self::assertSame(self::refusal('is_owner', 409), Team::addByStaff(self::STAFF, self::PAGE, self::OTHER, 'administrator', self::password(self::STAFF, Team::ACTION_ADD, self::OTHER, 'administrator'), ''));
+        self::assertNull(self::row(self::OTHER), 'no team row written for the owner');
+    }
+
     public function testAnOwnerRowThatEndedIsNeverTurnedIntoATeamRow(): void
     {
         global $wpdb;
