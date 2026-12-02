@@ -757,6 +757,97 @@ final class AttestationRepository
     }
 
     /**
+     * Hard row ceiling for {@see listRecentActive()} — the same fence,
+     * and for the same reason, as VoteRepository::RECENT_WINDOW_MAX_ROWS.
+     */
+    public const RECENT_WINDOW_MAX_ROWS = 200;
+
+    /**
+     * LIVE attestations cast since $sinceMysqlUtc, newest first — the
+     * floor ledger's vouch / stand_behind events (A2, 2026-12-02).
+     *
+     * ⚠ `created_at` ONLY, never `reaffirmed_at`. A reaffirmation is not
+     * a new vouch, and the ledger's rows read as "X vouched for Y this
+     * week"; sorting a two-year-old vouch to the top because its holder
+     * refreshed it would make the sentence false. Contrast
+     * {@see listTargetsWithRecentActivity()}, which wants ANY movement
+     * because it is choosing what to re-classify.
+     *
+     * ⚠ `revoked_at IS NULL`: a revoked attestation is gone from the
+     * roster, so it is gone from here. No soft-revoke survives.
+     *
+     * ⚠ NO `context_note`. As with the review reader, the ledger holds a
+     * verb and two names — never member-written text.
+     *
+     * ⚠ THIS READER APPLIES NO PRIVACY and no kind allow-list; see
+     * {@see \BCC\Trust\Core\Services\FloorLedgerService::gate()}, which
+     * owns both. `kind` and `target_kind` are returned as stored and the
+     * service maps them through its own explicit allow-lists, so a THIRD
+     * kind added to {@see KINDS} later appears on the landing page only
+     * when somebody decides it should.
+     *
+     * ⚠ FAIL-CLOSED: runRead() THROWS on a read that did not run.
+     *
+     * @param string $sinceMysqlLocal SITE-LOCAL DATETIME, from
+     *        {@see \BCC\Trust\Core\Support\SiteClock::secondsAgo()}. ⚠ NOT
+     *        UTC: this table's `created_at` is written with
+     *        current_time('mysql') by {@see insert()}, so a gmdate() boundary would
+     *        silently shift the window by the site offset.
+     * @return list<object{
+     *   id: int|numeric-string,
+     *   attestor_user_id: int|numeric-string,
+     *   target_kind: string,
+     *   target_id: int|numeric-string,
+     *   kind: string,
+     *   created_at: string
+     * }>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function listRecentActive(string $sinceMysqlLocal, int $limit): array
+    {
+        if ($sinceMysqlLocal === '') {
+            return [];
+        }
+        $limit = max(1, min(self::RECENT_WINDOW_MAX_ROWS, $limit));
+
+        /** @var wpdb $wpdb */
+        global $wpdb;
+        $table = TableRegistry::trustAttestations();
+
+        // ⚠ The same `argument.type` suppression the 28 sibling reads in
+        // this file carry, for the same reason: `TableRegistry` builds the
+        // name from `$wpdb->prefix`, so the interpolated SQL is a
+        // non-falsy-string rather than the literal-string prepare() wants.
+        // The table name is NOT caller-controlled — it comes from one
+        // registry method with a hard-coded suffix — and every VALUE below
+        // still goes through a placeholder.
+        $sql = $wpdb->prepare(
+            /** @phpstan-ignore-next-line argument.type */
+            "SELECT id, attestor_user_id, target_kind, target_id, kind, created_at
+               FROM `{$table}`
+              WHERE revoked_at IS NULL
+                AND created_at >= %s
+              ORDER BY created_at DESC, id DESC
+              LIMIT %d",
+            $sinceMysqlLocal,
+            $limit
+        );
+
+        /** @var list<object{
+         *   id: int|numeric-string,
+         *   attestor_user_id: int|numeric-string,
+         *   target_kind: string,
+         *   target_id: int|numeric-string,
+         *   kind: string,
+         *   created_at: string
+         * }> $rows
+         */
+        $rows = self::runRead((string) $sql, __FUNCTION__, true);
+
+        return $rows;
+    }
+
+    /**
      * Count REVOKED attestations against a target (across all kinds).
      * Drives the `poorly_regarded` heuristic in `DivergenceStateClassifier`:
      * when the revoked-to-active ratio crosses the threshold, the target

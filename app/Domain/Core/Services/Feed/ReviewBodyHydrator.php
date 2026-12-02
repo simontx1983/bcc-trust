@@ -164,8 +164,18 @@ final class ReviewBodyHydrator
      * Convert the integer vote_type stored in bcc_trust_votes back to
      * the symbolic grade key the frontend speaks. Mirror of
      * PostsService::REVIEW_GRADE_TO_VOTE_TYPE.
+     *
+     * ⚠ PUBLIC, and deliberately: the floor ledger (A2, 2026-12-02) emits
+     * the same three grade keys from the same `vote_type` column, and a
+     * second copy of this mapping is how the feed and the landing page
+     * would come to disagree about what a 0 means. §11 — extend the
+     * converter's reach, never clone it.
+     *
+     * It is a pure int → key map with no reads and no state, which is why
+     * sharing it costs nothing and binds no caller to this hydrator's
+     * constructor.
      */
-    private static function voteTypeToGrade(int $voteType): string
+    public static function voteTypeToGrade(int $voteType): string
     {
         if ($voteType > 0) return 'trust';
         if ($voteType < 0) return 'caution';
