@@ -160,7 +160,8 @@ final class WalletRepository
         // Bail if the transaction never opened (e.g. a DB failover): otherwise
         // the FOR UPDATE below silently degrades to a plain read in autocommit
         // mode, reopening the dual-primary race this method exists to close.
-        if ($wpdb->query('START TRANSACTION') === false) {
+        // Refused (LogicException) when a transaction is already open.
+        if (!\BCC\Trust\Core\Security\TransactionGuard::begin(__METHOD__)) {
             return false;
         }
 

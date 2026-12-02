@@ -60,6 +60,31 @@ if (!defined('ABSPATH')) {
 final class PostAnalyticsService
 {
     /**
+     * The ONE owner rule for a post's analytics: may $viewerId read the
+     * analytics of a post whose author is $authorId?
+     *
+     * $authorId is the activity's `act_user_id`, which bcc-core reads as
+     * `wp_posts.post_author`, and which is the FeedItem's `author.id`.
+     *
+     * ⚠ Two callers, and they must not drift apart:
+     *   · forOwner() below, the gate;
+     *   · FeedHydrationPipeline::hydrateViewerPermissions(), which answers
+     *     `permissions.can_view_analytics` on every FeedItem. A client reads
+     *     that before it shows the stats panel, and never compares the
+     *     author with the viewer itself.
+     * A "yes" where the route answers 404 shows a panel that always fails to
+     * load; a "no" where it answers 200 hides one that works.
+     *
+     * The author only. There is NO administrator bypass, unlike
+     * `can_delete`: the route has none. Anonymous (0) is never an owner, so
+     * an unknown author (0) never matches a logged-out viewer (0).
+     */
+    public static function isOwner(int $authorId, int $viewerId): bool
+    {
+        return $viewerId > 0 && $authorId === $viewerId;
+    }
+
+    /**
      * Analytics for a post the viewer authored.
      *
      * @return array{error: string, message: string}|array{
@@ -109,7 +134,7 @@ final class PostAnalyticsService
             return self::notFound();
         }
 
-        if ((int) $activity->act_user_id !== $viewerId) {
+        if (!self::isOwner((int) $activity->act_user_id, $viewerId)) {
             return self::notFound();
         }
 

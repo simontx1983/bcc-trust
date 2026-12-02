@@ -353,7 +353,8 @@ final class ValidatorGroupsEndpoint
      *     native_token: string|null,
      *     chain_name?: string|null,
      *     chain_id?: int,
-     *     page_slug: string|null
+     *     page_slug: string|null,
+     *     last_indexed_at?: string|null
      * }|null $row
      * @return array{
      *     moniker: string|null,
@@ -380,8 +381,10 @@ final class ValidatorGroupsEndpoint
             'moniker'           => $row->moniker !== null && $row->moniker !== '' ? (string) $row->moniker : null,
             'chain_name'        => isset($row->chain_name) && $row->chain_name !== '' ? (string) $row->chain_name : null,
             // F-584: `unknown` while the chain has stopped answering (a row
-            // with no chain id cannot be shown as current either).
+            // with no chain id cannot be shown as current either), or for an
+            // `active` row its clean index runs no longer list.
             'status'            => ValidatorStatusProjection::isStale((int) ($row->chain_id ?? 0))
+                    || ValidatorStatusProjection::readsUnseen((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null)
                 ? ValidatorStatusProjection::UNKNOWN
                 : ($row->status !== null && $row->status !== '' ? (string) $row->status : null),
             'commission'        => $row->commission_rate !== null ? (float) $row->commission_rate : null,

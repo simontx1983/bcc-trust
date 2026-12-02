@@ -122,7 +122,7 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         ChainRefreshService::index_validators();
 
         self::assertSame([40], \IndexRunRecorder::callsOf('validators.bulkUpsert'));
-        self::assertSame(['bcc_onchain_indexer_stats'], \IndexRunRecorder::callsOf('update_option'));
+        self::assertSame(['bcc_onchain_indexer_stats', 'bcc_onchain_validator_clean_runs'], \IndexRunRecorder::callsOf('update_option'));
         self::assertSame([[self::CHAIN_A]], \IndexRunRecorder::callsOf('markDeadValidators'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('mintMissing'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('breaker.recordSuccess'));

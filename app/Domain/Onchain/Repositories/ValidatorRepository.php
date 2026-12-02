@@ -93,7 +93,8 @@ if (!defined('ABSPATH')) {
  *     moniker: string,
  *     chain_id: int|numeric-string,
  *     chain_type: string,
- *     native_token: string|null
+ *     native_token: string|null,
+ *     last_indexed_at: string|null
  * }
  *
  * @phpstan-type ValidatorCardPageRow object{
@@ -115,7 +116,8 @@ if (!defined('ABSPATH')) {
  *     moniker: string,
  *     chain_id: int|numeric-string,
  *     chain_type: string,
- *     native_token: string|null
+ *     native_token: string|null,
+ *     last_indexed_at: string|null
  * }
  *
  * @phpstan-type ValidatorAggregateStats object{
@@ -502,7 +504,7 @@ final class ValidatorRepository
              v.operator_address, v.status, v.uptime_30d, v.commission_rate,
              v.voting_power_rank, v.total_stake, v.self_stake,
              v.delegator_count, v.jailed_count, v.fetched_at, v.logo_url,
-             v.moniker, v.chain_id, c.chain_type, c.native_token";
+             v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at";
 
         $ph = implode(',', array_fill(0, count($idList), '%d'));
 
@@ -628,12 +630,22 @@ final class ValidatorRepository
             'operator_address' => $data['operator_address'],
             'chain_id'         => (int) $data['chain_id'],
             'moniker'          => isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null,
-            'status'           => sanitize_text_field($data['status'] ?? 'unknown'),
-            'jailed_count'     => $data['jailed_count'] ?? 0,
-            'fetched_at'       => current_time('mysql', true),
-            'expires_at'       => $expiresAt,
         ];
-        $format = ['%d', '%s', '%d', '%s', '%s', '%d', '%s', '%s'];
+        $format = ['%d', '%s', '%d', '%s'];
+
+        // A fetch that could not read the status leaves it out (the Polkadot
+        // single-validator call keeps only the values it can map). An UPDATE
+        // then keeps the stored status, the same rule as enrichByOperator();
+        // only a NEW row starts at 'unknown'. Never guess over a known value.
+        if (isset($data['status']) || $existing === null) {
+            $row['status'] = sanitize_text_field($data['status'] ?? 'unknown');
+            $format[]      = '%s';
+        }
+
+        $row['jailed_count'] = $data['jailed_count'] ?? 0;
+        $row['fetched_at']   = current_time('mysql', true);
+        $row['expires_at']   = $expiresAt;
+        array_push($format, '%d', '%s', '%s');
 
         // Nullable floats: only include when non-null to avoid %f converting NULL to 0.00.
         // On INSERT, omitted columns get DEFAULT NULL from schema.
@@ -737,6 +749,64 @@ final class ValidatorRepository
         return $result !== false;
     }
 
+    /** Rows per statement when stamping last_indexed_at. */
+    private const MARK_INDEXED_CHUNK = 500;
+
+    /**
+     * Stamp `last_indexed_at = $runAt` on the rows a CLEAN index run of
+     * $chainId returned.
+     *
+     * Called only after a fetch passed partial-fetch detection, with the
+     * run's own start instant, which {@see \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns}
+     * records too. So a row is "returned by run R" exactly when its
+     * `last_indexed_at >= R`. ValidatorStatusProjection reads an `active` row
+     * that the last two clean runs left out as `unknown`.
+     *
+     * A separate, bounded statement (500 addresses each), not part of
+     * bulkUpsert's change detection: stamping every returned row is the
+     * point, and folding it into the upsert would turn its "unchanged, zero
+     * writes" rows into writes.
+     *
+     * @param list<string> $operatorAddresses
+     * @return bool false when any statement failed; the caller then does not
+     *              record the run, so a failed stamp can never make rows
+     *              read `unknown`
+     */
+    public static function markIndexed(int $chainId, array $operatorAddresses, string $runAt): bool
+    {
+        if ($chainId <= 0) {
+            return false;
+        }
+
+        $addresses = [];
+        foreach ($operatorAddresses as $address) {
+            if (is_string($address) && $address !== '') {
+                $addresses[$address] = true;
+            }
+        }
+        if ($addresses === []) {
+            return true;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        foreach (array_chunk(array_keys($addresses), self::MARK_INDEXED_CHUNK) as $chunk) {
+            $ph = implode(',', array_fill(0, count($chunk), '%s'));
+            $ok = $wpdb->query($wpdb->prepare(
+                "UPDATE {$table} SET last_indexed_at = %s WHERE chain_id = %d AND operator_address IN ({$ph})",
+                $runAt,
+                $chainId,
+                ...$chunk
+            ));
+            if ($ok === false) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * Bulk-upsert validators for a chain. Lean write strategy:
      *
@@ -814,12 +884,18 @@ final class ValidatorRepository
 
         // Wrap all writes in a transaction so a PHP timeout mid-batch
         // rolls back cleanly instead of leaving partial state.
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
 
         // Fail closed if the transaction never opened (DB failover): a no-op
         // START leaves the batch in autocommit, defeating the mid-batch
         // rollback this wrapper provides.
-        if ($wpdb->query('START TRANSACTION') === false) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 
@@ -1301,6 +1377,25 @@ final class ValidatorRepository
      */
     public static function getCountsByChain(): array
     {
+        return self::countsByChain() ?? [];
+    }
+
+    /**
+     * The same counts, or null when they could not be read, so a display
+     * that must not show a guessed 0 (a Hall card's Validators stat) can
+     * leave the number out instead. Shares getCountsByChain()'s cache: a
+     * cached map is a good read; a failed read is never cached.
+     *
+     * @return array<int, ValidatorCountByChain>|null Keyed by chain_id.
+     */
+    public static function getCountsByChainOrUnknown(): ?array
+    {
+        return self::countsByChain();
+    }
+
+    /** @return array<int, ValidatorCountByChain>|null null when the read could not be trusted */
+    private static function countsByChain(): ?array
+    {
         global $wpdb;
         $table = self::table();
 
@@ -1323,10 +1418,10 @@ final class ValidatorRepository
             );
         } catch (RepositoryReadFailure $e) {
             // F-101 class: a failed read is NOT "no validators on any chain".
-            // Answer empty for this request (callers are display surfaces)
-            // but never CACHE it — the old code stored the empty map for an
-            // hour, so one blip blanked every chain's count until expiry.
-            return [];
+            // Unknown for this request (getCountsByChain() answers empty to
+            // its display callers), and never CACHED — the old code stored the
+            // empty map for an hour, so one blip blanked every chain's count.
+            return null;
         }
 
         $map = [];
@@ -1624,7 +1719,8 @@ final class ValidatorRepository
      *     fetched_at: string,
      *     chain_slug: string,
      *     chain_name: string,
-     *     chain_id: numeric-string
+     *     chain_id: numeric-string,
+     *     last_indexed_at: string|null
      * }|null
      */
     public static function findSignalsByPageId(int $pageId): ?object
@@ -1641,7 +1737,8 @@ final class ValidatorRepository
         $selectCols =
             "v.status, v.uptime_30d, v.commission_rate, v.voting_power_rank,
              v.total_stake, v.self_stake, v.delegator_count, v.jailed_count,
-             v.fetched_at, c.slug AS chain_slug, c.name AS chain_name, v.chain_id";
+             v.fetched_at, c.slug AS chain_slug, c.name AS chain_name, v.chain_id,
+             v.last_indexed_at";
 
         /**
          * @var object{
@@ -1656,7 +1753,8 @@ final class ValidatorRepository
          *     fetched_at: string,
          *     chain_slug: string,
          *     chain_name: string,
-         *     chain_id: numeric-string
+         *     chain_id: numeric-string,
+         *     last_indexed_at: string|null
          * }|null $row
          */
         $row = $wpdb->get_row($wpdb->prepare(
@@ -1687,7 +1785,8 @@ final class ValidatorRepository
          *     fetched_at: string,
          *     chain_slug: string,
          *     chain_name: string,
-         *     chain_id: numeric-string
+         *     chain_id: numeric-string,
+         *     last_indexed_at: string|null
          * }|null $row
          */
         $row = $wpdb->get_row($wpdb->prepare(
@@ -1934,7 +2033,8 @@ final class ValidatorRepository
      *     chain_name: string|null,
      *     chain_id: int,
      *     page_slug: string|null,
-     *     page_title: string|null
+     *     page_title: string|null,
+     *     last_indexed_at: string|null
      * }>
      */
     public static function findCommunityStatsByIds(array $validatorIds): array
@@ -1969,12 +2069,13 @@ final class ValidatorRepository
          *     chain_name: string|null,
          *     chain_id: numeric-string,
          *     page_slug: string|null,
-         *     page_title: string|null
+         *     page_title: string|null,
+         *     last_indexed_at: string|null
          * }>|null $rows
          */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id AS validator_id, v.moniker, v.status, v.commission_rate,
-                    v.total_stake, v.delegator_count,
+                    v.total_stake, v.delegator_count, v.last_indexed_at,
                     c.native_token, c.name AS chain_name, v.chain_id,
                     COALESCE(p_wallet.post_name, p_meta.post_name) AS page_slug,
                     COALESCE(p_wallet.post_title, p_meta.post_title) AS page_title
@@ -2011,6 +2112,7 @@ final class ValidatorRepository
                     'chain_id'        => (int) $row->chain_id,
                     'page_slug'       => $row->page_slug,
                     'page_title'      => $row->page_title,
+                    'last_indexed_at' => $row->last_indexed_at,
                 ];
             }
         }

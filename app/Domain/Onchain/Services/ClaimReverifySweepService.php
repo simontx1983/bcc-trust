@@ -11,7 +11,8 @@ declare(strict_types=1);
  *   REVOKE   — ownership is DEFINITELY gone (a closed list of reasons);
  *   UNKNOWN  — anything it cannot decide for certain: a provider hiccup, a
  *              creator claim on a non-EVM chain or whose owner() cannot be
- *              read or was renounced (F-14 PR C), any throw.
+ *              read or was renounced (F-14 PR C), a Cosmos validator whose
+ *              STORED operator address does not decode, any throw.
  *              UNKNOWN NEVER REVOKES; it is counted and retried next week.
  *
  * MODE (`bcc_claim_reverify_mode`, product decision 2026-11-11):
@@ -25,7 +26,10 @@ declare(strict_types=1);
  *   validator  — the validator row is gone, or the claim's wallet is no
  *                longer a VERIFIED link of the claimant on that chain, or that
  *                link no longer proves the operator address. A jailed,
- *                inactive or out-of-set validator is KEPT.
+ *                inactive or out-of-set validator is KEPT. When the link
+ *                fails only because the stored Cosmos operator address does
+ *                not decode, the ROW is bad, not the link: UNKNOWN
+ *                `operator_address_undecodable`, logged without the address.
  *   holder     — HoldingsService::eligibilityVerdict() says INELIGIBLE across
  *                the claimant's verified wallets on the chain (any wallet that
  *                still holds keeps the badge). One SURFACE_REVOKE budget per
@@ -235,7 +239,19 @@ class ClaimReverifySweepService
             return [self::REVOKE, 'wallet_link_gone'];
         }
 
-        if (!ClaimService::walletProvesOperator($link, (string) ($row->operator_address ?? ''), $chainType)) {
+        $operator = (string) ($row->operator_address ?? '');
+        if (!ClaimService::walletProvesOperator($link, $operator, $chainType)) {
+            // A stored operator address no wallet could ever match is a data
+            // problem, not proof the claimant lost control: never revoke on
+            // it. A wallet address that does not decode still revokes.
+            if (!ClaimService::operatorAddressDecodes($operator, $chainType)) {
+                \BCC\Core\Log\Logger::warning('[bcc-trust] claim re-verify: stored operator address does not decode, treated as unknown', [
+                    'claim_id'      => (int) $row->id,
+                    'entity_row_id' => (int) $row->entity_row_id,
+                    'chain_id'      => (int) $row->chain_id,
+                ]);
+                return [self::UNKNOWN, 'operator_address_undecodable'];
+            }
             return [self::REVOKE, 'wallet_link_gone'];
         }
 
