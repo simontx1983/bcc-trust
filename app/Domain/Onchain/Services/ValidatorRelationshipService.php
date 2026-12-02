@@ -2,13 +2,10 @@
 
 namespace BCC\Trust\Onchain\Services;
 
-use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Security\AuditLogger;
-use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
-use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -51,8 +48,6 @@ final class ValidatorRelationshipService
 
     public const MAX_EVIDENCE_NOTE = 2000;
     public const MAX_EVIDENCE_REF  = 2048;
-
-    private const LOCK_TIMEOUT = 5;
 
     /** Who may end an owner claim outside the staff tool, as the log names them. */
     public const OWNER_END_ACTORS = ['member', 'staff', 'system'];
@@ -103,7 +98,7 @@ final class ValidatorRelationshipService
             return self::refused('unavailable', 503);
         }
 
-        $result = self::underLocks($validatorId, static function () use ($staffId, $pageId, $userId, $validatorId, $evidenceType, $evidenceNote, $evidenceRef, $stepUpId, $lockedPages): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $userId, $validatorId, $evidenceType, $evidenceNote, $evidenceRef, $stepUpId, $lockedPages): array {
             // The member staff are about to make an owner must be a real,
             // known-not-suspended account with member powers (fail-closed).
             if (!ValidatorLinkTargetCheck::eligible($userId)) {
@@ -222,7 +217,7 @@ final class ValidatorRelationshipService
             return ['success' => false, 'error' => 'invalid_request', 'message' => 'Invalid claim.'];
         }
 
-        $result = self::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId): array {
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
             $page = ($pageId > 0 && in_array($pageId, ClaimRepository::boundPagesFor('validator', $validatorId), true)) ? $pageId : 0;
@@ -412,7 +407,7 @@ final class ValidatorRelationshipService
             $validatorId = $claim['entity_id'];
             $pages       = ClaimRepository::boundPagesFor('validator', $validatorId);
 
-            $result = self::underLocks($validatorId, static function () use ($claimId, $claim, $validatorId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote): array {
+            $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($claimId, $claim, $validatorId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote): array {
                 // A CLI preflight can precede a newly verified claim. Enforce
                 // break-glass evidence at the locked owner-end boundary too.
                 if (($payloadExtra['via'] ?? null) === 'cli') {
@@ -503,7 +498,7 @@ final class ValidatorRelationshipService
             return self::refused($stepUpError, 403);
         }
 
-        $result = self::underLocks($validatorId, static function () use ($staffId, $pageId, $linkId, $reason, $note, $stepUpId, $stepUpAction, $logAction): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $linkId, $reason, $note, $stepUpId, $stepUpAction, $logAction): array {
             $link = null;
             foreach (ClaimRepository::ownerClaimsForPageStrict($pageId) as $owner) {
                 if ($owner['claim_id'] === $linkId) {
@@ -558,73 +553,6 @@ final class ValidatorRelationshipService
         }
 
         return ['ok' => true];
-    }
-
-    /**
-     * Run $work under the lock order with the claim lock of $validatorId,
-     * then the page claim lock of each of $pageIds (ascending: the lock a
-     * collection's page mirror takes, so page rows are written under the
-     * same page lock wherever they come from), inside one transaction; after
-     * the COMMIT, advance the anchor while the vrl lock is still held, then
-     * (locks released) run $after.
-     *
-     *   vrl → bcc_claim:validator:{V}:operator → bcc_claim:page:{P}:operator…
-     *
-     * @param callable(): array<string, mixed> $work returns ['appended' => array{seq: int, row_hash: string}] when it appended
-     * @param callable(array<string, mixed>): array<string, mixed> $after
-     * @param list<int> $pageIds pages whose rows $work may write
-     * @return array<string, mixed> $after's result, or a refusal ['ok' => false, 'reason', 'status']
-     */
-    private static function underLocks(int $validatorId, callable $work, callable $after, array $pageIds = []): array
-    {
-        $claimLock = 'bcc_claim:validator:' . $validatorId . ':operator';
-        $pages     = array_values(array_unique(array_filter(array_map('intval', $pageIds), static fn (int $p): bool => $p > 0)));
-        sort($pages);
-        if (!AdvisoryLock::acquire(Log::LOCK_NAME, self::LOCK_TIMEOUT)) {
-            \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'log_lock_unavailable');
-            return self::refused('busy', 503);
-        }
-        try {
-            if (!AdvisoryLock::acquire($claimLock, self::LOCK_TIMEOUT)) {
-                \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'claim_lock_unavailable');
-                return self::refused('busy', 503);
-            }
-            $heldPageLocks = [];
-            try {
-                foreach ($pages as $page) {
-                    $pageLock = 'bcc_claim:page:' . $page . ':operator';
-                    if (!AdvisoryLock::acquire($pageLock, self::LOCK_TIMEOUT)) {
-                        \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'claim_lock_unavailable');
-                        return self::refused('busy', 503);
-                    }
-                    $heldPageLocks[] = $pageLock;
-                }
-                /** @var array<string, mixed> $done */
-                $done = TransactionManager::run($work);
-            } catch (RelationshipRefusal $refusal) {
-                return self::refused($refusal->reason, $refusal->status);
-            } catch (\Throwable $e) {
-                \BCC\Core\Log\Logger::error('[bcc-trust] validator relationship change failed', ['error' => $e->getMessage()]);
-                return self::refused('unavailable', 503);
-            } finally {
-                foreach (array_reverse($heldPageLocks) as $heldPageLock) {
-                    AdvisoryLock::release($heldPageLock);
-                }
-                AdvisoryLock::release($claimLock);
-            }
-
-            // Committed; the vrl lock is still held. (An idempotent run
-            // appended nothing and moves nothing.)
-            if (isset($done['appended'])) {
-                /** @var array{seq: int, row_hash: string} $appended */
-                $appended = $done['appended'];
-                RelationshipLogAnchor::advance($appended['seq'], $appended['row_hash']);
-            }
-        } finally {
-            AdvisoryLock::release(Log::LOCK_NAME);
-        }
-
-        return $after($done);
     }
 
     /**
