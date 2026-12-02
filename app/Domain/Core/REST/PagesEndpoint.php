@@ -449,7 +449,11 @@ final class PagesEndpoint
         // If the user already has a verified claim, return 200 with
         // status="already_verified" so the frontend doesn't have to
         // distinguish from a fresh success.
-        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::ENTITY_CLAIM_ROLES);
+        //
+        // Only a page-owning role (operator, creator) is a page claim. A
+        // verified row in any other role goes through the wallet match
+        // below, like a first claim. Rationale: F-604 (private tracker).
+        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
         if ($existing !== null && (string) $existing->status === 'verified') {
             $role = (string) $existing->claim_role;
 

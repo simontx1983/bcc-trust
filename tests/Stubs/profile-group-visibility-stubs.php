@@ -47,7 +47,7 @@ declare(strict_types=1);
 
 namespace {
     /**
-     * @return array{is_admin: bool, show_groups: array<int, string>, memberships: array<int, true>, membership_calls: list<array<string, mixed>>}
+     * @return array{is_admin: bool, admin_ids: list<int>, show_groups: array<int, string>, memberships: array<int, true>, membership_calls: list<array<string, mixed>>}
      */
     function bcc_pgv_fixture(): array
     {
@@ -55,6 +55,11 @@ namespace {
 
         return [
             'is_admin'         => (bool) ($f['is_admin'] ?? false),
+            // ⚠ `is_admin` models the REQUEST's user; this asks about a
+            // GIVEN one, which is a different question. The exemption is
+            // resolved for the VIEWER being served, so a world with an
+            // admin VIEWER has to say which id that is.
+            'admin_ids'        => is_array($f['admin_ids'] ?? null) ? $f['admin_ids'] : [],
             'show_groups'      => is_array($f['show_groups'] ?? null) ? $f['show_groups'] : [],
             'memberships'      => is_array($f['memberships'] ?? null) ? $f['memberships'] : [],
             'membership_calls' => is_array($f['membership_calls'] ?? null) ? $f['membership_calls'] : [],
@@ -138,8 +143,14 @@ namespace BCC\Trust\Core\Support {
     if (!\function_exists('BCC\Trust\Core\Support\user_can')) {
         function user_can($user, string $capability, ...$args): bool
         {
-            return \function_exists('user_can')
-                && \user_can($user, $capability, ...$args);
+            if (!isset($GLOBALS['__bcc_pgv'])) {
+                return \function_exists('user_can')
+                    && \user_can($user, $capability, ...$args);
+            }
+            $id = is_object($user) ? (int) ($user->ID ?? 0) : (int) $user;
+
+            return $capability === 'manage_options'
+                && in_array($id, \bcc_pgv_fixture()['admin_ids'], true);
         }
     }
     if (!\function_exists('BCC\Trust\Core\Support\get_user_meta')) {
@@ -153,7 +164,19 @@ namespace BCC\Trust\Core\Support {
             // saw "nothing hidden" and the rule could not refuse anything.
             // A green suite would then have been proving nothing.
             if ($key === ProfileAccess::META_HIDDEN_HALL_IDS) {
-                return \bcc_pgv_fixture()['hidden_halls'][$userId] ?? '';
+                // ⚠⚠ RETURNED SERIALIZED, as the database holds it. The hide
+                // list is an ARRAY meta value, so WordPress stores
+                // maybe_serialize() output -- and since F-610 the guarded
+                // reader sees that raw column text instead of a PHP array.
+                // Handing back an array made the repository double stringify
+                // it to '' (it keeps only scalars), so every hide-list case
+                // read as "nothing hidden" and proved nothing.
+                //
+                // A non-array passes through untouched, so a test can still
+                // store a deliberately malformed value.
+                $hidden = \bcc_pgv_fixture()['hidden_halls'][$userId] ?? '';
+
+                return is_array($hidden) ? serialize($hidden) : $hidden;
             }
             if ($key !== ProfileAccess::META_SHOW_GROUPS) {
                 return '';
