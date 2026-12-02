@@ -256,14 +256,19 @@ final class PrivacySettings
         UserMetaRepository::forget($userId);
 
         // F-294: let caches that embed a member's name or listing react to
-        // a privacy change — the anon hot feed on `real_name_hidden`, and
-        // the edge cache's members tag on anything a member CARD renders.
+        // a privacy change. ONE listener today: `FeedRankingService`, which
+        // forgets the anon hot feed's entry on `real_name_hidden`.
         //
         // ⚠⚠ ONLY THE KEYS WHOSE VALUE ACTUALLY MOVED, which is not what
         // this used to pass: it passed every key the call TOUCHED. A
         // settings form resends all of them, so the action fired on every
-        // save and its listeners did work for nothing — affordable for a
-        // single cache entry, not for purging a shared edge tag.
+        // save and the listener dropped its entry for nothing each time.
+        //
+        // ⚠ The point is not the work saved — one cache entry is cheap.
+        // It is that the comment now describes what the code does. The
+        // previous wording ("only the keys this call actually wrote") was
+        // a guarantee the code did not give, and the next listener would
+        // have been written against it.
         $changed = self::changedAmong($partial, $before, $beforeKnown);
         if ($changed !== []) {
             do_action('bcc_privacy_settings_changed', $userId, $changed);
