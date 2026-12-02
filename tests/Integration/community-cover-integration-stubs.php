@@ -11,13 +11,19 @@
  * suite had driven `GroupsDiscoveryEndpoint::getList()` or
  * `GroupsService::getGroup()` before.
  *
- * ⚠⚠ EVERY DECLARATION IS GUARDED, AND WHICHEVER LOADS FIRST WINS. Several
- * tests/Stubs/ files declare the same names, so the suite asserts in
- * setUp() that the `get_post` in effect reads the real row (the control
- * BlogTabGroupVisibilityIntegrationTest established): a less faithful
- * rival would hand back a fabricated post, the resolver's
- * `instanceof WP_Post` guard would pass, and the cover assertions would
- * still pass while proving nothing about the producers.
+ * ⚠⚠ EVERY DECLARATION IS GUARDED, AND WHICHEVER LOADS FIRST WINS — which
+ * is why the suite that loads this file is `#[RunTestsInSeparateProcesses]`.
+ * Without that, THIS file's `get_post` won the guard in
+ * `tests/Stubs/page-read-model-sync-stubs.php` and broke all 21 cases of
+ * `PageReadModelSyncIntegrationTest`, which needs its own (it injects
+ * `post_author` from a test-controlled map). The reason sits in the test's
+ * docblock; do not load this file from a suite that is not isolated.
+ *
+ * ⚠ The suite ALSO asserts in setUp() that the `get_post` in effect reads
+ * the real row (the control BlogTabGroupVisibilityIntegrationTest
+ * established): a less faithful rival would hand back a fabricated post,
+ * the resolver's `instanceof WP_Post` guard would pass, and the cover
+ * assertions would still pass while proving nothing about the producers.
  */
 
 declare(strict_types=1);

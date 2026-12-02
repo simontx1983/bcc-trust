@@ -11,6 +11,8 @@ use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\GroupsService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -47,9 +49,35 @@ use PHPUnit\Framework\TestCase;
  * ⚠ THE DOT-SEGMENT GROUP proves the refusal travels with the value on
  * a real row, not just in the unit harness: the rule lives in
  * `PageCoverUrl::onContentOrigin()` and this reader delegates to it.
+ *
+ * —— ⚠⚠ WHY THIS SUITE RUNS IN SEPARATE PROCESSES ——
+ *
+ * `GroupContextResolver` reaches `get_post()`, which the shared bootstrap
+ * does not define, so this suite brings its own shims — and a global
+ * function declared from a `setUp()` is declared for every suite that runs
+ * after it in the same process.
+ *
+ * MEASURED, not assumed: without isolation this suite's `get_post` won the
+ * `function_exists()` guard in `tests/Stubs/page-read-model-sync-stubs.php`
+ * (this file sorts earlier), so that file silently skipped its own — which
+ * injects `post_author` from a test-controlled map — and ALL 21 cases of
+ * `PageReadModelSyncIntegrationTest` failed, on both engines. Locally:
+ * `OK (23 tests, 250 assertions)` alone → 21 failures with this suite ahead
+ * of it.
+ *
+ * ⚠ This is the THIRD recorded instance of that exact collision, with the
+ * same victim: see `ClaimBonusPlaceholderPageIntegrationTest`'s docblock
+ * (same 21 cases) and `PageClaimBindingIntegrationTest`. Process isolation
+ * is load-bearing here, not hygiene.
+ *
+ * ⭐ And the `post_name` line in the setUp control is what KEEPS it that
+ * way: it can only pass while this class is isolated, so removing the
+ * attribute fails here loudly instead of 21 tests away.
  */
 #[Group('integration')]
 #[Group('mariadb')]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 #[CoversClass(GroupCoverUrlRepository::class)]
 #[CoversClass(GroupsDiscoveryEndpoint::class)]
 #[CoversClass(GroupsService::class)]
@@ -99,23 +127,22 @@ final class CommunityCoverProducersIntegrationTest extends TestCase
         // happy, the page empty or wrong, and the cover assertions below
         // passing for the wrong reason.
         //
-        // ⚠⚠ AND THE CLASS IN EFFECT IS NOT THIS SUITE'S.
-        // ValidatorLogoReplacementIntegrationTest declares a
+        // ⭐ AND `post_name` DOUBLES AS A CHECK THAT THE PROCESS ISOLATION
+        // ON THIS CLASS IS STILL THERE. In the SHARED parent process a
+        // rival wins: ValidatorLogoReplacementIntegrationTest declares a
         // three-property `WP_Post` (ID, post_type, post_parent) at FILE
-        // LEVEL, and PHPUnit loads every test file to discover tests — so
-        // that declaration wins over any `require` from a setUp(), in
-        // every integration run, filtered or not. Hence the narrow probe:
-        // `post_name` and `post_title` CANNOT be asserted here, and a
-        // future suite that needs them has to deal with that first.
-        //
-        // ⭐ It costs this suite nothing, which is the point of checking
-        // rather than assuming: `GroupContextResolver` reads `post_type`
-        // and nothing else off the post, and every name, slug and count
-        // below comes from PeepSoGroupRepository's own SELECTs.
+        // level, and PHPUnit loads every test file to discover tests, so
+        // that declaration beats any `require` from a setUp(). A child
+        // process loads only THIS class, so this file's own shims win and
+        // `post_name` is there — MEASURED, both ways. Drop the
+        // #[RunTestsInSeparateProcesses] and this line fails immediately
+        // with "Undefined property", which is the warning the next person
+        // should get instead of 21 failures in a suite they never touched.
         $probe = get_post(self::COVER_GROUP);
         self::assertInstanceOf(\WP_Post::class, $probe, 'the get_post shim is not returning a WP_Post');
         self::assertSame(self::COVER_GROUP, $probe->ID, 'get_post is not reading the row it was asked for');
         self::assertSame('peepso-group', $probe->post_type, 'get_post is not reading the real wp_posts row');
+        self::assertSame('cover-community', $probe->post_name, 'this suite is not process-isolated any more, or a rival get_post won');
         self::assertSame(
             'https://example.test/wp-content',
             content_url(),
