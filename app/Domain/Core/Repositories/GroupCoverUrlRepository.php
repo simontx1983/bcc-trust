@@ -70,8 +70,14 @@ final class GroupCoverUrlRepository
      * ⚠⚠ THOSE TWO CASES ARE DELIBERATELY THE SAME ANSWER, and that is
      * the fail direction this surface wants: an unreadable cover must not
      * become an INVENTED one. A missing cover renders the frontend's
-     * monogram fallback, which is correct for "no cover" and harmless for
-     * "could not tell".
+     * HALFTONE pattern (`CardFrontFace.tsx:306`), which is correct for
+     * "no cover" and harmless for "could not tell". The monogram is the
+     * CREST's fallback, a different element that draws either way.
+     *
+     * ⚠ The same halftone is what a cover that fails to LOAD falls back
+     * to (`CardFrontFace.tsx:348`), so a rebased URL that 404s and a group
+     * with no cover look identical to a viewer — which is why rebasing
+     * onto our own origin is a safe refusal rather than a visible break.
      *
      * ⚠ Note this is the OPPOSITE direction from the members-tag purge,
      * where an unknown read must assume a change and purge. The hazards
