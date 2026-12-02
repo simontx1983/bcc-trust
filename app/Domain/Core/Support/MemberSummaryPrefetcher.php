@@ -98,6 +98,12 @@ final class MemberSummaryPrefetcher
             // The §K2 privacy flags are read from their own guarded copy,
             // not the meta cache; one batch for the page.
             PrivacySettings::prime($userIds);
+            // The per-Hall hide list, which the home-Hall chip consults for
+            // every row with a primary Hall. ⚠ It is NOT covered by
+            // update_meta_cache() above: since F-610 it reads through
+            // bcc-core's guarded reader, whose memo that cache does not
+            // fill. One batch for the page, or one query per member.
+            ProfileAccess::primeHiddenHallIds($userIds);
             // Each member's user_info row, which the suspension check
             // behind `flags` reads (UserInfoRepository::getByUserIdOrThrow):
             // one read for the members not already cached, rather than one
