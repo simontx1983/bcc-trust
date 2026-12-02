@@ -22,6 +22,14 @@
  *     so delivery is at most once per member per window. One digest per
  *     member per week however it was sent: a manual run counts as that
  *     week's for the members it reached (owner decision, 2026-12-02).
+ *     ⚠ That rule needs TWO guards, not one. The window key alone
+ *     only holds when the manual run comes AFTER the slot; a manual
+ *     run before it claims the previous bucket, and the scheduled run
+ *     opens a new one and mails the member again. So the run also
+ *     skips anyone mailed within
+ *     {@see DigestSendLedgerRepository::MIN_RESEND_INTERVAL_SECONDS},
+ *     which holds in both orders, and the per-window PK stays as the
+ *     backstop that survives a crash mid-run.
  *   - **One run at a time.** The cron tick and both admin doors take the
  *     same advisory lock, so an overlapping run sends nothing instead of
  *     a second copy of everything.
@@ -169,15 +177,46 @@ final class DigestService
             self::RESULT_ALREADY_SENT => 0,
         ];
 
+        // F-618 item 5: nobody gets a second digest inside this many
+        // seconds, whichever door sent the first one. Resolved once, from
+        // the run's own start, so every page of the run judges members
+        // against the same floor.
+        $resendFloor = gmdate(
+            'Y-m-d H:i:s',
+            $started - DigestSendLedgerRepository::MIN_RESEND_INTERVAL_SECONDS
+        );
+
         $after = 0;
         for ($page = 0; $page < self::MAX_PAGES; $page++) {
             $ids = NotificationPrefs::findEmailDigestOptIns(self::OPT_IN_PAGE, $after);
             if ($ids === []) {
                 break;
             }
+
+            // ONE read per page, not one per member.
+            $mailed = DigestSendLedgerRepository::mailedSince($ids, $resendFloor);
+            if ($mailed === null) {
+                // Undecidable: skip the whole page rather than risk a
+                // second email each. Logged once per page, not per member.
+                Logger::warning('[DigestService] send ledger could not report recent sends; skipping this page', [
+                    'trigger'      => $trigger,
+                    'page'         => $page,
+                    'members'      => count($ids),
+                    'resend_floor' => $resendFloor,
+                ]);
+            }
+
             foreach ($ids as $userId) {
                 $after = max($after, $userId);
                 $counts['opted_in']++;
+
+                // Before the standing checks: this costs nothing (the page
+                // is already read) and a member who had this week's digest
+                // needs no further lookups.
+                if ($mailed === null || isset($mailed[$userId])) {
+                    $counts[self::RESULT_ALREADY_SENT]++;
+                    continue;
+                }
 
                 if (self::isExcluded($userId)) {
                     $counts['excluded']++;

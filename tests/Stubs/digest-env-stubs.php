@@ -153,6 +153,33 @@ if (!class_exists('DigestFakeWpdb')) {
                 return $gone;
             }
 
+            // F-618 item 5. ⚠ This re-implements the WHERE clause in PHP,
+            // so a mutation of the REAL SQL is invisible to the unit suite
+            // (the same blind spot the cooldown's CAST had). The unit tests
+            // using it pin the ORCHESTRATION; the statement itself is
+            // pinned by DigestDuplicateSendIntegrationTest against MySQL
+            // and MariaDB.
+            if (str_contains($sql, 'SELECT DISTINCT user_id FROM wp_bcc_trust_digest_sends')) {
+                $since = (string) ($this->args[0] ?? '');
+                $ids   = array_map('intval', array_slice($this->args, 1));
+                $hits  = [];
+                foreach ($GLOBALS['__dg_ledger'] as $key => $sentAt) {
+                    $uid = (int) explode('|', (string) $key, 2)[0];
+                    if (!in_array($uid, $ids, true)) {
+                        continue;
+                    }
+                    if ((string) $sentAt < $since) {
+                        continue;
+                    }
+                    $hits[$uid] = true;
+                }
+                $this->last_result = array_map(
+                    static fn (int $uid): object => (object) ['user_id' => $uid],
+                    array_keys($hits)
+                );
+                return count($hits);
+            }
+
             if (str_contains($sql, 'INSERT IGNORE INTO wp_options')) {
                 $name = (string) ($this->args[0] ?? '');
                 if (array_key_exists($name, $GLOBALS['__dg_options'])) {

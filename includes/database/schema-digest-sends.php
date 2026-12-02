@@ -33,6 +33,19 @@
  * that week's digest for the members it reached and the scheduled run
  * skips them.
  *
+ * ⚠⚠ THAT RULE TAKES TWO GUARDS, AND THIS KEY IS ONLY ONE OF THEM.
+ * `window_start` is the most recent slot at or before the run, so it
+ * holds only when the manual run comes AFTER the slot. A manual run
+ * BEFORE it records the previous slot's key, the scheduled run then opens
+ * a new one, and the primary key cannot see the duplicate at all: a
+ * Sunday 18:00 "Run now" followed by the Monday 09:00 cron mailed the
+ * same member twice, fifteen hours apart. So the run ALSO skips anyone
+ * whose `sent_at` is inside
+ * `DigestSendLedgerRepository::MIN_RESEND_INTERVAL_SECONDS`, which holds
+ * in both orders. This key remains the backstop for the same-bucket case,
+ * for two overlapping runs, and for a run resumed after a crash — it is
+ * the only one of the two that survives one.
+ *
  * ⚠⚠ EVERY DATETIME IN THIS TABLE IS UTC. `window_start` is
  * `gmdate()` of the slot timestamp and `sent_at` is written explicitly as
  * `current_time('mysql', true)`. This is deliberately NOT the site-local
@@ -57,7 +70,10 @@
  * records a mail this member was sent, which the site must be able to
  * account for. There is nothing to pseudonymise — a one-way hash would
  * make the ledger unusable for its only purpose — and the row is deleted
- * with the member on account erasure along with the rest of their data.
+ * with the member on account erasure along with the rest of their data:
+ * the table is listed in `UserLifecycleService::deleteUserData()`'s purge
+ * map, so erasure removes it immediately rather than waiting for the TTL
+ * to age it out up to two windows later.
  *
  * @package BCC_Trust
  * @subpackage Database

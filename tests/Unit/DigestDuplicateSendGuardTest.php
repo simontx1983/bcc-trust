@@ -155,7 +155,7 @@ final class DigestDuplicateSendGuardTest extends TestCase
 
     public function testTheWindowIsStableWithinTheSameWeekSoCloseRunsAgree(): void
     {
-        $now = 1764662400; // 2026-12-02 04:00:00 UTC
+        $now = 1764662400; // Tue 2025-12-02 08:00:00 UTC
 
         self::assertSame(
             DigestSettings::currentWindowStart($now),
@@ -456,6 +456,101 @@ final class DigestDuplicateSendGuardTest extends TestCase
         self::assertLessThan(
             RetentionHealthSnapshot::DEFAULT_ALARM_THRESHOLD,
             DigestSendLedgerRepository::MAX_ROWS
+        );
+    }
+
+    // ── F-618 item 5: one digest per member per week, in BOTH orders ──
+    //
+    // ⚠ The window key alone could not do this. It is the most recent
+    // slot at or before the run, so a manual run BEFORE the slot claims the
+    // previous bucket and the scheduled run opens a new one — a Sunday
+    // 18:00 "Run now" then the Monday 09:00 cron mailed the same member
+    // twice, fifteen hours apart. These seed the ledger directly rather
+    // than trying to move the clock: the defect is about two DIFFERENT
+    // buckets holding one recent send, which is exactly what a seeded row
+    // in another bucket represents.
+
+    public function testAManualRunBeforeTheSlotStopsTheNextScheduledRunMailingAgain(): void
+    {
+        self::member(151);
+
+        // The manual run reached this member 15 hours ago, and because it
+        // ran before the slot it recorded the PREVIOUS window's key.
+        $previous = DigestSettings::currentWindowStart(time() - (7 * DAY_IN_SECONDS));
+        $GLOBALS['__dg_ledger']['151|' . $previous] = gmdate('Y-m-d H:i:s', time() - (15 * HOUR_IN_SECONDS));
+
+        self::assertSame(
+            0,
+            self::service()->sendWeeklyDigest(DigestService::TRIGGER_CRON),
+            'the scheduled run must skip a member the manual run already reached'
+        );
+        self::assertSame(0, self::mailCount(), 'a second email is the whole defect');
+
+        $runs = DigestSettings::runs();
+        self::assertSame(1, (int) $runs[0]['already_sent'], 'and it reports WHY it sent nothing');
+    }
+
+    public function testAManualRunAfterTheScheduledOneIsAlsoSkipped(): void
+    {
+        self::member(152);
+
+        // Same week, same bucket: the order the window key already handled.
+        // Asserted so the new floor cannot regress it.
+        $current = DigestSettings::currentWindowStart();
+        $GLOBALS['__dg_ledger']['152|' . $current] = gmdate('Y-m-d H:i:s', time() - (2 * HOUR_IN_SECONDS));
+
+        self::assertSame(0, self::service()->sendWeeklyDigest(DigestService::TRIGGER_MANUAL));
+        self::assertSame(0, self::mailCount());
+    }
+
+    public function testAMemberLastMailedOverAWeekAgoIsSentTheDigest(): void
+    {
+        self::member(153);
+
+        // Anti-vacuity: without this the two tests above would also pass
+        // against a run that had simply stopped sending to anyone.
+        $old = DigestSettings::currentWindowStart(time() - (14 * DAY_IN_SECONDS));
+        $GLOBALS['__dg_ledger']['153|' . $old] = gmdate('Y-m-d H:i:s', time() - (8 * DAY_IN_SECONDS));
+
+        self::assertSame(
+            1,
+            self::service()->sendWeeklyDigest(DigestService::TRIGGER_CRON),
+            'a send 8 days ago is outside the 6-day floor, so this week is due'
+        );
+        self::assertSame(1, self::mailCount());
+    }
+
+    public function testAnUnreadableRecentSendsReadMailsNobody(): void
+    {
+        self::member(154);
+        $GLOBALS['__dg_db_fail'] = 'SELECT DISTINCT user_id FROM wp_bcc_trust_digest_sends';
+
+        self::assertSame(
+            0,
+            self::service()->sendWeeklyDigest(DigestService::TRIGGER_CRON),
+            'a ledger that cannot report recent sends must not license a second email'
+        );
+        self::assertSame(0, self::mailCount());
+    }
+
+    public function testAccountErasureDeletesTheMembersLedgerRows(): void
+    {
+        // The schema docblock promises the row goes with the member on
+        // erasure. Nothing deleted it: the TTL only aged it out, up to two
+        // windows later. Pinned on the PROPERTY (the table appears in the
+        // purge map, mapped to a column) and not on the literal line, so a
+        // reformat of the map does not fail this while a REMOVAL still
+        // does. The column pair itself is exercised against a real
+        // database by DigestDuplicateSendIntegrationTest.
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 2) . '/app/Domain/Core/Services/UserLifecycleService.php'
+        );
+        $flat = (string) preg_replace('/\s+/', ' ', $source);
+
+        self::assertMatchesRegularExpression(
+            '/PageReadModelRepository::deleteUserData\([^;]*TableRegistry::digestSends\(\)\s*=>\s*.user_id./',
+            $flat,
+            'the digest send ledger must be purged with the member, not left to the TTL'
         );
     }
 }

@@ -74,6 +74,20 @@ final class DigestSendLedgerRepository
      */
     public const MAX_ROWS = 200000;
 
+    /**
+     * F-618 item 5: the shortest gap allowed between two digests to the
+     * same member. Six days, not seven, on purpose.
+     *
+     * A weekly cadence puts 7 days between scheduled sends, so a 6-day
+     * floor never blocks one, and it keeps a day of slack for the drift
+     * the schedule already documents: a cron that fires late, and the
+     * DST hour where two runs can disagree about the slot. Exactly 7
+     * days would make a send that drifted an hour early skip the whole
+     * week. A manual run in the same week is hours or days from the last
+     * send, so it is always inside the floor.
+     */
+    public const MIN_RESEND_INTERVAL_SECONDS = 518400; // 6 days
+
     private const CLEANUP_BATCH_SIZE     = 1000;
     private const CLEANUP_MAX_ITERATIONS = 50;
 
@@ -244,6 +258,95 @@ final class DigestSendLedgerRepository
      * Row count, or NULL when it could not be read. Null is not 0: the
      * overgrown-table alarm must be able to say "I don't know".
      */
+    /**
+     * Which of these members has been mailed since $sinceUtc?
+     *
+     * ⚠⚠ WHY A RECENCY FLOOR AND NOT THE WINDOW KEY ALONE. The window
+     * key is the most recent slot at or before the run, so a manual run
+     * BEFORE the slot and the scheduled run AT it land in DIFFERENT
+     * buckets and the primary key cannot see the duplicate at all: a
+     * Sunday 18:00 "Run now" followed by the Monday 09:00 cron mailed the
+     * same member twice, fifteen hours apart. The owner's rule is one
+     * digest per member per week HOWEVER it was sent, which the bucket
+     * implements in one order only, so the run also refuses anyone mailed
+     * within {@see self::MIN_RESEND_INTERVAL_SECONDS}. The PK remains the
+     * backstop for the same-bucket case, for an overlapping run and for a
+     * run resumed after a crash — it is the only guard that survives one.
+     *
+     * Batched deliberately: the run pages 500 opt-ins at a time, so this
+     * is ONE read per page and not one per member.
+     *
+     * @param  list<int> $userIds
+     * @return array<int, true>|null The set of members already mailed, or
+     *         null when the ledger could not answer. A caller MUST treat
+     *         null as "already mailed": for a mailer, not sending is the
+     *         safe failure, which is the direction
+     *         {@see \BCC\Trust\Core\Services\DigestService::isExcluded()}
+     *         already takes for an unreadable standing check. The opposite
+     *         choice would mail everyone again whenever this read broke.
+     */
+    public static function mailedSince(array $userIds, string $sinceUtc): ?array
+    {
+        $ids = [];
+        foreach ($userIds as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $ids[$id] = true;
+            }
+        }
+        $ids = array_keys($ids);
+
+        if ($ids === [] || $sinceUtc === '') {
+            return [];
+        }
+        if (!self::installed()) {
+            return null;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        // Variadic spread, not an args array: that is this codebase's
+        // convention for a dynamic IN list (AttestationRepository.php:374),
+        // which PHPStan types cleanly here (an ignore for it is reported as
+        // unmatched, so do not add one back).
+        $prepared = $wpdb->prepare(
+            "SELECT DISTINCT user_id FROM {$table}
+              WHERE sent_at >= %s AND user_id IN ({$placeholders})",
+            $sinceUtc,
+            ...$ids
+        );
+        if (!is_string($prepared)) {
+            return null;
+        }
+
+        self::clearLastError();
+        $ok = $wpdb->query($prepared);
+
+        if ($ok === false || self::readFailed()) {
+            self::logWriteFailure('mailed_since');
+            return null;
+        }
+
+        /** @var list<object{user_id?: int|numeric-string}>|mixed $rows */
+        $rows = $wpdb->last_result;
+        if (!is_array($rows)) {
+            return null;
+        }
+
+        $mailed = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row->user_id ?? 0);
+            if ($id > 0) {
+                $mailed[$id] = true;
+            }
+        }
+
+        return $mailed;
+    }
+
     public static function countRows(): ?int
     {
         if (!self::installed()) {

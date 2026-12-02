@@ -251,6 +251,72 @@ final class DigestDuplicateSendIntegrationTest extends TestCase
         );
     }
 
+    public function testErasureDeletesOnlyThatMembersLedgerRows(): void
+    {
+        // The wiring lives in UserLifecycleService's purge map; what is
+        // proved HERE is the half a source-text pin cannot prove, that the
+        // (table, column) pair the map names actually matches this schema.
+        // A wrong column name would make the purge a silent no-op.
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900007, self::WINDOW));
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900008, self::WINDOW));
+
+        \BCC\Trust\Core\Repositories\PageReadModelRepository::deleteUserData(900007, [
+            TableRegistry::digestSends() => 'user_id',
+        ]);
+
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertSame(
+            '0',
+            (string) $wpdb->get_var($wpdb->prepare(
+                'SELECT COUNT(*) FROM `' . self::$ledger . '` WHERE user_id = %d',
+                900007
+            )),
+            'the erased member keeps no row'
+        );
+        self::assertSame(
+            '1',
+            (string) $wpdb->get_var($wpdb->prepare(
+                'SELECT COUNT(*) FROM `' . self::$ledger . '` WHERE user_id = %d',
+                900008
+            )),
+            'and nobody else loses theirs'
+        );
+    }
+
+    public function testMailedSinceReportsOnlyTheMembersMailedInsideTheFloor(): void
+    {
+        // F-618 item 5, against the real engine: the unit suite's double
+        // answers this WHERE clause in PHP, so the IN list, the datetime
+        // comparison and DISTINCT are only ever decided by MySQL here.
+        $recent = gmdate('Y-m-d H:i:s', time() - (2 * DAY_IN_SECONDS));
+        $stale  = gmdate('Y-m-d H:i:s', time() - (30 * DAY_IN_SECONDS));
+
+        $wpdb = $GLOBALS['wpdb'];
+        $insert = 'INSERT INTO `' . self::$ledger . '` (user_id, window_start, sent_at) VALUES (%d, %s, %s)';
+        $wpdb->query($wpdb->prepare($insert, 900010, self::WINDOW, $recent));
+        $wpdb->query($wpdb->prepare($insert, 900011, '2026-10-05 15:00:00', $stale));
+
+        $floor  = gmdate('Y-m-d H:i:s', time() - (6 * DAY_IN_SECONDS));
+        $mailed = DigestSendLedgerRepository::mailedSince([900010, 900011, 900012], $floor);
+
+        self::assertIsArray($mailed);
+        self::assertArrayHasKey(900010, $mailed, 'mailed 2 days ago, inside the 6-day floor');
+        self::assertArrayNotHasKey(900011, $mailed, 'mailed 30 days ago, so this week is due');
+        self::assertArrayNotHasKey(900012, $mailed, 'never mailed at all');
+    }
+
+    public function testMailedSinceIgnoresMembersOutsideTheRequestedSet(): void
+    {
+        // The IN list must bound the answer: a run pages 500 members at a
+        // time and must not be told about anyone outside its page.
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900013, self::WINDOW));
+
+        $floor  = gmdate('Y-m-d H:i:s', time() - (6 * DAY_IN_SECONDS));
+        $mailed = DigestSendLedgerRepository::mailedSince([900014], $floor);
+
+        self::assertSame([], $mailed, 'only the ids asked about may come back');
+    }
+
     public function testTheClaimRowIsNotAutoloaded(): void
     {
         $wpdb = $GLOBALS['wpdb'];
