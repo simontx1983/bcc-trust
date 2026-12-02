@@ -80,7 +80,7 @@ final class PolkadotAssetHubWalkTest extends TestCase
 
     // ── The walk ────────────────────────────────────────────────────────
 
-    public function testTheWholeSetIsWalkedTwentyFiveAtATimeWithNoRequestPastTheEnd(): void
+    public function testTheWholeSetIsWalkedTwentyFiveAtATimeUntilTheListEnds(): void
     {
         $f = new WalkPolkadotFetcher(self::chain());
         for ($p = 0; $p < 16; $p++) {
@@ -89,7 +89,7 @@ final class PolkadotAssetHubWalkTest extends TestCase
 
         $rows = $f->fetch_all_validators(new ProviderOutcomeReceipt());
 
-        self::assertSame(range(0, 15), array_column($f->requested, 'page'), 'sixteen pages, and no empty one after them');
+        self::assertSame(range(0, 16), array_column($f->requested, 'page'), 'sixteen full pages, then the empty page past the end: the count is not a stopping point');
         foreach ($f->requested as $body) {
             self::assertSame(['order' => 'desc', 'order_field' => 'bonded_total', 'row' => 25, 'page' => $body['page']], $body);
         }
@@ -131,6 +131,32 @@ final class PolkadotAssetHubWalkTest extends TestCase
         $f->pages = [self::page(0, 25, 40), self::page(25, 25, 40)];
 
         self::assertCount(50, $f->fetch_all_validators());
+        self::assertSame([0, 1, 2], array_column($f->requested, 'page'));
+    }
+
+    /**
+     * Subscan's count is a floor, never a stopping point. One that
+     * under-reports must not cut the walk short: the rows past it would
+     * never be asked for, and the cut list would still pass the floor.
+     */
+    public function testACountThatUnderReportsDoesNotCutTheWalkShort(): void
+    {
+        $f = new WalkPolkadotFetcher(self::chain());
+        $f->pages = [self::page(0, 25, 50), self::page(25, 25, 50), self::page(50, 25, 50), self::page(75, 10, 50)];
+
+        $rows = $f->fetch_all_validators();
+
+        self::assertCount(85, $rows, 'every validator past the count is indexed');
+        self::assertSame([0, 1, 2, 3], array_column($f->requested, 'page'));
+        self::assertSame(self::stash(84), $rows[84]['operator_address']);
+    }
+
+    public function testACountOfZeroDoesNotStopTheWalkAfterTheFirstPage(): void
+    {
+        $f = new WalkPolkadotFetcher(self::chain());
+        $f->pages = [self::page(0, 25, 0), self::page(25, 5, 0)];
+
+        self::assertCount(30, $f->fetch_all_validators());
         self::assertSame([0, 1], array_column($f->requested, 'page'));
     }
 
@@ -174,10 +200,31 @@ final class PolkadotAssetHubWalkTest extends TestCase
     public function testTheBudgetBoundaryIsTenSecondsLeft(): void
     {
         $f = new WalkPolkadotFetcher(self::chain());
-        $f->pages = [self::page(0, 25, 50), self::page(25, 25, 50)];
+        $f->pages = [self::page(0, 25, 49), self::page(25, 24, 49)];
         $f->secondsPerPage = 110; // page 1 starts with exactly 10s left: allowed
 
-        self::assertCount(50, $f->fetch_all_validators());
+        self::assertCount(49, $f->fetch_all_validators());
+        self::assertSame([0, 1], array_column($f->requested, 'page'), 'a short last page ends the walk');
+    }
+
+    /**
+     * The page that confirms the end after a full page is a page like any
+     * other: out of time before it, the walk is the budget's partial fetch,
+     * never a list the count merely claims is complete.
+     */
+    public function testThePageThatConfirmsTheEndIsInsideTheBudgetToo(): void
+    {
+        $f = new WalkPolkadotFetcher(self::chain());
+        $f->pages = [self::page(0, 25, 50), self::page(25, 25, 50)];
+        $f->secondsPerPage = 110; // page 2 would start at +220s
+
+        try {
+            $f->fetch_all_validators();
+            self::fail('a walk out of time must not return what it has');
+        } catch (IndexTimeBudgetSpent $e) {
+            self::assertSame('Polkadot validator walk reached its 120s budget before page 2 (50 rows fetched).', $e->getMessage());
+        }
+        self::assertSame([0, 1], array_column($f->requested, 'page'));
     }
 
     // ── The wire: deadline, refusal, pacing ─────────────────────────────

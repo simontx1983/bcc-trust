@@ -73,6 +73,37 @@ final class RelationshipLogHealthCheckTest extends TestCase
         self::assertGreaterThan(0, \HealthWorld::$options[H::HEAD_EXPORTED_AT] ?? 0);
     }
 
+    /**
+     * A send refused before wp_mail() (an address is_email() rejects, a
+     * pre_wp_mail short-circuit, a throwable) fires no wp_mail_failed. It is
+     * still not a send: the week stays unstamped and is retried.
+     */
+    public function testASendRefusedWithoutAFailureActionIsNotCountedAsSent(): void
+    {
+        \HealthWorld::$mailRefusedQuietly = true;
+
+        H::run();
+        self::assertCount(2, \HealthWorld::$mails, 'both sends attempted');
+        self::assertSame(0, \HealthWorld::$mailFailures, 'no wp_mail_failed fired');
+        self::assertArrayNotHasKey(H::HEAD_EXPORTED_AT, \HealthWorld::$options, 'not stamped: nothing went out');
+
+        \HealthWorld::$mailRefusedQuietly = false;
+        H::run();
+        self::assertCount(4, \HealthWorld::$mails, 'retried the next run');
+        self::assertGreaterThan(0, \HealthWorld::$options[H::HEAD_EXPORTED_AT] ?? 0);
+    }
+
+    /** One administrator reached is enough: the record exists outside the database. */
+    public function testOneSendThatWentOutStampsTheWeek(): void
+    {
+        \HealthWorld::$failFor = ['admin1@example.org'];
+
+        H::run();
+        self::assertCount(2, \HealthWorld::$mails);
+        self::assertSame(1, \HealthWorld::$mailFailures);
+        self::assertGreaterThan(0, \HealthWorld::$options[H::HEAD_EXPORTED_AT] ?? 0);
+    }
+
     public function testAHeadNewerThanTheVerifiedOneIsNotExported(): void
     {
         \HealthWorld::$head = ['seq' => 4, 'row_hash' => 'bbbb'];

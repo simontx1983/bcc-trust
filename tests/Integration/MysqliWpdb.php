@@ -180,6 +180,31 @@ final class MysqliWpdb
     }
 
     /**
+     * `dbh`, the mysqli link, readable as real wpdb makes it: a protected
+     * property served by `__get()` / `__isset()`. bcc-core's
+     * ChallengeRepository::transactionState() reads the connection's error
+     * NUMBER through it (mysqli_errno()), and falls back to the English
+     * error text only when it is absent. Exposing it here makes this suite
+     * take the path production takes. Read-only, as with wpdb.
+     *
+     * @return mixed
+     */
+    public function __get(string $name)
+    {
+        if ($name === 'dbh') {
+            return $this->db;
+        }
+        trigger_error('Undefined property: ' . self::class . '::$' . $name, E_USER_WARNING);
+
+        return null;
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'dbh';
+    }
+
+    /**
      * WordPress's LIKE escaper. `addcslashes($text, '_%\\')` is the real
      * implementation, byte for byte.
      *

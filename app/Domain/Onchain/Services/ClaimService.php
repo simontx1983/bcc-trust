@@ -140,8 +140,11 @@ class ClaimService {
             return ['success' => false, 'message' => 'Invalid entity type.'];
         }
 
-        // Check for existing claim by this user.
-        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::ENTITY_CLAIM_ROLES);
+        // Check for an existing claim by this user. Only the roles claim()
+        // records count; a row in another role goes through the match, so a
+        // holder gets `holder_not_owner` and a creator can still claim.
+        // Rationale: F-604 (private tracker).
+        $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
         if ($existing && $existing->status === 'verified') {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
@@ -443,9 +446,6 @@ class ClaimService {
         $foldCase = ($chainType === 'evm');
 
         $operatorCmp = $foldCase ? strtolower($operatorRaw) : $operatorRaw;
-        // bech32 is canonically lower-case, so the Cosmos byte decode is
-        // fed the folded form regardless of the comparison rule above.
-        $operatorBech32 = strtolower($operatorRaw);
 
         foreach ($wallets as $wallet) {
             $walletRaw = trim((string) $wallet->wallet_address);
@@ -467,11 +467,9 @@ class ClaimService {
 
             // Cosmos: same 20 bytes under a different bech32 HRP.
             if ($chainType === 'cosmos') {
-                $walletBytes  = self::bech32DecodeToBytes(strtolower($walletRaw));
-                $valoperBytes = self::bech32DecodeToBytes($operatorBech32);
-                // Both must decode to exactly 20 bytes (standard Cosmos address length).
+                $walletBytes  = self::cosmosAddressBytes($walletRaw);
+                $valoperBytes = self::cosmosAddressBytes($operatorRaw);
                 if ($walletBytes !== null && $valoperBytes !== null
-                    && strlen($walletBytes) === 20 && strlen($valoperBytes) === 20
                     && hash_equals($valoperBytes, $walletBytes)) {
                     return [
                         'wallet_address' => $wallet->wallet_address,
@@ -637,6 +635,17 @@ class ClaimService {
      */
     private static function bech32DecodeToBytes(string $bech32): ?string {
         return Bech32::decode($bech32)['bytes'] ?? null;
+    }
+
+    /**
+     * The 20 address bytes of a Cosmos bech32 address (account or valoper),
+     * or null when it does not decode to exactly 20 bytes. bech32 is
+     * canonically lower-case, so the decode is fed the folded form. The one
+     * Cosmos rule matchValidator() and operatorAddressDecodes() share.
+     */
+    private static function cosmosAddressBytes(string $address): ?string {
+        $bytes = self::bech32DecodeToBytes(strtolower(trim($address)));
+        return $bytes !== null && strlen($bytes) === 20 ? $bytes : null;
     }
 
     /**
@@ -983,5 +992,17 @@ class ClaimService {
             'operator_address' => $operatorAddress,
         ];
         return self::matchValidator([$wallet], $entity) !== null;
+    }
+
+    /**
+     * Can a validator's STORED operator address be matched at all? Only a
+     * Cosmos address has a decode step (matchValidator's same-20-bytes
+     * rule), so every other family is true. The re-verify sweep asks this
+     * after walletProvesOperator() fails, to tell a bad stored row from a
+     * wallet that no longer proves the operator.
+     */
+    public static function operatorAddressDecodes(string $operatorAddress, string $chainType): bool
+    {
+        return $chainType !== 'cosmos' || self::cosmosAddressBytes($operatorAddress) !== null;
     }
 }

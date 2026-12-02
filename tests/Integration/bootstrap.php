@@ -945,6 +945,35 @@ if (!function_exists('wp_generate_uuid4')) {
         return sprintf('%08x-0000-4000-8000-%012x', $n, $n);
     }
 }
+// WordPress's option-value (un)serialisers, which bcc-core's
+// ChallengeRepository writes and reads `wp_options` rows with. Arrays and
+// objects are serialised; a string that unserialises is unserialised.
+if (!function_exists('maybe_serialize')) {
+    /**
+     * @param mixed $data
+     * @return mixed
+     */
+    function maybe_serialize($data)
+    {
+        return is_array($data) || is_object($data) ? serialize($data) : $data;
+    }
+}
+if (!function_exists('maybe_unserialize')) {
+    /**
+     * @param mixed $data
+     * @return mixed
+     */
+    function maybe_unserialize($data)
+    {
+        if (!is_string($data)) {
+            return $data;
+        }
+        $value = @unserialize(trim($data), ['allowed_classes' => false]);
+
+        return $value === false && trim($data) !== 'b:0;' ? $data : $value;
+    }
+}
+
 // Transient stubs backing the worker's unsupported-context cooldown. Static
 // array with an expiry timestamp so cooldown behaviour is actually exercised.
 if (!function_exists('get_transient')) {

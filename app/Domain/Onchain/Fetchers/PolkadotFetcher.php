@@ -175,8 +175,10 @@ class PolkadotFetcher implements FetcherInterface
      *
      * Status comes from the call's own `status`: `active` (what Asset Hub
      * answers for an elected validator) or `waiting`/`inactive`. Any other
-     * value is left out rather than guessed; enrichment writes only the
-     * fields present, so an unknown status leaves the stored one alone.
+     * value is left out rather than guessed. Both writers of this answer keep
+     * the stored status when it is absent: enrichment writes only the fields
+     * present, and the wallet seed's ValidatorRepository::upsert() leaves
+     * `status` out of an UPDATE (only a new row starts at `unknown`).
      *
      * @param array<string, mixed> $info
      * @return array<string, mixed>
@@ -290,6 +292,10 @@ class PolkadotFetcher implements FetcherInterface
                 }
 
                 // Subscan's own size of the set, from the first page that says.
+                // A FLOOR only (fewer distinct validators is refused below),
+                // never a stopping point: a count that under-reports would
+                // cut the walk short and the cut list would still pass the
+                // floor. The walk ends on the list's own end instead.
                 if ($reported === null && isset($data['count']) && is_numeric($data['count'])) {
                     $reported = (int) $data['count'];
                 }
@@ -303,18 +309,16 @@ class PolkadotFetcher implements FetcherInterface
                     $validators[] = $v;
                 }
 
-                // A short page is the last one.
+                // A short page is the last one. After a full page the next is
+                // asked for even when the count says the set is complete:
+                // the page past the end answers code 0 with no data, which
+                // reads as the empty page above (one request, only when the
+                // set is an exact multiple of PAGE_SIZE).
                 if (count($list) < self::PAGE_SIZE) {
                     break;
                 }
 
                 $page++;
-
-                // So is the page that reaches Subscan's count: no request for
-                // the empty page past the end.
-                if ($reported !== null && $page * self::PAGE_SIZE >= $reported) {
-                    break;
-                }
             }
         } finally {
             $this->deadlineAt = null;

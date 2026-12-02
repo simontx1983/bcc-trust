@@ -30,6 +30,14 @@ namespace {
         /** sends that fail (wp_mail_failed fires) */
         public static bool $mailFails = false;
         public static int $mailFailures = 0;
+        /**
+         * Sends refused WITHOUT wp_mail_failed: an address is_email()
+         * rejects, a pre_wp_mail short-circuit, a throwable. BccMailer
+         * answers false and no action fires.
+         */
+        public static bool $mailRefusedQuietly = false;
+        /** @var list<string> recipients whose send fails (wp_mail_failed fires) */
+        public static array $failFor = [];
         /** @var array{seq: int, row_hash: string}|null what RelationshipLogAnchor::get() answers */
         public static ?array $anchor = ['seq' => 3, 'row_hash' => 'aaaa'];
     }
@@ -127,12 +135,19 @@ namespace BCC\Trust\Core\Support {
 namespace BCC\Core\Mail {
     final class BccMailer
     {
-        public static function send(string $to, string $subject, string $html, string $failureEvent): void
+        /** Mirrors bcc-core's send(): true only when wp_mail() accepted the message. */
+        public static function send(string $to, string $subject, string $html, string $failureEvent): bool
         {
             \HealthWorld::$mails[] = [$to, $subject];
-            if (\HealthWorld::$mailFails) {
-                ++\HealthWorld::$mailFailures; // wp_mail fires wp_mail_failed
+            if (\HealthWorld::$mailRefusedQuietly) {
+                return false; // refused before wp_mail: no wp_mail_failed
             }
+            if (\HealthWorld::$mailFails || in_array($to, \HealthWorld::$failFor, true)) {
+                ++\HealthWorld::$mailFailures; // wp_mail fires wp_mail_failed
+                return false;
+            }
+
+            return true;
         }
     }
 }
