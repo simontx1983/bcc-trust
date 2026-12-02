@@ -630,12 +630,22 @@ final class ValidatorRepository
             'operator_address' => $data['operator_address'],
             'chain_id'         => (int) $data['chain_id'],
             'moniker'          => isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null,
-            'status'           => sanitize_text_field($data['status'] ?? 'unknown'),
-            'jailed_count'     => $data['jailed_count'] ?? 0,
-            'fetched_at'       => current_time('mysql', true),
-            'expires_at'       => $expiresAt,
         ];
-        $format = ['%d', '%s', '%d', '%s', '%s', '%d', '%s', '%s'];
+        $format = ['%d', '%s', '%d', '%s'];
+
+        // A fetch that could not read the status leaves it out (the Polkadot
+        // single-validator call keeps only the values it can map). An UPDATE
+        // then keeps the stored status, the same rule as enrichByOperator();
+        // only a NEW row starts at 'unknown'. Never guess over a known value.
+        if (isset($data['status']) || $existing === null) {
+            $row['status'] = sanitize_text_field($data['status'] ?? 'unknown');
+            $format[]      = '%s';
+        }
+
+        $row['jailed_count'] = $data['jailed_count'] ?? 0;
+        $row['fetched_at']   = current_time('mysql', true);
+        $row['expires_at']   = $expiresAt;
+        array_push($format, '%d', '%s', '%s');
 
         // Nullable floats: only include when non-null to avoid %f converting NULL to 0.00.
         // On INSERT, omitted columns get DEFAULT NULL from schema.
