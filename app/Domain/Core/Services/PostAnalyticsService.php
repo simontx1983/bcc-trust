@@ -69,9 +69,11 @@ final class PostAnalyticsService
      * ⚠ Two callers, and they must not drift apart:
      *   · forOwner() below, the gate;
      *   · FeedHydrationPipeline::hydrateViewerPermissions(), which answers
-     *     `permissions.can_view_analytics` on every FeedItem. A client reads
-     *     that before it shows the stats panel, and never compares the
-     *     author with the viewer itself.
+     *     `permissions.can_view_analytics` on every FeedItem the feed
+     *     pipeline hydrates. The profile Blog tab (BlogService::getUserBlog)
+     *     does not run it, so the key is absent there, as are can_report and
+     *     can_delete. A client reads it before it shows the stats panel, and
+     *     never compares the author with the viewer itself.
      * A "yes" where the route answers 404 shows a panel that always fails to
      * load; a "no" where it answers 200 hides one that works.
      *

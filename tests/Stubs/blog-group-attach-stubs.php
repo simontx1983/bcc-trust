@@ -27,7 +27,8 @@
  *                                                    sidecar kept
  *   $GLOBALS['__bcc_revert_fails']    wp_update_post() to draft fails
  *   $GLOBALS['__bcc_meta_write_fails'] keys whose update_post_meta() fails
- * Recorders: __bcc_attach_calls, __bcc_post_updates, __bcc_actions, __bcc_logs.
+ * Recorders: __bcc_attach_calls, __bcc_post_updates, __bcc_actions, __bcc_logs,
+ *   __bcc_repair_calls ([post id, reverting flag set?] per OrphanedPostRepair::afterFailedRevert()).
  */
 
 declare(strict_types=1);
@@ -221,7 +222,8 @@ namespace BCC\Core\Log {
             /** @param array<string,mixed> $c */
             public static function error(string $m, array $c = []): void
             {
-                $GLOBALS['__bcc_logs'][] = ['error', $m];
+                // The context too, third: the failed-revert line's `repair` field.
+                $GLOBALS['__bcc_logs'][] = ['error', $m, $c];
             }
         }
     }
@@ -272,6 +274,22 @@ namespace BCC\Core\PeepSo {
             public static function pinOnly(array $intended, callable $write)
             {
                 return $write();
+            }
+        }
+    }
+
+    // bcc-core's repair (core #205), as a spy. It records each post handed to
+    // it, and whether PostsService's reverting flag was still set at that
+    // moment: the repair's own draft write must not re-enter the publish
+    // gate. A test can define an older-core OrphanedPostRepair (no
+    // afterFailedRevert) BEFORE this file loads; then this one is skipped.
+    if (!class_exists(OrphanedPostRepair::class, false)) {
+        class OrphanedPostRepair
+        {
+            public static function afterFailedRevert(int $postId): void
+            {
+                $flags = (new \ReflectionProperty(\BCC\Trust\Core\Services\PostsService::class, 'revertingParkedBlog'))->getValue();
+                $GLOBALS['__bcc_repair_calls'][] = [$postId, isset($flags[$postId])];
             }
         }
     }

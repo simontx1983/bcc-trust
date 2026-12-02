@@ -218,11 +218,20 @@ namespace {
             $new    = (string) ($postarr['post_status'] ?? $old);
 
             if ($new !== '' && $new !== $old) {
-                $wpdb->query($wpdb->prepare(
+                $updated = $wpdb->query($wpdb->prepare(
                     "UPDATE `{$wpdb->posts}` SET post_status = %s WHERE ID = %d",
                     $new,
                     $postId
                 ));
+
+                // As WordPress does (wp_insert_post): a failed UPDATE answers
+                // 0, or a WP_Error when asked for one, and fires nothing.
+                // Only a test that injects a write failure reaches this.
+                if ($updated === false) {
+                    return $wpError && class_exists(\WP_Error::class)
+                        ? new \WP_Error('db_update_error', 'Could not update post in the database.')
+                        : 0;
+                }
 
                 $GLOBALS['__bcc_transitions'][] = [$new, $old, $postId];
 
