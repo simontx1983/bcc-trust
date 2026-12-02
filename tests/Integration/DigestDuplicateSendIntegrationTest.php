@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\DigestSendLedgerRepository;
 use BCC\Trust\Core\Repositories\OptionClaimRepository;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -33,7 +34,19 @@ use PHPUnit\Framework\TestCase;
  *     production engine passed. MariaDB alone would not have caught it;
  *   - the columns and key the schema file declares are the ones the
  *     repository's statements rely on.
+ *
+ * ⚠⚠ THE mariadb GROUP IS NOT OPTIONAL FOR THIS FILE. Production runs
+ * MariaDB 11.8, and the MariaDB job runs `--group mariadb` only, so a file
+ * without the attribute is simply never executed against the engine that
+ * actually serves members — while the job still reports PASS. Measured, not
+ * assumed: without it the MariaDB job executed 1582 tests both with and
+ * without this file, so its green said nothing about this code. Every
+ * assertion here is about SQL the two engines do not treat alike, which is
+ * the whole reason that group exists (`FOR SHARE` parsed on MySQL and was a
+ * syntax error on MariaDB for months — see the job's comment in ci.yml).
  */
+#[Group('integration')]
+#[Group('mariadb')]
 final class DigestDuplicateSendIntegrationTest extends TestCase
 {
     private const WINDOW = '2026-11-30 15:00:00';
