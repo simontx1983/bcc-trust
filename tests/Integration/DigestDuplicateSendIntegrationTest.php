@@ -26,8 +26,11 @@ use PHPUnit\Framework\TestCase;
  *     INSERT IGNORE returns 0 rather than writing a duplicate row;
  *   - the cooldown's conditional UPDATE is decided by MySQL, including
  *     the affected-rows semantics the claim reads as its answer;
- *   - a non-numeric stored stamp really does CAST to 0 in MySQL (the
- *     self-heal path), rather than erroring or comparing as a string;
+ *   - a garbage stored stamp self-heals rather than wedging the job, ON
+ *     BOTH ENGINES. This is the case that earned the file: a bare
+ *     CAST over garbage warns on MariaDB but ERRORS on MySQL under
+ *     STRICT_TRANS_TABLES, so the claim refused forever there while the
+ *     production engine passed. MariaDB alone would not have caught it;
  *   - the columns and key the schema file declares are the ones the
  *     repository's statements rely on.
  */
@@ -185,7 +188,7 @@ final class DigestDuplicateSendIntegrationTest extends TestCase
         self::assertSame($now + 300, OptionClaimRepository::lastClaimAt(self::KEY));
     }
 
-    public function testANonNumericStampCastsToZeroInMysqlAndSelfHeals(): void
+    public function testANonNumericStampSelfHealsOnBothEnginesInsteadOfWedging(): void
     {
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->query($wpdb->prepare(
@@ -196,7 +199,30 @@ final class DigestDuplicateSendIntegrationTest extends TestCase
 
         self::assertTrue(
             OptionClaimRepository::tryClaim(self::KEY, 300, 1764662400),
-            'CAST() makes garbage older than any window, so the job cannot wedge forever'
+            'the numeric guard counts garbage as 0, older than any window, so the job cannot wedge'
+        );
+        self::assertSame(
+            1764662400,
+            OptionClaimRepository::lastClaimAt(self::KEY),
+            'and the garbage is REPLACED — otherwise the next claim meets it again'
+        );
+    }
+
+    public function testAnOverlongDigitStringSelfHealsRatherThanOverflowing(): void
+    {
+        // All digits, so a REGEXP that only asked "is it numeric" would let
+        // this through to the CAST and hit the SAME promotion: it overflows
+        // BIGINT UNSIGNED. The digit bound is what keeps it out.
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            self::KEY,
+            str_repeat('9', 25)
+        ));
+
+        self::assertTrue(
+            OptionClaimRepository::tryClaim(self::KEY, 300, 1764662400),
+            'an unusable stamp must not be able to hold the window shut'
         );
         self::assertSame(1764662400, OptionClaimRepository::lastClaimAt(self::KEY));
     }

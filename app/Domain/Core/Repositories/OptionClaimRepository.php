@@ -31,9 +31,21 @@
  * ── SEMANTICS, ALL DELIBERATE ────────────────────────────────────────
  *   - A DB error REFUSES the claim. For the jobs this gates (a mailer
  *     first), running twice is worse than not running.
- *   - A non-numeric stored value casts to 0, which is older than any
- *     window, so a garbage row self-heals into a valid stamp on the next
- *     claim instead of wedging the job forever.
+ *   - A stored value that is not a plausible timestamp counts as 0, which
+ *     is older than any window, so a garbage row self-heals into a valid
+ *     stamp on the next claim instead of wedging the job forever.
+ *     ⚠⚠ THE GUARD IS EXPLICIT BECAUSE THE ENGINES DISAGREE. A bare
+ *     `CAST(option_value AS UNSIGNED)` over garbage is a truncation
+ *     warning on MariaDB (value 0, statement succeeds) but an ERROR on
+ *     MySQL under STRICT_TRANS_TABLES, which promotes warnings to errors
+ *     inside a data-change statement. The UPDATE then fails, the claim
+ *     refuses, and because the garbage is never overwritten EVERY later
+ *     claim fails the same way — the job wedges permanently, which is the
+ *     exact outcome this bullet promises it cannot. So the CAST is fed a
+ *     value that is always numeric, and the digit bound keeps a very long
+ *     digit string (which overflows UNSIGNED, the same promotion) out too.
+ *     Found by the integration suite on MySQL while MariaDB passed; no
+ *     unit test could see it, because the fake answers in PHP.
  *   - A stamp in the FUTURE (clock skew, a hand-edited row) blocks claims
  *     until it passes. That is the existing behaviour of every cooldown in
  *     this codebase and is the safe direction.
@@ -104,7 +116,8 @@ final class OptionClaimRepository
         // cannot be interleaved by another caller.
         $updated = $wpdb->query($wpdb->prepare(
             "UPDATE {$wpdb->options} SET option_value = %s
-             WHERE option_name = %s AND CAST(option_value AS UNSIGNED) <= %d",
+             WHERE option_name = %s
+               AND CAST(IF(option_value REGEXP '^[0-9]{1,18}$', option_value, '0') AS UNSIGNED) <= %d",
             (string) $now,
             $key,
             $now - $windowSeconds
