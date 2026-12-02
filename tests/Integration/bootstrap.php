@@ -297,6 +297,26 @@ if (!function_exists('absint')) {
     }
 }
 
+// Guarded on its own name, as esc_url_raw() above is.
+if (!function_exists('content_url')) {
+    /**
+     * The content directory's URL, matching this harness's
+     * `https://example.test` origin.
+     *
+     * ⚠⚠ PageCoverUrl REBASES a stored cover URL onto this value and
+     * refuses anything whose path does not sit under its PATH, so the
+     * `/wp-content` segment is load-bearing: a bare origin here would
+     * make the rule refuse every cover (it fails closed when the content
+     * path is empty) and a cover test would pass for the wrong reason.
+     */
+    function content_url(string $path = ''): string
+    {
+        $base = 'https://example.test/wp-content';
+
+        return $path === '' ? $base : $base . '/' . ltrim($path, '/');
+    }
+}
+
 // ── Admin-view shims ────────────────────────────────────────────────────
 //
 // Enough of WP's escaping and admin-form helpers for an ADMIN VIEW to be
