@@ -10,6 +10,8 @@ use BCC\Trust\Core\REST\GroupsDiscoveryEndpoint;
 use BCC\Trust\Core\Services\HallsService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -28,6 +30,10 @@ use PHPUnit\Framework\TestCase;
 #[Group('mariadb')]
 #[CoversClass(GroupsDiscoveryEndpoint::class)]
 #[CoversClass(HallsService::class)]
+// The real-row WP doubles this suite loads (get_post & co., for GET /halls'
+// card) must not outlive it: a later suite relies on its own get_post.
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class GroupNameFilterIntegrationTest extends TestCase
 {
     private const VIEWER = 995501;
