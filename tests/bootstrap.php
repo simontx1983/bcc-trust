@@ -39,12 +39,13 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
 // dozens of suites load it. The third is Crypto\Bech32, the strict decoder
 // every Cosmos address caller (CosmosFetcher, ClaimService, the tx-inclusion
-// fetcher, NftCollectionIdentifier) now uses. The fourth is
+// fetcher, NftCollectionIdentifier) now uses. The fourth and fifth are
 // Wallet\ChallengeRepository, whose transactionState() TransactionManager::
-// run() asks before starting or nesting a transaction. Resolved through
+// run() asks before starting or nesting a transaction, and DB\
+// TransactionState, the connection probe it answers through. Resolved through
 // CoreSibling, so a missing sibling FAILS the test in CI and SKIPS it
 // locally, exactly like a per-test require. Narrow on purpose: only these
-// four (stubbed by no suite); every other bcc-core file is still required
+// five (stubbed by no suite); every other bcc-core file is still required
 // explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
@@ -52,6 +53,7 @@ spl_autoload_register(static function (string $class): void {
         'BCC\\Core\\Feed\\GroupSyndicationGate'  => 'src/Feed/GroupSyndicationGate.php',
         'BCC\\Core\\Crypto\\Bech32'              => 'src/Crypto/Bech32.php',
         'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
+        'BCC\\Core\\DB\\TransactionState'        => 'src/DB/TransactionState.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);
