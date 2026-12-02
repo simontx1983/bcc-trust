@@ -91,6 +91,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use WP_REST_Response;
 
 if (!defined('ABSPATH')) {
@@ -128,9 +129,14 @@ final class ProfileAccess
      * ⚠⚠ ENFORCED ON WRITE, NEVER ON READ, and the asymmetry is the
      * point. For a DENY list, truncating is the unsafe direction: it
      * would silently un-hide the Halls past the cap and publish exactly
-     * what the member asked to hide. So {@see hiddenHallIds()} returns
-     * everything stored, however long, and the endpoint refuses to store
-     * more than this.
+     * what the member asked to hide. So
+     * {@see hiddenHallIdsOrUnknown()} returns everything stored, however
+     * long, and the endpoint refuses to store more than this.
+     *
+     * ⚠ The same reasoning is why that reader can answer NULL (F-610). A
+     * read that failed is not an empty deny list: treating it as one
+     * publishes every Hall the member chose to hide, which is the exact
+     * outcome this cap exists to prevent.
      *
      * Contrast {@see FILTER_VISIBLE_MAX} and the §F-02 friend-id cap,
      * which guard an ALLOW list — there, dropping entries hides more,
@@ -506,13 +512,30 @@ final class ProfileAccess
     }
 
     /**
-     * "Show my groups on my profile" (F-270).
+     * "Show my groups on my profile" (F-270) — THE GATE.
      *
      * ⚠ ABSENT MEANS ON. The decision was to default to today's
      * behaviour, so a member who has never touched the setting keeps
      * their groups listed; only an explicit falsey value hides them.
      * That makes this the one profile-privacy read in this class whose
      * default is PERMISSIVE, which is why it says so loudly.
+     *
+     * ⚠⚠ "ABSENT" AND "I COULD NOT READ IT" ARE NOT THE SAME ANSWER,
+     * and treating them alike is what this gate fixes. A `get_user_meta()`
+     * answers `''` for both, so an unreadable row took the permissive
+     * default and PUBLISHED the groups of a member who had opted out —
+     * the setting failed in the direction that disclosed. It now reads
+     * through {@see showsGroupsOnProfileOrUnknown()}, which can say null,
+     * and an unreadable read HIDES for every viewer the setting applies
+     * to. Same seam and same rule as the four F-341 show-flags.
+     *
+     * The owner and an exempt viewer are answered before the read and so
+     * are never hidden from: the owner chose the setting and must see
+     * what it is doing, and an admin keeps the §F-02 exemption so a
+     * moderator's view cannot differ between surfaces. The exemption is
+     * resolved for the VIEWER BEING SERVED, not the request's user — a
+     * card list can be composed for one member while another is signed
+     * in, and a fan-out build has no current user at all.
      *
      * The companion rules - secret groups never shown to non-members,
      * holder/delegator groups shown to signed-in viewers only - do NOT
@@ -521,18 +544,201 @@ final class ProfileAccess
      * them; a surface reading this flag on its own would reimplement
      * half the policy.
      */
-    public static function showsGroupsOnProfile(int $ownerId): bool
+    public static function showsGroupsOnProfile(int $ownerId, int $viewerId): bool
+    {
+        if ($ownerId <= 0) {
+            return false;
+        }
+        if ($viewerId > 0 && $viewerId === $ownerId) {
+            return true;
+        }
+        if (self::exemptFor($viewerId)) {
+            return true;
+        }
+
+        // A read that could not be trusted HIDES. The owner and the
+        // exempt returned above, so this is only ever the answer given
+        // to a viewer the setting actually applies to.
+        return self::showsGroupsOnProfileOrUnknown($ownerId) ?? false;
+    }
+
+    /**
+     * The member's OWN stored "show my groups" setting — UNGATED.
+     *
+     * ⚠⚠ THIS IS NOT WHAT A PROFILE PAYLOAD MAY ASK. It answers "what
+     * did this member choose", with no view of who is asking, so routing
+     * a viewer-facing decision through it reopens exactly the hole
+     * {@see showsGroupsOnProfile()} closes. That gate is the only thing
+     * entitled to decide whether a given viewer may see the groups.
+     *
+     * It exists for the one caller that legitimately needs the raw
+     * choice: the member's own prefs form, which must show the switch as
+     * STORED. The gate cannot serve it — the gate answers true for the
+     * owner by construction, so a form reading the gate would show every
+     * member their switch as ON whatever they had chosen.
+     *
+     * ⚠ null means NOT READ, and a caller must decide for itself. The
+     * prefs form reports it as off, matching what the gate is doing to
+     * the member's profile at that moment; reporting on would tell them
+     * their groups are listed while they are being withheld.
+     *
+     * @return bool|null true shown, false hidden, null NOT READ
+     */
+    public static function showsGroupsOnProfileOrUnknown(int $ownerId): ?bool
     {
         if ($ownerId <= 0) {
             return false;
         }
 
-        $raw = get_user_meta($ownerId, self::META_SHOW_GROUPS, true);
-        if (!is_string($raw) || $raw === '') {
-            return true;
+        return self::showFlagOrUnknown($ownerId, self::META_SHOW_GROUPS);
+    }
+
+    /**
+     * Read one `bcc_show_*` profile switch. ABSENT MEANS ON.
+     *
+     * ⭐ ONE reader for all five switches — F-270's groups flag and
+     * F-341's four. It arrived with F-341 as a private method on
+     * {@see ProfileSectionVisibility} whose docblock had to warn "it is
+     * EXACTLY what F-270's showsGroupsOnProfile() already does … if this
+     * is ever revisited, change BOTH or neither". That warning was the
+     * duplication asking to be removed: F-270's copy was the one that
+     * still failed open, and a comment is not a mechanism. The reader now
+     * lives beside the meta keys it reads and the section class delegates
+     * here, so the five switches cannot disagree on corrupt or
+     * unreadable data because there is only one of them.
+     *
+     * `'1'`/`1`/`'true'` are ON. ABSENT or '' is ON — the permissive
+     * default, and the case that matters, because it is every account
+     * that has never opened the setting.
+     *
+     * ⚠ AN UNRECOGNISED VALUE HIDES, because `filter_var` without
+     * NULL_ON_FAILURE answers false for it. Deliberate rather than ideal,
+     * and unreachable in practice: the only writers store "1"/"0".
+     *
+     * ⚠⚠ AND IT MUST BE ABLE TO SAY "I DO NOT KNOW", which
+     * `get_user_meta()` cannot: that answers '' both for "no row" and for
+     * "the read did not happen", and here one of those means ON. So the
+     * flag is read through bcc-core's
+     * `UserMetaRepository::valuesOrUnknown()`, which answers null when
+     * the read cannot be trusted — same memo, and the same strictest-row
+     * rule `PrivacySettings::flagOrUnknown()` uses for the §K2 flags.
+     *
+     * @return bool|null true shown, false hidden, null NOT READ
+     */
+    public static function showFlagOrUnknown(int $ownerId, string $metaKey): ?bool
+    {
+        $values = UserMetaRepository::valuesOrUnknown([$ownerId], [$metaKey]);
+        if ($values === null) {
+            return null;
         }
 
-        return filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+        return self::strictestShow($values[$ownerId][$metaKey] ?? []);
+    }
+
+    /**
+     * Strictest row wins, in the direction that hides.
+     *
+     * WordPress allows several rows per (user, key); `update_user_meta()`
+     * rewrites them all, so they only diverge when something called
+     * `add_user_meta()` directly. `PrivacySettings::strictest()` resolves
+     * its HIDE flags the same way — any ON row hides — and this is that
+     * rule for a SHOW flag, which is why the comparison is inverted: any
+     * row that does not say ON hides.
+     *
+     * An empty row is NO PREFERENCE rather than an OFF vote, so it is
+     * skipped — exactly the ABSENT-MEANS-ON case.
+     *
+     * @param list<string> $rows
+     */
+    private static function strictestShow(array $rows): bool
+    {
+        foreach ($rows as $raw) {
+            if (trim($raw) === '') {
+                continue;
+            }
+            if (!filter_var($raw, FILTER_VALIDATE_BOOLEAN)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The §F-02 exemption, resolved for the VIEWER BEING SERVED.
+     *
+     * ⚠ Not `viewerIsExemptFromVisibility()` unconditionally: that reads
+     * the REQUEST's user, which is only the right answer when the viewer
+     * being served IS the request's user. Asked about anybody else it
+     * grants the request user's exemption to a viewer who does not have
+     * it -- and that direction DISCLOSES.
+     *
+     * One copy, shared by the GROUP and PROFILE-SECTION gates:
+     * {@see ProfileGroupVisibility::viewerSeesEverything()} and
+     * {@see ProfileSectionVisibility::hides()}.
+     *
+     * ⚠ NOT every gate in this class. `hiddenOnlyByProfileLevel()`,
+     * `postVisibilityArgs()` (which carries its own documented
+     * `$viewerIsExempt` override), `hiddenBySuspension()` and
+     * `filterSuspendedFromListing()` still resolve the REQUEST's user.
+     * That is correct where the gate is request-scoped by construction, so
+     * they are deliberately left alone -- but a new per-viewer gate should
+     * come here rather than copy one of them.
+     */
+    public static function exemptFor(int $viewerId): bool
+    {
+        return $viewerId === get_current_user_id()
+            ? self::viewerIsExemptFromVisibility()
+            : self::userIsExemptFromVisibility($viewerId);
+    }
+
+    /**
+     * Read the hide-list key for a LIST of members in one statement.
+     *
+     * ⚠⚠ WITHOUT THIS A LIST IS N+1, and F-610 is what made it so.
+     * `hiddenHallIdsOrUnknown()` reads through
+     * `UserMetaRepository::valuesOrUnknown()`, which memoizes per
+     * (user, key) -- but `update_meta_cache()` does NOT fill that memo, and
+     * that cache is what {@see MemberSummaryPrefetcher::primeFor()} used to
+     * cover this read with when it was a `get_user_meta()`. Nothing else
+     * primes this key: `PrivacySettings::prime()` reads the `bcc_privacy_*`
+     * keys and `ProfileSectionVisibility::prime()` the `bcc_show_*` ones.
+     *
+     * So every member row with a home Hall cost its own query, for any
+     * signed-in non-admin viewer, on the directory, card lists, group
+     * rosters and suggestions.
+     *
+     * This is a PRIME, not a cache of its own: the call populates
+     * `UserMetaRepository`'s memo and the return value is deliberately
+     * ignored. Every later `hiddenHallIdsOrUnknown()` for a primed member
+     * is a memo hit.
+     *
+     * ⚠ An UNTRUSTED read memoizes nothing, by design, so each member
+     * then reads for itself and every caller gets the fail-closed answer.
+     * Slower and private, rather than fast and wrong.
+     *
+     * ⚠ Chunked at `BATCH_MAX`, because `valuesOrUnknown()` REFUSES more
+     * than that rather than truncating -- a truncated prime would leave the
+     * tail unprimed and silently N+1 again.
+     *
+     * @param list<int> $ownerIds
+     */
+    public static function primeHiddenHallIds(array $ownerIds): void
+    {
+        $ids = [];
+        foreach ($ownerIds as $id) {
+            $intId = (int) $id;
+            if ($intId > 0) {
+                $ids[$intId] = true;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+
+        foreach (array_chunk(array_keys($ids), UserMetaRepository::BATCH_MAX) as $chunk) {
+            UserMetaRepository::valuesOrUnknown($chunk, [self::META_HIDDEN_HALL_IDS]);
+        }
     }
 
     /**
@@ -549,31 +755,80 @@ final class ProfileAccess
      * the write path is the only thing that can hide a Hall, and it
      * validates. Same absent-means-permissive rule as the rest of F-341.
      *
-     * @return list<int> unique, positive, in stored order
+     * ⚠⚠ AN UNREADABLE ROW IS A DIFFERENT ANSWER (F-610), and this is the
+     * one place the permissive default must not apply. Absent means
+     * "nothing hidden" because the member never hid anything; a failed
+     * read means we DO NOT KNOW what they hid, and answering [] there
+     * publishes every Hall on the list. So this answers null, and each
+     * caller decides -- the gates hide, and the owner's own prefs form
+     * refuses rather than showing a list it cannot vouch for.
+     *
+     * Several stored rows are UNIONED, not first-row-wins: for a deny
+     * list the strict direction is to honour every id any row names.
+     *
+     * @return list<int>|null unique, positive; null when the read failed
      */
-    public static function hiddenHallIds(int $ownerId): array
+    public static function hiddenHallIdsOrUnknown(int $ownerId): ?array
     {
         if ($ownerId <= 0) {
             return [];
         }
 
-        $raw = get_user_meta($ownerId, self::META_HIDDEN_HALL_IDS, true);
-        if (!is_array($raw)) {
-            return [];
+        $values = UserMetaRepository::valuesOrUnknown([$ownerId], [self::META_HIDDEN_HALL_IDS]);
+        if ($values === null) {
+            return null;
         }
 
+        $rows = $values[$ownerId][self::META_HIDDEN_HALL_IDS] ?? [];
+
         $ids = [];
-        foreach ($raw as $id) {
-            if (!is_int($id) && !(is_string($id) && $id !== '' && ctype_digit($id))) {
-                continue;
-            }
-            $value = (int) $id;
-            if ($value > 0) {
+        foreach ($rows as $raw) {
+            foreach (self::decodeHallIdList($raw) as $value) {
                 $ids[$value] = true;
             }
         }
 
         return array_keys($ids);
+    }
+
+    /**
+     * One stored hide-list row to a list of positive ids.
+     *
+     * ⚠ WordPress stores an array meta value through `maybe_serialize()`,
+     * and this read comes back as the RAW column text rather than through
+     * `get_user_meta()`, so it has to be decoded here.
+     *
+     * ⚠⚠ `allowed_classes => false` is deliberate. The only writer is the
+     * validated prefs path, so this is defence in depth rather than a fix --
+     * but a read that can be reached from stored text should not be able to
+     * instantiate anything, and `maybe_unserialize()` would.
+     *
+     * @return list<int>
+     */
+    private static function decodeHallIdList(string $raw): array
+    {
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        /** @var mixed $decoded */
+        $decoded = @unserialize($raw, ['allowed_classes' => false]);
+        if (!is_array($decoded)) {
+            return [];
+        }
+
+        $out = [];
+        foreach ($decoded as $id) {
+            if (!is_int($id) && !(is_string($id) && $id !== '' && ctype_digit($id))) {
+                continue;
+            }
+            $value = (int) $id;
+            if ($value > 0) {
+                $out[] = $value;
+            }
+        }
+
+        return $out;
     }
 
     /**

@@ -33,6 +33,22 @@ final class HomeHallReadersWiringTest extends TestCase
 
         self::assertStringContainsString("'primary_halls'                => \\BCC\\Trust\\Onchain\\Repositories\\HallRepository::primaryHallsForUsers(\$userIds),", $code);
         self::assertStringNotContainsString('getPrimaryHallForUsers(', $code, 'never the unchecked core read');
+
+        // ⚠⚠ EVERY list reader must PRIME the hide list (F-610), and this
+        // is the only place a missing prime is visible. A behaviour test
+        // cannot see it: the F-610 tests call the reader helper directly, so
+        // deleting the prime from a caller left them all green -- which is
+        // how the review found this gap.
+        //
+        // One substring covers both spellings: MemberSummaryPrefetcher
+        // imports the class, FeedColdStartService names it in full.
+        // GateOrder::code() strips comments, so a commented-out call does
+        // not satisfy this.
+        self::assertStringContainsString(
+            'ProfileAccess::primeHiddenHallIds(',
+            $code,
+            'a list reader of primary_halls must prime the hide list, or getSummary() reads it per member'
+        );
     }
 
     public function testNothingElseInTrustCallsTheUncheckedRead(): void
