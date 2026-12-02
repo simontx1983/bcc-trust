@@ -97,7 +97,13 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         ));
         $wpdb->query("DELETE FROM `" . \BCC\Trust\Core\Database\TableRegistry::activity() . "` WHERE action LIKE 'validator_team_%'");
         delete_option(RelationshipLogAnchor::OPTION);
-        RateLimiter::releaseByKey('validator_team_invite:' . self::PAGE, Team::INVITE_WINDOW_SECS);
+        // The page's invite allowance, both buckets the sliding window weighs
+        // (RateLimiter keeps each as an options row: _transient_bcc_rl_ +
+        // md5(key + '_b' + bucket)), so no count survives into the next test.
+        $bucket = intdiv(time(), Team::INVITE_WINDOW_SECS);
+        foreach ([$bucket, $bucket - 1] as $b) {
+            $wpdb->delete($wpdb->options, ['option_name' => '_transient_bcc_rl_' . md5('validator_team_invite:' . self::PAGE . '_b' . $b)]);
+        }
     }
 
     /** A password-only grant, as ValidatorStepUpService::start() writes one after a correct password. */
@@ -419,6 +425,34 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['rate_limited', 429], [$result['reason'] ?? null, $result['status'] ?? null]);
         self::assertGreaterThan(0, $result['retry_after'] ?? 0);
         self::assertNull(self::row(self::REP));
+    }
+
+    public function testOnlyAnInviteThatPassedTheDecisionUsesThePageAllowance(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+
+        // More refused calls than the whole allowance: a stranger (no place),
+        // an administrator reaching for an owner's power, the owner
+        // re-inviting a member, and the owner without the password.
+        for ($i = 0; $i <= Team::INVITES_PER_PAGE; $i++) {
+            self::assertSame(self::refusal('forbidden', 403), Team::inviteByMember(self::OTHER, self::PAGE, self::REP, 'representative', null));
+        }
+        for ($i = 0; $i < 3; $i++) {
+            self::assertSame(self::refusal('role_not_allowed', 409), Team::inviteByMember(self::ADMIN, self::PAGE, self::OTHER, 'administrator', null));
+            self::assertSame(self::refusal('already_member', 409), Team::inviteByMember(self::OWNER, self::PAGE, self::ADMIN, 'administrator', self::password(self::OWNER, Team::ACTION_ADD, self::ADMIN, 'administrator')));
+            self::assertSame(self::refusal('password_required', 422), Team::inviteByMember(self::OWNER, self::PAGE, self::REP, 'representative', null));
+        }
+
+        // None of them was charged: the owner still has exactly the whole
+        // allowance, and the invite after it is refused.
+        for ($i = 0; $i < Team::INVITES_PER_PAGE - 1; $i++) {
+            self::assertTrue(RateLimiter::allowByKey('validator_team_invite:' . self::PAGE, Team::INVITES_PER_PAGE, Team::INVITE_WINDOW_SECS));
+        }
+        self::assertTrue(Team::inviteByMember(self::OWNER, self::PAGE, self::REP, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::REP, 'representative'))['ok']);
+        $over = Team::inviteByMember(self::OWNER, self::PAGE, self::OTHER, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::OTHER, 'representative'));
+        self::assertSame(['rate_limited', 429], [$over['reason'] ?? null, $over['status'] ?? null]);
+        self::assertNull(self::row(self::OTHER));
     }
 
     public function testATeamChangeWaitsForThePageLockAndWritesNothingWithoutIt(): void

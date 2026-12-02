@@ -57,7 +57,12 @@ if (!defined('ABSPATH')) {
  */
 final class ValidatorTeamService
 {
-    /** Invites one page may send per window (accepted or not). */
+    /**
+     * Invites one page may WRITE per window (accepted or not). Only an invite
+     * that passed the decision is charged: the charge is a row in the
+     * invite's own transaction, so every refusal (the 429 included) rolls it
+     * back, and calls nobody may make can never use up the owner's allowance.
+     */
     public const INVITES_PER_PAGE   = 20;
     public const INVITE_WINDOW_SECS = 86400;
 
@@ -91,15 +96,17 @@ final class ValidatorTeamService
             return $validatorId;
         }
         $limitKey = 'validator_team_invite:' . $pageId;
-        if (!RateLimiter::allowByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS)) {
-            return self::refused('rate_limited', 429) + ['retry_after' => max(1, RateLimiter::retryAfterByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS))];
-        }
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $targetId, $role, $stepUpId): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $targetId, $role, $stepUpId, $limitKey): array {
             $place    = self::actingMember($actorId, $pageId);
             $settings = PageTeamSettings::read($pageId);
             if (!PageClaimRolePolicy::mayInvite($place['role'], $role, $settings, $place['reconfirmed'])) {
                 throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+            // Charged only past the decision, inside this transaction: any
+            // later refusal rolls the charge back with the rest.
+            if (!RateLimiter::allowByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS)) {
+                throw new RelationshipRefusal('rate_limited', 429);
             }
             $passwordNeeded = $role === PageClaimRolePolicy::ROLE_ADMINISTRATOR || PageClaimRolePolicy::requiresPasswordToInvite($role, $settings);
             $reconfirmed    = self::spendPassword($actorId, $stepUpId, self::ACTION_ADD, $pageId, $targetId, $role, $passwordNeeded);
@@ -107,7 +114,12 @@ final class ValidatorTeamService
             return self::writeInvite($pageId, $targetId, $role, $actorId, 'member', $reconfirmed, null);
         }, static fn (array $done): array => self::afterChange('invited', $pageId, $targetId, $actorId, 'member', $done), [$pageId]);
 
-        return self::finish($result, $actorId, $pageId, 'invite', $role);
+        $out = self::finish($result, $actorId, $pageId, 'invite', $role);
+        if (!$out['ok'] && $out['reason'] === 'rate_limited') {
+            $out['retry_after'] = max(1, RateLimiter::retryAfterByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS));
+        }
+
+        return $out;
     }
 
     /**
