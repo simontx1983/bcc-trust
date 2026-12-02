@@ -41,10 +41,18 @@ final class BlogGroupAttachFailureTest extends TestCase
 
     private const PUBLISH_EVENT = 'bcc_blog_post_created';
 
+    /** The one test that runs against a bcc-core from before #205. */
+    private const OLDER_CORE_TEST = 'testOnAnOlderCoreAFailedRevertIsOnlyLoggedAndStillAnswered';
+
     protected function setUp(): void
     {
         parent::setUp();
+        if ($this->name() === self::OLDER_CORE_TEST) {
+            // Before the spy below can define the newer repair.
+            require_once dirname(__DIR__) . '/Stubs/orphan-repair-older-core-stub.php';
+        }
         require_once dirname(__DIR__) . '/Stubs/blog-group-attach-stubs.php';
+        $GLOBALS['__bcc_repair_calls'] = [];
 
         $GLOBALS['__bcc_puball_fixture'] = [
             'groups' => [
@@ -252,6 +260,75 @@ final class BlogGroupAttachFailureTest extends TestCase
         self::assertSame('publish', $GLOBALS['__bcc_blog_posts'][PeepSoStatusWriter::FAKE_POST_ID]->post_status, 'control: the revert did fail');
         self::assertCount(2, self::logged('error'), 'the failed revert and the unconfirmed draft are both logged at error');
         self::assertSame(0, self::fired(self::PUBLISH_EVENT), 'and still no publish event');
+    }
+
+    /** @return array<string, mixed> the context of the failed-revert error line */
+    private static function failedRevertLine(): array
+    {
+        foreach ($GLOBALS['__bcc_logs'] as $line) {
+            if ($line[0] === 'error' && str_contains($line[1], 'could not put a group blog back to draft')) {
+                return $line[2] ?? [];
+            }
+        }
+        self::fail('no failed-revert line was logged');
+    }
+
+    /**
+     * F-615 follow-up. The attach failed AND the revert failed, so the post
+     * is still published outside its group. It is handed to bcc-core's
+     * repair, which puts it back to draft (owner decision 2026-12-02), and
+     * it is handed over while the reverting flag is still set, so the
+     * repair's own draft write cannot re-enter the publish gate.
+     */
+    public function testAFailedRevertIsHandedToTheDraftRepairInsideTheRevertingFlag(): void
+    {
+        $GLOBALS['__bcc_attach_answer'] = false;
+        $GLOBALS['__bcc_revert_fails']  = true;
+
+        $out = self::createInGroup();
+
+        self::assertSame([[PeepSoStatusWriter::FAKE_POST_ID, true]], $GLOBALS['__bcc_repair_calls'], 'once, for this post, inside the flag');
+        self::assertSame('handed to bcc-core', self::failedRevertLine()['repair'] ?? null, 'and the log says so');
+        self::assertSame('bcc_unavailable', $out['error'] ?? null, 'the answer is unchanged');
+    }
+
+    /** A revert that worked needs no repair. */
+    public function testARevertThatWorkedIsNotHandedToTheRepair(): void
+    {
+        $GLOBALS['__bcc_attach_answer'] = false;
+
+        $out = self::createInGroup();
+
+        self::assertSame('draft', $out['status'] ?? null, 'control: the revert worked');
+        self::assertSame([], $GLOBALS['__bcc_repair_calls']);
+    }
+
+    /** Nothing failed, nothing to repair. */
+    public function testAnAttachThatWorkedIsNotHandedToTheRepair(): void
+    {
+        $out = self::createInGroup();
+
+        self::assertSame('publish', $out['status'] ?? null, 'control: published in its group');
+        self::assertSame([], $GLOBALS['__bcc_repair_calls']);
+    }
+
+    /**
+     * ⚠ Production bcc-core before #205 has no afterFailedRevert(). A trust
+     * release ahead of core must not call a missing method: the failure is
+     * logged as before, says no repair was available, and the caller gets
+     * the same answer.
+     */
+    public function testOnAnOlderCoreAFailedRevertIsOnlyLoggedAndStillAnswered(): void
+    {
+        $GLOBALS['__bcc_attach_answer'] = false;
+        $GLOBALS['__bcc_revert_fails']  = true;
+
+        $out = self::createInGroup();
+
+        self::assertFalse(method_exists(\BCC\Core\PeepSo\OrphanedPostRepair::class, 'afterFailedRevert'), 'precondition: the older core');
+        self::assertSame('unavailable on this bcc-core', self::failedRevertLine()['repair'] ?? null);
+        self::assertSame('bcc_unavailable', $out['error'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_repair_destroy_calls'] ?? [], 'and the older repair is not reached for');
     }
 
     /** The parking is a write too: a draft whose target was not parked is not the draft the caller would be told about. */

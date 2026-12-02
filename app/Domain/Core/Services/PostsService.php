@@ -23,6 +23,7 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\PeepSo\OrphanedPostRepair;
 use BCC\Core\PeepSo\PeepSoGifWriter;
 use BCC\Core\PeepSo\PeepSoPhotoWriter;
 use BCC\Core\PeepSo\PeepSoStatusWriter;
@@ -2748,13 +2749,30 @@ final class PostsService
                     'post_status' => 'draft',
                 ], true)
             );
-            // Nothing else can be done from inside the publish hook, but a
-            // revert that did not happen must not be silent.
+            // A revert that did not happen leaves the post published with no
+            // group marker: readable outside its group. It is logged, then
+            // handed to bcc-core's bounded repair, which puts it back to
+            // draft (F-615 follow-up, owner decision 2026-12-02: keep the
+            // author's work).
+            //
+            // ⚠ Called INSIDE the reverting flag, so the repair's own draft
+            // write cannot re-enter attachParkedBlogGroup().
+            //
+            // ⚠ The repair's draft target ships in bcc-core #205. On an older
+            // core the method does not exist; then the post is only logged,
+            // as before, and the log line says so.
             if (is_wp_error($reverted) || (int) $reverted <= 0) {
+                // @phpstan-ignore function.alreadyNarrowedType (an older bcc-core may be deployed alongside)
+                $repairable = method_exists(OrphanedPostRepair::class, 'afterFailedRevert');
                 Logger::error('[PostsService] could not put a group blog back to draft', [
                     'post_id' => $postId,
                     'error'   => is_wp_error($reverted) ? $reverted->get_error_message() : 'wp_update_post returned non-positive id',
+                    'repair'  => $repairable ? 'handed to bcc-core' : 'unavailable on this bcc-core',
                 ]);
+                if ($repairable) {
+                    // Never throws: it runs where a write has already failed.
+                    OrphanedPostRepair::afterFailedRevert($postId);
+                }
             }
         } finally {
             unset(self::$revertingParkedBlog[$postId]);
