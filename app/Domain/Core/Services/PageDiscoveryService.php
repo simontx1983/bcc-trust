@@ -164,10 +164,17 @@ class PageDiscoveryService {
             ))
             : [];
 
+        // …and, for `status=active` only, only validators the chain's clean
+        // index runs still list (an unlisted `active` row reads `unknown`).
+        // No other stored status is judged, so jailed/inactive get no cutoff.
+        $statusCutoffs = $statusChainIds !== []
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($status, $statusChainIds)
+            : [];
+
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds
+            $statusChainIds, $statusCutoffs
         );
 
         $rows = $result['rows'];

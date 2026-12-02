@@ -1718,8 +1718,9 @@ final class CardViewService
         $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
 
         return [
-            // F-584: `unknown` while the chain has stopped answering.
-            'status'            => ValidatorStatusProjection::effective((string) $row->status, (int) $row->chain_id),
+            // F-584: `unknown` while the chain has stopped answering, or
+            // once its clean index runs no longer list this validator.
+            'status'            => ValidatorStatusProjection::effective((string) $row->status, (int) $row->chain_id, $row->last_indexed_at),
             'uptime_30d'        => $uptime,
             'commission_rate'   => $comm,
             'voting_power_rank' => $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
