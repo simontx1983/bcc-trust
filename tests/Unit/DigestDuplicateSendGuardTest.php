@@ -428,7 +428,7 @@ final class DigestDuplicateSendGuardTest extends TestCase
         $live = DigestSettings::currentWindowStart();
         DigestSendLedgerRepository::claimOrUnknown(151, $live);
 
-        $GLOBALS['__dg_db_fail'] = 'COUNT(*) FROM wp_bcc_trust_digest_sends';
+        $GLOBALS['__dg_db_fail'] = 'COUNT(*) AS n FROM wp_bcc_trust_digest_sends';
         $result = DigestSendLedgerRepository::sweep();
 
         self::assertNull($result['remaining'], 'an unreadable count says so');

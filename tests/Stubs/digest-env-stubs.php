@@ -107,6 +107,11 @@ if (!class_exists('DigestFakeWpdb')) {
                 return false;
             }
 
+            if (str_contains($sql, 'COUNT(*) AS n FROM wp_bcc_trust_digest_sends')) {
+                $this->last_result = [(object) ['n' => count($GLOBALS['__dg_ledger'])]];
+                return 1;
+            }
+
             if (str_contains($sql, 'SHOW TABLES LIKE')) {
                 $table = (string) ($this->args[0] ?? '');
                 if (!empty($GLOBALS['__dg_no_table']) && str_contains($table, 'digest_sends')) {

@@ -253,13 +253,42 @@ final class DigestSendLedgerRepository
         global $wpdb;
         $table = self::table();
 
-        $wpdb->last_error = '';
-        $count = $wpdb->get_var("SELECT COUNT(*) FROM {$table}");
-        if ($count === null || $wpdb->last_error !== '') {
+        self::clearLastError();
+        $ok = $wpdb->query("SELECT COUNT(*) AS n FROM {$table}");
+
+        if ($ok === false || self::readFailed()) {
             return null;
         }
 
-        return (int) $count;
+        /** @var list<object{n?: int|numeric-string}>|mixed $rows */
+        $rows = $wpdb->last_result;
+
+        return is_array($rows) && isset($rows[0]) ? (int) ($rows[0]->n ?? 0) : 0;
+    }
+
+    /**
+     * Clear `$wpdb->last_error` before a read.
+     *
+     * ⚠⚠ A METHOD, not an inline assignment, and that is the point:
+     * assigning `$wpdb->last_error = ''` inline narrows the property to the
+     * literal `''` for PHPStan, which then proves the later `!== ''` check
+     * always false and fails level 8. It cannot see that `query()` mutates
+     * the property in between. `PostReachRepository::clearLastError()`
+     * carries the full rationale; this is the same shape, and Core uses this
+     * idiom rather than the Onchain `GuardsReadFailures` trait by decision.
+     */
+    private static function clearLastError(): void
+    {
+        global $wpdb;
+
+        $wpdb->last_error = '';
+    }
+
+    private static function readFailed(): bool
+    {
+        global $wpdb;
+
+        return (string) $wpdb->last_error !== '';
     }
 
     private static function logWriteFailure(string $what): void
