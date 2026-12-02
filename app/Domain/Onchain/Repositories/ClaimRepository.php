@@ -1904,11 +1904,11 @@ class ClaimRepository {
         $prev = null;
         if ($row !== null) {
             $prev = ['role' => (string) $row->claim_role, 'status' => (string) $row->status];
-            if (\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isOwnerRole((string) $row->claim_role)) {
-                return ['ok' => false, 'reason' => $row->status === ClaimStatus::VERIFIED ? 'is_owner' : 'invite_not_possible'];
+            if (\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isOwnerRole((string) $row->claim_role) && $row->status === ClaimStatus::VERIFIED) {
+                return ['ok' => false, 'reason' => 'is_owner'];
             }
             if (!\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isTeamRole((string) $row->claim_role)) {
-                return ['ok' => false, 'reason' => 'invite_not_possible'];
+                return ['ok' => false, 'reason' => 'invite_not_possible']; // an ended owner row too
             }
             if ($row->status === ClaimStatus::ACTIVE) {
                 return ['ok' => false, 'reason' => 'already_member'];
