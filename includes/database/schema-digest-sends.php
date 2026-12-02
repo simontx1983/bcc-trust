@@ -71,9 +71,10 @@
  * account for. There is nothing to pseudonymise — a one-way hash would
  * make the ledger unusable for its only purpose — and the row is deleted
  * with the member on account erasure along with the rest of their data:
- * the table is listed in `UserLifecycleService::deleteUserData()`'s purge
- * map, so erasure removes it immediately rather than waiting for the TTL
- * to age it out up to two windows later.
+ * the table is listed in the purge map `UserLifecycleService::onUserDeleted()`
+ * hands to `PageReadModelRepository::deleteUserData()`, so erasure removes it
+ * immediately rather than waiting for the TTL to age it out up to two
+ * windows later.
  *
  * @package BCC_Trust
  * @subpackage Database

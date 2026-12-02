@@ -221,6 +221,13 @@ final class DigestDuplicateSendGuardTest extends TestCase
 
         self::assertSame(0, self::service()->sendWeeklyDigest());
         self::assertSame(0, self::mailCount());
+
+        // And it must be VISIBLE as a fault. A missing table reaches the
+        // page-level recency read first, so if that counted as "already had
+        // it" the admin page would show a quiet week instead of a problem.
+        $runs = DigestSettings::runs();
+        self::assertSame(1, (int) $runs[0]['failed'], 'a broken ledger shows up in Failed');
+        self::assertSame(0, (int) $runs[0]['already_sent'], 'and never as "Already had it"');
     }
 
     public function testATestSendNeverSpendsTheMembersWindow(): void
@@ -531,6 +538,10 @@ final class DigestDuplicateSendGuardTest extends TestCase
             'a ledger that cannot report recent sends must not license a second email'
         );
         self::assertSame(0, self::mailCount());
+
+        $runs = DigestSettings::runs();
+        self::assertSame(1, (int) $runs[0]['failed'], 'an unreadable ledger is a fault, not a quiet week');
+        self::assertSame(0, (int) $runs[0]['already_sent']);
     }
 
     public function testAccountErasureDeletesTheMembersLedgerRows(): void

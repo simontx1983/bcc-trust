@@ -255,10 +255,6 @@ final class DigestSendLedgerRepository
     }
 
     /**
-     * Row count, or NULL when it could not be read. Null is not 0: the
-     * overgrown-table alarm must be able to say "I don't know".
-     */
-    /**
      * Which of these members has been mailed since $sinceUtc?
      *
      * ⚠⚠ WHY A RECENCY FLOOR AND NOT THE WINDOW KEY ALONE. The window
@@ -347,6 +343,10 @@ final class DigestSendLedgerRepository
         return $mailed;
     }
 
+    /**
+     * Row count, or NULL when it could not be read. Null is not 0: the
+     * overgrown-table alarm must be able to say "I don't know".
+     */
     public static function countRows(): ?int
     {
         if (!self::installed()) {

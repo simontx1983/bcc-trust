@@ -213,7 +213,21 @@ final class DigestService
                 // Before the standing checks: this costs nothing (the page
                 // is already read) and a member who had this week's digest
                 // needs no further lookups.
-                if ($mailed === null || isset($mailed[$userId])) {
+                //
+                // ⚠⚠ THE TWO OUTCOMES ARE NOT THE SAME, AND BOTH SEND
+                // NOTHING. "Already had it" is the feature working; an
+                // undecidable ledger is a fault that needs an operator, and
+                // Failed is the column they look at — the same rule the
+                // per-member claim below states. Counting an unreadable page
+                // as "already had it" made a broken ledger (a missing table
+                // reaches THIS call first, since it is the run's first ledger
+                // read) report Sent 0 / Already had it N / Failed 0, which is
+                // indistinguishable from a quiet week with nothing to send.
+                if ($mailed === null) {
+                    $counts[self::RESULT_FAILED]++;
+                    continue;
+                }
+                if (isset($mailed[$userId])) {
                     $counts[self::RESULT_ALREADY_SENT]++;
                     continue;
                 }
