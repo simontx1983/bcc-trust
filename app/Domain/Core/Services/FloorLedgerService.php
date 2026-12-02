@@ -592,8 +592,20 @@ final class FloorLedgerService
         // `target_kind`: the link prefix must match what the page actually
         // is, and a row written against an older type would otherwise send
         // readers to /v/ for a project.
+        //
+        // ⚠⚠ `kindForStoredPageType()`, NOT `kindForPageType()`. A LEGACY
+        // page written before the meta existed has NO `_bcc_page_type`, and
+        // '' means PROJECT — the '' → 'builder' default that
+        // CardViewService, PageReadModelRepository and PageCardPrefetcher
+        // all apply. Reading the raw value instead dropped every such page
+        // from the ledger: privacy-safe, but it silently lost real events
+        // and made this surface disagree with every other page surface
+        // about what an untyped page is. Found in review of #942.
+        //
+        // null is still an UNRECOGNISED type, and that is dropped: an
+        // unmapped type has no link prefix, so there is no row to build.
         $rawType = (string) get_post_meta($pageId, '_bcc_page_type', true);
-        $kind    = $rawType !== '' ? (PageTypeMap::kindForPageType($rawType) ?? '') : '';
+        $kind    = PageTypeMap::kindForStoredPageType($rawType) ?? '';
         if ($kind === '') {
             return null;
         }

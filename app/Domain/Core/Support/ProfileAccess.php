@@ -439,7 +439,7 @@ final class ProfileAccess
      *   - the role is not one of {@see ROLES_LISTS_NEVER_SHOW}.
      * It does NOT judge SUSPENSION, SHADOW-LIMITING, per-section F-341
      * switches or BLOCKS. A surface that needs those must read them too —
-     * see FloorLedgerService::gateMembers(), which composes all of them in
+     * see FloorLedgerService::gate(), which composes all of them in
      * one place so no caller can apply half the policy.
      *
      * ⚠ WHY NOT {@see filterVisible()}: that one resolves the viewer as

@@ -61,11 +61,26 @@ final class FloorLedgerEndpoint
                 'permission_callback' => '__return_true',
                 'args'                => [
                     'limit' => [
-                        'required'          => false,
-                        'type'              => 'integer',
-                        'default'           => FloorLedgerService::DEFAULT_LIMIT,
-                        'minimum'           => 1,
-                        'maximum'           => FloorLedgerService::MAX_LIMIT,
+                        'required' => false,
+                        'type'     => 'integer',
+                        'default'  => FloorLedgerService::DEFAULT_LIMIT,
+                        'minimum'  => 1,
+                        'maximum'  => FloorLedgerService::MAX_LIMIT,
+                        // ⚠⚠ `validate_callback` IS WHAT MAKES THE THREE
+                        // LINES ABOVE DO ANYTHING. register_rest_route()
+                        // attaches no default validator, and
+                        // has_valid_params() calls only one that is set, so
+                        // a `minimum`/`maximum` with no callback of its own
+                        // validates NOTHING — it merely implies a check
+                        // that does not run. The same trap is written up at
+                        // CardsListEndpoint::register()'s `q` arg.
+                        //
+                        // Without it `absint` ran on the raw value and the
+                        // service's clamp absorbed the rest: ?limit=999
+                        // answered 200 with 20 items, -3 answered 3, and
+                        // `abc` answered 8 — while the contract said each
+                        // was a 400. Found in review of #942.
+                        'validate_callback' => 'rest_validate_request_arg',
                         'sanitize_callback' => 'absint',
                     ],
                 ],

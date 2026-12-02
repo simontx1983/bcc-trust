@@ -531,6 +531,27 @@ final class FloorLedgerServiceTest extends TestCase
         self::assertSame('peepso-page', FloorLedgerFakes::calls('get_posts')[0]['post_type']);
     }
 
+    /**
+     * ⭐ A LEGACY page has NO `_bcc_page_type`, and '' means PROJECT — the
+     * '' → 'builder' default CardViewService, PageReadModelRepository and
+     * PageCardPrefetcher all apply. Reading the raw meta instead dropped
+     * every such page: privacy-safe, so no gate test caught it, but it
+     * silently lost real events and made this surface disagree with every
+     * other page surface about what an untyped page is. Found in review
+     * of #942.
+     */
+    public function testALegacyPageWithNoTypeIsAProjectAndIsKept(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['posts'][self::VALIDATOR_PAGE]['page_type'] = '';
+
+        $items = $this->service()->ledger(8)['items'];
+
+        self::assertCount(2, $items, 'the untyped page must still produce its review row');
+        self::assertSame('project', $items[0]['target']['kind']);
+        self::assertSame('/p/injective-validator', $items[0]['target']['links']['self']);
+    }
+
     public function testAPageWithNoRecognisedTypeIsDropped(): void
     {
         $this->seedOneOfEach();
@@ -561,8 +582,18 @@ final class FloorLedgerServiceTest extends TestCase
         $GLOBALS['__bcc_floor']['reviews'] = $rows;
 
         self::assertCount(3, $this->service()->ledger(3)['items']);
-        self::assertCount(12, $this->service()->ledger(999)['items'], 'an over-large limit clamps, it does not refuse');
-        self::assertCount(1, $this->service()->ledger(0)['items'], 'a non-positive limit clamps to 1');
+
+        // ⚠ THIS IS THE SERVICE'S SECOND LINE OF DEFENCE, NOT THE ROUTE'S
+        // ANSWER. The endpoint refuses an out-of-range `limit` with a 400
+        // (contract §4.36), which is what a client sees; these two cases
+        // say only that a value reaching the service past its schema — a
+        // bypassed arg declaration, or an internal caller — cannot widen
+        // the page. Said explicitly because the original wording here
+        // ("an over-large limit clamps, it does not refuse") read as the
+        // endpoint's behaviour and contradicted the contract.
+        // {@see FloorLedgerRouteDeclarationTest} owns the refusal.
+        self::assertCount(12, $this->service()->ledger(999)['items'], 'the service clamps to MAX_LIMIT rather than trusting its caller');
+        self::assertCount(1, $this->service()->ledger(0)['items'], 'and clamps a non-positive value to 1');
     }
 
     public function testAWarmCacheIsServedWithoutReadingAgain(): void
