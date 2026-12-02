@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\REST\UsersEndpoint;
 use BCC\Trust\Core\Services\MemberProfileComposer;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -43,14 +45,16 @@ use PHPUnit\Framework\TestCase;
  * distinguishable from an empty one. Two blocks, one switch, one response:
  * that is the property, and only an end-to-end read can see it.
  *
- * ⚠ THE FAILED-READ CASE IS DELIBERATELY NOT HERE. An unreadable switch
- * reporting "hidden" is F-610's rule and is covered where it can be: the unit
- * suites around `ProfileAccess::showFlagOrUnknown()` and
- * `ProfileGroupsFlagFailClosedTest`. Forcing it here would mean adding fault
- * injection to `profile-groups-integration-stubs.php`, which three other
- * profile suites load — a shared double is exactly where a change breaks
- * neighbours that looked unrelated. Raised with the coordinator rather than
- * bodged in.
+ * ⛔ THE FAILED-READ CASES ARE HERE, and my first version wrongly left them
+ * out. I claimed fault injection would mean changing
+ * `profile-groups-integration-stubs.php`, which several profile suites load.
+ * That was wrong: `tests/Integration/MysqliWpdb.php` — the SHARED wpdb every
+ * integration suite already runs on — carries `failQueriesMatching`,
+ * `failSilentlyMatching`, `injectedFailures` and `clearFaultInjection`, and
+ * `SecretPagesOnMemberCardsIntegrationTest` uses them beside the very same
+ * profile stub. I had grepped for the property, seen only `Integration/*.php`
+ * test files in a truncated result, and concluded "per-suite doubles" without
+ * looking for a shared wpdb in that same directory. Caught in review.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -72,6 +76,16 @@ final class WalletCountFollowsVerificationsIntegrationTest extends TestCase
 
     /** One verified wallet, so the row the switch governs has something to say. */
     private const WALLET_POST = 961301;
+
+    /**
+     * The batched user-meta read the switch is resolved through
+     * (`ReadsMetaRows::readMetaRows`, via `UserMetaRepository::valuesOrUnknown`).
+     *
+     * ⚠ Deliberately matched on the COLUMN LIST, not the table: that triple
+     * is unique to this read, while a `usermeta` pattern would also catch
+     * WordPress's own reads and make the fault broader than the case claims.
+     */
+    private const META_READ = '/SELECT user_id, meta_key, meta_value\s+FROM/i';
 
     protected function setUp(): void
     {
@@ -105,6 +119,9 @@ final class WalletCountFollowsVerificationsIntegrationTest extends TestCase
 
     protected function tearDown(): void
     {
+        // ⚠ Faults first: a fault left armed would make `purge()` fail
+        // silently and leak this suite's rows into whatever runs next.
+        $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
         parent::tearDown();
     }
@@ -161,25 +178,36 @@ final class WalletCountFollowsVerificationsIntegrationTest extends TestCase
             self::SHOW_KEY
         ));
 
-        if ($shown === null) {
-            return; // absent means ON
+        if ($shown !== null) {
+            $wpdb->insert($wpdb->usermeta, [
+                'user_id'    => self::OWNER,
+                'meta_key'   => self::SHOW_KEY,
+                'meta_value' => $shown ? '1' : '0',
+            ]);
+
+            self::assertSame(
+                $shown ? '1' : '0',
+                (string) $wpdb->get_var($wpdb->prepare(
+                    "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
+                    self::OWNER,
+                    self::SHOW_KEY
+                )),
+                'fixture: the switch must really be stored in wp_usermeta'
+            );
         }
 
-        $wpdb->insert($wpdb->usermeta, [
-            'user_id'    => self::OWNER,
-            'meta_key'   => self::SHOW_KEY,
-            'meta_value' => $shown ? '1' : '0',
-        ]);
-
-        self::assertSame(
-            $shown ? '1' : '0',
-            (string) $wpdb->get_var($wpdb->prepare(
-                "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
-                self::OWNER,
-                self::SHOW_KEY
-            )),
-            'fixture: the switch must really be stored in wp_usermeta'
-        );
+        // ⚠⚠ DROP THE MEMO, or a second read in the same process answers from
+        // the first. `UserMetaRepository` memoizes per (user, key) and clears
+        // that memo from the `added_user_meta` / `updated_user_meta` /
+        // `deleted_user_meta` hooks only (UserMetaRepository.php:305) — and
+        // the raw `$wpdb` writes above fire NONE of them. Without this,
+        // changing the switch mid-test changes nothing the gate can see, and
+        // a case that reads twice compares an answer with itself.
+        //
+        // ⭐ This bit me: the indistinguishability case below passed by
+        // comparing HIDDEN with HIDDEN. Caught in review, not by me, in the
+        // same file where I wrote three other anti-vacuity guards.
+        UserMetaRepository::forget(self::OWNER);
     }
 
     private function actAs(int $viewer, bool $admin = false): void
@@ -291,6 +319,93 @@ final class WalletCountFollowsVerificationsIntegrationTest extends TestCase
     }
 
     /**
+     * ⛔ AN UNREADABLE SWITCH WITHHOLDS THE COUNT (F-610's rule, reached
+     * through this route).
+     *
+     * `failQueriesMatching` sets `last_error`; `failSilentlyMatching` returns
+     * false with none and leaves the previous query's rows in `last_result` —
+     * the nastier shape, because a reader that trusts `last_error` sees
+     * success. `valuesOrUnknown()` checks `query()`'s own return, so both
+     * resolve to "cannot answer", and `hides()` answers HIDDEN.
+     *
+     * ⚠ The assertion is "the count is never PUBLISHED", not a fixed status.
+     * The fault hits every `wp_usermeta` read in the request, not only this
+     * key, so a fail-closed stack may legitimately refuse the whole response
+     * instead of serving a gated one. Both outcomes satisfy the privacy rule;
+     * pinning 200 would make a correct refusal look like a regression. The
+     * run's actual choice is reported in the failure message.
+     *
+     * @param 'failQueriesMatching'|'failSilentlyMatching' $mode
+     */
+    #[DataProvider('faultModes')]
+    public function testAnUnreadableSwitchNeverPublishesTheCountToAStranger(string $mode): void
+    {
+        $this->setVerificationsShown(true);   // shown, so only the fault can hide it
+        $this->actAs(self::STRANGER);
+
+        $GLOBALS['wpdb']->{$mode} = self::META_READ;
+
+        $response = (new UsersEndpoint())->getUser(new \WP_REST_Request(['handle' => self::HANDLE]));
+        $status   = $response->get_status();
+
+        if ($status === 200) {
+            $data    = $response->get_data();
+            $payload = $data['data'] ?? $data;
+            self::assertNull(
+                self::walletsRow((array) $payload),
+                'an unreadable switch must not publish the Wallets row'
+            );
+            self::assertSame(
+                0,
+                self::walletsVerified((array) $payload),
+                'an unreadable switch must report wallets_verified as 0'
+            );
+        } else {
+            self::assertGreaterThanOrEqual(
+                400,
+                $status,
+                'a non-200 must be a refusal, not a redirect: ' . (string) json_encode($response->get_data())
+            );
+        }
+
+        // ⭐ NON-VACUITY: without this the case passes when the regex matches
+        // nothing at all, which is how a fault-injection test quietly stops
+        // testing the fault.
+        self::assertGreaterThan(
+            0,
+            $GLOBALS['wpdb']->injectedFailures + $GLOBALS['wpdb']->silentFailures,
+            'the fault never hit a usermeta read, so this case proved nothing'
+        );
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function faultModes(): iterable
+    {
+        yield 'a failed read'        => ['failQueriesMatching'];
+        yield 'a SILENT failed read' => ['failSilentlyMatching'];
+    }
+
+    /**
+     * ⚠ THE CONTROL for the two above. The owner is answered BEFORE the
+     * switch is read at all (`hides()` returns false on `$viewerId ===
+     * $ownerId`), so a fault on the meta read must not cost them their own
+     * row. Without this, "withhold whenever anything fails" would satisfy
+     * both fault cases while breaking every owner's profile during a blip.
+     */
+    public function testAFaultedReadDoesNotCostTheOwnerTheirOwnRow(): void
+    {
+        $this->setVerificationsShown(true);
+        $this->actAs(self::OWNER);
+
+        $GLOBALS['wpdb']->failQueriesMatching = self::META_READ;
+
+        $payload = $this->profile();
+
+        self::assertSame('1 linked', self::walletsRow($payload));
+        self::assertSame(1, self::walletsVerified($payload));
+    }
+
+    /**
      * ⭐ The privacy property, stated as indistinguishability rather than as
      * absence: a gated viewer receives the SAME strip a member with no
      * verified wallet sends. No marker, no "0 linked", nothing that
@@ -315,6 +430,21 @@ final class WalletCountFollowsVerificationsIntegrationTest extends TestCase
         );
         $this->setVerificationsShown(null);
         $this->actAs(self::STRANGER);
+
+        // ⭐⭐ THE DISCRIMINATING ASSERTION, and the one whose absence made
+        // this case a tautology. The baseline must be a SHOWN section with no
+        // verified wallet — not the same hidden section read twice. If the
+        // switch did not really flip for this viewer, the two strips below
+        // are identical for the wrong reason and prove nothing.
+        self::assertFalse(
+            ProfileSectionVisibility::hides(
+                ProfileSectionVisibility::SECTION_VERIFICATIONS,
+                self::OWNER,
+                self::STRANGER
+            ),
+            'the baseline must be a SHOWN section; a stale memo here makes the comparison vacuous'
+        );
+
         $noWallet = $this->profile()['identity_meta'];
 
         self::assertSame(
