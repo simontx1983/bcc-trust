@@ -24,6 +24,9 @@ namespace {
             public int $ID = 0;
             public string $post_type = 'peepso-group';
             public string $post_title = '';
+            // WordPress's own default. The resolver gives an unpublished
+            // Hall no context (topic Halls 3b), so the field must exist.
+            public string $post_status = 'publish';
         }
     }
 }

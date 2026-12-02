@@ -23,6 +23,8 @@
 namespace BCC\Trust\Core\Support;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Onchain\Repositories\HallRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -54,7 +56,8 @@ final class RestrictedGroups
     /**
      * The groups the viewer may not see, or NULL when the non-open set may
      * be incomplete. Every non-open group, minus the ones they are a member
-     * of; an anonymous viewer (id <= 0) is restricted from all of them.
+     * of; an anonymous viewer (id <= 0) is restricted from all of them. An
+     * unpublished (archived) Hall stays restricted for its members too.
      *
      * For a caller that replaces a visibility gate with this list — the
      * profile Blog tab does exactly that — an incomplete list is not a
@@ -90,7 +93,21 @@ final class RestrictedGroups
             return $nonOpen;
         }
 
-        return array_values(array_diff($nonOpen, $myGroups));
+        // Membership lifts a non-open group's restriction, but not an
+        // archived Hall's (topic Halls 3b, F-597): bcc-core's list holds
+        // every unpublished Hall, and its posts are hidden from everyone,
+        // its own members too. Asked only about the denied groups this
+        // viewer belongs to; a read that cannot be verified fails closed.
+        $lifted = array_values(array_intersect($nonOpen, $myGroups));
+        if ($lifted !== []) {
+            try {
+                $lifted = array_values(array_diff($lifted, HallRepository::unpublishedHallIdsAmong($lifted)));
+            } catch (RepositoryReadFailure) {
+                return null;
+            }
+        }
+
+        return array_values(array_diff($nonOpen, $lifted));
     }
 
     /**
