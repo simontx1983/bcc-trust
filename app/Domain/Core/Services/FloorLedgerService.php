@@ -38,9 +38,20 @@
  *   - any single member or page that cannot be judged → that row is
  *     dropped, the rest of the list stands;
  *   - a name masked during the build because a privacy flag could not be
- *     read → the list is served to THIS request only, never cached
- *     (mirrors FeedRankingService::buildHotFeedForSharedCache()).
+ *     read → the build is not written to the OBJECT cache, so the next
+ *     request reads again (mirrors
+ *     FeedRankingService::buildHotFeedForSharedCache()).
  * A genuinely empty week IS cached: the reads ran and the answer is true.
+ *
+ * ⚠⚠ "NOT CACHED" HERE MEANS THE SERVER'S OBJECT CACHE, AND ONLY THAT.
+ * The endpoint's `Cache-Control: public, max-age=300, s-maxage=300` is
+ * sent either way, so a CDN may still share a degraded response for its
+ * TTL. That is safe because every degradation above DROPS the row or
+ * masks the name before the response is built — what a shared cache can
+ * hold is the conservative answer, never an unjudged one. Stated because
+ * the looser phrasing this replaced led to a contract line claiming an
+ * unknown "stops the response being share-cached", which is not true and
+ * is not what this flag does. Rationale: #473 review (two Low).
  *
  * ── Which events, and which gates ───────────────────────────────────────
  *
@@ -457,10 +468,11 @@ final class FloorLedgerService
         //     closed, the same direction as every other gate here.
         //   - `flag()` also increments PrivacySettings::unreadReads(),
         //     which build() already snapshots around the whole build — so
-        //     a payload containing a member whose setting could not be read
-        //     is served to THIS request and never written to the shared
-        //     cache. No extra plumbing, and no second definition of "this
-        //     build was degraded".
+        //     a build containing a member whose setting could not be read
+        //     is not written to the OBJECT cache, so the next request reads
+        //     again. No extra plumbing, and no second definition of "this
+        //     build was degraded". ⚠ The HTTP `Cache-Control` is unchanged
+        //     either way — see the class docblock.
         //
         // `discovery_optout` is the wire key; PrivacySettings maps it onto
         // PeepSo's `peepso_is_hide_profile_from_user_listing`, folds the
