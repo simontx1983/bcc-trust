@@ -372,6 +372,11 @@ class UserLifecycleService
      * variants fall back to the 15s/ttl_rest bound). Without this, the
      * edge serves the deleted member until its configured TTL expires;
      * `wp cache flush` never reaches it.
+     *
+     * ⚠ Both purges are INERT today: the directory and the profile route
+     * are /bcc/v1 routes, which EdgeCache::init() keeps out of the edge
+     * (see EdgeCache::TAG_MEMBERS). They stay so they work again if that
+     * exclusion is lifted.
      */
     public function onUserDeleted(int $userId): void
     {
