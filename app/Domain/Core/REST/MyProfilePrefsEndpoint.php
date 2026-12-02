@@ -147,7 +147,6 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Support\ApiResponse;
-use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\StrictBoolParam;
@@ -845,12 +844,45 @@ final class MyProfilePrefsEndpoint
     ];
 
     /**
-     * The stored value of each listing-visible key this save will write.
+     * The stored state of each listing-visible key this save will write,
+     * read through THE SAME READER that enforces it.
      *
      * `null` means the before-state could not be trusted, and
      * {@see listingVisibleChanged()} then treats every such key as
      * changed — over-purging costs a cache miss, under-purging serves a
      * stale listing to everyone for the rest of its TTL.
+     *
+     * ⚠⚠ NEITHER READ IS HAND-ROLLED, and that is the point. Each key
+     * already has an owner that defines its semantics, so this asks that
+     * owner rather than keeping a second copy of the defaults:
+     *
+     *   - the F-341 show flag → `ProfileAccess::showFlagOrUnknown()`,
+     *     which is what the profile gate itself uses (absent or '' is ON,
+     *     the permissive default; an unrecognised value hides);
+     *   - the opt-out → `PrivacySettings::flagOrUnknown()` under its
+     *     public name, which answers AS SEARCH APPLIES IT — including
+     *     the legacy key, while the fold migration still has it read
+     *     ({@see PrivacySettings::searchOptOut()}).
+     *
+     * This replaced an inline read that re-derived both defaults and took
+     * the FIRST meta row per key. Two consequences, in order of how much
+     * they matter:
+     *
+     *   1. The defaults are no longer defined twice. A second copy cannot
+     *      drift from the gate it is supposed to agree with, because
+     *      there is no second copy.
+     *   2. Duplicate rows for one key now read the same way here as
+     *      everywhere else — STRICTEST wins, not first. First-row could
+     *      answer "shown" where the gate answers "hidden", and a save
+     *      that moved the gate's answer would then look unchanged and
+     *      purge nothing. Reachable only through a direct
+     *      `add_user_meta()`, so this is agreement rather than a bug
+     *      being fixed.
+     *
+     * ⚠ Not a free read, but close to it: both readers go through
+     * `UserMetaRepository::valuesOrUnknown()`, which memoizes per (user,
+     * key), and this endpoint ALREADY reads the About flag through
+     * `ProfileAccess` when it builds the response. One read serves both.
      *
      * @param  array<string, string> $meta
      * @return array<string, bool>|null
@@ -865,21 +897,20 @@ final class MyProfilePrefsEndpoint
             return [];
         }
 
-        $rows = UserMetaRepository::firstValuesOrUnknown([$userId], $keys);
-        if ($rows === null) {
-            return null;
-        }
-
         $before = [];
         foreach ($keys as $key) {
-            $raw = $rows[$userId][$key] ?? null;
-            // An ABSENT row is the show-flags' permissive default (ON) and
-            // the opt-out's default (OFF); both read correctly through
-            // filter_var on '' — which is why the stored '1'/'0' strings
-            // are compared as booleans rather than as text.
-            $before[$key] = $raw === null
-                ? ($key !== PrivacySettings::HIDE_FROM_LISTING_META)
-                : (bool) filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+            // Both answer in the SAME polarity as the value being written:
+            // the show flag is true-means-SHOWN and is written '1' to show;
+            // the opt-out is true-means-HIDDEN and is written '1' to hide.
+            $state = $key === PrivacySettings::HIDE_FROM_LISTING_META
+                ? PrivacySettings::flagOrUnknown($userId, 'discovery_optout')
+                : ProfileAccess::showFlagOrUnknown($userId, $key);
+
+            if ($state === null) {
+                return null;
+            }
+
+            $before[$key] = $state;
         }
 
         return $before;
