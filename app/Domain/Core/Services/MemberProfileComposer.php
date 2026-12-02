@@ -248,7 +248,16 @@ final class MemberProfileComposer
         //
         //   This count is the ONLY wallet signal permitted to cross a
         //   member boundary: it is non-identifying and cannot be used to
-        //   reconstruct a member↔wallet relationship. Same prefetch-first
+        //   reconstruct a member↔wallet relationship.
+        //
+        //   ⚠ PERMITTED IS NOT UNGATED. Being allowed to cross a member
+        //   boundary says nothing about whether this member wants it
+        //   shown: the count is one of the VERIFICATIONS section's
+        //   facts, so it follows that section's switch too (F-612). The
+        //   gate is resolved just below and applied to BOTH consumers
+        //   of this value.
+        //
+        //   Same prefetch-first
         //   pattern as UserViewService::getSummary — `$prefetched` here is
         //   the local primeFor() result (always present), so we branch on
         //   the key rather than on nullability.
@@ -258,8 +267,46 @@ final class MemberProfileComposer
             $walletCount = WalletRepository::getVerifiedCountsForUsers([$userId])[$userId] ?? 0;
         }
 
+        // ── F-612 — the VERIFICATIONS section switch, resolved once
+        //   HERE because TWO blocks in this method answer with it: the
+        //   identity strip's Wallets row and the `verifications` block.
+        //
+        //   ⚠ SCOPE: "once" means once for those two, NOT once per
+        //   response. `UserViewService::getSummary()` reads the same
+        //   switch for the CARD's copy of the count through its own
+        //   `hides()` call, and `$base['card']` is built in this same
+        //   response — so a `GET /users/:handle` payload evaluates
+        //   this switch twice. Both answer to the one switch, which is
+        //   what matters for the member; unifying the two reads is a
+        //   follow-up. What is guaranteed HERE is that these two
+        //   blocks agree with each other.
+        //
+        //   ⚠ One evaluation is not a micro-optimisation and not about
+        //   query count: `valuesOrUnknown()` memoizes per (user, key),
+        //   so a repeat call is ordinarily free. It is about AGREEMENT.
+        //   An UNTRUSTED read memoizes nothing by design, so separate
+        //   evaluations can answer differently within one response —
+        //   one block hiding the count while another prints it.
+        $hidesVerifications = ProfileSectionVisibility::hides(
+            ProfileSectionVisibility::SECTION_VERIFICATIONS,
+            $userId,
+            $viewerId
+        );
+
         // ── Identity strip facts.
-        $base['identity_meta'] = self::buildIdentityMeta($base, $walletCount);
+        //
+        //   The Wallets row follows the VERIFICATIONS switch (F-612). A
+        //   viewer that section is hidden from is passed 0, so
+        //   buildIdentityMeta's existing `> 0` branch omits the row and
+        //   that viewer sees exactly what a member with no verified
+        //   wallet shows — no new code path, and no "hidden" marker to
+        //   announce that there is something hidden. `$walletCount`
+        //   itself stays truthful below, where the `verifications`
+        //   block zeroes its own field.
+        $base['identity_meta'] = self::buildIdentityMeta(
+            $base,
+            $hidesVerifications ? 0 : $walletCount
+        );
 
         // ── Stats strip.
         $base['stats'] = self::buildStats($base);
@@ -300,11 +347,9 @@ final class MemberProfileComposer
         // (which feeds the card) is gated in UserViewService; this is the
         // profile page's own, richer block, built here, so it needs the
         // same gate or the two surfaces disagree.
-        $base['verifications'] = ProfileSectionVisibility::hides(
-            ProfileSectionVisibility::SECTION_VERIFICATIONS,
-            $userId,
-            $viewerId
-        )
+        // F-612 — the same resolved switch the identity strip above
+        // uses, so the strip and this block cannot contradict each other.
+        $base['verifications'] = $hidesVerifications
             ? [
                 'x_verified'           => false,
                 'x_username'           => null,
@@ -717,8 +762,13 @@ final class MemberProfileComposer
 
     /**
      * @param array<string, mixed> $base
-     * @param int $walletCount Repository-sourced verified-wallet count.
-     *                         Non-identifying; safe for every viewer.
+     * @param int $walletCount Repository-sourced verified-wallet count,
+     *                         ALREADY GATED by the caller: 0 when the
+     *                         VERIFICATIONS section is hidden from this
+     *                         viewer (F-612). Non-identifying, which is
+     *                         why it may cross a member boundary at all
+     *                         — but it is still one of that section's
+     *                         facts, so it follows the member's switch.
      * @return list<array{label: string, value: string}>
      */
     private static function buildIdentityMeta(array $base, int $walletCount): array
@@ -737,11 +787,19 @@ final class MemberProfileComposer
             $items[] = ['label' => 'Home Hall', 'value' => $primaryHall['name']];
         }
 
-        // Repository-sourced count, passed in by compose(). Deliberately
-        // NOT count($base['wallets']) — that array is own-account-only
-        // and empty for non-self viewers, which would hide the chip from
-        // exactly the audience it exists for. The count is non-
-        // identifying; the array is not. See docs/wallet-privacy-policy.md.
+        // Repository-sourced count, passed in by compose() and ALREADY
+        // GATED there (F-612). Deliberately NOT count($base['wallets'])
+        // — that array is own-account-only and empty for non-self
+        // viewers, which would hide the chip from exactly the audience
+        // it exists for. The count is non-identifying; the array is not.
+        //
+        // ⚠ docs/wallet-privacy-policy.md calls this count the only
+        // wallet signal PERMITTED to cross a member boundary. Permitted
+        // is not ungated: the count is one of the VERIFICATIONS
+        // section's facts, so a member who hides that section hides the
+        // count with it — here, and in the `verifications` block. The
+        // policy is a ceiling on WHICH wallet facts may cross a member
+        // boundary, not a licence to publish one unconditionally.
         if ($walletCount > 0) {
             $items[] = [
                 'label' => 'Wallets',
