@@ -267,17 +267,26 @@ final class MemberProfileComposer
             $walletCount = WalletRepository::getVerifiedCountsForUsers([$userId])[$userId] ?? 0;
         }
 
-        // ── F-612 — the VERIFICATIONS section switch, resolved ONCE
-        //   because TWO blocks below answer with it: the identity
-        //   strip's Wallets row and the `verifications` block.
+        // ── F-612 — the VERIFICATIONS section switch, resolved once
+        //   HERE because TWO blocks in this method answer with it: the
+        //   identity strip's Wallets row and the `verifications` block.
         //
-        //   ⚠ One evaluation is not a micro-optimisation, and it is
-        //   not about query count: `valuesOrUnknown()` memoizes per
-        //   (user, key), so a repeat call is ordinarily free. It is
-        //   about AGREEMENT. An UNTRUSTED read memoizes nothing by
-        //   design, so two separate evaluations can answer differently
-        //   INSIDE ONE RESPONSE — hiding the count in one block and
-        //   printing it in the other. Resolved once, they cannot.
+        //   ⚠ SCOPE: "once" means once for those two, NOT once per
+        //   response. `UserViewService::getSummary()` reads the same
+        //   switch for the CARD's copy of the count through its own
+        //   `hides()` call, and `$base['card']` is built in this same
+        //   response — so a `GET /users/:handle` payload evaluates
+        //   this switch twice. Both answer to the one switch, which is
+        //   what matters for the member; unifying the two reads is a
+        //   follow-up. What is guaranteed HERE is that these two
+        //   blocks agree with each other.
+        //
+        //   ⚠ One evaluation is not a micro-optimisation and not about
+        //   query count: `valuesOrUnknown()` memoizes per (user, key),
+        //   so a repeat call is ordinarily free. It is about AGREEMENT.
+        //   An UNTRUSTED read memoizes nothing by design, so separate
+        //   evaluations can answer differently within one response —
+        //   one block hiding the count while another prints it.
         $hidesVerifications = ProfileSectionVisibility::hides(
             ProfileSectionVisibility::SECTION_VERIFICATIONS,
             $userId,
@@ -786,10 +795,11 @@ final class MemberProfileComposer
         //
         // ⚠ docs/wallet-privacy-policy.md calls this count the only
         // wallet signal PERMITTED to cross a member boundary. Permitted
-        // is not ungated: a member who hides VERIFICATIONS hides this
-        // fact with it, here as well as in the `verifications` block.
-        // Reading that policy as a licence to publish unconditionally is
-        // what F-612 corrects.
+        // is not ungated: the count is one of the VERIFICATIONS
+        // section's facts, so a member who hides that section hides the
+        // count with it — here, and in the `verifications` block. The
+        // policy is a ceiling on WHICH wallet facts may cross a member
+        // boundary, not a licence to publish one unconditionally.
         if ($walletCount > 0) {
             $items[] = [
                 'label' => 'Wallets',

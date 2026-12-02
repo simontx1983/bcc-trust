@@ -4,12 +4,11 @@
  *
  * ⚠⚠ THE RULE THESE TESTS PIN. The verified-wallet count is one of the
  * VERIFICATIONS section's facts, so it answers to that section's switch
- * everywhere it is published — the `verifications` block (gated since
- * F-341) and the identity strip built from the same count, which is what
- * F-612 adds. Both are built in ONE response, so they must agree there:
- * a payload that applies the switch in one place and not the other
- * contradicts itself, and the difference is itself a signal — it is how
- * a HIDDEN section becomes distinguishable from an empty one.
+ * everywhere it is published: the `verifications` block and the identity
+ * strip built from the same count. Both are built in ONE response and
+ * must agree there — a payload applying the switch in one place and not
+ * the other would contradict itself, and that difference would itself be
+ * a signal, distinguishing a HIDDEN section from an empty one.
  *
  * ⭐ THE FIX HAS NO NEW CODE PATH, and that is the point. A gated viewer
  * is passed `0`, so `buildIdentityMeta()`'s pre-existing `> 0` branch
@@ -44,10 +43,16 @@
  * ⚠ ONE EVALUATION IS A CORRECTNESS PROPERTY, not a query saving.
  * `UserMetaRepository::valuesOrUnknown()` memoizes per (user, key), so a
  * repeat `hides()` is ordinarily free — but an UNTRUSTED read memoizes
- * nothing by design (F-610), so two separate evaluations can answer
- * differently inside one response and reintroduce exactly the
- * contradiction above. `testTheSwitchIsResolvedOnce...` is what stops
+ * nothing by design (F-610), so separate evaluations can answer
+ * differently within one response. `testTheSwitchIsResolvedOnce...` pins
  * that, and it is the test to keep if any is ever dropped.
+ *
+ * ⚠ SCOPE, so this file does not read as a bigger claim than it is: that
+ * test counts evaluations inside `compose()`, which is the only claim it
+ * can make. The CARD's copy of the count answers to the same switch
+ * through `UserViewService::getSummary()`'s own `hides()` call, so a
+ * `GET /users/:handle` response evaluates the switch twice. Unifying the
+ * two reads is a follow-up, not this file's subject.
  */
 
 declare(strict_types=1);
@@ -257,11 +262,17 @@ final class WalletCountFollowsVerificationsTest extends TestCase
     /**
      * ⭐⭐ THE AGREEMENT PROPERTY, and the test to keep if any is dropped.
      *
-     * The switch must be resolved ONCE and shared. Resolved twice, the
-     * two consumers can answer differently inside a single response when
-     * the underlying read is untrusted — `valuesOrUnknown()` memoizes
-     * nothing for an untrusted read (F-610), so one call can fail while
-     * the next succeeds, and the payload contradicts itself again.
+     * The switch must be resolved once IN THIS METHOD and shared by its
+     * two consumers. Resolved twice here, they can answer differently
+     * inside a single response when the underlying read is untrusted —
+     * `valuesOrUnknown()` memoizes nothing for an untrusted read (F-610),
+     * so one call can fail while the next succeeds and the two blocks
+     * disagree.
+     *
+     * ⚠ Scoped to `compose()` on purpose. The card's copy is gated by
+     * `getSummary()`'s own call, which this count neither sees nor
+     * should: a second surface reading the same switch for itself is a
+     * separate question from these two blocks agreeing.
      *
      * Counted on the comment-stripped body, so the docblocks above the
      * two sites cannot satisfy it.
