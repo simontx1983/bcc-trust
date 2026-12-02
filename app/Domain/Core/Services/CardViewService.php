@@ -47,10 +47,12 @@ use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -417,6 +419,7 @@ final class CardViewService
             'handle'              => $handle,
             'card_kind'           => $kind,
             'bio'                 => self::resolvePageBio($post),
+            'cover_photo_url'     => self::resolvePageCoverUrl($post),
             // Validator community branding is separate from chain identity
             // and from the frozen post title/slug. Unclaimed and ambiguous
             // pages receive null rather than another operator's profile.
@@ -861,6 +864,7 @@ final class CardViewService
             'handle'              => $resolvedHandle,
             'card_kind'           => 'member',
             'bio'                 => self::resolveMemberBio($user, $viewerId),
+            'cover_photo_url'     => self::resolveMemberCoverUrl($userId),
             'trust_score'         => $trustScore,
             'reputation_tier'     => $tier,
             // The member trust chip (Risky…Elite) — the sole tier vocabulary
@@ -1117,6 +1121,15 @@ final class CardViewService
             // is strictly tighter, so nothing regresses. '' when
             // unset, matching the page/member convention.
             'bio'                 => self::truncateBio((string) ($groupData['description'] ?? '')),
+            // ⚠ ALWAYS null FOR NOW, and deliberately so: the field is
+            // shape-stable on every kind from here, and `null` is the
+            // designed empty state (the frontend keeps its dot pattern).
+            // A group's cover is PRODUCER-SUPPLIED in the follow-up,
+            // because this builder's contract is pure composition with
+            // zero extra queries — a meta read here would be one query
+            // per card in a bounded discovery loop. `image_url` above
+            // already arrives that way.
+            'cover_photo_url'     => null,
             'trust_score'         => 0,
             'reputation_tier'     => 'neutral',
             'reputation_tier_label' => null,
@@ -1819,12 +1832,46 @@ final class CardViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * Server-derived crest data (per §L5: monogram + background are
-     * server-computed). Initials = up to two leading letters from the
-     * first two whitespace-separated tokens, uppercased.
+     * §3.2 `cover_photo_url` for a page card.
      *
-     * @return array{initials: string, monogram_color: string, background: string}
+     * {@see PageCoverUrl} owns the rule, because page discovery emits
+     * the same cover and two copies would be two chances to get the
+     * origin rebase wrong. In short: the stored value is a full URL
+     * built from `content_url()` AT UPLOAD TIME, so a row written
+     * before the headless cutover carries a host that may not serve
+     * `/wp-content` at all — it is therefore rebased BY PATH onto the
+     * current content origin, and refused when its path does not sit
+     * under the content directory.
      */
+    private static function resolvePageCoverUrl(\WP_Post $post): ?string
+    {
+        return PageCoverUrl::forPage((int) $post->ID);
+    }
+
+    /**
+     * §3.2 `cover_photo_url` for a member card — the same seam the
+     * PROFILE uses, so a member's card and their profile cannot show
+     * different covers.
+     *
+     * `PeepSoMediaCache::coverPhotoUrl()` is bcc-core's cached read of
+     * PeepSo's stored cover hash (1h TTL, busted on the cover-hash meta
+     * write), and `UserViewService` resolves §3.1's `cover_photo_url`
+     * through it already. Resolving it uncached constructs a PeepSoUser,
+     * which is a per-user `peepso_users` SELECT — which is exactly why
+     * the cached seam exists and why a card list must use it.
+     *
+     * ⚠ NO VISIBILITY GATE HERE, and that is deliberate: it matches the
+     * profile, which emits `cover_photo_url` in its header block beside
+     * `avatar_url` with no §F-02 section gate. Adding one here would make
+     * the card contradict the profile. Whatever hides a member entirely
+     * (F-182 suspension) still removes the card upstream.
+     */
+    private static function resolveMemberCoverUrl(int $userId): ?string
+    {
+        $url = PeepSoMediaCache::coverPhotoUrl($userId);
+
+        return is_string($url) && $url !== '' ? $url : null;
+    }
     /**
      * Resolve a short editorial bio for a peepso-page card. The
      * post_excerpt is the WP-canonical short-description field — use
