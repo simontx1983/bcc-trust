@@ -2463,9 +2463,17 @@ final class CardViewService
                     ? self::allow()
                     : self::deny(null, 'not_page_owner'),
                 // §V1.5 — endorse eligibility is precomputed by
-                // EndorsementService::getEndorseEligibility (mirrors the
-                // gates inside endorsePage but read-only). Pass-through the
-                // shape it already produces.
+                // EndorsementService::getEndorseEligibility, the READ-ONLY
+                // preflight for the vouch write path. It is vouch-aligned:
+                // it delegates to the same Neutral-standing tier gate vouch
+                // uses, AttestationService::getViewerActionPermissions()
+                // ['can_vouch']. Pass-through the shape it already produces.
+                //
+                // This used to say it mirrored "the gates inside
+                // endorsePage". That method is retired and so are the
+                // legacy quest / account-age / fraud gates it held, so the
+                // sentence pointed at a gate set that no longer decides
+                // anything. See getEndorseEligibility's own docblock.
                 'can_endorse'        => $endorseEligibility,
                 'can_post_as_entity' => $viewerIsClaimer ? self::allow() : self::deny(null, 'not_claimer'),
                 'can_edit_bio'       => $viewerIsClaimer ? self::allow() : self::deny(null, 'not_claimer'),

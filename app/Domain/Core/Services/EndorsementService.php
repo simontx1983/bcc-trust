@@ -69,8 +69,14 @@ class EndorsementService {
     }
 
     /**
-     * Read-only eligibility check — mirrors the gates the legacy write
-     * path enforced but without mutating. Returns the §L5 Permission shape:
+     * Read-only eligibility check for the vouch write path, deciding
+     * without mutating. Three gates, in this order: the viewer must be
+     * signed in, must not be vouching for their own page (except under
+     * BCC_TRUST_TEST_MODE), and must pass the viewer's vouch tier gate
+     * — `AttestationService::getViewerActionPermissions()['can_vouch']`,
+     * reached through {@see self::resolveViewerVouchGate()}.
+     *
+     * Returns the §L5 Permission shape:
      *
      *   {allowed: bool, unlock_hint: string|null, reason_code: string|null}
      *
