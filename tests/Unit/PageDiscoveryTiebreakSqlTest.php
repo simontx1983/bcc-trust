@@ -348,6 +348,19 @@ namespace BCC\Trust\Core\Tests\Unit {
                     $sql
                 );
             }
+
+            // Only a stored `active` is judged: on chains whose index lists
+            // only the active set, every correct `inactive` row is one no run
+            // returns. `inactive` and `jailed` keep the plain allowlist.
+            foreach (['inactive', 'jailed'] as $status) {
+                $GLOBALS['wpdb']->results = [];
+                $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', $status, null);
+                foreach (self::discoveryStatements() as $sql) {
+                    self::assertStringContainsString("v_chain.status = '{$status}'", $sql);
+                    self::assertStringContainsString('v_chain.chain_id IN (3,8)', $sql, $status);
+                    self::assertStringNotContainsString('last_indexed_at', $sql, $status);
+                }
+            }
         }
     }
 

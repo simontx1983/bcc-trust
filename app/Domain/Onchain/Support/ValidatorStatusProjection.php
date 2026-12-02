@@ -26,12 +26,20 @@ if (!defined('ABSPATH')) {
  *
  *  2. THE CHAIN ANSWERS, BUT NO LONGER LISTS THE VALIDATOR. A validator that
  *     left the set (or a row from an endpoint the chain no longer serves)
- *     is never returned again, so it too keeps its last value. A row that
- *     UNSEEN_RUNS consecutive clean index runs of its chain did not return
- *     reads `unknown`: its `last_indexed_at` (stamped by every clean run that
- *     returns it) is older than the UNSEEN_RUNS-th most recent clean run
- *     ({@see ValidatorIndexCleanRuns}). A chain with fewer recorded clean
- *     runs than that judges no row this way yet.
+ *     is never returned again, so it too keeps its last value. A row STORED
+ *     AS `active` that UNSEEN_RUNS consecutive clean index runs of its chain
+ *     did not return reads `unknown`: its `last_indexed_at` (stamped by every
+ *     clean run that returns it) is older than the UNSEEN_RUNS-th most recent
+ *     clean run ({@see ValidatorIndexCleanRuns}). A chain with fewer recorded
+ *     clean runs than that judges no row this way yet.
+ *
+ *     ⚠ ONLY `active` IS JUDGED. On the Cosmos family (the bonded set) and
+ *     Polkadot (the elected set) the index lists only the ACTIVE set, and
+ *     enrichment re-reads every other row one by one and writes its status.
+ *     So a stored `inactive` or `jailed` is a status a fetch saw, on a row no
+ *     index run returns by construction: judging it would hide every correct
+ *     `inactive` behind `unknown`. The stale claim this catches is the one
+ *     nothing corrects, a row stuck at `active`.
  *
  * Nothing is written. The stored row keeps the provider's value, so a chain
  * that answers again, or a validator a clean run returns again, reads its
@@ -53,6 +61,9 @@ final class ValidatorStatusProjection
      * changed between pages, say) never hides a validator by itself.
      */
     public const UNSEEN_RUNS = 2;
+
+    /** The one stored status the unseen rule judges (see the class docblock). */
+    public const UNSEEN_JUDGES = 'active';
 
     /** What a stale chain's validators read. */
     public const UNKNOWN = 'unknown';
@@ -93,6 +104,12 @@ final class ValidatorStatusProjection
     /**
      * Did the last UNSEEN_RUNS clean runs of $chainId all leave this row out?
      * A row never stamped (null) counts as unseen once the chain has a cutoff.
+     * That includes a validator first inserted by the admin manual fetch
+     * (ChainsPage), which upserts without stamping because it has no
+     * partial-fetch detection: on a chain with a cutoff it reads unseen until
+     * the next scheduled clean run returns it (at most one 4-hourly run).
+     *
+     * Says nothing about the stored status; readers ask readsUnseen().
      */
     public static function isUnseen(int $chainId, ?string $lastIndexedAt): bool
     {
@@ -102,15 +119,25 @@ final class ValidatorStatusProjection
     }
 
     /**
+     * Does this row read `unknown` because its chain no longer lists it? Only
+     * a stored UNSEEN_JUDGES (`active`) row is judged; any other stored
+     * status is one a fetch saw, and shows as stored.
+     */
+    public static function readsUnseen(string $status, int $chainId, ?string $lastIndexedAt): bool
+    {
+        return $status === self::UNSEEN_JUDGES && self::isUnseen($chainId, $lastIndexedAt);
+    }
+
+    /**
      * The status a member sees: the stored one, or `unknown` on a stale chain
-     * or for a row its chain no longer lists.
+     * or for an `active` row its chain no longer lists.
      *
      * ⚠ $lastIndexedAt IS REQUIRED, not defaulted: a reader that forgot to
      * select the column must not silently skip the second check.
      */
     public static function effective(string $status, int $chainId, ?string $lastIndexedAt): string
     {
-        return self::isStale($chainId) || self::isUnseen($chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
+        return self::isStale($chainId) || self::readsUnseen($status, $chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
     }
 
     /**
@@ -135,14 +162,19 @@ final class ValidatorStatusProjection
 
     /**
      * The unseen cutoff of each chain in $chainIds that has one, for an SQL
-     * filter: a row on such a chain matches only when its `last_indexed_at`
-     * is at or after its chain's cutoff.
+     * filter on $status: a row on such a chain matches only when its
+     * `last_indexed_at` is at or after its chain's cutoff. Empty unless
+     * $status is UNSEEN_JUDGES, since no other stored status is judged.
      *
      * @param list<int> $chainIds
      * @return array<int, string>
      */
-    public static function unseenCutoffs(array $chainIds): array
+    public static function unseenCutoffs(string $status, array $chainIds): array
     {
+        if ($status !== self::UNSEEN_JUDGES) {
+            return [];
+        }
+
         $cutoffs = [];
         foreach ($chainIds as $chainId) {
             $cutoff = self::unseenCutoff((int) $chainId);

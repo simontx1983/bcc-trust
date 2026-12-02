@@ -206,8 +206,9 @@ final class PageDiscoveryRepository
                 $where[] = '1 = 0';
             } else {
                 // A chain with an unseen cutoff matches only the validators
-                // its clean index runs still list (ValidatorStatusProjection);
-                // every other current chain matches as before.
+                // its clean index runs still list (ValidatorStatusProjection,
+                // which gives cutoffs for `status=active` only); every other
+                // current chain matches as before.
                 $plain      = [];
                 $pairTerms  = [];
                 $pairParams = [];

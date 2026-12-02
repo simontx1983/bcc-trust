@@ -154,7 +154,47 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::threeCleanRuns(3);
             ValidatorIndexCleanRuns::record(4, self::R0);
 
-            self::assertSame([3 => self::R1], ValidatorStatusProjection::unseenCutoffs([3, 4, 5, 0]));
+            self::assertSame([3 => self::R1], ValidatorStatusProjection::unseenCutoffs('active', [3, 4, 5, 0]));
+        }
+
+        /**
+         * Only a stored `active` is judged. On the Cosmos family and Polkadot
+         * the index lists only the active set and enrichment writes every
+         * other row's status, so a correct `inactive` is a row no clean run
+         * returns: it must keep showing `inactive`, never `unknown`.
+         *
+         * @return iterable<string, array{0: string, 1: string}>
+         */
+        public static function storedStatuses(): iterable
+        {
+            yield 'active is judged'      => ['active', 'unknown'];
+            yield 'inactive shows'        => ['inactive', 'inactive'];
+            yield 'jailed shows'          => ['jailed', 'jailed'];
+            yield 'an empty status shows' => ['', ''];
+        }
+
+        #[\PHPUnit\Framework\Attributes\DataProvider('storedStatuses')]
+        public function testOnlyAStoredActiveIsJudgedUnseen(string $stored, string $expected): void
+        {
+            self::heardFrom(self::CHAIN, 60);
+            self::threeCleanRuns();
+
+            foreach ([self::R2, null] as $unseenAt) {
+                self::assertTrue(ValidatorStatusProjection::isUnseen(self::CHAIN, $unseenAt), 'the row IS unseen');
+                self::assertSame($stored === 'active', ValidatorStatusProjection::readsUnseen($stored, self::CHAIN, $unseenAt));
+                self::assertSame($expected, ValidatorStatusProjection::effective($stored, self::CHAIN, $unseenAt));
+            }
+            self::assertFalse(ValidatorStatusProjection::readsUnseen($stored, self::CHAIN, self::R0), 'a listed row is never unseen');
+        }
+
+        public function testUnseenCutoffsAreForTheActiveFilterOnly(): void
+        {
+            self::threeCleanRuns(3);
+
+            foreach (['inactive', 'jailed', '', 'unknown', 'Active'] as $status) {
+                self::assertSame([], ValidatorStatusProjection::unseenCutoffs($status, [3]), "status '{$status}'");
+            }
+            self::assertSame([3 => self::R1], ValidatorStatusProjection::unseenCutoffs('active', [3]));
         }
 
         public function testTheCutoffIsReadOncePerRequest(): void
@@ -220,13 +260,13 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             $signals = new \ReflectionMethod(CardViewService::class, 'resolveOnchainSignals');
             $signals->setAccessible(true);
-            $card = static fn (?string $at): object => (object) [
-                'status' => 'active', 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
+            $card = static fn (?string $at, string $status = 'active'): object => (object) [
+                'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000', 'self_stake' => '10', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $at,
             ];
-            $stats = static fn (?string $at): object => (object) [
-                'moniker' => 'Validator One', 'status' => 'active', 'commission_rate' => '5.00', 'total_stake' => '1000',
+            $stats = static fn (?string $at, string $status = 'active'): object => (object) [
+                'moniker' => 'Validator One', 'status' => $status, 'commission_rate' => '5.00', 'total_stake' => '1000',
                 'delegator_count' => '12', 'native_token' => 'atom', 'chain_name' => 'Cosmos Hub', 'page_slug' => null,
                 'chain_id' => self::CHAIN, 'last_indexed_at' => $at,
             ];
@@ -235,6 +275,13 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame('unknown', $signals->invoke(null, 'validator', 9, [$card(self::R2)])['status'] ?? 'missing');
             self::assertSame('active', ValidatorGroupsEndpoint::composeValidatorStats($stats(self::R1), null)['status'] ?? 'missing');
             self::assertSame('unknown', ValidatorGroupsEndpoint::composeValidatorStats($stats(null), null)['status'] ?? 'missing');
+
+            // A stored `inactive` (or `jailed`) is a status a fetch saw: an
+            // unlisted row with it shows as stored on both readers.
+            foreach (['inactive', 'jailed'] as $stored) {
+                self::assertSame($stored, $signals->invoke(null, 'validator', 9, [$card(self::R2, $stored)])['status'] ?? 'missing');
+                self::assertSame($stored, ValidatorGroupsEndpoint::composeValidatorStats($stats(null, $stored), null)['status'] ?? 'missing');
+            }
         }
 
         /** The three readers' queries select the column the projection needs. */

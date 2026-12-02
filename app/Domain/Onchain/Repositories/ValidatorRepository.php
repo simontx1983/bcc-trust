@@ -749,8 +749,8 @@ final class ValidatorRepository
      * Called only after a fetch passed partial-fetch detection, with the
      * run's own start instant, which {@see \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns}
      * records too. So a row is "returned by run R" exactly when its
-     * `last_indexed_at >= R`. ValidatorStatusProjection reads a row that the
-     * last two clean runs left out as `unknown`.
+     * `last_indexed_at >= R`. ValidatorStatusProjection reads an `active` row
+     * that the last two clean runs left out as `unknown`.
      *
      * A separate, bounded statement (500 addresses each), not part of
      * bulkUpsert's change detection: stamping every returned row is the

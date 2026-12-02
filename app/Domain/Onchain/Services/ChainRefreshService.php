@@ -718,8 +718,8 @@ class ChainRefreshService
 
                         if (!$isPartialFetch) {
                             // Rows this clean run returned are still listed;
-                            // ValidatorStatusProjection reads a row the last
-                            // two clean runs left out as `unknown`. The run
+                            // ValidatorStatusProjection reads an `active` row
+                            // the last two clean runs left out as `unknown`. The run
                             // counts only if every stamp landed: a failed
                             // write must never make listed rows read unseen.
                             $listed = [];
