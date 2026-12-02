@@ -62,6 +62,9 @@ final class GroupNameFilterIntegrationTest extends TestCase
     protected function setUp(): void
     {
         global $wpdb;
+        // GET /halls builds each Hall's card through GroupContextResolver, which
+        // reads the post (get_post) and primes caches: the shared real-row doubles.
+        require_once __DIR__ . '/blog-tab-visibility-integration-stubs.php';
         $wpdb->query(
             "CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_group_members` (
                 gm_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

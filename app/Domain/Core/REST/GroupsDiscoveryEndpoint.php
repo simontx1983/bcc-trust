@@ -370,7 +370,9 @@ final class GroupsDiscoveryEndpoint
                     // (GroupActivityHeatService): no stat, never a guessed 0.
                     'posts_last_7d'    => $row['activity']['posts_last_7d'] ?? null,
                     'active_members_7d' => $row['activity']['active_members_7d'] ?? null,
-                    ...($hallFacts[$groupId] ?? []),
+                    'hall_kind'        => $hallFacts[$groupId]['hall_kind'] ?? null,
+                    'topic_label'      => $hallFacts[$groupId]['topic_label'] ?? null,
+                    'validator_count'  => $hallFacts[$groupId]['validator_count'] ?? null,
                     'can_join'                 => $joinFields['can_join'],
                     'can_request_join'         => $joinFields['can_request_join'],
                     'viewer_membership_status' => $joinFields['viewer_membership_status'],

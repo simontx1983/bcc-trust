@@ -287,6 +287,10 @@ final class GroupsService
         $chainTag = $chainMap[$groupId] ?? null;
 
         $description  = self::truncateDescription((string) $row->post_content);
+        // Topic Halls (F-597): a Hall's kind, topic and validators.
+        $hallFacts    = $ctx->type === GroupType::Hall
+            ? (HallCardFacts::forHalls([$groupId], [$groupId => $chainTag])[$groupId] ?? null)
+            : null;
         $trustMinWire = $trustGateMin > 0 ? $trustGateMin : null;
 
         // §4.4 card convergence (additive): the full community Card,
@@ -312,10 +316,9 @@ final class GroupsService
                 // then shows no posts or active stat (GroupActivityHeatService).
                 'posts_last_7d'    => $activity['posts_last_7d'],
                 'active_members_7d' => $activity['active_members_7d'] ?? null,
-                // Topic Halls (F-597): a Hall's kind, topic and validators.
-                ...($ctx->type === GroupType::Hall
-                    ? (HallCardFacts::forHalls([$groupId], [$groupId => $chainTag])[$groupId] ?? [])
-                    : []),
+                'hall_kind'        => $hallFacts['hall_kind'] ?? null,
+                'topic_label'      => $hallFacts['topic_label'] ?? null,
+                'validator_count'  => $hallFacts['validator_count'] ?? null,
                 // F-244: the page's own verdicts (real holder check here),
                 // so the hero card and the membership strip cannot disagree.
                 'can_join'                 => $permissions['can_join'],
