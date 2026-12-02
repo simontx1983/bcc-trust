@@ -190,6 +190,7 @@ final class PageOwnershipAlignerTest extends TestCase
     public function testAPageWithNoOwnerLeftIsReleased(): void
     {
         \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked         = true; // their own claim on the page ended
 
         self::assertSame('aligned', A::align(self::PAGE));
         self::assertSame(['release:501:5', 'bonus_clear:501'], \AlignWorld::$calls);
@@ -211,6 +212,42 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame([self::PAGE], A::pending());
     }
 
+    /** F-611: no owner left, but the author is a living user the claims never named: left alone and reported. */
+    public function testALivingAuthorTheClaimsNeverNamedIsNotReleased(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 9; // a manual reassignment, or a legacy author
+        \AlignWorld::$hadRevoked         = false;
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$calls, 'nothing released, no bonus cleared');
+        self::assertSame(9, \AlignWorld::$author[self::PAGE]);
+        self::assertContains('validator_relationships/page_owner_misaligned', \AlignWorld::$metrics);
+        self::assertSame([self::PAGE], A::pending(), 'still queued and listed for the health view');
+    }
+
+    public function testAnUnclaimedPageWhoseAuthorsAccountIsGoneIsReleased(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$deletedUsers       = [5];
+
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame(['release:501:5', 'bonus_clear:501'], \AlignWorld::$calls);
+    }
+
+    public function testAnUnreadableDepartureNeverReleases(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 5;
+        foreach (['existence', 'revoked_row'] as $failing) {
+            \AlignWorld::$existenceReadFails = $failing === 'existence';
+            \AlignWorld::$hadRevoked         = $failing === 'revoked_row' ? null : false;
+            A::schedule(self::PAGE);
+
+            self::assertSame('unknown', A::align(self::PAGE), $failing);
+        }
+        self::assertSame([], \AlignWorld::$calls, 'unknown never releases');
+        self::assertSame(5, \AlignWorld::$author[self::PAGE]);
+    }
+
     public function testAnUnreadableOrAmbiguousPageDoesNothing(): void
     {
         \AlignWorld::$author[self::PAGE] = 5;
@@ -226,6 +263,7 @@ final class PageOwnershipAlignerTest extends TestCase
     public function testASkippedReleaseStaysQueued(): void
     {
         \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked         = true;
         \AlignWorld::$releaseSkips       = true; // e.g. banned on the page (F-360)
 
         self::assertSame('misaligned', A::align(self::PAGE));
@@ -259,6 +297,7 @@ final class PageOwnershipAlignerTest extends TestCase
     public function testTheSweepAlignsABoundedBatch(): void
     {
         \AlignWorld::$options[A::PENDING] = []; // only the pages below
+        \AlignWorld::$hadRevoked          = true; // each author's own claim ended, so each page is released
         for ($p = 2000; $p < 2000 + A::SWEEP_BATCH + 10; $p++) {
             A::schedule($p);
             \AlignWorld::$author[$p] = 7;
