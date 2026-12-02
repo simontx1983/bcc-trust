@@ -304,6 +304,26 @@ namespace BCC\Trust\Core\Services {
 
                 return [];
             }
+
+            /**
+             * ⚠ ADDED when main's `buildFlags()` moved from
+             * `resolveFlags()` to this gated accessor — the real one asks
+             * `viewerMaySeeFlags()` first and answers `[]` for a viewer who
+             * may not see them.
+             *
+             * This double has no flags to gate, so it answers the empty
+             * list either way. ⇒ That makes it fine for the cover tests
+             * here and USELESS for a test about flag visibility: such a
+             * test would pass against a double that never returns any.
+             *
+             * @return list<string>
+             */
+            public static function flagsForViewer(int $userId, int $viewerId): array
+            {
+                unset($userId, $viewerId);
+
+                return [];
+            }
         }
     }
 
@@ -331,6 +351,40 @@ namespace BCC\Trust\Core\Services {
                     'can_report'       => $refused,
                 ];
             }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Support {
+    // F-341's section gate resolves the admin exemption for the VIEWER
+    // being served (ProfileAccess::exemptFor), so it reaches these two
+    // from this namespace. Shadowed so nothing here touches WordPress.
+    //
+    // Minimal: no request user, and user_can() DEFERS to a global one when
+    // a suite defined it. This world gains no admin viewer it did not have.
+    if (!\function_exists('BCC\Trust\Core\Support\get_current_user_id')) {
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
+
+    if (!\function_exists('BCC\Trust\Core\Support\user_can')) {
+        function user_can($user, string $capability, ...$args): bool
+        {
+            return \function_exists('user_can')
+                && \user_can($user, $capability, ...$args);
+        }
+    }
+
+    // The About gate reads the show-flag through this namespace too.
+    if (!\function_exists('BCC\Trust\Core\Support\get_user_meta')) {
+        /** @return mixed */
+        function get_user_meta($userId, $key = '', $single = false)
+        {
+            unset($userId, $key);
+
+            return $single ? '' : [];
         }
     }
 }

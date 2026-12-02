@@ -105,7 +105,18 @@ namespace BCC\Trust\Core\REST {
         /** @return mixed */
         function get_user_meta(int $userId, string $key = '', bool $single = false)
         {
-            return $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+            $value = $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+
+            // ⚠⚠ AN ARRAY IS RETURNED SERIALIZED, as the database holds it.
+            // WordPress stores an array meta value through maybe_serialize(),
+            // and since F-610 the per-Hall hide list is read through the
+            // guarded reader, which sees raw column text. Returning the array
+            // itself made the repository double stringify it to '' -- it keeps
+            // only scalars -- so every stored-hide-list case read as empty and
+            // the assertions proved nothing.
+            //
+            // Scalars pass through untouched, which is every other key here.
+            return is_array($value) ? serialize($value) : $value;
         }
     }
 
@@ -161,7 +172,18 @@ namespace BCC\Trust\Core\Support {
         {
             unset($single);
 
-            return $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+            $value = $GLOBALS['__bcc_prefs_meta'][$userId][$key] ?? '';
+
+            // ⚠⚠ AN ARRAY IS RETURNED SERIALIZED, as the database holds it.
+            // WordPress stores an array meta value through maybe_serialize(),
+            // and since F-610 the per-Hall hide list is read through the
+            // guarded reader, which sees raw column text. Returning the array
+            // itself made the repository double stringify it to '' -- it keeps
+            // only scalars -- so every stored-hide-list case read as empty and
+            // the assertions proved nothing.
+            //
+            // Scalars pass through untouched, which is every other key here.
+            return is_array($value) ? serialize($value) : $value;
         }
     }
 
@@ -186,6 +208,32 @@ namespace BCC\Trust\Core\Support {
             $GLOBALS['__bcc_prefs_meta'][$userId][$key] = $value;
 
             return true;
+        }
+    }
+
+    // ⚠ F-270: the groups switch reads through ProfileAccess, whose gate
+    // resolves the §F-02 exemption FOR THE VIEWER BEING SERVED -- so both
+    // of these are now reachable from this namespace. Neither existed
+    // here in any namespace, so the call fatalled rather than answering.
+    //
+    // Modelled on profile-section-visibility-stubs.php, which carries the
+    // same pair for the same reason. Minimal on purpose: NO request user
+    // and NO admin, so no suite gains a privileged viewer it did not
+    // already have. A suite that wants one shadows these itself.
+    if (!function_exists(__NAMESPACE__ . '\get_current_user_id')) {
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\user_can')) {
+        /** @param mixed $user */
+        function user_can($user, string $capability, ...$args): bool
+        {
+            unset($user, $capability, $args);
+
+            return false;
         }
     }
 

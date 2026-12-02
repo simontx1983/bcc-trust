@@ -41,6 +41,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Core\Repositories\UserMetaRepository;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -99,6 +101,57 @@ final class ProfileSectionVisibility
     ];
 
     /**
+     * Read every show-flag for a LIST of members in one statement.
+     *
+     * ⚠⚠ WITHOUT THIS, A LIST IS N+1. {@see hides()} reads through
+     * `UserMetaRepository::valuesOrUnknown()`, which memoizes per
+     * (user, key) — but nothing primed these particular keys:
+     * `PrivacySettings::prime()` reads its own `ALL_KEYS`, and the
+     * `bcc_show_*_on_profile` keys are not among them. So each member
+     * card issued its own read, which on a directory or watchers page
+     * is one statement per member.
+     *
+     * This is a prime, not a cache of its own: the call populates
+     * `UserMetaRepository`'s memo and the return value is deliberately
+     * ignored. Every later `hides()` for a primed member is a memo
+     * hit.
+     *
+     * ⚠ All four show-flags are primed, not only the one a given
+     * surface needs, because `read()` takes them in ONE statement
+     * (`MAX_KEYS` is 10) — so a narrower prime would cost the same
+     * query and serve fewer callers.
+     *
+     * ⚠ An UNTRUSTED read memoizes nothing, by design: each member
+     * then reads for itself and {@see hides()} answers "hidden" for
+     * each. Slower and private, rather than fast and wrong.
+     *
+     * ⚠ `valuesOrUnknown()` REFUSES more than `BATCH_MAX` (1000)
+     * members rather than truncating, which would silently leave the
+     * tail unprimed. Card lists are bounded far below that; a caller
+     * that is not must chunk.
+     *
+     * @param list<int> $ownerIds
+     */
+    public static function prime(array $ownerIds): void
+    {
+        $ids = [];
+        foreach ($ownerIds as $id) {
+            $intId = (int) $id;
+            if ($intId > 0) {
+                $ids[$intId] = true;
+            }
+        }
+        if ($ids === []) {
+            return;
+        }
+
+        UserMetaRepository::valuesOrUnknown(
+            array_keys($ids),
+            array_merge(array_values(self::SHOW_META), [ProfileAccess::META_SHOW_GROUPS])
+        );
+    }
+
+    /**
      * Is `$section` hidden from this viewer on `$ownerId`'s profile?
      *
      * The owner always sees their own sections, and an admin keeps the
@@ -118,7 +171,11 @@ final class ProfileSectionVisibility
         if ($viewerId > 0 && $viewerId === $ownerId) {
             return false;
         }
-        if (ProfileAccess::viewerIsExemptFromVisibility()) {
+        // The viewer is not always the request's user: a card list can
+        // be composed for one member while another is signed in, and an
+        // async or fan-out build has no current user at all. So the
+        // exemption is resolved for the VIEWER being served.
+        if (ProfileAccess::exemptFor($viewerId)) {
             return false;
         }
 
@@ -128,15 +185,25 @@ final class ProfileSectionVisibility
         }
 
         // Halls: one implementation, F-270's. See SHOW_META's note.
+        //
+        // ⚠ The viewer goes WITH it. That gate resolves the owner and
+        // the exemption itself, which the two short-circuits above have
+        // already settled for this call — harmless, and it is what lets
+        // the gate be correct for a caller that has not.
         if ($section === self::SECTION_HALLS) {
-            return !ProfileAccess::showsGroupsOnProfile($ownerId);
+            return !ProfileAccess::showsGroupsOnProfile($ownerId, $viewerId);
         }
 
         if (!isset(self::SHOW_META[$section])) {
             return false;
         }
 
-        return !self::showFlag($ownerId, self::SHOW_META[$section]);
+        $shown = self::showFlagOrUnknown($ownerId, self::SHOW_META[$section]);
+
+        // A read that could not be trusted HIDES. The owner and the
+        // exempt already returned above, so this is only ever the
+        // answer given to a viewer the setting applies to.
+        return $shown === null ? true : !$shown;
     }
 
     /** The inverse of {@see hides()}, for readability at call sites. */
@@ -172,31 +239,19 @@ final class ProfileSectionVisibility
     /**
      * Read one `bcc_show_*` flag. ABSENT MEANS ON.
      *
-     * ⚠ The permissive default is the whole point: these switches preserve
-     * today's behaviour until a member opts out, so a missing meta row must
-     * never read as "hidden" — that would blank the profile of every
-     * account that has never opened the setting.
+     * ⭐ DELEGATED, not implemented here. This reader and its
+     * strictest-row rule now live on {@see ProfileAccess::showFlagOrUnknown()},
+     * beside the meta keys, because F-270's groups switch needs the SAME
+     * reader and its own copy was the one still failing open. The
+     * docblock this replaces had to say "it is EXACTLY what F-270's
+     * showsGroupsOnProfile() already does … change BOTH or neither" — a
+     * comment standing in for a mechanism. There is now one reader, so
+     * the five switches cannot disagree.
      *
-     * `'1'`/`1`/`'true'` are ON. ABSENT or '' is ON — that is the
-     * permissive default, and it is the case that matters, because it is
-     * every account that has never opened the setting.
-     *
-     * ⚠ AN UNRECOGNISED VALUE HIDES, because `filter_var` without
-     * NULL_ON_FAILURE answers false for it. That is deliberate rather than
-     * ideal: it is EXACTLY what F-270's
-     * {@see ProfileAccess::showsGroupsOnProfile()} already does, and the
-     * Halls section delegates there — so treating unrecognised values more
-     * permissively here would make the five show-switches disagree with
-     * each other on corrupt data. Unreachable in practice: the only writer
-     * stores "1"/"0". If this is ever revisited, change BOTH or neither.
+     * @return bool|null true shown, false hidden, null NOT READ
      */
-    private static function showFlag(int $ownerId, string $metaKey): bool
+    private static function showFlagOrUnknown(int $ownerId, string $metaKey): ?bool
     {
-        $raw = get_user_meta($ownerId, $metaKey, true);
-        if (!is_scalar($raw) || trim((string) $raw) === '') {
-            return true;
-        }
-
-        return filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+        return ProfileAccess::showFlagOrUnknown($ownerId, $metaKey);
     }
 }

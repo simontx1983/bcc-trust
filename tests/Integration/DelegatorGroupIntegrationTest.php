@@ -19,7 +19,7 @@ use BCC\Trust\Onchain\Services\NftGroupGateService;
 use BCC\Trust\Onchain\Services\ValidatorGroupProvisioningService;
 use BCC\Trust\Onchain\Services\ValidatorGroupRevokeService;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
-use BCC\Trust\Onchain\Support\Bech32;
+use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -86,6 +86,12 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
     protected function setUp(): void
     {
+        // A validator claim now writes its relationship log row in the same
+        // run, and the log's HMAC key derives from BCC_ENCRYPTION_KEY (set
+        // in every deployed environment). Separate process: safe to define.
+        if (!defined('BCC_ENCRYPTION_KEY')) {
+            define('BCC_ENCRYPTION_KEY', 'page-claim-integration-test-key');
+        }
         require_once dirname(__DIR__) . '/Stubs/delegator-group-stubs.php';
         // F-296: the bell reads exclude blocked members, fail-closed.
         $this->ensurePeepSoBlocksTable();

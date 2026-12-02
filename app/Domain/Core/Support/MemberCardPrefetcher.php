@@ -58,9 +58,11 @@ namespace BCC\Trust\Core\Support;
 
 use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\MessagesService;
+use BCC\Trust\Core\ValueObjects\CapabilityDecision;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) {
@@ -94,6 +96,13 @@ final class MemberCardPrefetcher
             // WP user rows + usermeta (handle, privacy, moderation
             // flags) — two queries for the whole page.
             cache_users($idList);
+
+            // F-341's section show-flags, in ONE statement for the page.
+            // `cache_users()` above does NOT cover them: these keys are
+            // read through bcc-core's UserMetaRepository, whose memo is
+            // separate from WP's meta cache, and nothing else primes
+            // them. Without this, every member card reads its own.
+            ProfileSectionVisibility::prime($idList);
 
             $reputationIds = $idList;
             if ($viewerId > 0 && !isset($ids[$viewerId])) {
@@ -163,6 +172,37 @@ final class MemberCardPrefetcher
             ? MessagesService::canMessageMany($viewerId, $idList)
             : [];
 
+        // The viewer's own write_review decision (each card's can_review),
+        // which depends on the viewer alone: read once for the page rather
+        // than once per card. Tagged with the viewer it was read for;
+        // viewerWriteReview() hands it out for that viewer only.
+        // ⚠ VIEWER-SCOPED, like message_eligibility.
+        $map['viewer_write_review'] = $viewerId > 0 && $idList !== []
+            ? [
+                'viewer_id' => $viewerId,
+                'decision'  => \BCC\Trust\Core\Plugin::instance()->capabilityResolver()->can($viewerId, 'write_review'),
+            ]
+            : null;
+
         return $map;
+    }
+
+    /**
+     * The page's write_review decision for $viewerId from a bundle primeFor()
+     * built, or null when the bundle has none, or was built for another
+     * viewer (the card then reads it itself, so a mismatched bundle can
+     * never lend one viewer's decision to another).
+     *
+     * @param array<string, mixed>|null $prefetched
+     */
+    public static function viewerWriteReview(?array $prefetched, int $viewerId): ?CapabilityDecision
+    {
+        $entry = $prefetched['viewer_write_review'] ?? null;
+        if (!is_array($entry) || ($entry['viewer_id'] ?? null) !== $viewerId) {
+            return null;
+        }
+        $decision = $entry['decision'] ?? null;
+
+        return $decision instanceof CapabilityDecision ? $decision : null;
     }
 }

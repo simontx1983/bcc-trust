@@ -23,7 +23,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
-use BCC\Trust\Onchain\Support\Bech32;
+use BCC\Core\Crypto\Bech32;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -80,7 +80,14 @@ class ClaimService {
      * F-14: why a claim was revoked. A closed list — it is written to the
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
-    public const REVOKE_REASONS = ['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted'];
+    public const REVOKE_REASONS = [
+        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted',
+        // Validator relationship changes (ValidatorRelationshipService):
+        // a staff revoke's reasons, a staff link cancelled, and a staff or
+        // node-key owner replaced by a wallet proof.
+        'linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed',
+        'link_cancelled', 'superseded_by_proof',
+    ];
 
     /**
      * Max wallets checked per claim match (Phase 8). Each wallet on the
@@ -111,9 +118,15 @@ class ClaimService {
      * Checks if the user has a connected wallet that matches the entity's
      * on-chain owner/operator. If matched, records a verified claim.
      *
-     * @return array{success: bool, message: string, claim_id?: int, role?: string, needs_wallet?: bool, chain_slug?: string, error?: string, is_primary?: bool, reason_code?: string}
+     * A VALIDATOR operator claim goes through
+     * ValidatorRelationshipService::claimByWallet(): the relationship lock
+     * order, the log rows, the supersede of a staff-approved owner, and the
+     * page mirror for $pageId in the same run (`mirror_written`). A
+     * collection claim keeps createExclusiveClaim(), and its caller mirrors it.
+     *
+     * @return array{success: bool, message: string, claim_id?: int, role?: string, needs_wallet?: bool, chain_slug?: string, error?: string, is_primary?: bool, reason_code?: string, mirror_written?: bool}
      */
-    public static function claim(int $userId, string $entityType, int $entityId): array {
+    public static function claim(int $userId, string $entityType, int $entityId, int $pageId = 0): array {
         // §M suspension gate at the SERVICE boundary (F-109), admin bypass
         // OFF. PagesEndpoint gates first; this holds for any future caller.
         if (!\BCC\Core\Permissions\Permissions::is_not_suspended($userId, false)) {
@@ -197,14 +210,16 @@ class ClaimService {
 
         // ── Exclusivity gate: only one operator/creator per entity ────────
         if (in_array($match['role'], self::EXCLUSIVE_ROLES, true)) {
-            $result = ClaimRepository::createExclusiveClaim(
-                $userId,
-                $entityType,
-                $entityId,
-                $match['wallet_address'],
-                $match['chain_id'],
-                $match['role']
-            );
+            $result = ($entityType === 'validator' && $match['role'] === 'operator')
+                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId)
+                : ClaimRepository::createExclusiveClaim(
+                    $userId,
+                    $entityType,
+                    $entityId,
+                    $match['wallet_address'],
+                    $match['chain_id'],
+                    $match['role']
+                );
 
             if (!$result['success']) {
                 return $result;
@@ -216,11 +231,12 @@ class ClaimService {
             do_action('bcc_onchain_claim_verified', $userId, $entityType, $entityId, $match['role']);
 
             return [
-                'success'    => true,
-                'message'    => self::successMessage($entityType, $match['role']),
-                'claim_id'   => $claimId,
-                'role'       => $match['role'],
-                'is_primary' => true,
+                'success'        => true,
+                'message'        => self::successMessage($entityType, $match['role']),
+                'claim_id'       => $claimId,
+                'role'           => $match['role'],
+                'is_primary'     => true,
+                'mirror_written' => (bool) ($result['mirror_written'] ?? false),
             ];
         }
 
@@ -615,11 +631,12 @@ class ClaimService {
      * Decode a bech32 address to its raw address bytes (binary string).
      * Returns null on invalid input (including failed checksum). Pure function — no instance state.
      *
-     * Delegates to the shared Bech32 support class which performs full
-     * polymod checksum verification before returning bytes.
+     * Delegates to bcc-core's strict Crypto\Bech32 decoder: checksum, case,
+     * length and padding are all verified, so only one spelling of an
+     * address decodes (a non-canonical spelling no encoder writes does not).
      */
     private static function bech32DecodeToBytes(string $bech32): ?string {
-        return Bech32::decodeToBytes($bech32);
+        return Bech32::decode($bech32)['bytes'] ?? null;
     }
 
     /**
@@ -670,12 +687,24 @@ class ClaimService {
      * ClaimRepository::revoke(), which refuses it.
      *
      * @throws \InvalidArgumentException for a reason outside REVOKE_REASONS
+     * @param array<string, mixed> $payloadExtra added to a validator claim's owner_revoked log payload
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure|\RuntimeException
      */
-    public static function revokeClaim(int $claimId, string $reason): bool
+    public static function revokeClaim(int $claimId, string $reason, string $actorKind = 'system', ?int $actorId = null, array $payloadExtra = [], ?string $evidenceNote = null): bool
     {
         if (!in_array($reason, self::REVOKE_REASONS, true)) {
             throw new \InvalidArgumentException('Unknown claim revoke reason: ' . $reason);
+        }
+
+        // A VALIDATOR owner claim ends under the relationship lock order with
+        // its log row, naming the initiator. Collection claims keep the
+        // path below.
+        $claim = ClaimRepository::claimEntityStrict($claimId);
+        if ($claim === null) {
+            return false;
+        }
+        if ($claim['entity_type'] === 'validator' && in_array($claim['claim_role'], PageClaimRolePolicy::OWNER_ROLES, true)) {
+            return ValidatorRelationshipService::endOwnerClaim($claimId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote);
         }
 
         $result = ClaimRepository::revoke($claimId);
@@ -683,6 +712,26 @@ class ClaimService {
             return false;
         }
 
+        self::afterRevokeCommitted($claimId, $result, $reason, true);
+
+        return true;
+    }
+
+    /**
+     * The post-commit steps of a revoke: audit, page release, bonus, read
+     * model, hooks. Shared by revokeClaim() and by revokes committed inside
+     * a larger transaction (ValidatorRelationshipService).
+     *
+     * $releasePagesInline false leaves the page OWNERSHIP move (PeepSo owner
+     * role, post_author, score rows, the unowned-page bonus clear) to the
+     * PageOwnershipAligner, which runs it asynchronously with no current
+     * user: a release run inline from a staff request would fire the page
+     * save handlers as that editor.
+     *
+     * @param array{revoked: bool, user_id: int, entity_type: string, entity_id: int, claim_role: string, mirror_page_ids: list<int>, bound_page_ids: list<int>} $result
+     */
+    public static function afterRevokeCommitted(int $claimId, array $result, string $reason, bool $releasePagesInline): void
+    {
         // ── COMMITTED. Nothing below may report the revoke as failed. ──
         // A throw here used to escape after the commit: the next sweep sees
         // the claim as already revoked and returns early, so the lost event
@@ -711,7 +760,7 @@ class ClaimService {
         // ⚠ BEFORE the bonus step: with the rows moved, getPageForOwner()
         // no longer resolves the user to a page they lost, so their bonus is
         // recomputed onto a page they still own.
-        foreach ($result['mirror_page_ids'] as $lostPageId) {
+        foreach ($releasePagesInline ? $result['mirror_page_ids'] : [] as $lostPageId) {
             self::afterCommit('page_release', $claimId, static function () use ($lostPageId, $userId): void {
                 \BCC\Trust\Core\Plugin::instance()->peepSoIntegration()->releaseClaimedPage((int) $lostPageId, $userId);
             });
@@ -758,8 +807,6 @@ class ClaimService {
                 $reason
             );
         });
-
-        return true;
     }
 
     /**
@@ -782,7 +829,7 @@ class ClaimService {
      * @throws \InvalidArgumentException for a reason outside REVOKE_REASONS
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure|\RuntimeException
      */
-    public static function revokeAllForUser(int $userId, string $reason, ?string $walletAddress = null, ?int $chainId = null): int
+    public static function revokeAllForUser(int $userId, string $reason, ?string $walletAddress = null, ?int $chainId = null, string $actorKind = 'system', ?int $actorId = null): int
     {
         if (!in_array($reason, self::REVOKE_REASONS, true)) {
             throw new \InvalidArgumentException('Unknown claim revoke reason: ' . $reason);
@@ -790,7 +837,32 @@ class ClaimService {
 
         $revoked = 0;
         foreach (ClaimRepository::verifiedEntityClaimIdsForUser($userId, $walletAddress, $chainId) as $claimId) {
-            if (self::revokeClaim($claimId, $reason)) {
+            if (self::revokeClaim($claimId, $reason, $actorKind, $actorId)) {
+                ++$revoked;
+            }
+        }
+
+        return $revoked;
+    }
+
+    /**
+     * Revoke up to $limit of the user's verified claims (or one wallet's),
+     * oldest first, through revokeClaim(): for a user with more than
+     * REVOKE_ALL_MAX claims, worked through in batches before an unlink or
+     * a deletion. A failed read or revoke throws; earlier revokes stand.
+     *
+     * @param array<string, mixed> $payloadExtra added to each validator claim's owner_revoked log payload
+     * @return int how many were revoked
+     */
+    public static function revokeBatchForUser(int $userId, string $reason, int $limit, ?string $walletAddress = null, ?int $chainId = null, string $actorKind = 'system', ?int $actorId = null, array $payloadExtra = [], ?string $evidenceNote = null): int
+    {
+        if (!in_array($reason, self::REVOKE_REASONS, true)) {
+            throw new \InvalidArgumentException('Unknown claim revoke reason: ' . $reason);
+        }
+
+        $revoked = 0;
+        foreach (ClaimRepository::verifiedEntityClaimIdsBatch($userId, $limit, $walletAddress, $chainId) as $claimId) {
+            if (self::revokeClaim($claimId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote)) {
                 ++$revoked;
             }
         }
@@ -811,24 +883,28 @@ class ClaimService {
      * rest of the account-deletion cleanup, no failure blocks the WordPress
      * deletion: the rows are still purged.
      */
-    public static function purgeForDeletedUser(int $userId): void
+    public static function purgeForDeletedUser(int $userId, string $actorKind = 'system', ?int $actorId = null): void
     {
         if ($userId <= 0) {
             return;
         }
+        $readFailed = false;
         try {
             $claimIds = ClaimRepository::verifiedEntityClaimIdsForUser($userId);
         } catch (\Throwable $e) {
-            $claimIds = [];
+            $claimIds   = [];
+            $readFailed = true;
             \BCC\Core\Log\Logger::error('[bcc-onchain] account deletion: claim read failed, claims purged without revoke', [
                 'user_id' => $userId,
                 'error'   => $e->getMessage(),
             ]);
         }
+        $notRevoked = 0;
         foreach ($claimIds as $claimId) {
             try {
-                self::revokeClaim($claimId, 'account_deleted');
+                self::revokeClaim($claimId, 'account_deleted', $actorKind, $actorId);
             } catch (\Throwable $e) {
+                ++$notRevoked;
                 \BCC\Core\Log\Logger::error('[bcc-onchain] account deletion: claim revoke failed', [
                     'user_id'  => $userId,
                     'claim_id' => $claimId,
@@ -836,7 +912,39 @@ class ClaimService {
                 ]);
             }
         }
+
+        // Claims about to be purged without their audited revoke (their pages
+        // may still name the deleted user): counted and put on the record,
+        // so the admin health view can find them. Best-effort.
+        if ($readFailed || $notRevoked > 0) {
+            self::afterCommit('purge_without_revoke_audit', 0, static function () use ($userId, $notRevoked, $readFailed): void {
+                \BCC\Trust\Core\Security\AuditLogger::log('claims_purged_without_revoke', $userId, [
+                    'count'       => $readFailed ? null : $notRevoked,
+                    'read_failed' => $readFailed,
+                ], 'user', 0);
+            });
+            self::afterCommit('purge_without_revoke_metric', 0, static function (): void {
+                \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'deletion_revoke_failed');
+            });
+        }
         ClaimRepository::deleteForUser($userId);
+    }
+
+    /**
+     * Who is ending a member's claims, as the relationship log names them:
+     * the member themselves, a staff member acting on them, or the system
+     * (cron, CLI: no current user). Read once at the request boundary and
+     * passed down explicitly.
+     *
+     * @return array{0: 'member'|'staff'|'system', 1: int|null}
+     */
+    public static function initiatorFor(int $subjectUserId, int $currentUserId): array
+    {
+        if ($currentUserId <= 0) {
+            return ['system', null];
+        }
+
+        return $currentUserId === $subjectUserId ? ['member', $subjectUserId] : ['staff', $currentUserId];
     }
 
     /** One post-commit step of a revoke: a failure is logged, never thrown. */
