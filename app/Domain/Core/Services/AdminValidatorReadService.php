@@ -93,6 +93,13 @@ final class AdminValidatorReadService
                 $item['owner'] = $summary['owner'];
                 $item['owner_unreadable'] = false;
             } catch (RepositoryReadFailure $e) {
+                // Only the two consistency checks are the page's data. Any
+                // other failure in here (a read added to these checks one
+                // day) is a failed read: it still fails the whole directory
+                // with 503, and the logged reason stays one of these two.
+                if (!in_array($e->dbError(), ['owner_reference_missing', 'owner_binding_mismatch'], true)) {
+                    throw $e;
+                }
                 $item['owner'] = null;
                 $item['owner_unreadable'] = true;
                 \BCC\Core\Log\Logger::error('[bcc-trust] staff validator directory: a page\'s owner references are inconsistent; shown without an owner', [

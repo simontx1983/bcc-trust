@@ -50,7 +50,15 @@ namespace BCC\Trust\Onchain\Services {
     final class ValidatorClaimSupport { public static function assess(string ...$args): array { return ['claimable' => true]; } }
     final class ValidatorRelationshipService {
         public const STAFF_REVOKE_REASONS = ['linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed'];
-        public static function lockedForStaff(string $method): bool { return $method !== 'staff'; }
+        /** A failure reason to throw from inside the directory's ownership check only (null: none). */
+        public static ?string $failInsideOwnership = null;
+        public static function lockedForStaff(string $method): bool {
+            if (self::$failInsideOwnership !== null
+                && (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2)[1]['function'] ?? '') === 'ownership') {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('stub', 'ownership', self::$failInsideOwnership);
+            }
+            return $method !== 'staff';
+        }
     }
     final class RelationshipLogHealthCheck { public static function run(): never { throw new \LogicException('GET must not run health verifier'); } }
 }

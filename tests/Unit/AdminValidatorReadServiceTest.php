@@ -259,6 +259,25 @@ final class AdminValidatorReadServiceTest extends TestCase
         Service::directory('', '', '', 0, 10);
     }
 
+    /**
+     * Only the two consistency checks become a row flag. Any other failure
+     * raised inside them (a read added there one day) still fails the whole
+     * directory, and nothing is logged or counted as a flagged row.
+     */
+    public function testAnyOtherFailureInsideTheOwnerChecksStillFailsTheWholeDirectory(): void
+    {
+        self::owner(10, 1, 22, 101);
+        \BCC\Trust\Onchain\Services\ValidatorRelationshipService::$failInsideOwnership = 'some_read_failed';
+        try {
+            Service::directory('', '', '', 0, 10);
+            self::fail('a failure other than the two consistency checks must not become a row flag');
+        } catch (RepositoryReadFailure $e) {
+            self::assertSame('some_read_failed', $e->dbError());
+        }
+        self::assertSame([], \BCC\Core\Log\Logger::$errors);
+        self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$recorded);
+    }
+
     /** The page's own reads and owner actions stay fail-closed. */
     public function testTheOrphanedPagesRelationshipsReadStillFailsClosed(): void
     {
