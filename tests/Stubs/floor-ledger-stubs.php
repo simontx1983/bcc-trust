@@ -65,6 +65,7 @@ namespace BCC\Trust\Tests\Stubs {
                 'members'          => [],
                 'posts'            => [],
                 'real_name_hidden' => [],
+                'listing_optout'   => [],
                 'bump_unread'      => false,
                 'unread_reads'     => 0,
                 'now'              => $now,
@@ -327,8 +328,31 @@ namespace BCC\Trust\Core\Support {
     if (!\class_exists(__NAMESPACE__ . '\\PrivacySettings', false)) {
         final class PrivacySettings
         {
+            /** @param list<int> $userIds */
+            public static function primeWithSearchOptOut(array $userIds): void
+            {
+                FloorLedgerFakes::record('optout_prime', \array_values(\array_map('intval', $userIds)));
+            }
+
             public static function flag(int $userId, string $key): bool
             {
+                if ($key === 'discovery_optout') {
+                    $f = FloorLedgerFakes::fixture();
+                    $v = $f['listing_optout'][$userId] ?? false;
+
+                    // 'unknown' models a read that could not be trusted:
+                    // the REAL flag() answers ON (hidden) and increments
+                    // unreadReads(), and both halves matter here — the row
+                    // drops AND the payload stops being cacheable.
+                    if ($v === 'unknown') {
+                        $GLOBALS['__bcc_floor']['unread_reads'] = (int) $f['unread_reads'] + 1;
+
+                        return true;
+                    }
+
+                    return (bool) $v;
+                }
+
                 if ($key !== 'real_name_hidden') {
                     return false;
                 }

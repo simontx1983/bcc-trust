@@ -38,9 +38,20 @@
  *   - any single member or page that cannot be judged → that row is
  *     dropped, the rest of the list stands;
  *   - a name masked during the build because a privacy flag could not be
- *     read → the list is served to THIS request only, never cached
- *     (mirrors FeedRankingService::buildHotFeedForSharedCache()).
+ *     read → the build is not written to the OBJECT cache, so the next
+ *     request reads again (mirrors
+ *     FeedRankingService::buildHotFeedForSharedCache()).
  * A genuinely empty week IS cached: the reads ran and the answer is true.
+ *
+ * ⚠⚠ "NOT CACHED" HERE MEANS THE SERVER'S OBJECT CACHE, AND ONLY THAT.
+ * The endpoint's `Cache-Control: public, max-age=300, s-maxage=300` is
+ * sent either way, so a CDN may still share a degraded response for its
+ * TTL. That is safe because every degradation above DROPS the row or
+ * masks the name before the response is built — what a shared cache can
+ * hold is the conservative answer, never an unjudged one. Stated because
+ * the looser phrasing this replaced led to a contract line claiming an
+ * unknown "stops the response being share-cached", which is not true and
+ * is not what this flag does. Rationale: #473 review (two Low).
  *
  * ── Which events, and which gates ───────────────────────────────────────
  *
@@ -50,18 +61,26 @@
  * the 2026-11-24 rule. A "recent" feed IS timing, which is also why the
  * response carries no per-item timestamp and the window is a coarse label.
  *
- * Gates, all four reused rather than restated (§11):
- *   - suspension      — UserInfoRepository::suspendedAmongOrUnknown()
- *   - F-02 privacy    — ProfileAccess::publicProfileAmong()
- *   - shadow limiting — ReputationRepository::getCautionAndRiskyUserIdsForExclusion()
- *   - target page     — PageAccess::visibleAmong()
+ * Gates, reused rather than restated (§11). Every one of them calls an
+ * existing reader except F-02's, which needed a viewer-independent one:
+ *   - suspension       — UserInfoRepository::suspendedAmongOrUnknown()
+ *   - F-02 privacy     — ProfileAccess::publicProfileAmong()  ← the new one
+ *   - shadow limiting  — ReputationRepository::getCautionAndRiskyUserIdsForExclusion()
+ *   - listing opt-out  — PrivacySettings::flag(…, 'discovery_optout')
+ *   - target page      — PageAccess::visibleAmong()
  * plus, for REVIEW events only, the actor's own F-341 Reviews switch
  * ({@see ProfileSectionVisibility::SECTION_REVIEWS}).
+ *
+ * ⚠ The list is deliberately NOT counted. It said "all four" and was
+ * wrong twice in one day — once when the opt-out gate landed, and again
+ * when I replaced the stale number with another number. A count in prose
+ * goes stale exactly like a line number; the list itself is the count.
  *
  * ⚠⚠ WHY VOUCHES ARE NOT SECTION-GATED. There is NO Vouches section in
  * F-341 — {@see ProfileSectionVisibility::SECTIONS} has no such entry, and
  * attestations are public by design (contract §4.22). A vouch is therefore
- * gated by suspension + F-02 + the target page, and NOT by a per-section
+ * gated by every member-level and page-level gate listed above — the same
+ * ones a review answers to — and NOT by a per-section
  * switch, because there is no switch to read. Stretching the VERIFICATIONS
  * switch over it would make a member's wallet-count choice silently govern
  * a different fact. Decided 2026-12-02 (option 1).
@@ -381,6 +400,13 @@ final class FloorLedgerService
         // per-actor hides() calls below are memo hits rather than N+1.
         ProfileSectionVisibility::prime(array_keys($actorIds));
 
+        // ⚠ primeWithSearchOptOut(), NOT prime(): a read of
+        // `discovery_optout` also asks for the legacy opt-out key, the memo
+        // is per (member, key), and a set primed without it leaves every
+        // later call one key short — so it reads again, per member, and
+        // silently. See that method's docblock.
+        PrivacySettings::primeWithSearchOptOut(array_keys($memberIds));
+
         $kept = [];
         foreach ($candidates as $c) {
             $actorId = (int) $c['actor_id'];
@@ -429,10 +455,41 @@ final class FloorLedgerService
         array $publicProfile,
         array $shadowLimited
     ): bool {
-        return $userId > 0
-            && !isset($suspended[$userId])
-            && isset($publicProfile[$userId])
-            && !isset($shadowLimited[$userId]);
+        if ($userId <= 0
+            || isset($suspended[$userId])
+            || !isset($publicProfile[$userId])
+            || isset($shadowLimited[$userId])
+        ) {
+            return false;
+        }
+
+        // ⭐ THE LISTING OPT-OUT ("hide me from member search"), owner
+        // decision 2026-12-02. A member who asked not to be listed is not
+        // listed here either: this panel is a public roll-call of named
+        // members, which is the thing that setting is about, whatever the
+        // surface is called.
+        //
+        // ⚠⚠ `flag()` RATHER THAN `flagOrUnknown()`, and that choice does
+        // two jobs at once — which is why it is a single line and not a
+        // branch:
+        //   - an UNREADABLE flag reads as ON, so the row DROPS. Fail
+        //     closed, the same direction as every other gate here.
+        //   - `flag()` also increments PrivacySettings::unreadReads(),
+        //     which build() already snapshots around the whole build — so
+        //     a build containing a member whose setting could not be read
+        //     is not written to the OBJECT cache, so the next request reads
+        //     again. No extra plumbing, and no second definition of "this
+        //     build was degraded". ⚠ The HTTP `Cache-Control` is unchanged
+        //     either way — see the class docblock.
+        //
+        // `discovery_optout` is the wire key; PrivacySettings maps it onto
+        // PeepSo's `peepso_is_hide_profile_from_user_listing`, folds the
+        // legacy F-257 key while that still counts, and answers exactly as
+        // SEARCH applies it (its searchOptOut() is documented as the
+        // per-member form of UserSyncRepository::listingOptOutSql()). So
+        // this surface and member search cannot disagree about who opted
+        // out — which is the whole point of reading it through here.
+        return !PrivacySettings::flag($userId, 'discovery_optout');
     }
 
     /**
