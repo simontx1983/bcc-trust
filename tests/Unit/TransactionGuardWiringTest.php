@@ -16,10 +16,11 @@ use PHPUnit\Framework\TestCase;
  *     TransactionGuard (after asking) and TransactionManager (its own run()).
  *   - Each listed start is guarded: begin() where nothing rolls back around
  *     it; otherwise mayStart() BEFORE the try whose catch rolls back, and
- *     start() inside it, behind `!$mayStart ||`. A refusal raised inside that
- *     try would reach its ROLLBACK and roll back the transaction that was
- *     already open.
- *   - The list is complete: a new guarded start must be added here.
+ *     start($startToken) inside it. A refusal raised inside that try would
+ *     reach its ROLLBACK and roll back the transaction that was already open.
+ *   - The list is complete: a new guarded start must be added here, and
+ *     TransactionGuard::start() is called only at the listed split sites
+ *     (start() also refuses any token mayStart() did not just hand out).
  *
  * Source pins, so a removed guard fails here at once; what each kind of site
  * does on a real server is TransactionGuardIntegrationTest's.
@@ -178,10 +179,10 @@ final class TransactionGuardWiringTest extends TestCase
                     continue;
                 }
 
-                $may   = strpos($body, '$mayStart=' . $guard . '::mayStart(__METHOD__);');
-                $start = strpos($body, 'if(!$mayStart||!' . $guard . '::start())');
-                self::assertNotFalse($may, "{$at}: keeps TransactionGuard::mayStart()'s answer in \$mayStart");
-                self::assertNotFalse($start, "{$at}: starts through TransactionGuard::start(), only when mayStart() said yes");
+                $may   = strpos($body, '$startToken=' . $guard . '::mayStart(__METHOD__);');
+                $start = strpos($body, '!' . $guard . '::start($startToken)');
+                self::assertNotFalse($may, "{$at}: keeps TransactionGuard::mayStart()'s token in \$startToken");
+                self::assertNotFalse($start, "{$at}: starts through TransactionGuard::start(\$startToken)");
                 self::assertLessThan($start, $may, "{$at}: asks before it starts");
 
                 $try = strrpos(substr($body, 0, $start), 'try{');
@@ -195,11 +196,17 @@ final class TransactionGuardWiringTest extends TestCase
     public function testTheListOfStartsIsComplete(): void
     {
         $expected = [];
+        $starts   = [];
         foreach (self::SITES as $rel => $functions) {
             $expected[$rel] = count($functions);
+            $split          = count(array_filter($functions, static fn (string $kind): bool => $kind === 'split'));
+            if ($split > 0) {
+                $starts[$rel] = $split;
+            }
         }
 
-        $actual = [];
+        $actual       = [];
+        $actualStarts = [];
         foreach (self::scope() as $rel) {
             if (in_array($rel, self::ALLOWED, true)) {
                 continue;
@@ -209,10 +216,17 @@ final class TransactionGuardWiringTest extends TestCase
             if ($n > 0) {
                 $actual[$rel] = $n;
             }
+            $s = substr_count($src, 'TransactionGuard::start(');
+            if ($s > 0) {
+                $actualStarts[$rel] = $s;
+            }
         }
         ksort($expected);
         ksort($actual);
+        ksort($starts);
+        ksort($actualStarts);
 
         self::assertSame($expected, $actual, 'every guarded start is listed in SITES, once');
+        self::assertSame($starts, $actualStarts, 'TransactionGuard::start() is called once per split site and nowhere else');
     }
 }

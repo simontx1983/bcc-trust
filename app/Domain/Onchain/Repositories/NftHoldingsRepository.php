@@ -898,12 +898,12 @@ final class NftHoldingsRepository
 
         // Asked BEFORE the try: its catch rolls back, so a refusal raised
         // inside it would roll back a transaction that was already open.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the batch in autocommit, defeating the
             // mid-batch rollback this wrapper provides.
-            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+            if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             if ($upserts !== []) {

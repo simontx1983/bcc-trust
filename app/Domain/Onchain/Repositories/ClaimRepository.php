@@ -1301,12 +1301,12 @@ class ClaimRepository {
 
         // Asked BEFORE the try: its catch rolls back, so a refusal raised
         // inside it would roll back a transaction that was already open.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the multi-table delete in autocommit with no
             // rollback if a later step fails.
-            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+            if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
@@ -1514,13 +1514,13 @@ class ClaimRepository {
 
         // Refused first, whatever the claim id, when any transaction is
         // already open: the connection is asked, not a counter.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
 
         if ($claimId <= 0) {
             return self::NOT_REVOKED;
         }
 
-        if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+        if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 

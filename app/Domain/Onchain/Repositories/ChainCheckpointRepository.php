@@ -431,12 +431,12 @@ final class ChainCheckpointRepository
         // in two steps inside one transaction.
         // Asked BEFORE the try: its catch rolls back, so a refusal raised
         // inside it would roll back a transaction that was already open.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the FOR UPDATE below as a plain read, losing
             // the row lock that serialises concurrent CU increments.
-            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+            if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $sql = (string) $wpdb->prepare(
