@@ -587,7 +587,156 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertSame(1, $this->countAction('peepso_groups_new_post'), 'still exactly one group notification');
     }
 
+    // ── An attach that could not write the group keys ────────────────
+
+    /**
+     * bcc-core's attachToGroup() answers false when a group key could not be
+     * written, and that key may be `peepso_group_id` itself. A group blog is
+     * published only together with its group keys, so the publish takes the
+     * refusal path, exactly as a refused gate does: back to draft, sidecar
+     * kept, no publish event.
+     *
+     * The write fails where wpdb fails, when replaceWithOneRow's INSERT runs,
+     * against the REAL attachToGroup and the REAL transition handler.
+     *
+     * ⚠ Group notifications are not asserted here: bcc-core still fires
+     * `peepso_groups_new_post` after a failed key write. That is core's to
+     * change, separately.
+     */
+    public function testAPublishWhoseGroupMarkerCannotBeWrittenRevertsToDraft(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['__bcc_transitions'] = [];
+        $GLOBALS['__bcc_actions'] = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withGroupKeyInsertFailing('peepso_group_id', static function () use ($postId): void {
+            wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+        });
+
+        $after = get_post($postId);
+        self::assertInstanceOf(\WP_Post::class, $after);
+        self::assertSame('draft', $after->post_status, 'a publish that could not be attached must go back to draft');
+        self::assertSame('', (string) get_post_meta($postId, 'peepso_group_id', true), 'control: the marker write did fail');
+        self::assertSame(
+            (string) self::SECRET_GROUP,
+            (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
+            'the parked target survives, so the next publish attaches'
+        );
+        self::assertSame(0, $this->countAction('bcc_blog_post_created'), 'no publish event for a post that is not published');
+        self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
+        self::assertNotContains($postId, $this->blogIdsFor(0));
+        self::assertCount(2, $GLOBALS['__bcc_transitions'], 'exactly publish-then-revert');
+
+        // Recovery: the next publish, with the database healthy, attaches,
+        // publishes and fires the publish event once. Exactly ONE group
+        // notification comes from this publish.
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+        $notifiedBefore = $this->countAction('peepso_groups_new_post');
+
+        wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+
+        self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true));
+        self::assertSame('', (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true), 'the sidecar is cleared');
+        self::assertSame(1, $this->countAction('bcc_blog_post_created'), 'the publish event fires once, for the real publish');
+        self::assertSame(1, $this->countAction('peepso_groups_new_post') - $notifiedBefore, 'the republish notifies once');
+    }
+
+    /**
+     * Any group key counts, not only the marker: here the marker lands and
+     * the privacy-at-post record fails. The post still goes back to draft.
+     * The next publish finds the marker and takes the "already attached"
+     * path, so it does not notify the group again.
+     */
+    public function testAPublishWhosePrivacyRecordCannotBeWrittenRevertsToDraft(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['__bcc_transitions'] = [];
+        $GLOBALS['__bcc_actions'] = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withGroupKeyInsertFailing(
+            \BCC\Core\Feed\GroupSyndicationGate::META_PRIVACY_AT_POST,
+            static function () use ($postId): void {
+                wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+            }
+        );
+
+        self::assertSame('draft', get_post($postId)->post_status, 'any group key that could not be written reverts the publish');
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true), 'control: the marker landed');
+        self::assertSame(
+            (string) self::SECRET_GROUP,
+            (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
+            'the parked target survives'
+        );
+        self::assertSame(0, $this->countAction('bcc_blog_post_created'));
+        self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
+
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+        $notifiedBefore = $this->countAction('peepso_groups_new_post');
+
+        wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+
+        self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame('', (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true));
+        self::assertSame(1, $this->countAction('bcc_blog_post_created'));
+        self::assertSame(0, $this->countAction('peepso_groups_new_post') - $notifiedBefore, 'already attached: no second notification');
+    }
+
     // ── helpers ──────────────────────────────────────────────────────
+
+    /**
+     * Run $publish with the INSERT of one group key failing where wpdb fails,
+     * when the statement runs (PostMetaRepository::replaceWithOneRow's
+     * INSERT). Every other statement reaches the real database.
+     */
+    private function withGroupKeyInsertFailing(string $metaKey, callable $publish): void
+    {
+        global $wpdb;
+
+        $real = $wpdb;
+        $GLOBALS['wpdb'] = new class ($real, $metaKey) {
+            public string $last_error = '';
+
+            public function __construct(private object $inner, private string $metaKey)
+            {
+            }
+
+            public function __get(string $name): mixed
+            {
+                return $this->inner->$name;
+            }
+
+            /** @param mixed ...$args */
+            public function __call(string $name, array $args): mixed
+            {
+                $sql = $args[0] ?? '';
+
+                if ($name === 'query' && is_string($sql)
+                    && str_starts_with(ltrim($sql), 'INSERT INTO')
+                    && str_contains($sql, "'" . $this->metaKey . "'")
+                ) {
+                    $this->last_error = 'WordPress database error: simulated failure';
+
+                    return false;
+                }
+
+                $out = $this->inner->$name(...$args);
+                $this->last_error = (string) ($this->inner->last_error ?? '');
+
+                return $out;
+            }
+        };
+
+        try {
+            $publish();
+        } finally {
+            $GLOBALS['wpdb'] = $real;
+        }
+    }
 
     /**
      * The wp_post ids the Blog tab returns for a given session viewer.

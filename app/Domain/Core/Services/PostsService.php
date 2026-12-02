@@ -110,7 +110,9 @@ final class PostsService
     public const PARKED_NOOP = 'noop';
 
     /**
-     * Outcome: the gate REFUSED and the post was put back to draft.
+     * Outcome: the post was put back to draft, because the gate REFUSED,
+     * the group read could not be trusted, or the attach could not write
+     * the group keys.
      *
      * ⚠ A caller inside the publish hook MUST stop on this. Everything
      * that normally follows a publish — the activity row, rank evidence,
@@ -974,7 +976,9 @@ final class PostsService
      *  13. side-car meta + chain-tag join
      *  14. §A3 event for publish (drafts do NOT fire — ActivityStreamWriter
      *      would insert an activity row that surfaces the draft on the
-     *      floor before publish)
+     *      floor before publish). A publish into a group whose attach could
+     *      not write the group keys is put back to draft with its target
+     *      parked, fires nothing, and is answered `status: draft`.
      *
      * @param list<string> $tags           Free-form tags (will be normalized).
      * @param list<int>    $chainIds       Chain registry IDs.
@@ -1307,9 +1311,16 @@ final class PostsService
         // the draft→publish transition. The sidecar keys are deliberately
         // NOT `peepso_group_id` — anything reading that key treats the
         // post as live in the group.
+        //
+        // A publish whose attach could not write the group keys goes back
+        // to draft with its target parked ({@see self::attachOrRevertToDraft()}).
+        // From then on it IS a draft: no publish event below, and the
+        // caller is answered `draft`.
         if ($groupId > 0) {
             if ($status === 'publish') {
-                PeepSoStatusWriter::attachToGroup($postId, $groupId, $visibility);
+                if (self::attachOrRevertToDraft($postId, $authorId, $groupId, $visibility) === self::PARKED_REVERTED) {
+                    $status = 'draft';
+                }
             } else {
                 update_post_meta($postId, self::BLOG_PENDING_GROUP_META, (string) $groupId);
                 update_post_meta($postId, self::BLOG_PENDING_VISIBILITY_META, $visibility);
@@ -1867,6 +1878,30 @@ final class PostsService
         // Resolve the post-update status. If status wasn't changed,
         // report whatever post_status the row currently carries.
         $finalStatus = $statusClean ?? (string) $post->post_status;
+
+        // ── A parked publish the transition hook put back to draft ───
+        //
+        // Publishing a parked draft attaches it inside the transition hook
+        // ({@see attachParkedBlogGroup()}), and there an attach that could
+        // not write the group keys, or a group read that cannot be trusted,
+        // puts the post back to draft. A hook cannot answer the caller, so
+        // read the status the post actually ended in: a draft must never be
+        // reported as published. The other fields above are saved.
+        if ($statusClean === 'publish' && !$isPublished && $parkedGroupId > 0) {
+            $after = get_post($postId);
+            if ($after instanceof \WP_Post && $after->post_status !== 'publish') {
+                Logger::warning('[PostsService] updateBlog publish went back to draft in the group attach', [
+                    'post_id'  => $postId,
+                    'user_id'  => $authorId,
+                    'group_id' => $parkedGroupId,
+                ]);
+
+                return [
+                    'error'   => 'bcc_unavailable',
+                    'message' => 'Could not publish to the group. Your post is still a draft.',
+                ];
+            }
+        }
 
         return [
             'ok'      => true,
@@ -2483,7 +2518,9 @@ final class PostsService
      * unpublish/republish cycle cannot notify the group twice. On a gate
      * failure it does NOT attach and KEEPS the sidecar, so the intent
      * stays recoverable; the authoritative refusal lives in updateBlog,
-     * which can keep the post a draft and answer the caller.
+     * which can keep the post a draft and answer the caller. An attach that
+     * could not write the group keys reverts the same way, and updateBlog
+     * reads the post back so it does not report it as published.
      */
     public static function attachParkedBlogGroup(int $postId, int $authorId): string
     {
@@ -2573,8 +2610,12 @@ final class PostsService
         }
 
         // The single attach: stamps `peepso_group_id` + `_bcc_post_visibility`
-        // and fires `peepso_groups_new_post` once.
-        PeepSoStatusWriter::attachToGroup($postId, $parked, $visibility);
+        // and fires `peepso_groups_new_post` once. An attach that could not
+        // write the group keys takes the refusal path: back to draft, sidecar
+        // kept.
+        if (self::attachOrRevertToDraft($postId, $authorId, $parked, $visibility) === self::PARKED_REVERTED) {
+            return self::PARKED_REVERTED;
+        }
 
         delete_post_meta($postId, self::BLOG_PENDING_GROUP_META);
         delete_post_meta($postId, self::BLOG_PENDING_VISIBILITY_META);
@@ -2583,10 +2624,48 @@ final class PostsService
     }
 
     /**
-     * Put a just-published parked blog back to draft, keeping its sidecar
-     * so the author's intent survives, and attaching nothing. The one
-     * refusal path of {@see attachParkedBlogGroup()}: a gate refusal, or a
-     * group read that cannot be trusted.
+     * Attach a blog that has just become published to its group, or, when
+     * the attach could not write the group keys, put it back to draft with
+     * the target parked.
+     *
+     * bcc-core's attachToGroup() answers false when one of the post's group
+     * keys could not be written. That key may be `peepso_group_id` itself,
+     * and a group blog is published only together with its group keys, so
+     * the post goes back to draft: the same rule, and the same revert, as a
+     * refused gate in {@see attachParkedBlogGroup()}. The target is
+     * written to the sidecar (again, on the parked path), so the next
+     * publish attaches and re-gates.
+     *
+     * ⚠ `=== false`, never `!`. A bcc-core release from before attachToGroup
+     * returned bool answers null here, and `!null` would revert EVERY group
+     * blog. Against such a core this keeps the previous behaviour.
+     *
+     * @return string self::PARKED_ATTACHED or self::PARKED_REVERTED
+     */
+    private static function attachOrRevertToDraft(int $postId, int $authorId, int $groupId, string $visibility): string
+    {
+        if (PeepSoStatusWriter::attachToGroup($postId, $groupId, $visibility) === false) {
+            Logger::warning('[PostsService] blog group attach could not write the group keys; reverting to draft', [
+                'post_id'  => $postId,
+                'user_id'  => $authorId,
+                'group_id' => $groupId,
+            ]);
+
+            update_post_meta($postId, self::BLOG_PENDING_GROUP_META, (string) $groupId);
+            update_post_meta($postId, self::BLOG_PENDING_VISIBILITY_META, $visibility);
+
+            return self::revertParkedPublish($postId);
+        }
+
+        return self::PARKED_ATTACHED;
+    }
+
+    /**
+     * Put a just-published group blog back to draft, keeping its sidecar
+     * so the author's intent survives. The one refusal path of
+     * {@see attachParkedBlogGroup()}: a gate refusal, a group read that
+     * cannot be trusted, or an attach that could not write the group keys
+     * (which createBlog shares, through {@see attachOrRevertToDraft()}).
      */
     private static function revertParkedPublish(int $postId): string
     {
@@ -2602,13 +2681,21 @@ final class PostsService
             // try/finally still owns the gate and the pin owns only the
             // write. Reached during a member's request, so the request
             // is theirs.
-            PeepSoAddPostGuard::pinOnly(
+            $reverted = PeepSoAddPostGuard::pinOnly(
                 [],
                 static fn () => wp_update_post([
                     'ID'          => $postId,
                     'post_status' => 'draft',
-                ])
+                ], true)
             );
+            // Nothing else can be done from inside the publish hook, but a
+            // revert that did not happen must not be silent.
+            if (is_wp_error($reverted) || (int) $reverted <= 0) {
+                Logger::error('[PostsService] could not put a group blog back to draft', [
+                    'post_id' => $postId,
+                    'error'   => is_wp_error($reverted) ? $reverted->get_error_message() : 'wp_update_post returned non-positive id',
+                ]);
+            }
         } finally {
             unset(self::$revertingParkedBlog[$postId]);
         }
