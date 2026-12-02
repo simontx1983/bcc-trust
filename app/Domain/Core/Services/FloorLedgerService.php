@@ -61,18 +61,26 @@
  * the 2026-11-24 rule. A "recent" feed IS timing, which is also why the
  * response carries no per-item timestamp and the window is a coarse label.
  *
- * Gates, all four reused rather than restated (§11):
- *   - suspension      — UserInfoRepository::suspendedAmongOrUnknown()
- *   - F-02 privacy    — ProfileAccess::publicProfileAmong()
- *   - shadow limiting — ReputationRepository::getCautionAndRiskyUserIdsForExclusion()
- *   - target page     — PageAccess::visibleAmong()
+ * Gates, reused rather than restated (§11). Every one of them calls an
+ * existing reader except F-02's, which needed a viewer-independent one:
+ *   - suspension       — UserInfoRepository::suspendedAmongOrUnknown()
+ *   - F-02 privacy     — ProfileAccess::publicProfileAmong()  ← the new one
+ *   - shadow limiting  — ReputationRepository::getCautionAndRiskyUserIdsForExclusion()
+ *   - listing opt-out  — PrivacySettings::flag(…, 'discovery_optout')
+ *   - target page      — PageAccess::visibleAmong()
  * plus, for REVIEW events only, the actor's own F-341 Reviews switch
  * ({@see ProfileSectionVisibility::SECTION_REVIEWS}).
+ *
+ * ⚠ The list is deliberately NOT counted. It said "all four" and was
+ * wrong twice in one day — once when the opt-out gate landed, and again
+ * when I replaced the stale number with another number. A count in prose
+ * goes stale exactly like a line number; the list itself is the count.
  *
  * ⚠⚠ WHY VOUCHES ARE NOT SECTION-GATED. There is NO Vouches section in
  * F-341 — {@see ProfileSectionVisibility::SECTIONS} has no such entry, and
  * attestations are public by design (contract §4.22). A vouch is therefore
- * gated by suspension + F-02 + the target page, and NOT by a per-section
+ * gated by every member-level and page-level gate listed above — the same
+ * ones a review answers to — and NOT by a per-section
  * switch, because there is no switch to read. Stretching the VERIFICATIONS
  * switch over it would make a member's wallet-count choice silently govern
  * a different fact. Decided 2026-12-02 (option 1).
