@@ -14,7 +14,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * A community group's cover is emitted on an origin WordPress serves, read
- * once for the whole page.
+ * once per call rather than once per card.
  *
  * ## Why this test exists at all
  *
@@ -37,6 +37,12 @@ use PHPUnit\Framework\TestCase;
  * reads the table. So a per-card read really would be one query per card
  * in a bounded discovery loop, and `testNGroupsCostOneRead` is what keeps
  * it that way.
+ *
+ * ⚠⚠ ONE CALL IS ONLY ONE QUERY WHILE THE ID LIST FITS IN A CHUNK:
+ * core reads `CHUNK_POSTS` ids per query. So the producers call this with
+ * the ids they are about to emit — the PAGE, at most `MAX_PAGE_SIZE` —
+ * and not the candidate pool, which is up to `CANDIDATE_LIMIT` ids and
+ * would chunk into several queries for rows that are then sliced away.
  */
 #[Group('unit')]
 #[CoversClass(GroupCoverUrlRepository::class)]
@@ -222,7 +228,7 @@ final class GroupCoverUrlOriginTest extends TestCase
         $covers = GroupCoverUrlRepository::forGroups($ids);
 
         self::assertCount(4, $covers);
-        self::assertCount(1, PostMetaRepository::$calls, 'one read for the whole page, not one per group');
+        self::assertCount(1, PostMetaRepository::$calls, 'one read for the whole id list, not one per group');
         self::assertSame($ids, PostMetaRepository::$calls[0]['ids']);
         self::assertSame([GroupCoverUrlRepository::META_KEY], PostMetaRepository::$calls[0]['keys']);
     }

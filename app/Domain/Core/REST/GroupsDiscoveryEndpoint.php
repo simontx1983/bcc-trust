@@ -257,12 +257,6 @@ final class GroupsDiscoveryEndpoint
             }
         }
 
-        // ⭐ ONE batched cover read for the whole page, BEFORE the
-        // loop. Reading per row would be one query per card in a
-        // bounded discovery loop, and core's PostMetaRepository has no
-        // memo to hide it ({@see GroupCoverUrlRepository::forGroups()}).
-        $coverByGroup = GroupCoverUrlRepository::forGroups(array_keys($contexts));
-
         // Build sortable rows.
         $rows = [];
         foreach ($contexts as $groupId => $ctx) {
@@ -284,7 +278,6 @@ final class GroupsDiscoveryEndpoint
                 'display'           => $display,
                 'activity'          => $heat,
                 'image_url'         => $enrichment['image_url'] ?? null,
-                'cover_photo_url'   => $coverByGroup[$groupId] ?? null,
                 'collection_stats'  => $enrichment['stats'] ?? null,
                 'validator_stats'   => $validatorStatsByGroup[$groupId] ?? null,
                 'description'       => $description,
@@ -328,6 +321,20 @@ final class GroupsDiscoveryEndpoint
             ? PeepSoGroupRepository::findUserMembershipStatuses($viewerId, $pagedGroupIds)
             : [];
 
+        // ⭐ ONE batched cover read for THE PAGE OF ITEMS ONLY, beside
+        // the membership read above and bounded the same way.
+        //
+        // ⚠⚠ NOT the candidate pool. The pool is up to CANDIDATE_LIMIT
+        // ids to emit at most MAX_PAGE_SIZE cards, and core's reader
+        // chunks at CHUNK_POSTS ids per query, so a pool-wide read is
+        // several queries for rows most of which are then sliced away.
+        // A page fits inside one chunk, so this is one query.
+        //
+        // ⚠ Reading per row instead would be one query per card in a
+        // bounded loop, and core's PostMetaRepository keeps no memo to
+        // hide it ({@see GroupCoverUrlRepository::forGroups()}).
+        $coverByGroup = GroupCoverUrlRepository::forGroups($pagedGroupIds);
+
         $cardView = Plugin::instance()->cardViewService();
         $groups   = Plugin::instance()->groupsService();
 
@@ -358,7 +365,7 @@ final class GroupsDiscoveryEndpoint
                     'member_count'     => $display !== null ? (int) $display->member_count : 0,
                     'description'      => $row['description'],
                     'image_url'        => $row['image_url'],
-                    'cover_photo_url'  => $row['cover_photo_url'],
+                    'cover_photo_url'  => $coverByGroup[$groupId] ?? null,
                     'verification'     => $ctx->verification?->toApiResponse(),
                     'collection_stats' => $row['collection_stats'],
                     'chain_tag'        => $row['chain_tag'],
