@@ -98,6 +98,11 @@ return [
         // Fire-once bootstrap jobs.
         'bcc_trust_initial_user_sync',
         'bcc_trust_initial_read_model_sync',
+        // F-618: the admin "Run now" background digest run. FIRE-ONCE, so it
+        // belongs here and NOT in `recurring` — the drift detector would
+        // otherwise report a one-shot as permanently MISSING. Carries no
+        // args, so wp_clear_scheduled_hook() alone clears it.
+        'bcc_trust_digest_run_now',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.

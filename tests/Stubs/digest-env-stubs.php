@@ -13,6 +13,12 @@ declare(strict_types=1);
  *   $GLOBALS['__dg_mail']     list<array{to: string, subject: string, body: string, headers: list<string>}>
  *   $GLOBALS['__dg_mail_ok']  bool                       wp_mail() return value
  *   $GLOBALS['__dg_cron']     array<string, int>         hook => next timestamp
+ *
+ *   F-618:
+ *   $GLOBALS['__dg_ledger']   array<string, string>      'uid|window' => sent_at
+ *   $GLOBALS['__dg_cache']    array<string, mixed>       object cache
+ *   $GLOBALS['__dg_no_table'] bool                       digest_sends missing
+ *   $GLOBALS['__dg_db_fail']  string                     SQL fragment to fail on
  */
 
 $GLOBALS['__dg_options'] = [];
@@ -23,9 +29,22 @@ $GLOBALS['__dg_banned']  = [];
 $GLOBALS['__dg_mail']    = [];
 $GLOBALS['__dg_mail_ok'] = true;
 $GLOBALS['__dg_cron']    = [];
+$GLOBALS['__dg_ledger']  = [];
+$GLOBALS['__dg_cache']   = [];
+$GLOBALS['__dg_no_table'] = false;
+$GLOBALS['__dg_db_fail'] = '';
 
+if (!defined('MINUTE_IN_SECONDS')) {
+    define('MINUTE_IN_SECONDS', 60);
+}
+if (!defined('HOUR_IN_SECONDS')) {
+    define('HOUR_IN_SECONDS', 3600);
+}
 if (!defined('DAY_IN_SECONDS')) {
     define('DAY_IN_SECONDS', 86400);
+}
+if (!defined('WEEK_IN_SECONDS')) {
+    define('WEEK_IN_SECONDS', 604800);
 }
 
 if (!class_exists('WP_User', false)) {
@@ -42,6 +61,7 @@ if (!class_exists('DigestFakeWpdb')) {
     {
         public string $prefix   = 'wp_';
         public string $usermeta = 'wp_usermeta';
+        public string $options  = 'wp_options';
         public string $last_error = '';
         /** @var list<mixed> */
         private array $args = [];
@@ -80,6 +100,102 @@ if (!class_exists('DigestFakeWpdb')) {
             $this->queries[] = $sql;
             $this->last_error  = '';
             $this->last_result = [];
+
+            $fail = (string) ($GLOBALS['__dg_db_fail'] ?? '');
+            if ($fail !== '' && str_contains($sql, $fail)) {
+                $this->last_error = 'simulated failure';
+                return false;
+            }
+
+            if (str_contains($sql, 'SHOW TABLES LIKE')) {
+                $table = (string) ($this->args[0] ?? '');
+                if (!empty($GLOBALS['__dg_no_table']) && str_contains($table, 'digest_sends')) {
+                    return 0; // ran, listed nothing
+                }
+                $this->last_result = [(object) ['name' => $table]];
+                return 1;
+            }
+
+            if (str_contains($sql, 'INSERT IGNORE INTO wp_bcc_trust_digest_sends')) {
+                $key = (int) ($this->args[0] ?? 0) . '|' . (string) ($this->args[1] ?? '');
+                if (isset($GLOBALS['__dg_ledger'][$key])) {
+                    return 0; // PK collision == already sent
+                }
+                $GLOBALS['__dg_ledger'][$key] = (string) ($this->args[2] ?? '');
+                return 1;
+            }
+
+            if (str_contains($sql, 'DELETE FROM wp_bcc_trust_digest_sends')) {
+                $isAge = str_contains($sql, 'window_start < %s');
+                $cutoff = $isAge ? (string) ($this->args[0] ?? '') : '';
+                $limit  = (int) ($this->args[$isAge ? 1 : 0] ?? 0);
+                $gone   = 0;
+                $keys   = array_keys($GLOBALS['__dg_ledger']);
+                if (!$isAge) {
+                    sort($keys);
+                }
+                foreach ($keys as $key) {
+                    if ($gone >= $limit) {
+                        break;
+                    }
+                    $window = (string) substr((string) $key, strpos((string) $key, '|') + 1);
+                    if ($isAge && $window >= $cutoff) {
+                        continue;
+                    }
+                    unset($GLOBALS['__dg_ledger'][$key]);
+                    $gone++;
+                }
+                return $gone;
+            }
+
+            if (str_contains($sql, 'INSERT IGNORE INTO wp_options')) {
+                $name = (string) ($this->args[0] ?? '');
+                if (array_key_exists($name, $GLOBALS['__dg_options'])) {
+                    return 0;
+                }
+                $GLOBALS['__dg_options'][$name] = (string) ($this->args[1] ?? '');
+                return 1;
+            }
+
+            if (str_contains($sql, 'UPDATE wp_options SET option_value')) {
+                $value     = (string) ($this->args[0] ?? '');
+                $name      = (string) ($this->args[1] ?? '');
+                $threshold = (int) ($this->args[2] ?? 0);
+                if (!array_key_exists($name, $GLOBALS['__dg_options'])) {
+                    return 0;
+                }
+                if ((int) $GLOBALS['__dg_options'][$name] > $threshold) {
+                    return 0; // still inside the window
+                }
+                if ((string) $GLOBALS['__dg_options'][$name] === $value) {
+                    return 0; // MySQL reports 0 changed rows for an identical write
+                }
+                $GLOBALS['__dg_options'][$name] = $value;
+                return 1;
+            }
+
+            return 0;
+        }
+
+        /** @param array<string, mixed> $where */
+        public function delete(string $table, array $where, array $formats = [])
+        {
+            if (str_contains($table, 'digest_sends')) {
+                $key = (int) ($where['user_id'] ?? 0) . '|' . (string) ($where['window_start'] ?? '');
+                if (!isset($GLOBALS['__dg_ledger'][$key])) {
+                    return 0;
+                }
+                unset($GLOBALS['__dg_ledger'][$key]);
+                return 1;
+            }
+            if (str_contains($table, 'options')) {
+                $name = (string) ($where['option_name'] ?? '');
+                if (!array_key_exists($name, $GLOBALS['__dg_options'])) {
+                    return 0;
+                }
+                unset($GLOBALS['__dg_options'][$name]);
+                return 1;
+            }
             return 0;
         }
 
@@ -93,6 +209,21 @@ if (!class_exists('DigestFakeWpdb')) {
 
         public function get_var(string $sql)
         {
+            $fail = (string) ($GLOBALS['__dg_db_fail'] ?? '');
+            if ($fail !== '' && str_contains($sql, $fail)) {
+                $this->last_error = 'simulated failure';
+                return null;
+            }
+
+            if (str_contains($sql, 'COUNT(*) FROM wp_bcc_trust_digest_sends')) {
+                return (string) count($GLOBALS['__dg_ledger']);
+            }
+
+            if (str_contains($sql, 'SELECT option_value FROM wp_options')) {
+                $name = (string) ($this->args[0] ?? '');
+                return $GLOBALS['__dg_options'][$name] ?? null;
+            }
+
             if (!empty($GLOBALS['__dg_count_fail'])) {
                 $this->last_error = 'simulated read failure';
                 return null;
@@ -152,6 +283,49 @@ if (!function_exists('wp_strip_all_tags')) {
     function wp_strip_all_tags(string $s): string
     {
         return strip_tags($s);
+    }
+}
+if (!function_exists('current_time')) {
+    function current_time(string $type, bool $gmt = false)
+    {
+        return gmdate('Y-m-d H:i:s');
+    }
+}
+if (!function_exists('wp_cache_get')) {
+    function wp_cache_get(string $key, string $group = '', bool $force = false, &$found = null)
+    {
+        $found = array_key_exists($group . '|' . $key, $GLOBALS['__dg_cache']);
+        return $found ? $GLOBALS['__dg_cache'][$group . '|' . $key] : false;
+    }
+}
+if (!function_exists('wp_cache_set')) {
+    function wp_cache_set(string $key, $value, string $group = '', int $expire = 0): bool
+    {
+        $GLOBALS['__dg_cache'][$group . '|' . $key] = $value;
+        return true;
+    }
+}
+if (!function_exists('wp_cache_delete')) {
+    function wp_cache_delete(string $key, string $group = ''): bool
+    {
+        unset($GLOBALS['__dg_cache'][$group . '|' . $key]);
+        return true;
+    }
+}
+if (!function_exists('wp_using_ext_object_cache')) {
+    function wp_using_ext_object_cache(): bool
+    {
+        return false;
+    }
+}
+if (!function_exists('wp_schedule_single_event')) {
+    function wp_schedule_single_event(int $ts, string $hook, array $args = [])
+    {
+        if (!empty($GLOBALS['__dg_enqueue_fail'])) {
+            return false;
+        }
+        $GLOBALS['__dg_cron'][$hook] = $ts;
+        return true;
     }
 }
 if (!function_exists('wp_salt')) {
