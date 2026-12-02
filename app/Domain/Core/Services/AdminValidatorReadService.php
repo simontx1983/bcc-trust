@@ -80,12 +80,40 @@ final class AdminValidatorReadService
         foreach ($items as &$item) {
             $claims = $owners[$item['page_id']] ?? [];
             $bindings = $pages[$item['page_id']];
-            self::verifyBindings($bindings, $claims, $claimRows);
-            $summary = self::ownership($claims, $claimRows, $users);
-            $item['owner'] = $summary['owner'];
+            // ONE page's owner references can be inconsistent (a verified
+            // claim whose account or claim row is gone, or that no longer
+            // matches the page's bindings). That page alone shows no owner and
+            // is flagged; the rest of the directory still loads. The reads
+            // above already succeeded, so this is the page's data, never a
+            // failed read (those still answer 503). The page's relationships
+            // read and its owner actions stay fail-closed.
+            try {
+                self::verifyBindings($bindings, $claims, $claimRows);
+                $summary = self::ownership($claims, $claimRows, $users);
+                $item['owner'] = $summary['owner'];
+                $item['owner_unreadable'] = false;
+            } catch (RepositoryReadFailure $e) {
+                // Only the two consistency checks are the page's data. Any
+                // other failure in here (a read added to these checks one
+                // day) is a failed read: it still fails the whole directory
+                // with 503, and the logged reason stays one of these two.
+                if (!in_array($e->dbError(), ['owner_reference_missing', 'owner_binding_mismatch'], true)) {
+                    throw $e;
+                }
+                $item['owner'] = null;
+                $item['owner_unreadable'] = true;
+                \BCC\Core\Log\Logger::error('[bcc-trust] staff validator directory: a page\'s owner references are inconsistent; shown without an owner', [
+                    'page_id' => (int) $item['page_id'],
+                    'reason'  => $e->dbError(),
+                ]);
+                \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'directory_owner_unreadable');
+            }
             $covered = [];
             foreach ($claims as $claim) {
-                $covered[(int) $claimRows[$claim['claim_id']]['entity_id']] = true;
+                $detail = $claimRows[$claim['claim_id']] ?? null;
+                if ($detail !== null) {
+                    $covered[(int) $detail['entity_id']] = true;
+                }
             }
             $uncovered = [];
             foreach ($bindings as $binding) {
