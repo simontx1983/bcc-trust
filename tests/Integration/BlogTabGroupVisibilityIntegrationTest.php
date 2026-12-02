@@ -645,10 +645,9 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
     }
 
     /**
-     * Any group key counts, not only the marker: here the marker lands and
-     * the privacy-at-post record fails. The post still goes back to draft.
-     * The next publish finds the marker and takes the "already attached"
-     * path, so it does not notify the group again.
+     * Any group key counts, not only the marker: here the privacy-at-post
+     * record fails. The post still goes back to draft, and across the failed
+     * attempt and the republish the group is notified exactly once.
      */
     public function testAPublishWhosePrivacyRecordCannotBeWrittenRevertsToDraft(): void
     {
@@ -666,7 +665,11 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         );
 
         self::assertSame('draft', get_post($postId)->post_status, 'any group key that could not be written reverts the publish');
-        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true), 'control: the marker landed');
+        self::assertSame(
+            '',
+            (string) get_post_meta($postId, \BCC\Core\Feed\GroupSyndicationGate::META_PRIVACY_AT_POST, true),
+            'control: the privacy-at-post write did fail'
+        );
         self::assertSame(
             (string) self::SECRET_GROUP,
             (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
@@ -676,14 +679,20 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
 
         $GLOBALS['__bcc_current_user'] = self::AUTHOR;
-        $notifiedBefore = $this->countAction('peepso_groups_new_post');
 
         wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
 
         self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true), 'published in its group');
         self::assertSame('', (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true));
         self::assertSame(1, $this->countAction('bcc_blog_post_created'));
-        self::assertSame(0, $this->countAction('peepso_groups_new_post') - $notifiedBefore, 'already attached: no second notification');
+
+        // EXACTLY ONCE across both publishes. Today bcc-core notifies on the
+        // failed attempt (the marker landed) and the republish takes the
+        // "already attached" path. A core that stops notifying after a failed
+        // write must also leave the republish to attach, or the group would
+        // never be notified at all.
+        self::assertSame(1, $this->countAction('peepso_groups_new_post'), 'the group is notified exactly once overall');
     }
 
     // ── helpers ──────────────────────────────────────────────────────
