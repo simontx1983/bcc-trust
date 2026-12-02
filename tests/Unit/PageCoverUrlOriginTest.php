@@ -168,6 +168,106 @@ final class PageCoverUrlOriginTest extends TestCase
         self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test' . self::PATH));
     }
 
+    // -- dot segments: refused, never normalised ------------------------
+
+    /**
+     * ⚠⚠ A `..` segment is REFUSED, not resolved. The prefix match alone
+     * would accept this and re-emit the `..` on our own content origin.
+     *
+     * Refusing rather than normalising is the deliberate choice: resolving
+     * the path would mean re-checking the prefix afterwards, because a
+     * resolved path can climb out from under the content directory. Nothing
+     * legitimate writes a dot segment here.
+     */
+    public function testADotDotSegmentIsRefused(): void
+    {
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/../wp-config.php'));
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/../../x.jpg'));
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/..'));
+    }
+
+    /** A single-dot segment is refused too — one rule, not two. */
+    public function testASingleDotSegmentIsRefused(): void
+    {
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/./peepso/x.jpg'));
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/.'));
+    }
+
+    /**
+     * ⚠⚠ ENCODED dot segments are refused as well. `%2e%2e` reaches the
+     * server as `..`, so a check on the raw path only would pass it through.
+     */
+    public function testAnEncodedDotSegmentIsRefused(): void
+    {
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/%2e%2e/wp-config.php'));
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/%2E%2E/wp-config.php'));
+    }
+
+    /**
+     * ⚠⚠ And an encoded SEPARATOR, which hides the segment boundary
+     * itself: `%2e%2e%2f` is one segment to `parse_url()` and three to the
+     * server.
+     */
+    public function testAnEncodedSeparatorHidingADotSegmentIsRefused(): void
+    {
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/%2e%2e%2fwp-config.php'));
+    }
+
+    /**
+     * A DOUBLE-encoded dot segment is refused: one decode pass leaves
+     * `%2e%2e`, which is not yet a dot segment, so a single pass would
+     * accept it.
+     */
+    public function testADoubleEncodedDotSegmentIsRefused(): void
+    {
+        self::assertNull(PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/%252e%252e/wp-config.php'));
+    }
+
+    /**
+     * ⭐ CONTROL — a SEGMENT, not a substring. These are ordinary file
+     * names that happen to contain dots, and they must still be emitted.
+     *
+     * `str_contains($path, '..')` would reject both, and every assertion
+     * above would still pass. This is the case that says the guard reads
+     * segments.
+     */
+    public function testAFileNameContainingDotsIsNotADotSegment(): void
+    {
+        self::assertSame(
+            self::CONTENT . '/peepso/pages/4100/..cover.jpg',
+            PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/pages/4100/..cover.jpg')
+        );
+        self::assertSame(
+            self::CONTENT . '/peepso/pages/4100/my..file.jpg',
+            PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/pages/4100/my..file.jpg')
+        );
+    }
+
+    /**
+     * ⭐ CONTROL — a legitimately percent-encoded file name survives, with
+     * its encoding INTACT. The guard decodes only to look; what is emitted
+     * is the stored path, so `%20` must not come back as a raw space.
+     *
+     * Without this, rejecting every path containing a `%` would pass all
+     * the refusal cases above.
+     */
+    public function testAPercentEncodedFileNameStillPasses(): void
+    {
+        self::assertSame(
+            self::CONTENT . '/peepso/pages/4100/my%20cover.jpg',
+            PageCoverUrl::onContentOrigin('https://cms.example.test/wp-content/peepso/pages/4100/my%20cover.jpg')
+        );
+    }
+
+    /** Through the meta, as a stored row would carry it. */
+    public function testForPageRefusesAStoredDotSegment(): void
+    {
+        $GLOBALS['__bcc_pco']['meta'][4100]['page_cover_photo']
+            = 'https://stage.example.test/wp-content/../wp-config.php';
+
+        self::assertNull(PageCoverUrl::forPage(4100));
+    }
+
     // ── through the meta, as the callers use it ─────────────────────────
 
     public function testForPageReadsTheMetaAndRebases(): void

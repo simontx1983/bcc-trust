@@ -33,6 +33,16 @@
  * and carrying them would let a stored value append arbitrary query
  * parameters to a URL on our own origin.
  *
+ * ⚠⚠ A path carrying a `.` or `..` SEGMENT is refused, in any
+ * encoding. Nothing writes one: PeepSo builds the path from
+ * `content_url()` plus a generated `peepso/pages/<id>/<hash>` name, so a
+ * dot segment means something else wrote the row — the same argument as
+ * the relative value below. Refusing is also the cheaper half of the
+ * choice: NORMALISING would mean resolving the path and then re-checking
+ * the prefix, because a resolved path can climb out from under the
+ * content directory. One rule, one direction, and a page at worst loses
+ * its cover.
+ *
  * ⚠ A RELATIVE value is refused rather than rebased. PeepSo always stores
  * an absolute URL, so a relative one means something else wrote the row,
  * and this is not the place to start guessing what it meant.
@@ -106,6 +116,13 @@ final class PageCoverUrl
             return null;
         }
 
+        // ⚠⚠ See the class docblock: a dot segment is refused, never
+        // normalised. The prefix match below would happily accept
+        // `/wp-content/../x` and re-emit the `..` on our own origin.
+        if (self::hasDotSegment($path)) {
+            return null;
+        }
+
         $base     = (string) content_url();
         $basePath = parse_url($base, PHP_URL_PATH);
         $basePath = is_string($basePath) ? rtrim($basePath, '/') : '';
@@ -123,5 +140,39 @@ final class PageCoverUrl
         }
 
         return rtrim($base, '/') . substr($path, strlen($basePath));
+    }
+
+    /**
+     * Does this path carry a `.` or `..` segment, in any encoding?
+     *
+     * ⚠ A SEGMENT, not a substring. `..cover.jpg` and `my..file.jpg` are
+     * ordinary file names and must pass — `str_contains($path, '..')`
+     * would reject both, which is why there is a test for them.
+     *
+     * Decodes between passes so an encoded separator or dot is seen for
+     * what it is (`%2e%2e%2f`, `%252e%252e`). A value still changing after
+     * four passes is refused rather than decoded further: nothing
+     * legitimate is encoded that deeply, and "I stopped looking" must not
+     * read as "clean".
+     */
+    private static function hasDotSegment(string $path): bool
+    {
+        $seen = $path;
+
+        for ($pass = 0; $pass < 4; $pass++) {
+            foreach (explode('/', $seen) as $segment) {
+                if ($segment === '.' || $segment === '..') {
+                    return true;
+                }
+            }
+
+            $next = rawurldecode($seen);
+            if ($next === $seen) {
+                return false;
+            }
+            $seen = $next;
+        }
+
+        return true;
     }
 }
