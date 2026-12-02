@@ -306,12 +306,12 @@ class FindingsAdmin
         check_admin_referer('bcc_finding_issue');
 
         $subject_id = absint($_POST['subject_user_id'] ?? 0);
-        $type       = sanitize_text_field((string) ($_POST['finding_type'] ?? ''));
+        $type       = sanitize_text_field(wp_unslash((string) ($_POST['finding_type'] ?? '')));
         $severity   = sanitize_key($_POST['severity'] ?? '');
         $source     = sanitize_key($_POST['source'] ?? 'admin');
-        $evidence   = sanitize_textarea_field((string) ($_POST['evidence_refs'] ?? ''));
-        $reason     = sanitize_textarea_field((string) ($_POST['reason'] ?? ''));
-        $note       = sanitize_textarea_field((string) ($_POST['restriction_note'] ?? ''));
+        $evidence   = sanitize_textarea_field(wp_unslash((string) ($_POST['evidence_refs'] ?? '')));
+        $reason     = sanitize_textarea_field(wp_unslash((string) ($_POST['reason'] ?? '')));
+        $note       = sanitize_textarea_field(wp_unslash((string) ($_POST['restriction_note'] ?? '')));
 
         // The wp-admin form offers admin|dispute only; 'fraud_detection'
         // is reserved with no writer (§15.1).
@@ -353,7 +353,7 @@ class FindingsAdmin
         check_admin_referer('bcc_finding_reconsider_' . $finding_id);
 
         $decision = sanitize_key($_POST['decision'] ?? '');
-        $reason   = sanitize_textarea_field((string) ($_POST['reason'] ?? ''));
+        $reason   = sanitize_textarea_field(wp_unslash((string) ($_POST['reason'] ?? '')));
 
         $new_penalty = null;
         if ($decision === 'reduced') {
