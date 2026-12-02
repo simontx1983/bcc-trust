@@ -34,6 +34,10 @@ if (!defined('ABSPATH')) {
  *  - Just before releasing, the departing author is re-checked: if they
  *    still hold the page through any verified claim (or the read fails), the
  *    page is left alone.
+ *  - A RELEASE (no verified owner left) is made only when the author has
+ *    DEPARTED, by the same rule as a swap: their account is gone, or their
+ *    own owner row on the page is now revoked. A living author the claims
+ *    never named is left alone and reported, like any manual reassignment.
  *  - A SWAP (the author is not the desired owner) is made only when the
  *    author has DEPARTED: they hold no verified claim on the page (re-read)
  *    AND either they once owned it through a claim that is now revoked (a
@@ -191,8 +195,12 @@ final class PageOwnershipAligner
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
                 return self::OUTCOME_NOOP; // the author still holds the page through another claim
             }
+            $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
             return self::OUTCOME_UNKNOWN;
+        }
+        if (!$departed) {
+            return self::OUTCOME_MISALIGNED; // never release an author the claims never named
         }
         $peepso->releaseClaimedPage($pageId, $author);
         if (self::author($pageId) !== 0) {
@@ -216,7 +224,7 @@ final class PageOwnershipAligner
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
                 return self::OUTCOME_MISALIGNED; // the author still holds the page through a claim
             }
-            $departed = !ClaimRepository::accountExistsStrict($author) || ClaimRepository::userHadRevokedOwnerRowOnPage($author, $pageId);
+            $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
             return self::OUTCOME_UNKNOWN;
         }
@@ -226,6 +234,18 @@ final class PageOwnershipAligner
         $peepso->swapClaimedPageOwner($pageId, $author, $desiredId);
 
         return self::author($pageId) === $desiredId ? self::OUTCOME_ALIGNED : self::OUTCOME_MISALIGNED;
+    }
+
+    /**
+     * Has the author DEPARTED the page: their account is gone, or their own
+     * owner row on it is now revoked (their claim ended)? The one rule for a
+     * release, a swap and the discovery read. Fail-closed.
+     *
+     * @throws RepositoryReadFailure
+     */
+    private static function authorDeparted(int $author, int $pageId): bool
+    {
+        return !ClaimRepository::accountExistsStrict($author) || ClaimRepository::userHadRevokedOwnerRowOnPage($author, $pageId);
     }
 
     /**
