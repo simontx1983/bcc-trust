@@ -50,6 +50,22 @@ final class HallCardWiringTest extends TestCase
         self::assertStringContainsString("'posts_last_7d'     => \$activity[\$groupId]['posts_last_7d'] ?? null,", $body, 'uncast: null means the stat is left out');
     }
 
+    /**
+     * The /halls card's description is the same stripped, collapsed,
+     * bounded snippet as the detail card's (GroupsService::getGroup), never
+     * the raw post_content with its markup. The snippet's behaviour is
+     * driven in GroupDescriptionSnippetTest.
+     */
+    public function testTheHallsCardDescriptionIsTheSharedSnippet(): void
+    {
+        $halls  = GateOrder::body(GateOrder::code('app/Domain/Core/Services/HallsService.php'), 'hallCards');
+        $detail = GateOrder::body(GateOrder::code('app/Domain/Core/Services/GroupsService.php'), 'getGroup');
+
+        self::assertStringContainsString("'description'       => GroupsService::truncateDescription((string) \$group->post_content),", $halls);
+        self::assertStringNotContainsString("=> (string) \$group->post_content", $halls, 'never the raw content');
+        self::assertStringContainsString('self::truncateDescription((string) $row->post_content)', $detail, 'the detail card uses the same helper');
+    }
+
     public function testEveryHallsItemCarriesItsCard(): void
     {
         $body = GateOrder::body(GateOrder::code('app/Domain/Core/Services/HallsService.php'), 'getHalls');

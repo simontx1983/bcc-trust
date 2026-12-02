@@ -360,7 +360,7 @@ final class HallsService
                     'type'              => $ctx->type->value,
                     'privacy'           => $ctx->privacy->value,
                     'member_count'      => (int) $group->member_count,
-                    'description'       => (string) $group->post_content,
+                    'description'       => GroupsService::truncateDescription((string) $group->post_content),
                     'image_url'         => null,
                     'verification'      => $ctx->verification?->toApiResponse(),
                     'collection_stats'  => null,

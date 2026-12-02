@@ -1206,7 +1206,14 @@ final class GroupsService
         return $copy === '' ? self::NFT_UNLOCK_HINT_DEFAULT : $copy;
     }
 
-    private static function truncateDescription(string $raw): ?string
+    /**
+     * A group's `post_content` as a community card's description: tags
+     * stripped, whitespace collapsed, at most DESCRIPTION_LIMIT characters
+     * (then "…"), and null when nothing is left. Public so every community
+     * card producer (this detail read, GET /halls' cards) shows the same
+     * snippet.
+     */
+    public static function truncateDescription(string $raw): ?string
     {
         if ($raw === '') {
             return null;
