@@ -34,8 +34,11 @@ final class DisputeRepositorySupport
 
     // ── Raw-transaction guards ──────────────────────────────────────────────
     //
-    // Every raw `$wpdb->query('START TRANSACTION')` site MUST route through
-    // these helpers.  `$wpdb->query()` returns false on driver error
+    // Every dispute-domain transaction start MUST route through these
+    // helpers (or TransactionGuard directly, where the start sits inside a
+    // try that rolls back), never a raw START TRANSACTION: TransactionGuard
+    // asks the connection first and refuses a start inside an open
+    // transaction.  `$wpdb->query()` returns false on driver error
     // (connection reset, managed-MySQL failover, implicit-commit at DDL),
     // and a silent false return leaves the session in autocommit — which
     // turns every FOR UPDATE into a plain read and every subsequent
@@ -49,14 +52,20 @@ final class DisputeRepositorySupport
     // they belong (per-method).
 
     /**
-     * Begin a transaction.  Returns false on driver error so the caller
-     * can return a structured failure to its API layer instead of
+     * Begin a transaction.  Returns false on driver error, or when the
+     * connection cannot say whether a transaction is already open, so the
+     * caller can return a structured failure to its API layer instead of
      * proceeding under autocommit.
+     *
+     * Refused (LogicException) when a transaction is already open
+     * (TransactionGuard). ⚠ Not from inside a try whose catch rolls back:
+     * call TransactionGuard::mayStart() before such a try (taking the
+     * failed path there when it returns null) and TransactionGuard::start()
+     * inside it, as cleanupForDeletedUser does.
      */
     public static function beginTx(): bool
     {
-        global $wpdb;
-        return $wpdb->query('START TRANSACTION') !== false;
+        return \BCC\Trust\Core\Security\TransactionGuard::begin(__METHOD__);
     }
 
     /**

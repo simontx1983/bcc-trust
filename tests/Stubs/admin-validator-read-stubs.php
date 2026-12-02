@@ -50,7 +50,42 @@ namespace BCC\Trust\Onchain\Services {
     final class ValidatorClaimSupport { public static function assess(string ...$args): array { return ['claimable' => true]; } }
     final class ValidatorRelationshipService {
         public const STAFF_REVOKE_REASONS = ['linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed'];
-        public static function lockedForStaff(string $method): bool { return $method !== 'staff'; }
+        /** A failure reason to throw from inside the directory's ownership check only (null: none). */
+        public static ?string $failInsideOwnership = null;
+        public static function lockedForStaff(string $method): bool {
+            if (self::$failInsideOwnership !== null
+                && (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2)[1]['function'] ?? '') === 'ownership') {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('stub', 'ownership', self::$failInsideOwnership);
+            }
+            return $method !== 'staff';
+        }
     }
     final class RelationshipLogHealthCheck { public static function run(): never { throw new \LogicException('GET must not run health verifier'); } }
+}
+
+namespace BCC\Core\Log {
+    if (!class_exists(__NAMESPACE__ . '\Logger', false)) {
+        final class Logger
+        {
+            /** @var list<array{string, array<string, mixed>}> */
+            public static array $errors = [];
+            /** @param array<string, mixed> $c */
+            public static function error(string $m, array $c = []): void { self::$errors[] = [$m, $c]; }
+            /** @param array<string, mixed> $c */
+            public static function warning(string $m, array $c = []): void {}
+            /** @param array<string, mixed> $c */
+            public static function info(string $m, array $c = []): void {}
+        }
+    }
+}
+
+namespace BCC\Core\Observability {
+    if (!class_exists(__NAMESPACE__ . '\DegradationMetrics', false)) {
+        final class DegradationMetrics
+        {
+            /** @var list<string> */
+            public static array $recorded = [];
+            public static function record(string $subsystem, string $event = 'activation'): void { self::$recorded[] = $subsystem . '/' . $event; }
+        }
+    }
 }
