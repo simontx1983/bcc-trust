@@ -227,7 +227,17 @@ class StewardshipSweepService
     /**
      * groupId => distinct active posters in the window. Posts moderation has
      * hidden are not counted (GroupActivityHeatService::hiddenActIds()).
-     * Null when those could not be read: the run then mints no credit.
+     *
+     * Null when EITHER read could not be trusted: the hidden set, or the
+     * activity read itself. bcc-core #196 made getActivityHeat() answer null
+     * on a read it cannot vouch for instead of an empty map, so an unreadable
+     * row no longer arrives here looking like "nobody posted" — which would
+     * have denied a whole batch of owners their week's stewardship credit and
+     * then advanced the cursor past them, so the loss was not recoverable on
+     * the next run.
+     *
+     * The run mints no credit on null and leaves the cursor where it is, so
+     * the next run covers these communities again (run(), the branch above).
      *
      * @param list<int> $groupIds
      * @return array<int, int>|null
@@ -240,7 +250,11 @@ class StewardshipSweepService
         }
 
         $heat = \BCC\Core\Repositories\PeepSoGroupRepository::getActivityHeat($groupIds, $sinceSeconds, $hidden);
-        $out  = [];
+        if ($heat === null) {
+            return null;
+        }
+
+        $out = [];
         foreach ($heat as $groupId => $row) {
             $out[(int) $groupId] = (int) $row->actives;
         }

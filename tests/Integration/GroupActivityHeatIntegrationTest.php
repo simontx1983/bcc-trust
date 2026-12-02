@@ -23,9 +23,10 @@ require_once __DIR__ . '/PeepSoActivitiesTable.php';
  * A post moderation hides stays `publish`, with a row in the hidden-activity
  * table, so core's getActivityHeat() leaves the hidden act ids out
  * of the posts, the active posters and the last activity, and
- * GroupActivityHeatService passes it the hidden set. When the hidden set
- * cannot be read, no number is guessed: the activity block is null and the
- * community card shows no posts or active stat.
+ * GroupActivityHeatService passes it the hidden set. When EITHER read
+ * cannot be trusted — the hidden set, or the activity read itself — no
+ * number is guessed: the activity block is null and the community card
+ * shows no posts or active stat.
  *
  * Real peepso_activities, wp_posts, postmeta and hidden-activity rows; the
  * real core read, repository and service.
@@ -49,6 +50,13 @@ final class GroupActivityHeatIntegrationTest extends TestCase
 
     /** The hidden-id list read, and no other statement. */
     private const HIDDEN_LIST_READ = '/SELECT act_id FROM \S*bcc_hidden_activities WHERE act_id </';
+
+    /**
+     * The activity read itself, and no other statement — the aggregate is
+     * unique to getActivityHeat(), so a fault on it cannot stray onto the
+     * hidden-id read above and prove the wrong branch.
+     */
+    private const HEAT_READ = '/COUNT\(DISTINCT p\.post_author\) AS actives/';
 
     private bool $activitiesWasOurs = false;
 
@@ -188,6 +196,116 @@ final class GroupActivityHeatIntegrationTest extends TestCase
         unset($GLOBALS['__bcc_test_options'][HiddenActivityRepository::LAST_GOOD_OPTION]);
         $wpdb->failQueriesMatching = self::HIDDEN_LIST_READ;
         self::assertNull($heat->invoke($sweep, [self::GROUP], 7 * DAY_IN_SECONDS), 'unknown, so no credit');
+    }
+
+    /**
+     * ⚠⚠ When the ACTIVITY read cannot be trusted, every number is null
+     * too — and nothing automated would have caught this one.
+     *
+     * bcc-core #196 made getActivityHeat() answer null instead of an empty
+     * map on a read it cannot vouch for. PHPStan reported NO error for the
+     * consumer, because `$raw[$groupId] ?? null` is a valid offset access
+     * on null: every group fell to the absent-row arm and was served
+     * posts 0 / actives 0 / heat `cold` / label "Quiet". A busy community
+     * would have been labelled Quiet on every card for as long as the read
+     * stayed broken, which is exactly the guessed number the service's
+     * contract promises never to show.
+     *
+     * Both failure modes, because they are caught by different checks:
+     * `failQueriesMatching` sets last_error, while `failSilentlyMatching`
+     * models wpdb's pre-flush bails, which return false, record NO error
+     * and leave the PREVIOUS statement's rows in last_result — here the
+     * hidden-id read's rows, which carry no group_id at all.
+     */
+    public function testAnUnreadableActivityReadGivesNoNumbers(): void
+    {
+        global $wpdb;
+        // A hidden row first, so the hidden-id read succeeds AND leaves rows
+        // in last_result for the silent mode to hand on.
+        self::assertTrue(Plugin::instance()->hiddenActivityRepository()->add($this->actOf[self::POST_C], 1, 'manual'));
+
+        foreach (['error', 'silent'] as $mode) {
+            $GLOBALS['__bcc_test_object_cache'] = [];
+            $wpdb->clearFaultInjection();
+            if ($mode === 'error') {
+                $wpdb->failQueriesMatching = self::HEAT_READ;
+            } else {
+                $wpdb->failSilentlyMatching = self::HEAT_READ;
+            }
+
+            $block = Plugin::instance()->groupActivityHeatService()->forGroups([self::GROUP])[self::GROUP];
+
+            self::assertGreaterThan(
+                0,
+                $mode === 'error' ? $wpdb->injectedFailures : $wpdb->silentFailures,
+                "the fault hit the activity read ({$mode})"
+            );
+            self::assertSame(
+                ['posts_last_7d' => null, 'active_members_7d' => null, 'last_activity_at' => null, 'heat' => null, 'heat_label' => null],
+                $block,
+                "an untrusted activity read shows no number ({$mode})"
+            );
+
+            $card = Plugin::instance()->cardViewService()->getCommunityCardFromGroupData(self::groupData($block), 0);
+            self::assertSame(['members', 'access'], array_column($card['stats'], 'key'), "no posts or active stat ({$mode})");
+        }
+    }
+
+    /**
+     * ANTI-VACUITY for the case above: with the read working, the same call
+     * still answers real numbers. Without this, a service that returned the
+     * unknown block unconditionally would pass every assertion above.
+     */
+    public function testTheUnknownBlockIsNotTheAnswerWhenTheReadWorks(): void
+    {
+        $block = Plugin::instance()->groupActivityHeatService()->forGroups([self::GROUP])[self::GROUP];
+
+        self::assertSame(3, $block['posts_last_7d']);
+        self::assertSame(3, $block['active_members_7d']);
+        // 3 posts is at the default warm threshold (warm => 3), not cold.
+        self::assertSame('warm', $block['heat']);
+        self::assertSame('Warm', $block['heat_label']);
+    }
+
+    /**
+     * The stewardship sweep's poster count is unknown (null) when the
+     * ACTIVITY read cannot be trusted, not just when the hidden set cannot.
+     *
+     * ⚠ This is the half the unit suite cannot reach: its double OVERRIDES
+     * activityHeat() wholesale, so no change inside that method is visible
+     * there. The other half — that a null mints no credit and leaves the
+     * cursor where it was, so the next run covers these communities again —
+     * is pinned by StewardshipSweepServiceTest::
+     * testUnknownPosterCountsMintNothingAndKeepTheCursor.
+     */
+    public function testStewardshipPosterCountIsUnknownWhenTheActivityReadFails(): void
+    {
+        global $wpdb;
+        $heat  = new \ReflectionMethod(\BCC\Trust\Rank\Services\StewardshipSweepService::class, 'activityHeat');
+        $sweep = (new \ReflectionClass(\BCC\Trust\Rank\Services\StewardshipSweepService::class))->newInstanceWithoutConstructor();
+
+        // Anti-vacuity: the same call answers a real count first.
+        self::assertSame([self::GROUP => 3], $heat->invoke($sweep, [self::GROUP], 7 * DAY_IN_SECONDS));
+
+        foreach (['error', 'silent'] as $mode) {
+            $GLOBALS['__bcc_test_object_cache'] = [];
+            $wpdb->clearFaultInjection();
+            if ($mode === 'error') {
+                $wpdb->failQueriesMatching = self::HEAT_READ;
+            } else {
+                $wpdb->failSilentlyMatching = self::HEAT_READ;
+            }
+
+            self::assertNull(
+                $heat->invoke($sweep, [self::GROUP], 7 * DAY_IN_SECONDS),
+                "unknown, so no credit ({$mode})"
+            );
+            self::assertGreaterThan(
+                0,
+                $mode === 'error' ? $wpdb->injectedFailures : $wpdb->silentFailures,
+                "the fault hit the activity read ({$mode})"
+            );
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

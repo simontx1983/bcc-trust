@@ -46,10 +46,11 @@ final class GroupActivityHeatService {
      * getAllHiddenIds(), cached) is left out of the posts, the active
      * posters and the last activity alike.
      *
-     * ⚠ When the hidden set cannot be read (no last-known-good list exists),
-     * every group gets an UNKNOWN block: posts_last_7d, active_members_7d,
-     * heat, heat_label and last_activity_at are all null. A guessed number
-     * (an unfiltered count, or 0) is never shown.
+     * ⚠ When EITHER read fails — the hidden set (no last-known-good list
+     * exists) or the activity read itself — every group gets an UNKNOWN block:
+     * posts_last_7d, active_members_7d, heat, heat_label and last_activity_at
+     * are all null. A guessed number (an unfiltered count, or 0) is never
+     * shown, and neither is a guessed `heat: cold`.
      *
      * @param int[] $groupIds
      * @return array<int, array{
@@ -67,16 +68,14 @@ final class GroupActivityHeatService {
 
         $hidden = self::hiddenActIds();
         if ($hidden === null) {
-            return array_fill_keys($groupIds, [
-                'posts_last_7d'     => null,
-                'active_members_7d' => null,
-                'last_activity_at'  => null,
-                'heat'              => null,
-                'heat_label'        => null,
-            ]);
+            return self::unknownBlocks($groupIds);
         }
 
         $raw = PeepSoGroupRepository::getActivityHeat($groupIds, 7 * DAY_IN_SECONDS, $hidden);
+        if ($raw === null) {
+            return self::unknownBlocks($groupIds);
+        }
+
         [$warmAt, $hotAt] = $this->thresholds();
 
         $out = [];
@@ -100,6 +99,41 @@ final class GroupActivityHeatService {
             ];
         }
         return $out;
+    }
+
+    /**
+     * The UNKNOWN activity block for every group: all five fields null.
+     *
+     * ⚠⚠ NOTHING AUTOMATED CATCHES THE BUG THIS CLOSES, so it is written
+     * down here. PHPStan L8 reported no error at all for the null activity
+     * read, because `$raw[$groupId] ?? null` is a valid offset access on
+     * null: every group simply fell to the `$row === null` arm and was
+     * served `posts_last_7d: 0`, `active_members_7d: 0`, `heat: cold`,
+     * `heat_label: "Quiet"`. That is a guessed number presented as a fact
+     * about the room, and it is the exact thing the contract above promises
+     * never to show — a busy community would have been labelled Quiet on
+     * every card for as long as the read stayed broken.
+     *
+     * The literal lives in one place so the two unreadable-read branches
+     * cannot drift into disagreeing about what "unknown" looks like.
+     *
+     * @param int[] $groupIds
+     * @return array<int, array{
+     *     posts_last_7d: null,
+     *     active_members_7d: null,
+     *     last_activity_at: null,
+     *     heat: null,
+     *     heat_label: null
+     * }>
+     */
+    private static function unknownBlocks(array $groupIds): array {
+        return array_fill_keys($groupIds, [
+            'posts_last_7d'     => null,
+            'active_members_7d' => null,
+            'last_activity_at'  => null,
+            'heat'              => null,
+            'heat_label'        => null,
+        ]);
     }
 
     /**
