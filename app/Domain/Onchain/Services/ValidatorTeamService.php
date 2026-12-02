@@ -45,6 +45,11 @@ if (!defined('ABSPATH')) {
  *  - Every change appends one relationship log row naming the actor and the
  *    membership's previous and new role and status, so an owner's team
  *    changes can later be reversed by actor.
+ *  - The system ends memberships in two cases (Phillip, 2026-12-02), logged
+ *    with actor 'system': a member's end cancels the open invites they
+ *    sent (`inviter_removed`), and a DIFFERENT owner proving the page ends
+ *    its whole team (`owner_changed`, in ValidatorRelationshipService::
+ *    claimByWallet()). Both build their log row with systemEndEvent().
  *  - A `co_owner` row is never read, written or counted here; owners are
  *    whoever placeOnPage() says owns the page.
  *
@@ -467,7 +472,11 @@ final class ValidatorTeamService
     }
 
     /**
-     * End a membership (revoked) and log it.
+     * End a membership (revoked) and log it. Any member's end (removed by a
+     * member or staff, or leaving) also cancels the OPEN invites they sent
+     * on the page (Phillip, 2026-12-02): an invite never outlives its
+     * inviter's place on the team. Members who already accepted stay, and
+     * staff invites are never theirs to lose.
      *
      * @param TeamMembership $member
      * @return array<string, mixed>
@@ -492,7 +501,77 @@ final class ValidatorTeamService
             'evidence_note'   => $note !== null && $note !== '' ? $note : null,
         ]);
 
-        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
+        $cancelled = [];
+        $now       = time();
+        foreach (ClaimRepository::teamMembershipsForPageStrict($member['page_id']) as $invite) {
+            if ($invite['status'] !== ClaimStatus::INVITED
+                || $invite['invited_by'] !== $member['user_id']
+                || $invite['added_by_staff']
+                || ClaimRepository::teamInviteExpired($invite['invite_expires_at'], $now)
+            ) {
+                continue; // accepted members, others' and staff invites, and dead invites stay
+            }
+            ClaimRepository::updateTeamMembership($invite, ['status' => ClaimStatus::REVOKED]);
+            Log::append(self::systemEndEvent($invite, 'inviter_removed', ['inviter_user_id' => $member['user_id']]));
+            $cancelled[] = ['membership_id' => $invite['membership_id'], 'user_id' => $invite['user_id'], 'role' => $invite['role']];
+        }
+
+        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended, 'cancelled' => $cancelled];
+    }
+
+    /**
+     * The log event of a membership the SYSTEM ended, as a consequence, not
+     * an actor's choice: an inviter's open invites when their membership
+     * ends (`inviter_removed`), the old team when a different owner proves
+     * the page (`owner_changed`). The caller revokes the row and appends
+     * this inside its locked transaction (each append stays in a method the
+     * lock-order guard can see is wrapped).
+     *
+     * @param TeamMembership $member the row as read, before it was revoked
+     * @param array<string, int> $context extra payload (who left; who now owns the page)
+     * @return array{action: string, page_id: int, subject_user_id: int, actor_kind: string, actor_user_id: null, payload: array<string, mixed>}
+     */
+    public static function systemEndEvent(array $member, string $reason, array $context): array
+    {
+        return [
+            'action'          => 'team_member_removed',
+            'page_id'         => $member['page_id'],
+            'subject_user_id' => $member['user_id'],
+            'actor_kind'      => 'system',
+            'actor_user_id'   => null,
+            'payload'         => [
+                'membership_id' => $member['membership_id'],
+                'role'          => $member['role'],
+                'reason'        => $reason,
+                'prev'          => ['role' => $member['role'], 'status' => $member['status']],
+                'new'           => ['role' => $member['role'], 'status' => ClaimStatus::REVOKED],
+            ] + $context,
+        ];
+    }
+
+    /**
+     * After the commit of memberships the system ended: per membership, the
+     * audit row and the change hook (actor 0, 'system'). Never throws.
+     *
+     * @param list<array{membership_id: int, user_id: int, role: string}> $ended
+     */
+    public static function announceSystemEnds(int $pageId, array $ended, string $reason): void
+    {
+        foreach ($ended as $one) {
+            try {
+                // Actor 0, never null: a null actor falls back to the request's
+                // user, which would credit the claimer or remover with it.
+                AuditLogger::log('validator_team_removed', $pageId, ['member_user_id' => $one['user_id'], 'membership_id' => $one['membership_id'], 'role' => $one['role'], 'actor_kind' => 'system', 'reason' => $reason], 'page', 0);
+            } catch (\Throwable $e) {
+                \BCC\Core\Log\Logger::warning('[bcc-trust] validator team audit failed', ['event' => 'removed', 'error' => $e->getMessage()]);
+            }
+            try {
+                do_action('bcc_validator_team_changed', 'removed', $pageId, $one['user_id'], 0, 'system', $one['membership_id'], $one['role']);
+            } catch (\Throwable $e) {
+                \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
+                \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => 'removed', 'error' => $e->getMessage()]);
+            }
+        }
     }
 
     /**
@@ -606,6 +685,9 @@ final class ValidatorTeamService
             \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
             \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => $event, 'error' => $e->getMessage()]);
         }
+        /** @var list<array{membership_id: int, user_id: int, role: string}> $cancelled */
+        $cancelled = $done['cancelled'] ?? [];
+        self::announceSystemEnds($pageId, $cancelled, 'inviter_removed');
 
         return ['ok' => true, 'membership_id' => $membershipId];
     }

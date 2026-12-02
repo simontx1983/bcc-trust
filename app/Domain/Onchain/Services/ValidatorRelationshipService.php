@@ -205,7 +205,11 @@ final class ValidatorRelationshipService
      *
      * The same user re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
-     * end is logged (team_member_removed, became_owner). The page mirror is a
+     * end is logged (team_member_removed, became_owner). When the page passes
+     * to the claimer from anyone else (a superseded staff owner, or no owner
+     * at all), the rest of its team ends in the same run (owner_changed):
+     * the proven owner starts with no team they did not choose. A staff
+     * owner proving their own page keeps it. The page mirror is a
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
      *
@@ -239,6 +243,9 @@ final class ValidatorRelationshipService
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
             }
+            // Who owned the page before this proof: a DIFFERENT owner proving
+            // it starts with no team (the old owner's, or staff's, is cleared).
+            $ownerBefore = $page > 0 ? ClaimRepository::resolveVerifiedOperatorForPageStrict($page) : null;
 
             $superseded = [];
             $prev       = null;
@@ -288,6 +295,8 @@ final class ValidatorRelationshipService
                 }
             }
             self::appendMembershipEnds($converted, $userId, $userId, 'member');
+            $sameOwner   = $ownerBefore !== null && $ownerBefore['state'] === ClaimRepository::OPERATOR_RESOLVED && $ownerBefore['user_id'] === $userId;
+            $clearedTeam = $mirror && !$sameOwner ? self::clearTeamForNewOwner($page, $userId) : [];
 
             $appended = Log::append([
                 'action'          => 'owner_linked',
@@ -304,11 +313,12 @@ final class ValidatorRelationshipService
             ]);
 
             return [
-                'claim_id'   => $claim['id'],
-                'appended'   => $appended,
-                'superseded' => $superseded,
-                'mirror'     => $mirror,
-                'page'       => $page,
+                'claim_id'     => $claim['id'],
+                'appended'     => $appended,
+                'superseded'   => $superseded,
+                'mirror'       => $mirror,
+                'page'         => $page,
+                'cleared_team' => $clearedTeam,
             ];
         }, static function (array $done) use ($userId, $validatorId): array {
             $pageId = (int) ($done['page'] ?? 0);
@@ -324,6 +334,11 @@ final class ValidatorRelationshipService
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
                     self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                 }
+            }
+            /** @var list<array{membership_id: int, user_id: int, role: string}> $clearedTeam */
+            $clearedTeam = $done['cleared_team'] ?? [];
+            if ($clearedTeam !== []) {
+                self::safely('team_cleared', static fn () => ValidatorTeamService::announceSystemEnds($pageId, $clearedTeam, 'owner_changed'));
             }
             if ($superseded !== []) {
                 self::safely('audit', static fn () => AuditLogger::log('validator_owner_superseded', $pageId, [
@@ -606,6 +621,40 @@ final class ValidatorRelationshipService
         }
 
         return $last;
+    }
+
+    /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
+    private const MAX_TEAM_CLEAR_ROUNDS = 10;
+
+    /**
+     * A DIFFERENT owner proved the page (Phillip, 2026-12-02): every open
+     * team row there ends, active members and invites alike (staff invites
+     * included), so the proven owner starts with no team they did not
+     * choose. Each is revoked with one `team_member_removed` log row
+     * (`owner_changed`, actor 'system'). Runs inside claimByWallet()'s
+     * locked transaction; the claimer's own team row has already become
+     * their owner row (`became_owner`), so it is not among them.
+     *
+     * @return list<array{membership_id: int, user_id: int, role: string}>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     * @throws \RuntimeException when the team does not clear within the bound
+     */
+    private static function clearTeamForNewOwner(int $pageId, int $newOwnerId): array
+    {
+        $cleared = [];
+        for ($round = 0; $round < self::MAX_TEAM_CLEAR_ROUNDS; $round++) {
+            $batch = ClaimRepository::teamMembershipsForPageStrict($pageId);
+            foreach ($batch as $member) {
+                ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
+                Log::append(ValidatorTeamService::systemEndEvent($member, 'owner_changed', ['new_owner_user_id' => $newOwnerId]));
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role']];
+            }
+            if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
+                return $cleared;
+            }
+        }
+
+        throw new \RuntimeException('The page team did not clear within the bound.');
     }
 
     /**
