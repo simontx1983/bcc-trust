@@ -735,6 +735,13 @@ bcc_trust_create_rank_pending_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-rank-state.php';
 bcc_trust_create_rank_state_table();
 
+// F-618 digest send ledger — DigestDuplicateSendIntegrationTest. The unit
+// suite's $wpdb double implements the INSERT IGNORE and conditional-UPDATE
+// semantics ITSELF, so only a real MySQL can pin that the PK collision and
+// the claim condition are what refuse a second send.
+require_once dirname(__DIR__, 2) . '/includes/database/schema-digest-sends.php';
+bcc_trust_create_digest_sends_table();
+
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(
     "CREATE TABLE `wp_options` (

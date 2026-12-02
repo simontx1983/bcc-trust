@@ -1,0 +1,229 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Integration;
+
+use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Repositories\DigestSendLedgerRepository;
+use BCC\Trust\Core\Repositories\OptionClaimRepository;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * F-618 against a REAL MySQL — the half the unit suite cannot prove.
+ *
+ * ⚠⚠ WHY THIS FILE HAS TO EXIST. The unit suite's `$wpdb` double
+ * implements the ledger's PK-collision behaviour and the cooldown's
+ * `WHERE … CAST(option_value AS UNSIGNED) <= %d` condition ITSELF, in
+ * PHP. That was measured, not assumed: stripping the condition out of
+ * the real SQL leaves the entire unit suite green. So every unit
+ * assertion about "the second caller loses" is really an assertion about
+ * the double, and the atomicity it is standing in for is exactly the
+ * property that stops a member being emailed twice.
+ *
+ * What is pinned here, and nowhere else:
+ *   - the ledger's PRIMARY KEY actually refuses the second claim, so the
+ *     INSERT IGNORE returns 0 rather than writing a duplicate row;
+ *   - the cooldown's conditional UPDATE is decided by MySQL, including
+ *     the affected-rows semantics the claim reads as its answer;
+ *   - a non-numeric stored stamp really does CAST to 0 in MySQL (the
+ *     self-heal path), rather than erroring or comparing as a string;
+ *   - the columns and key the schema file declares are the ones the
+ *     repository's statements rely on.
+ */
+final class DigestDuplicateSendIntegrationTest extends TestCase
+{
+    private const WINDOW = '2026-11-30 15:00:00';
+    private const KEY    = 'itest_digest_claim';
+
+    private static string $ledger = '';
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$ledger = TableRegistry::digestSends();
+    }
+
+    protected function tearDown(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query('DELETE FROM `' . self::$ledger . '` WHERE user_id BETWEEN 900000 AND 999999');
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s", self::KEY));
+    }
+
+    // ── the ledger's primary key ────────────────────────────────────────
+
+    public function testTheSecondClaimForTheSameWindowIsRefusedByThePrimaryKey(): void
+    {
+        self::assertTrue(
+            DigestSendLedgerRepository::claimOrUnknown(900001, self::WINDOW),
+            'the first caller wins'
+        );
+        self::assertFalse(
+            DigestSendLedgerRepository::claimOrUnknown(900001, self::WINDOW),
+            'MySQL refuses the duplicate, so INSERT IGNORE affects 0 rows'
+        );
+
+        $wpdb = $GLOBALS['wpdb'];
+        $rows = (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM `' . self::$ledger . '` WHERE user_id = %d AND window_start = %s',
+            900001,
+            self::WINDOW
+        ));
+        self::assertSame(1, $rows, 'exactly one row — a second would mean a second email');
+    }
+
+    public function testADifferentWindowAndADifferentMemberAreBothSeparateClaims(): void
+    {
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900002, self::WINDOW));
+
+        self::assertTrue(
+            DigestSendLedgerRepository::claimOrUnknown(900002, '2026-12-07 15:00:00'),
+            'next week is a fresh claim, not a permanent block'
+        );
+        self::assertTrue(
+            DigestSendLedgerRepository::claimOrUnknown(900003, self::WINDOW),
+            'and the key is per member, not global'
+        );
+    }
+
+    public function testAReleasedClaimCanBeRetriedAndThenBlocksAgain(): void
+    {
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900004, self::WINDOW));
+        self::assertTrue(DigestSendLedgerRepository::release(900004, self::WINDOW));
+
+        self::assertTrue(
+            DigestSendLedgerRepository::claimOrUnknown(900004, self::WINDOW),
+            'a failed send must be retryable'
+        );
+        self::assertFalse(
+            DigestSendLedgerRepository::claimOrUnknown(900004, self::WINDOW),
+            'and the retry re-arms the guard'
+        );
+    }
+
+    public function testTheLedgerColumnsAndKeyAreWhatTheStatementsRelyOn(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+
+        $columns = $wpdb->get_results($wpdb->prepare(
+            'SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s
+              ORDER BY ORDINAL_POSITION',
+            self::$ledger
+        ));
+        $names = array_map(static fn ($c) => $c->COLUMN_NAME, $columns);
+        self::assertSame(['user_id', 'window_start', 'sent_at'], $names);
+
+        $pk = $wpdb->get_results($wpdb->prepare(
+            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND INDEX_NAME = 'PRIMARY'
+              ORDER BY SEQ_IN_INDEX",
+            self::$ledger
+        ));
+        self::assertSame(
+            ['user_id', 'window_start'],
+            array_map(static fn ($c) => $c->COLUMN_NAME, $pk),
+            'the composite PK IS the duplicate-send guard'
+        );
+    }
+
+    public function testTheSweepDeletesPastWindowsAndKeepsTheLiveOne(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $old  = gmdate('Y-m-d H:i:s', time() - (60 * DAY_IN_SECONDS));
+        $live = gmdate('Y-m-d H:i:s', time() - (2 * DAY_IN_SECONDS));
+
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900005, $old));
+        self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900006, $live));
+
+        DigestSendLedgerRepository::sweep();
+
+        self::assertSame(
+            '0',
+            (string) $wpdb->get_var($wpdb->prepare(
+                'SELECT COUNT(*) FROM `' . self::$ledger . '` WHERE user_id = %d',
+                900005
+            )),
+            'the stale window aged out'
+        );
+        self::assertSame(
+            '1',
+            (string) $wpdb->get_var($wpdb->prepare(
+                'SELECT COUNT(*) FROM `' . self::$ledger . '` WHERE user_id = %d',
+                900006
+            )),
+            'the live claim survived, or the guard it provides would be gone'
+        );
+    }
+
+    // ── the cooldown, decided by MySQL ──────────────────────────────────
+
+    public function testOnlyOneOfTwoClaimsInTheSameInstantWins(): void
+    {
+        $now = 1764662400;
+
+        self::assertTrue(OptionClaimRepository::tryClaim(self::KEY, 300, $now));
+        self::assertFalse(
+            OptionClaimRepository::tryClaim(self::KEY, 300, $now),
+            'the row exists and the stamp is inside the window, so MySQL matches nothing'
+        );
+    }
+
+    public function testTheWindowBoundaryIsDecidedByMysqlNotByPhp(): void
+    {
+        $now = 1764662400;
+        self::assertTrue(OptionClaimRepository::tryClaim(self::KEY, 300, $now));
+
+        self::assertFalse(
+            OptionClaimRepository::tryClaim(self::KEY, 300, $now + 299),
+            'one second short'
+        );
+        self::assertTrue(
+            OptionClaimRepository::tryClaim(self::KEY, 300, $now + 300),
+            'exactly at the boundary the conditional UPDATE matches'
+        );
+        self::assertSame($now + 300, OptionClaimRepository::lastClaimAt(self::KEY));
+    }
+
+    public function testANonNumericStampCastsToZeroInMysqlAndSelfHeals(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            self::KEY,
+            'not-a-timestamp'
+        ));
+
+        self::assertTrue(
+            OptionClaimRepository::tryClaim(self::KEY, 300, 1764662400),
+            'CAST() makes garbage older than any window, so the job cannot wedge forever'
+        );
+        self::assertSame(1764662400, OptionClaimRepository::lastClaimAt(self::KEY));
+    }
+
+    public function testAFutureStampHoldsTheWindowUntilItPasses(): void
+    {
+        $now = 1764662400;
+        self::assertTrue(OptionClaimRepository::tryClaim(self::KEY, 300, $now + 10000));
+
+        self::assertFalse(
+            OptionClaimRepository::tryClaim(self::KEY, 300, $now),
+            'a stamp in the future blocks claims — the safe direction, and the existing behaviour'
+        );
+    }
+
+    public function testTheClaimRowIsNotAutoloaded(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        OptionClaimRepository::tryClaim(self::KEY, 300, 1764662400);
+
+        self::assertSame(
+            'no',
+            (string) $wpdb->get_var($wpdb->prepare(
+                "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s",
+                self::KEY
+            )),
+            'a per-run claim must never join the autoloaded option payload'
+        );
+    }
+}
