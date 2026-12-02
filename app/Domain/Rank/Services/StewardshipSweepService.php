@@ -120,9 +120,12 @@ class StewardshipSweepService
         }
         $activesByGroup = $this->activityHeat($groupIds, self::ACTIVITY_WINDOW_SECONDS);
         if ($activesByGroup === null) {
-            // The moderated posts could not be read, so no poster count can
-            // be trusted: mint no credit, and leave the cursor where it is so
-            // the next run covers these communities. Logged by the read.
+            // No poster count can be trusted — either the moderated posts
+            // could not be read, or the activity read itself could not. So
+            // mint no credit and leave the cursor where it is, and the next
+            // run covers these communities again. BOTH causes log before
+            // returning; see activityHeat(), which is where the second one
+            // has to, because nothing underneath it does.
             return;
         }
 
@@ -238,6 +241,9 @@ class StewardshipSweepService
      *
      * The run mints no credit on null and leaves the cursor where it is, so
      * the next run covers these communities again (run(), the branch above).
+     * Both causes are logged HERE before returning — the hidden set by
+     * hiddenActIds(), the activity read by this method, because no layer
+     * below it records anything.
      *
      * @param list<int> $groupIds
      * @return array<int, int>|null
@@ -251,6 +257,17 @@ class StewardshipSweepService
 
         $heat = \BCC\Core\Repositories\PeepSoGroupRepository::getActivityHeat($groupIds, $sinceSeconds, $hidden);
         if ($heat === null) {
+            // ⚠⚠ NOTHING UNDERNEATH THIS LOGS, so a silent return here
+            // would freeze the cursor every week, indefinitely, with an
+            // empty log: getActivityHeat() answers null without a line,
+            // ProbesReads::runProbe() only returns false, and wpdb's
+            // pre-flush bails record no error at all. hiddenActIds()
+            // logs its own cause; this is that line's twin, and the two
+            // messages differ so the log says WHICH read failed.
+            \BCC\Core\Log\Logger::error(
+                '[bcc-trust] stewardship sweep: the activity read could not be trusted; no credit minted',
+                ['groups' => count($groupIds), 'since_seconds' => $sinceSeconds]
+            );
             return null;
         }
 

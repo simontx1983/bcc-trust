@@ -73,6 +73,17 @@ final class GroupActivityHeatService {
 
         $raw = PeepSoGroupRepository::getActivityHeat($groupIds, 7 * DAY_IN_SECONDS, $hidden);
         if ($raw === null) {
+            // Logged for the same reason as the branch above (nothing below
+            // this records the failure) and at the same volume: hiddenActIds()
+            // already logs per request on THIS surface when its own read
+            // fails, so the twin cause adds no new volume class. Throttling
+            // only one of the two would make one outage look different from
+            // the other depending on which read broke, which is the opposite
+            // of what an operator needs here.
+            \BCC\Core\Log\Logger::error(
+                '[GroupActivityHeatService] the activity read could not be trusted; no counts shown',
+                ['groups' => count($groupIds)]
+            );
             return self::unknownBlocks($groupIds);
         }
 
