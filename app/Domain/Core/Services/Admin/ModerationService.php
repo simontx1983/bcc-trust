@@ -279,6 +279,7 @@ final class ModerationService
 
         // The suspended flag rides on the member cards in the anon
         // /members payload — drop the edge copies so it shows promptly.
+        // ⚠ Inert today: /members is never edge-cached (see EdgeCache::TAG_MEMBERS).
         EdgeCache::purge(EdgeCache::TAG_MEMBERS);
 
         echo '<div class="notice notice-success"><p>User suspended. Reason: ' . esc_html($reason) . '</p></div>';
@@ -313,6 +314,7 @@ final class ModerationService
 
         // Mirror of suspendUser — clear the stale suspended flag from
         // the edge-cached member directory.
+        // ⚠ Inert today: /members is never edge-cached (see EdgeCache::TAG_MEMBERS).
         EdgeCache::purge(EdgeCache::TAG_MEMBERS);
 
         echo '<div class="notice notice-success"><p>User unsuspended.</p></div>';
@@ -974,6 +976,8 @@ final class ModerationService
                     // F-315 (L2): the suspended flag rides on the anon
                     // /members cards — drop the edge copies, as a single
                     // suspend does.
+                    // ⚠ Inert today: /members is never edge-cached (see
+                    // EdgeCache::TAG_MEMBERS).
                     EdgeCache::purge(EdgeCache::TAG_MEMBERS);
                 }
                 $this->rememberSuspendSkips($adminId, $skipped);
@@ -1169,6 +1173,8 @@ final class ModerationService
         if ($membersChanged) {
             // F-315 (L2): once per bulk run, as a single suspend/unsuspend
             // does per member — the anon /members cards carry the flag.
+            // ⚠ Inert today: /members is never edge-cached (see
+            // EdgeCache::TAG_MEMBERS).
             EdgeCache::purge(EdgeCache::TAG_MEMBERS);
         }
 
