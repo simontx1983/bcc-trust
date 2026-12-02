@@ -10,6 +10,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\FeedEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\PostAnalyticsService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -40,6 +41,7 @@ require_once __DIR__ . '/PeepSoActivitiesTable.php';
 #[PreserveGlobalState(false)]
 #[CoversClass(FeedRankingService::class)]
 #[CoversClass(FeedEndpoint::class)]
+#[CoversClass(PostAnalyticsService::class)]
 final class MyGroupsFeedIntegrationTest extends TestCase
 {
     private const VIEWER   = 5101;
@@ -301,6 +303,40 @@ final class MyGroupsFeedIntegrationTest extends TestCase
         $act = $this->actOf($this->p['cautionNftPublic']);
         self::assertNull($feed->getActivityById($act, self::STRANGER), 'the lift is for the room\'s members only');
         self::assertFalse($feed->canView($act, self::STRANGER));
+    }
+
+    // ── F-324: the post's own page answers as the analytics route does ──
+
+    /**
+     * The stats panel on a post's own page shows only on
+     * `permissions.can_view_analytics`, and the client never asks the route
+     * just to learn the answer from a 404. So for the same post and viewer
+     * the permalink must say what `GET /me/posts/:id/analytics` does: its
+     * author yes (the route's 200); a member of the room, a stranger and an
+     * anonymous reader no (the route's 404, or 401 signed out). Both read
+     * PostAnalyticsService::isOwner(); this pins that the real page carries
+     * it end to end.
+     */
+    public function testThePostPagesAnalyticsAnswerIsTheAnalyticsRoutes(): void
+    {
+        $feed      = Plugin::instance()->feedRankingService();
+        $analytics = new PostAnalyticsService();
+        $act       = $this->actOf($this->p['nftPublic']); // AUTHOR's, public, in a room AUTHOR is not in
+
+        foreach ([self::AUTHOR => true, self::VIEWER => false, self::STRANGER => false, 0 => false] as $viewer => $owner) {
+            $GLOBALS['__bcc_current_user'] = $viewer;
+
+            $item = $feed->getActivityById($act, $viewer);
+            self::assertNotNull($item, "precondition: viewer {$viewer} can open the post");
+            self::assertSame(
+                ['allowed' => $owner, 'unlock_hint' => null],
+                $item['permissions']['can_view_analytics'] ?? null,
+                "viewer {$viewer}: the post's own page"
+            );
+
+            $answer = $analytics->forOwner($act, $viewer);
+            self::assertSame($owner, !isset($answer['error']), "viewer {$viewer}: the analytics route agrees");
+        }
     }
 
     // ── the endpoint ────────────────────────────────────────────────────

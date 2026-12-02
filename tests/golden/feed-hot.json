@@ -40,6 +40,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -102,6 +106,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "watch_batch",
@@ -161,6 +169,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "review",
@@ -220,6 +232,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -279,6 +295,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "review",
@@ -331,6 +351,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -387,6 +411,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -443,6 +471,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -499,6 +531,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -565,6 +601,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -639,6 +679,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "blog_excerpt",
@@ -721,6 +765,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "blog_excerpt",
@@ -785,6 +833,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "blog_excerpt",
@@ -842,6 +894,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "photo",
@@ -899,6 +955,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "photo",
@@ -956,6 +1016,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "photo",
@@ -1013,6 +1077,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "photo",
@@ -1090,6 +1158,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "status",
@@ -1157,6 +1229,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "gif",
@@ -1224,6 +1300,10 @@
         "can_report": {
           "allowed": false,
           "unlock_hint": "Sign in to report."
+        },
+        "can_view_analytics": {
+          "allowed": false,
+          "unlock_hint": null
         }
       },
       "post_kind": "photo",
