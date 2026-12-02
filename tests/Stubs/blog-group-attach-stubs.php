@@ -16,11 +16,17 @@
  *   $GLOBALS['__bcc_blog_posts']      id => WP_Post
  *   $GLOBALS['__bcc_blog_meta']       id => key => value
  *   $GLOBALS['__bcc_attach_answer']   what attachToGroup() returns: true, false or null
- *   $GLOBALS['__bcc_hook_reverts']    a publish is put back to draft by the
- *                                     transition hook (what attachParkedBlogGroup
- *                                     does when the attach fails; the hook itself
- *                                     is exercised by the integration suite)
+ *   $GLOBALS['__bcc_hook_outcome']    what the transition hook (attachParkedBlogGroup,
+ *                                     exercised for real by the integration suite)
+ *                                     leaves after an updateBlog() publish:
+ *                                       'attached'   (default) published, marker set
+ *                                                    from the sidecar, sidecar removed;
+ *                                       'reverted'   back to draft;
+ *                                       'unattached' the attach failed AND the revert
+ *                                                    failed: published, no marker,
+ *                                                    sidecar kept
  *   $GLOBALS['__bcc_revert_fails']    wp_update_post() to draft fails
+ *   $GLOBALS['__bcc_meta_write_fails'] keys whose update_post_meta() fails
  * Recorders: __bcc_attach_calls, __bcc_post_updates, __bcc_actions, __bcc_logs.
  */
 
@@ -89,6 +95,9 @@ namespace BCC\Trust\Core\Services {
     if (!function_exists('BCC\\Trust\\Core\\Services\\update_post_meta')) {
         function update_post_meta($id, $key, $value, $prev = ''): bool
         {
+            if (in_array((string) $key, $GLOBALS['__bcc_meta_write_fails'] ?? [], true)) {
+                return false;
+            }
             $GLOBALS['__bcc_blog_meta'][(int) $id][(string) $key] = (string) $value;
 
             return true;
@@ -112,8 +121,8 @@ namespace BCC\Trust\Core\Services {
     }
 
     /**
-     * Writes the status, and stands in for what the transition hook does
-     * when `__bcc_hook_reverts` is set: the publish ends as a draft.
+     * Writes the status, and on a publish stands in for what the transition
+     * hook leaves behind (`__bcc_hook_outcome`, see the header).
      */
     if (!function_exists('BCC\\Trust\\Core\\Services\\wp_update_post')) {
         function wp_update_post($postarr = [], $wpError = false, $fireAfterHooks = true)
@@ -130,8 +139,16 @@ namespace BCC\Trust\Core\Services {
             }
             if (is_string($status)) {
                 $GLOBALS['__bcc_blog_posts'][$id]->post_status = $status;
-                if ($status === 'publish' && !empty($GLOBALS['__bcc_hook_reverts'])) {
-                    $GLOBALS['__bcc_blog_posts'][$id]->post_status = 'draft';
+                if ($status === 'publish') {
+                    $outcome = $GLOBALS['__bcc_hook_outcome'] ?? 'attached';
+                    $meta    = &$GLOBALS['__bcc_blog_meta'][$id];
+                    if ($outcome === 'reverted') {
+                        $GLOBALS['__bcc_blog_posts'][$id]->post_status = 'draft';
+                    } elseif ($outcome === 'attached' && isset($meta['_bcc_blog_pending_group_id'])) {
+                        $meta['peepso_group_id'] = $meta['_bcc_blog_pending_group_id'];
+                        unset($meta['_bcc_blog_pending_group_id'], $meta['_bcc_blog_pending_visibility']);
+                    }
+                    unset($meta);
                 }
             }
 

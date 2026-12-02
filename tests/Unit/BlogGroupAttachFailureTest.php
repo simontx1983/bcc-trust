@@ -6,6 +6,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Core\PeepSo\PeepSoStatusWriter;
 use BCC\Trust\Core\Services\PostsService;
+use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -61,7 +62,21 @@ final class BlogGroupAttachFailureTest extends TestCase
         $GLOBALS['__bcc_post_updates'] = [];
         $GLOBALS['__bcc_actions']      = [];
         $GLOBALS['__bcc_logs']         = [];
-        unset($GLOBALS['__bcc_attach_answer'], $GLOBALS['__bcc_hook_reverts'], $GLOBALS['__bcc_revert_fails']);
+        unset(
+            $GLOBALS['__bcc_attach_answer'],
+            $GLOBALS['__bcc_hook_outcome'],
+            $GLOBALS['__bcc_revert_fails'],
+            $GLOBALS['__bcc_meta_write_fails']
+        );
+
+        // The read-backs go through the trusted reads: bcc-core's
+        // PostMetaRepository (the unit double, answering from this world's
+        // get_post_meta) and PostGroupFactsRepository (over this $wpdb,
+        // answering from the same meta).
+        \BCC\Core\Repositories\PostMetaRepository::reset();
+        $GLOBALS['wpdb'] = new PostGroupFactsWpdb(
+            static fn (int $postId, string $key): mixed => $GLOBALS['__bcc_blog_meta'][$postId][$key] ?? ''
+        );
     }
 
     private static function service(): PostsService
@@ -218,16 +233,52 @@ final class BlogGroupAttachFailureTest extends TestCase
         self::assertSame(0, self::fired(self::PUBLISH_EVENT));
     }
 
-    /** A revert that itself fails cannot be repaired from here, but must be logged. */
-    public function testARevertThatFailsIsLoggedAtError(): void
+    /**
+     * ⚠ THE REVERT CAN FAIL TOO, on the same connection as the attach. Then
+     * the post is still published, and must not be reported as a draft: the
+     * answer is a failure, logged at error, and nothing is published as an
+     * event.
+     */
+    public function testACreateWhoseRevertFailsIsAnsweredUnavailableNeverDraft(): void
     {
         $GLOBALS['__bcc_attach_answer'] = false;
         $GLOBALS['__bcc_revert_fails']  = true;
 
-        self::createInGroup();
+        $out = self::createInGroup();
 
-        self::assertNotSame([], self::logged('error'), 'a revert that did not happen is logged at error');
+        self::assertSame('bcc_unavailable', $out['error'] ?? null, 'a post still published is never answered "draft"');
+        self::assertSame('Could not publish to the group. Try again in a moment.', $out['message'] ?? null);
+        self::assertArrayNotHasKey('ok', $out);
+        self::assertSame('publish', $GLOBALS['__bcc_blog_posts'][PeepSoStatusWriter::FAKE_POST_ID]->post_status, 'control: the revert did fail');
+        self::assertCount(2, self::logged('error'), 'the failed revert and the unconfirmed draft are both logged at error');
         self::assertSame(0, self::fired(self::PUBLISH_EVENT), 'and still no publish event');
+    }
+
+    /** The parking is a write too: a draft whose target was not parked is not the draft the caller would be told about. */
+    public function testACreateWhoseTargetCouldNotBeParkedIsAnsweredUnavailable(): void
+    {
+        $GLOBALS['__bcc_attach_answer']     = false;
+        $GLOBALS['__bcc_meta_write_fails']  = [PostsService::BLOG_PENDING_GROUP_META];
+
+        $out = self::createInGroup();
+
+        self::assertSame('draft', $GLOBALS['__bcc_blog_posts'][PeepSoStatusWriter::FAKE_POST_ID]->post_status, 'control: the revert worked');
+        self::assertSame('bcc_unavailable', $out['error'] ?? null, 'a draft without its target is not answered "draft"');
+        self::assertSame(0, self::fired(self::PUBLISH_EVENT));
+    }
+
+    /** A read of the parked target that cannot be trusted confirms nothing. */
+    public function testACreateWhoseParkedTargetCannotBeReadIsAnsweredUnavailable(): void
+    {
+        $GLOBALS['__bcc_attach_answer'] = false;
+        // Only the blog post's read fails: the group gate reads the GROUP
+        // through the same repository and must still pass.
+        \BCC\Core\Repositories\PostMetaRepository::$answers[PeepSoStatusWriter::FAKE_POST_ID] = null;
+
+        $out = self::createInGroup();
+
+        self::assertSame('draft', $GLOBALS['__bcc_blog_posts'][PeepSoStatusWriter::FAKE_POST_ID]->post_status, 'control: the post was created and reverted');
+        self::assertSame('bcc_unavailable', $out['error'] ?? null);
     }
 
     // ── updateBlog ───────────────────────────────────────────────────
@@ -238,7 +289,7 @@ final class BlogGroupAttachFailureTest extends TestCase
      */
     public function testAParkedPublishTheHookRevertedIsNotReportedAsPublished(): void
     {
-        $GLOBALS['__bcc_hook_reverts'] = true;
+        $GLOBALS['__bcc_hook_outcome'] = 'reverted';
 
         $out = self::publishParkedDraft();
 
@@ -247,12 +298,40 @@ final class BlogGroupAttachFailureTest extends TestCase
         self::assertSame('draft', $GLOBALS['__bcc_blog_posts'][self::DRAFT]->post_status);
     }
 
-    /** Control: the same request, with the publish standing, reports it. */
+    /**
+     * ⚠ The attach failed AND the revert failed: the post stays published
+     * with no group marker. updateBlog must not report that as published.
+     */
+    public function testAParkedPublishLeftOutsideItsGroupIsNotReportedAsPublished(): void
+    {
+        $GLOBALS['__bcc_hook_outcome'] = 'unattached';
+
+        $out = self::publishParkedDraft();
+
+        self::assertSame('publish', $GLOBALS['__bcc_blog_posts'][self::DRAFT]->post_status, 'control: still published');
+        self::assertSame('bcc_unavailable', $out['error'] ?? null);
+        self::assertSame('Could not publish to the group. Try again in a moment.', $out['message'] ?? null);
+        self::assertNotSame([], self::logged('error'));
+    }
+
+    /** A group read that cannot be trusted confirms nothing (F-520). */
+    public function testAParkedPublishWhoseGroupCannotBeReadIsNotReportedAsPublished(): void
+    {
+        $GLOBALS['wpdb']->failRead = true;
+
+        $out = self::publishParkedDraft();
+
+        self::assertSame('bcc_unavailable', $out['error'] ?? null);
+    }
+
+    /** Control: the same request, with the publish standing in its group, reports it. */
     public function testAParkedPublishThatStandsIsReportedAsPublished(): void
     {
         $out = self::publishParkedDraft();
 
         self::assertTrue($out['ok'] ?? false);
         self::assertSame('publish', $out['status'] ?? null);
+        self::assertSame((string) self::GROUP, $GLOBALS['__bcc_blog_meta'][self::DRAFT]['peepso_group_id'] ?? null, 'control: in its group');
+        self::assertSame([], self::logged('error'));
     }
 }

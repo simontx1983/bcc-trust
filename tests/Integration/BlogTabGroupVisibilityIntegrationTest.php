@@ -599,9 +599,11 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
      * The write fails where wpdb fails, when replaceWithOneRow's INSERT runs,
      * against the REAL attachToGroup and the REAL transition handler.
      *
-     * ⚠ Group notifications are not asserted here: bcc-core still fires
-     * `peepso_groups_new_post` after a failed key write. That is core's to
-     * change, separately.
+     * ⚠ The notification for the FAILED attempt is not asserted, because it
+     * depends on bcc-core. Before bcc-core #203, attachToGroup() fired
+     * `peepso_groups_new_post` even after a failed key write; from #203 it
+     * does not, and removes the marker it wrote. Only the republish's single
+     * notification is asserted, which holds on both.
      */
     public function testAPublishWhoseGroupMarkerCannotBeWrittenRevertsToDraft(): void
     {

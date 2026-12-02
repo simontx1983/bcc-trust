@@ -1316,9 +1316,27 @@ final class PostsService
         // to draft with its target parked ({@see self::attachOrRevertToDraft()}).
         // From then on it IS a draft: no publish event below, and the
         // caller is answered `draft`.
+        //
+        // ⚠ ONLY IF THE POST READS BACK THAT WAY. The revert and the parking
+        // are writes too, on the same connection in the same request, so they
+        // can fail the way the attach did. A post that is not confirmed as a
+        // draft with its target parked is answered as a failure, never as a
+        // draft it is not.
         if ($groupId > 0) {
             if ($status === 'publish') {
                 if (self::attachOrRevertToDraft($postId, $authorId, $groupId, $visibility) === self::PARKED_REVERTED) {
+                    if (!self::readsAsParkedDraft($postId, $groupId)) {
+                        Logger::error('[PostsService] createBlog: a group blog that could not be attached is not confirmed as a parked draft', [
+                            'post_id'  => $postId,
+                            'user_id'  => $authorId,
+                            'group_id' => $groupId,
+                        ]);
+
+                        return [
+                            'error'   => 'bcc_unavailable',
+                            'message' => 'Could not publish to the group. Try again in a moment.',
+                        ];
+                    }
                     $status = 'draft';
                 }
             } else {
@@ -1899,6 +1917,25 @@ final class PostsService
                 return [
                     'error'   => 'bcc_unavailable',
                     'message' => 'Could not publish to the group. Your post is still a draft.',
+                ];
+            }
+
+            // Still published, so it must now be IN a group. A publish whose
+            // attach failed and whose revert failed too stays published with
+            // no group marker, and the hook could not say so. Read through the
+            // trusted group-facts read (F-520): one that cannot be trusted, or
+            // a post that cannot be read, confirms nothing.
+            $facts = PostGroupFactsRepository::forPost($postId);
+            if (!$after instanceof \WP_Post || $facts === null || (int) $facts['group_raw'] <= 0) {
+                Logger::error('[PostsService] updateBlog: a parked group publish is not confirmed in a group', [
+                    'post_id'  => $postId,
+                    'user_id'  => $authorId,
+                    'group_id' => $parkedGroupId,
+                ]);
+
+                return [
+                    'error'   => 'bcc_unavailable',
+                    'message' => 'Could not publish to the group. Try again in a moment.',
                 ];
             }
         }
@@ -2658,6 +2695,29 @@ final class PostsService
         }
 
         return self::PARKED_ATTACHED;
+    }
+
+    /**
+     * Whether a group blog whose attach failed really is what its creator is
+     * about to be told: a draft, with its group target parked.
+     *
+     * Read back, because the revert and the parking are writes that can fail
+     * the way the attach did. The target is read through bcc-core's trusted
+     * read, so a read that cannot be trusted confirms nothing.
+     */
+    private static function readsAsParkedDraft(int $postId, int $groupId): bool
+    {
+        $post = get_post($postId);
+        if (!$post instanceof \WP_Post || $post->post_status !== 'draft') {
+            return false;
+        }
+
+        $read = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown([$postId], [self::BLOG_PENDING_GROUP_META]);
+        if ($read === null) {
+            return false;
+        }
+
+        return in_array((string) $groupId, $read[$postId][self::BLOG_PENDING_GROUP_META] ?? [], true);
     }
 
     /**
