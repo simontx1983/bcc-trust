@@ -381,6 +381,13 @@ final class FloorLedgerService
         // per-actor hides() calls below are memo hits rather than N+1.
         ProfileSectionVisibility::prime(array_keys($actorIds));
 
+        // ⚠ primeWithSearchOptOut(), NOT prime(): a read of
+        // `discovery_optout` also asks for the legacy opt-out key, the memo
+        // is per (member, key), and a set primed without it leaves every
+        // later call one key short — so it reads again, per member, and
+        // silently. See that method's docblock.
+        PrivacySettings::primeWithSearchOptOut(array_keys($memberIds));
+
         $kept = [];
         foreach ($candidates as $c) {
             $actorId = (int) $c['actor_id'];
@@ -429,10 +436,40 @@ final class FloorLedgerService
         array $publicProfile,
         array $shadowLimited
     ): bool {
-        return $userId > 0
-            && !isset($suspended[$userId])
-            && isset($publicProfile[$userId])
-            && !isset($shadowLimited[$userId]);
+        if ($userId <= 0
+            || isset($suspended[$userId])
+            || !isset($publicProfile[$userId])
+            || isset($shadowLimited[$userId])
+        ) {
+            return false;
+        }
+
+        // ⭐ THE LISTING OPT-OUT ("hide me from member search"), owner
+        // decision 2026-12-02. A member who asked not to be listed is not
+        // listed here either: this panel is a public roll-call of named
+        // members, which is the thing that setting is about, whatever the
+        // surface is called.
+        //
+        // ⚠⚠ `flag()` RATHER THAN `flagOrUnknown()`, and that choice does
+        // two jobs at once — which is why it is a single line and not a
+        // branch:
+        //   - an UNREADABLE flag reads as ON, so the row DROPS. Fail
+        //     closed, the same direction as every other gate here.
+        //   - `flag()` also increments PrivacySettings::unreadReads(),
+        //     which build() already snapshots around the whole build — so
+        //     a payload containing a member whose setting could not be read
+        //     is served to THIS request and never written to the shared
+        //     cache. No extra plumbing, and no second definition of "this
+        //     build was degraded".
+        //
+        // `discovery_optout` is the wire key; PrivacySettings maps it onto
+        // PeepSo's `peepso_is_hide_profile_from_user_listing`, folds the
+        // legacy F-257 key while that still counts, and answers exactly as
+        // SEARCH applies it (its searchOptOut() is documented as the
+        // per-member form of UserSyncRepository::listingOptOutSql()). So
+        // this surface and member search cannot disagree about who opted
+        // out — which is the whole point of reading it through here.
+        return !PrivacySettings::flag($userId, 'discovery_optout');
     }
 
     /**

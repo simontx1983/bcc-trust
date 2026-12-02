@@ -332,6 +332,98 @@ final class FloorLedgerServiceTest extends TestCase
         self::assertSame([], $this->service()->ledger(8)['items']);
     }
 
+    /**
+     * ⭐ THE LISTING OPT-OUT, owner decision 2026-12-02: a member who
+     * turned on "hide me from member search" is not named here either.
+     *
+     * Asserted on the ACTOR and the member TARGET in one test, because the
+     * gate lives in memberPasses() and a version that read the flag for
+     * only one of the two would pass a test that checked only that one.
+     */
+    public function testAMemberWhoOptedOutOfListingIsAbsentAsActorAndAsTarget(): void
+    {
+        $this->seedOneOfEach();
+
+        // ALICE wrote the review, CAROL is the vouch's target.
+        $GLOBALS['__bcc_floor']['listing_optout'] = [self::ALICE => true, self::CAROL => true];
+
+        self::assertSame(
+            [],
+            $this->service()->ledger(8)['items'],
+            'the review loses its actor and the vouch loses its target'
+        );
+    }
+
+    /** The actor half on its own, so the failure above is attributable. */
+    public function testOnlyTheOptedOutMembersRowGoes(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['listing_optout'] = [self::ALICE => true];
+
+        $items = $this->service()->ledger(8)['items'];
+
+        self::assertCount(1, $items);
+        self::assertSame('vouch', $items[0]['kind'], "only ALICE's review should have gone");
+    }
+
+    /**
+     * ⚠ An UNREADABLE opt-out drops the row AND stops the payload being
+     * cached — one `flag()` call does both, so both halves are pinned
+     * here. Caching a row whose setting could not be read would publish a
+     * member who may have opted out, for the whole TTL.
+     */
+    public function testAnUnreadableListingOptOutDropsTheRowAndBlocksTheCache(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['listing_optout'] = [self::ALICE => 'unknown'];
+
+        $items = $this->service()->ledger(8)['items'];
+
+        self::assertCount(1, $items, 'the row whose setting could not be read is dropped');
+        self::assertSame('vouch', $items[0]['kind']);
+        self::assertSame(
+            [],
+            FloorLedgerFakes::calls('cache_set'),
+            'and the payload must not be shared, because one member could not be judged'
+        );
+    }
+
+    /**
+     * ⭐ CONTROL for the three tests above, and the reason they mean
+     * anything: with nobody opted out, both rows are present AND the
+     * payload is cached. A gate that dropped everyone, or a service that
+     * never cached, would satisfy all three without this.
+     */
+    public function testWithNobodyOptedOutBothRowsStandAndThePayloadIsCached(): void
+    {
+        $this->seedOneOfEach();
+
+        $payload = $this->service()->ledger(8);
+
+        self::assertCount(2, $payload['items']);
+        self::assertCount(1, FloorLedgerFakes::calls('cache_set'));
+    }
+
+    /**
+     * The opt-out is primed ONCE for every member in the batch — actors
+     * and member targets together — so the per-member reads are memo hits.
+     * ⚠ And it must be the search-opt-out prime: the plain one leaves the
+     * legacy key unprimed and every call reads again, silently.
+     */
+    public function testTheListingOptOutIsPrimedOnceForEveryMember(): void
+    {
+        $this->seedOneOfEach();
+        $this->service()->ledger(8);
+
+        $primes = FloorLedgerFakes::calls('optout_prime');
+        self::assertCount(1, $primes, 'one batched prime, not one read per member');
+        self::assertEqualsCanonicalizing(
+            [self::ALICE, self::BOB, self::CAROL],
+            $primes[0],
+            'actors and member targets are primed together'
+        );
+    }
+
     public function testShadowLimitedMemberIsAbsent(): void
     {
         $this->seedOneOfEach();

@@ -220,6 +220,47 @@ final class PrivacySettings
     }
 
     /**
+     * {@see prime()}, plus the legacy key that `discovery_optout` needs.
+     *
+     * ⚠⚠ WHY THIS EXISTS AND `prime()` IS NOT ENOUGH. `prime()` batches
+     * `metaKeys()`. A read of `discovery_optout` asks for `metaKeys()` PLUS
+     * {@see LEGACY_DISCOVERY_OPTOUT_META} — see {@see flagOrUnknown()} and
+     * {@see flagsOrClosed()} — and the memo is per (member, key), so a set
+     * primed WITHOUT the legacy key leaves every later call short of one
+     * key and it reads again. A list that primes with `prime()` and then
+     * asks each member for the search opt-out is therefore still N+1, and
+     * silently so: it works, it is just one query per member.
+     *
+     * So a list surface that reads the search opt-out primes with THIS.
+     * The legacy key is added unconditionally, exactly as the two readers
+     * above add it — whether it still counts is decided inside
+     * {@see searchOptOut()} by {@see legacyOptOutStillRead()}, not by which
+     * keys were fetched, and a prime that guessed differently from the
+     * reader would be the N+1 again.
+     *
+     * A prime, not a cache of its own: the return value is deliberately
+     * nothing, and an unprimed member is still read on first use.
+     *
+     * @param list<int> $userIds
+     */
+    public static function primeWithSearchOptOut(array $userIds): void
+    {
+        $ids = [];
+        foreach ($userIds as $id) {
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        $keys   = self::metaKeys();
+        $keys[] = self::LEGACY_DISCOVERY_OPTOUT_META;
+
+        foreach (array_chunk(array_values($ids), UserMetaRepository::BATCH_MAX) as $chunk) {
+            UserMetaRepository::valuesOrUnknown($chunk, $keys);
+        }
+    }
+
+    /**
      * Write a partial set of flags. Only keys in ALL_KEYS are written;
      * unknown keys are silently dropped (validation is the endpoint's
      * job — by the time we get here the input is already filtered).
