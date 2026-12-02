@@ -814,15 +814,18 @@ final class ValidatorRepository
 
         // Wrap all writes in a transaction so a PHP timeout mid-batch
         // rolls back cleanly instead of leaving partial state.
-        // Asked BEFORE the try: its catch rolls back, so a refusal raised
-        // inside it would roll back a transaction that was already open.
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
         $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
 
         // Fail closed if the transaction never opened (DB failover): a no-op
         // START leaves the batch in autocommit, defeating the mid-batch
         // rollback this wrapper provides.
-        if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 

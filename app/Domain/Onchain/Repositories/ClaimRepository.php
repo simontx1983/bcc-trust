@@ -1299,14 +1299,17 @@ class ClaimRepository {
     ): int {
         global $wpdb;
 
-        // Asked BEFORE the try: its catch rolls back, so a refusal raised
-        // inside it would roll back a transaction that was already open.
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
         $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the multi-table delete in autocommit with no
             // rollback if a later step fails.
-            if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
+            if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
@@ -1520,7 +1523,10 @@ class ClaimRepository {
             return self::NOT_REVOKED;
         }
 
-        if ($startToken === null || !\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 

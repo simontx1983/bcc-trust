@@ -37,6 +37,10 @@ use PHPUnit\Framework\TestCase;
  * retirement are covered in ClaimRevokeIntegrationTest and
  * LegacyMigrationDataLossGuardsIntegrationTest, with their fixtures. The
  * OUTSIDE path of every site runs in that site's own suite.
+ *
+ * When the connection cannot say, an in-try site takes its failed-start path
+ * BEFORE the try, so its catch never rolls back a transaction it did not
+ * start: the two catches that swallow the error, and one that rethrows.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -226,6 +230,66 @@ final class TransactionGuardIntegrationTest extends TestCase
             static fn () => WalletRepository::setPrimary(990307, 990308),
             'WalletRepository::setPrimary'
         );
+    }
+
+    // ── the connection cannot say: the failed path, before the try ───────
+
+    /**
+     * Inside a raw START TRANSACTION, with a marker written, the probe fails:
+     * $call takes its site's failed-start path, and the open transaction is
+     * left exactly as it was: not rolled back (its catch is never reached),
+     * not committed (nothing was started).
+     */
+    private function assertCannotSayLeavesTheOpenTransactionAlone(callable $call): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->query('START TRANSACTION'));
+        self::mark(9);
+        $before = self::eventCount('probe_unknown');
+        $wpdb->failQueriesMatching = '/^SAVEPOINT bcc_txprobe_/';
+
+        $call();
+
+        self::assertSame(1, $wpdb->injectedFailures, 'the fault hit the probe');
+        $wpdb->clearFaultInjection();
+        self::assertSame($before + 1, self::eventCount('probe_unknown'));
+        self::assertTrue(self::marked(9), 'nothing was rolled back');
+        self::assertSame(TransactionState::INSIDE, TransactionState::current(), 'the open transaction is still open');
+        $wpdb->query('ROLLBACK');
+        self::assertFalse(self::marked(9), 'and nothing was committed');
+    }
+
+    /** Its catch logs and returns 0: the same 0, without reaching it. */
+    public function testCuUsageThatCannotStartRollsNothingBack(): void
+    {
+        $this->assertCannotSayLeavesTheOpenTransactionAlone(
+            static fn () => self::assertSame(0, ChainCheckpointRepository::addCuUsage(990309, 5))
+        );
+    }
+
+    /** Its catch rolls back and returns committed=false: the same answer, without reaching it. */
+    public function testDeletedUserCleanupThatCannotStartRollsNothingBack(): void
+    {
+        $this->installDisputeTables();
+        $this->assertCannotSayLeavesTheOpenTransactionAlone(
+            static fn () => self::assertSame(
+                ['affected_dispute_ids' => [], 'committed' => false],
+                DisputeRepository::cleanupForDeletedUser(990310)
+            )
+        );
+    }
+
+    /** Its catch rolls back and rethrows: the same exception, without reaching it. */
+    public function testDelegationReplaceThatCannotStartRollsNothingBack(): void
+    {
+        $this->assertCannotSayLeavesTheOpenTransactionAlone(static function (): void {
+            try {
+                DelegationRepository::replaceForWalletLink(990311, 990312, []);
+                self::fail('replaced with no transaction');
+            } catch (\RuntimeException $e) {
+                self::assertSame('START TRANSACTION failed', $e->getMessage());
+            }
+        });
     }
 
     private function installDisputeTables(): void

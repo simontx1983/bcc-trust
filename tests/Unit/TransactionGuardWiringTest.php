@@ -15,9 +15,10 @@ use PHPUnit\Framework\TestCase;
  *     anywhere in app/, includes/ or the plugin root except
  *     TransactionGuard (after asking) and TransactionManager (its own run()).
  *   - Each listed start is guarded: begin() where nothing rolls back around
- *     it; otherwise mayStart() BEFORE the try whose catch rolls back, and
- *     start($startToken) inside it. A refusal raised inside that try would
- *     reach its ROLLBACK and roll back the transaction that was already open.
+ *     it; otherwise mayStart() BEFORE the try whose catch rolls back, its
+ *     null ("cannot say") handled there too, and start($startToken) inside
+ *     it. A refusal or a "cannot say" handled inside that try would reach its
+ *     ROLLBACK, which must never reach a transaction the site did not start.
  *   - The list is complete: a new guarded start must be added here, and
  *     TransactionGuard::start() is called only at the listed split sites
  *     (start() also refuses any token mayStart() did not just hand out).
@@ -184,10 +185,14 @@ final class TransactionGuardWiringTest extends TestCase
                 self::assertNotFalse($may, "{$at}: keeps TransactionGuard::mayStart()'s token in \$startToken");
                 self::assertNotFalse($start, "{$at}: starts through TransactionGuard::start(\$startToken)");
                 self::assertLessThan($start, $may, "{$at}: asks before it starts");
+                $null = strpos($body, 'if($startToken===null){', $may);
+                self::assertNotFalse($null, "{$at}: handles a cannot-say answer (null) on its own");
+                self::assertLessThan($start, $null, "{$at}: handles a cannot-say answer before it starts");
 
                 $try = strrpos(substr($body, 0, $start), 'try{');
                 if ($try !== false) {
                     self::assertLessThan($try, $may, "{$at}: mayStart() is asked BEFORE the try whose catch rolls back");
+                    self::assertLessThan($try, $null, "{$at}: a cannot-say answer takes the failed path BEFORE that try, so nothing is rolled back");
                 }
             }
         }
