@@ -292,7 +292,7 @@ class ScoreRepository {
         global $wpdb;
 
         // Guard: warn if called outside a transaction (no row lock held).
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             \BCC\Core\Log\Logger::error(
                 '[bcc-trust] ScoreRepository::save() called outside transaction — '
                 . 'INSERT ON DUPLICATE KEY UPDATE may race with concurrent vote deltas. Use saveRecalculated() instead.',
@@ -1753,7 +1753,7 @@ class ScoreRepository {
         // immediately, letting two concurrent voters both read the same
         // score_delta and both apply a cap-eligible delta, bypassing
         // BCC_TRUST_MAX_SCORE_CHANGE_PER_DAY.
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException(
                 'ScoreRepository::applyVelocityCap() must be called inside TransactionManager::run(). '
                 . 'Its SELECT ... FOR UPDATE is a no-op under autocommit.'

@@ -43,7 +43,7 @@ final class GateIdentityRepairRepository
      */
     private static function requireTransaction(string $method): void
     {
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside('GateIdentityRepairRepository::' . $method)) {
             throw new \RuntimeException(
                 'GateIdentityRepairRepository::' . $method . '() requires TransactionManager::run() — '
                 . 'SELECT … FOR UPDATE outside a transaction takes no lock and silently succeeds.'

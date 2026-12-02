@@ -1550,7 +1550,7 @@ class ClaimRepository {
      */
     public static function revokeInTransaction(int $claimId): array
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::revokeInTransaction() must run inside a TransactionManager transaction');
         }
         if ($claimId <= 0) {
@@ -1673,7 +1673,7 @@ class ClaimRepository {
         int $chainId,
         array $pageIds
     ): array {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::writeRelationshipClaim() must run inside a TransactionManager transaction');
         }
         if ($userId <= 0 || $entityId <= 0 || !in_array($entityType, ['validator', 'collection'], true)
@@ -1812,7 +1812,7 @@ class ClaimRepository {
      */
     public static function teamRoleOnPageForUpdate(int $userId, int $pageId): ?string
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::teamRoleOnPageForUpdate() must run inside a TransactionManager transaction');
         }
         if ($userId <= 0 || $pageId <= 0) {

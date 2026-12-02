@@ -20,6 +20,10 @@ use PHPUnit\Framework\TestCase;
  *     try would reach its ROLLBACK and roll back the transaction that was
  *     already open.
  *   - The list is complete: a new guarded start must be added here.
+ *   - The other direction: every method that must run inside a transaction
+ *     asks the connection (TransactionGuard::inside()), not
+ *     TransactionManager's counter. The counter is read only by the two
+ *     listed conditionals, which are not guards, and that list is complete.
  *
  * Source pins, so a removed guard fails here at once; what each kind of site
  * does on a real server is TransactionGuardIntegrationTest's.
@@ -48,6 +52,30 @@ final class TransactionGuardWiringTest extends TestCase
         'app/Domain/Onchain/Repositories/ValidatorRepository.php'       => ['bulkUpsert' => 'split'],
         'app/Domain/Onchain/Repositories/WalletRepository.php'          => ['setPrimary' => 'begin'],
         'includes/database/retire-stargaze-chain.php'                   => ['bcc_trust_retire_stargaze_chain' => 'begin'],
+    ];
+
+    /** Every method that must run inside a transaction: file => functions. */
+    private const REQUIRED = [
+        'app/Domain/Core/Repositories/AttestationRepository.php'            => ['findActiveOneByAttestorTargetKind', 'nextOrderInTarget', 'insert', 'softRevoke', 'markReaffirmed'],
+        'app/Domain/Core/Repositories/ScoreRepository.php'                  => ['save', 'applyVelocityCap'],
+        'app/Domain/Core/Repositories/VoteRepository.php'                   => ['lockActiveForDispute', 'upsertRaw', 'deleteByDispute', 'deleteOneByDispute'],
+        'app/Domain/Disputes/Repositories/DisputeRepository.php'            => ['createDisputeInTransaction'],
+        'app/Domain/Onchain/Repositories/ClaimRepository.php'               => ['revokeInTransaction', 'writeRelationshipClaim', 'teamRoleOnPageForUpdate'],
+        'app/Domain/Onchain/Repositories/GateIdentityRepairRepository.php'  => ['requireTransaction'],
+        'app/Domain/Onchain/Repositories/HallOwnershipRepairRepository.php' => ['assertInTransaction'],
+    ];
+
+    /**
+     * The only readers of TransactionManager's counter outside it, and why
+     * they are not guards: file => function.
+     *   - notifyUnlessInTransaction: TransactionManager's own "notify after
+     *     commit" contract (run() callers notify after it returns).
+     *   - readProvisioningRow: takes FOR UPDATE only inside a run(); a choice
+     *     of lock, not a refusal.
+     */
+    private const COUNTER_READERS = [
+        'app/Domain/Core/Repositories/UserInfoRepository.php'      => 'notifyUnlessInTransaction',
+        'app/Domain/Onchain/Repositories/CollectionRepository.php' => 'readProvisioningRow',
     ];
 
     private static function root(): string
@@ -214,5 +242,64 @@ final class TransactionGuardWiringTest extends TestCase
         ksort($actual);
 
         self::assertSame($expected, $actual, 'every guarded start is listed in SITES, once');
+    }
+
+    /** The file's code (no comments, no whitespace) as one string. */
+    private static function code(string $rel): string
+    {
+        return implode('', array_map(static fn ($t): string => is_array($t) ? $t[1] : $t, self::codeTokens($rel)));
+    }
+
+    public function testEveryTransactionRequiredMethodAsksTheConnection(): void
+    {
+        foreach (self::REQUIRED as $rel => $functions) {
+            foreach ($functions as $name) {
+                $body = self::body($rel, $name);
+                self::assertStringContainsString('\\BCC\\Trust\\Core\\Security\\TransactionGuard::inside(', $body, "{$rel} {$name}(): asks TransactionGuard::inside()");
+                self::assertStringNotContainsString('isInRunTransaction(', $body, "{$rel} {$name}(): not TransactionManager's counter");
+            }
+        }
+    }
+
+    public function testTheCounterIsReadOnlyByTheListedConditionals(): void
+    {
+        $readers = [];
+        foreach (self::scope() as $rel) {
+            if ($rel === 'app/Domain/Core/Security/TransactionManager.php') {
+                continue;
+            }
+            $n = substr_count(self::code($rel), 'isInRunTransaction(');
+            if ($n > 0) {
+                $readers[$rel] = $n;
+            }
+        }
+        ksort($readers);
+        $expected = array_map(static fn (): int => 1, self::COUNTER_READERS);
+        ksort($expected);
+        self::assertSame($expected, $readers, 'a method that must run inside a transaction asks TransactionGuard::inside(), not the counter');
+
+        foreach (self::COUNTER_READERS as $rel => $name) {
+            self::assertStringContainsString('isInRunTransaction(', self::body($rel, $name), "{$rel}: the counter is read in {$name}()");
+        }
+    }
+
+    public function testTheListOfTransactionRequiredMethodsIsComplete(): void
+    {
+        $expected = array_map('count', self::REQUIRED);
+        ksort($expected);
+
+        $actual = [];
+        foreach (self::scope() as $rel) {
+            if (in_array($rel, self::ALLOWED, true)) {
+                continue;
+            }
+            $n = substr_count(self::code($rel), 'TransactionGuard::inside(');
+            if ($n > 0) {
+                $actual[$rel] = $n;
+            }
+        }
+        ksort($actual);
+
+        self::assertSame($expected, $actual, 'every TransactionGuard::inside() caller is listed in REQUIRED, once per method');
     }
 }

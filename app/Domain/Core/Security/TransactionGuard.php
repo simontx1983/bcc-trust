@@ -34,6 +34,14 @@ if (!defined('ABSPATH')) {
  * reach its ROLLBACK, which rolls back the transaction that was already open,
  * and some of those catches return instead of rethrowing. begin() does both,
  * for code with no such try.
+ *
+ * The other direction, inside(): code that must run INSIDE a transaction (a
+ * SELECT … FOR UPDATE that must hold its lock, writes that must commit
+ * together) asks the same connection, not TransactionManager's counter. So
+ * a transaction opened anywhere counts, and a counter left over from a run
+ * that is no longer open does not. Not open: counted as
+ * `db_transaction/required_missing`; cannot say: `probe_unknown`. Each is
+ * logged with the site, and the caller refuses as it always has.
  */
 final class TransactionGuard
 {
@@ -98,6 +106,51 @@ final class TransactionGuard
     public static function begin(string $site): bool
     {
         return self::mayStart($site) && self::start();
+    }
+
+    /**
+     * Is a transaction open on this connection, for code that must run
+     * inside one?
+     *
+     * @param string $site who is asking (`Class::method`), for the log
+     * @return bool true only when the connection says a transaction is open;
+     *              false when none is, or the connection cannot say (logged
+     *              and counted; the caller refuses as it always has)
+     */
+    public static function inside(string $site): bool
+    {
+        if (!class_exists(\BCC\Core\DB\TransactionState::class)) {
+            \BCC\Core\Log\Logger::error('[TransactionGuard] bcc-core has no DB\\TransactionState; cannot tell whether a transaction is open (deploy bcc-core first)', [
+                'site' => $site,
+            ]);
+            self::countProbeUnknown();
+            return false;
+        }
+
+        $state = \BCC\Core\DB\TransactionState::current();
+        if ($state === \BCC\Core\DB\TransactionState::INSIDE) {
+            return true;
+        }
+        if ($state === \BCC\Core\DB\TransactionState::OUTSIDE) {
+            \BCC\Core\Log\Logger::error('[TransactionGuard] refused: this code must run inside a transaction, and none is open', [
+                'site' => $site,
+            ]);
+            self::countRequiredMissing();
+            return false;
+        }
+
+        \BCC\Core\Log\Logger::error('[TransactionGuard] could not tell whether a transaction is open; refused', [
+            'site' => $site,
+        ]);
+        self::countProbeUnknown();
+        return false;
+    }
+
+    private static function countRequiredMissing(): void
+    {
+        if (class_exists(\BCC\Core\Observability\DegradationMetrics::class)) {
+            \BCC\Core\Observability\DegradationMetrics::record('db_transaction', 'required_missing');
+        }
     }
 
     private static function countNestedStartRefused(): void

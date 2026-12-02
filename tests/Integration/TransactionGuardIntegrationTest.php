@@ -11,6 +11,7 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Onchain\Repositories\ChainCheckpointRepository;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\DelegationRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -37,6 +38,10 @@ use PHPUnit\Framework\TestCase;
  * retirement are covered in ClaimRevokeIntegrationTest and
  * LegacyMigrationDataLossGuardsIntegrationTest, with their fixtures. The
  * OUTSIDE path of every site runs in that site's own suite.
+ *
+ * And the other direction (inside()): a method that must run inside a
+ * transaction is allowed in any open transaction, and refused outside one,
+ * including when TransactionManager's counter says otherwise.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -226,6 +231,76 @@ final class TransactionGuardIntegrationTest extends TestCase
             static fn () => WalletRepository::setPrimary(990307, 990308),
             'WalletRepository::setPrimary'
         );
+    }
+
+    // ── inside(): code that must run inside a transaction ───────────────
+    //
+    // ClaimRepository::teamRoleOnPageForUpdate() stands for the methods that
+    // must run inside a transaction (it asks first, then a non-positive id
+    // returns null without reading anything).
+
+    public function testInsideARawTransactionTheConnectionCounts(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->query('START TRANSACTION'));
+
+        self::assertTrue(TransactionGuard::inside(self::SITE));
+        self::assertNull(ClaimRepository::teamRoleOnPageForUpdate(0, 0), 'allowed: not only a run() transaction counts');
+
+        $wpdb->query('ROLLBACK');
+    }
+
+    public function testInsideARunItIsAllowed(): void
+    {
+        $result = TransactionManager::run(static fn () => ClaimRepository::teamRoleOnPageForUpdate(0, 0) ?? 'allowed');
+
+        self::assertSame('allowed', $result);
+    }
+
+    public function testOutsideATransactionItIsRefusedAsBefore(): void
+    {
+        $before = self::eventCount('required_missing');
+
+        try {
+            ClaimRepository::teamRoleOnPageForUpdate(0, 0);
+            self::fail('ran outside a transaction');
+        } catch (\LogicException $e) {
+            self::assertSame('ClaimRepository::teamRoleOnPageForUpdate() must run inside a TransactionManager transaction', $e->getMessage(), 'its own exception, unchanged');
+        }
+
+        self::assertSame($before + 1, self::eventCount('required_missing'));
+    }
+
+    /** A counter left over from a run the connection no longer has does not count. */
+    public function testAStaleTransactionManagerCounterDoesNotCount(): void
+    {
+        $depth = new \ReflectionProperty(TransactionManager::class, 'transactionDepth');
+        $depth->setValue(null, 1);
+
+        try {
+            self::assertTrue(TransactionManager::isInRunTransaction(), 'fixture: the counter says inside');
+            self::assertSame(TransactionState::OUTSIDE, TransactionState::current(), 'fixture: the connection says outside');
+
+            $this->expectException(\LogicException::class);
+            ClaimRepository::teamRoleOnPageForUpdate(0, 0);
+        } finally {
+            $depth->setValue(null, 0);
+        }
+    }
+
+    public function testInsideRefusesWhenTheProbeCannotTell(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->query('START TRANSACTION'));
+        $before = self::eventCount('probe_unknown');
+        $wpdb->failQueriesMatching = '/^SAVEPOINT bcc_txprobe_/';
+
+        self::assertFalse(TransactionGuard::inside(self::SITE));
+
+        self::assertSame(1, $wpdb->injectedFailures, 'the fault hit the probe');
+        $wpdb->clearFaultInjection();
+        self::assertSame($before + 1, self::eventCount('probe_unknown'));
+        $wpdb->query('ROLLBACK');
     }
 
     private function installDisputeTables(): void

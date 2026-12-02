@@ -115,6 +115,51 @@ final class TransactionGuardTest extends TestCase
         self::assertSame([], DegradationMetrics::$recorded, 'a driver error is the caller\'s to report, as before');
     }
 
+    // ── inside(): code that must run inside a transaction ───────────────
+
+    public function testInsideIsTrueOnlyWhenTheConnectionSaysATransactionIsOpen(): void
+    {
+        $this->db->txOpen = true;
+
+        self::assertTrue(TransactionGuard::inside(self::SITE));
+        self::assertSame([], $this->db->sent, 'it only asks');
+        self::assertSame([], Logger::$lines);
+        self::assertSame([], DegradationMetrics::$recorded);
+    }
+
+    /** No transaction open: false, logged with the site, counted. */
+    public function testInsideIsFalseOutsideATransaction(): void
+    {
+        self::assertFalse(TransactionGuard::inside(self::SITE));
+
+        self::assertSame([], $this->db->sent);
+        self::assertSame([self::SITE], self::errorSites());
+        self::assertSame(['db_transaction.required_missing'], DegradationMetrics::$recorded);
+    }
+
+    /** TransactionManager's counter does not count: only the connection does. */
+    public function testInsideIgnoresTransactionManagersCounter(): void
+    {
+        $depth = new \ReflectionProperty(\BCC\Trust\Core\Security\TransactionManager::class, 'transactionDepth');
+        $depth->setValue(null, 1); // a run that is no longer open on the connection
+
+        try {
+            self::assertFalse(TransactionGuard::inside(self::SITE));
+        } finally {
+            $depth->setValue(null, 0);
+        }
+    }
+
+    public function testInsideIsFalseWhenTheConnectionCannotSay(): void
+    {
+        $this->db->txOpen       = true;
+        $this->db->txProbeFails = true;
+
+        self::assertFalse(TransactionGuard::inside(self::SITE));
+        self::assertSame([self::SITE], self::errorSites());
+        self::assertSame(['db_transaction.probe_unknown'], DegradationMetrics::$recorded);
+    }
+
     /**
      * Against a bcc-core without DB\TransactionState (trust deployed first):
      * nothing is started, every time, and it says why.
@@ -131,10 +176,13 @@ final class TransactionGuardTest extends TestCase
         self::assertFalse(class_exists(\BCC\Core\DB\TransactionState::class), 'fixture: no probe');
 
         self::assertFalse(TransactionGuard::begin(self::SITE));
+        $this->db->txOpen = true;
+        self::assertFalse(TransactionGuard::inside(self::SITE), 'nor can code that must run inside one');
 
         self::assertSame([], $this->db->sent);
-        self::assertSame([self::SITE], self::errorSites());
+        self::assertSame([self::SITE, self::SITE], self::errorSites());
         self::assertStringContainsString('deploy bcc-core first', Logger::$lines[0]['message']);
-        self::assertSame(['db_transaction.probe_unknown'], DegradationMetrics::$recorded);
+        self::assertStringContainsString('deploy bcc-core first', Logger::$lines[1]['message']);
+        self::assertSame(['db_transaction.probe_unknown', 'db_transaction.probe_unknown'], DegradationMetrics::$recorded);
     }
 }
