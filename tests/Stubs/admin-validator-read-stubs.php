@@ -54,3 +54,30 @@ namespace BCC\Trust\Onchain\Services {
     }
     final class RelationshipLogHealthCheck { public static function run(): never { throw new \LogicException('GET must not run health verifier'); } }
 }
+
+namespace BCC\Core\Log {
+    if (!class_exists(__NAMESPACE__ . '\Logger', false)) {
+        final class Logger
+        {
+            /** @var list<array{string, array<string, mixed>}> */
+            public static array $errors = [];
+            /** @param array<string, mixed> $c */
+            public static function error(string $m, array $c = []): void { self::$errors[] = [$m, $c]; }
+            /** @param array<string, mixed> $c */
+            public static function warning(string $m, array $c = []): void {}
+            /** @param array<string, mixed> $c */
+            public static function info(string $m, array $c = []): void {}
+        }
+    }
+}
+
+namespace BCC\Core\Observability {
+    if (!class_exists(__NAMESPACE__ . '\DegradationMetrics', false)) {
+        final class DegradationMetrics
+        {
+            /** @var list<string> */
+            public static array $recorded = [];
+            public static function record(string $subsystem, string $event = 'activation'): void { self::$recorded[] = $subsystem . '/' . $event; }
+        }
+    }
+}
