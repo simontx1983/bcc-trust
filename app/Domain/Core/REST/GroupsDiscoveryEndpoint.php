@@ -40,6 +40,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\ValueObjects\GroupContext;
@@ -256,6 +257,12 @@ final class GroupsDiscoveryEndpoint
             }
         }
 
+        // ⭐ ONE batched cover read for the whole page, BEFORE the
+        // loop. Reading per row would be one query per card in a
+        // bounded discovery loop, and core's PostMetaRepository has no
+        // memo to hide it ({@see GroupCoverUrlRepository::forGroups()}).
+        $coverByGroup = GroupCoverUrlRepository::forGroups(array_keys($contexts));
+
         // Build sortable rows.
         $rows = [];
         foreach ($contexts as $groupId => $ctx) {
@@ -277,6 +284,7 @@ final class GroupsDiscoveryEndpoint
                 'display'           => $display,
                 'activity'          => $heat,
                 'image_url'         => $enrichment['image_url'] ?? null,
+                'cover_photo_url'   => $coverByGroup[$groupId] ?? null,
                 'collection_stats'  => $enrichment['stats'] ?? null,
                 'validator_stats'   => $validatorStatsByGroup[$groupId] ?? null,
                 'description'       => $description,
@@ -350,6 +358,7 @@ final class GroupsDiscoveryEndpoint
                     'member_count'     => $display !== null ? (int) $display->member_count : 0,
                     'description'      => $row['description'],
                     'image_url'        => $row['image_url'],
+                    'cover_photo_url'  => $row['cover_photo_url'],
                     'verification'     => $ctx->verification?->toApiResponse(),
                     'collection_stats' => $row['collection_stats'],
                     'chain_tag'        => $row['chain_tag'],

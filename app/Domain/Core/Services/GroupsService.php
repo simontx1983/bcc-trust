@@ -44,6 +44,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\GroupPostPolicyRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
@@ -302,6 +303,11 @@ final class GroupsService
                 'member_count'     => (int) $row->member_count,
                 'description'      => $description,
                 'image_url'        => $imageUrl,
+                // ⚠⚠ The group's own cover upload, rebased onto the
+                // current content origin. ONE batched read, and null both
+                // for no cover and for an untrusted read.
+                // {@see GroupCoverUrlRepository::forGroups()}
+                'cover_photo_url'  => GroupCoverUrlRepository::forGroups([$groupId])[$groupId] ?? null,
                 'verification'     => $ctx->verification?->toApiResponse(),
                 'collection_stats' => $collectionStats,
                 'chain_tag'        => $chainTag,

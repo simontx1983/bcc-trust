@@ -116,6 +116,7 @@ if (!defined('ABSPATH')) {
  *   member_count: int,
  *   description: string|null,
  *   image_url: string|null,
+ *   cover_photo_url?: string|null,
  *   verification: array{kind: string, label: string}|null,
  *   collection_stats: array<string, mixed>|null,
  *   chain_tag: string|null,
@@ -1129,7 +1130,7 @@ final class CardViewService
             // zero extra queries — a meta read here would be one query
             // per card in a bounded discovery loop. `image_url` above
             // already arrives that way.
-            'cover_photo_url'     => null,
+            'cover_photo_url'     => $groupData['cover_photo_url'] ?? null,
             'trust_score'         => 0,
             'reputation_tier'     => 'neutral',
             'reputation_tier_label' => null,
