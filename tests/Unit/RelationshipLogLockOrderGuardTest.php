@@ -15,8 +15,11 @@ use PHPUnit\Framework\TestCase;
  * Source guard over app/ (comments removed). A method that appends to the
  * log must either:
  *  (a) take the vrl lock itself, before the append, and release it; or
- *  (b) append inside the work it hands to `self::underLocks(`, where that
- *      file's underLocks() takes the vrl lock FIRST and releases it; or
+ *  (b) append inside the work it hands to an underLocks() runner that
+ *      takes the vrl lock FIRST and releases it: that file's own
+ *      `self::underLocks(`, or the shared
+ *      `ValidatorRelationshipLocks::underLocks(` (the one runner the owner
+ *      and team services share; its body is checked the same way); or
  *  (c) be a helper whose every call site is inside such wrapped work.
  * And in those files, any method that takes more than one advisory lock
  * takes vrl first.
@@ -28,6 +31,9 @@ final class RelationshipLogLockOrderGuardTest extends TestCase
     private const RELEASE = '/AdvisoryLock::release\(\s*(?:ValidatorRelationshipLogRepository|Log)::LOCK_NAME/';
     private const ADVANCE = '/RelationshipLogAnchor::advance\(/';
     private const WRAP    = 'self::underLocks(';
+    /** The shared lock runner, and the file that must define it. */
+    private const SHARED_WRAP = 'ValidatorRelationshipLocks::underLocks(';
+    private const SHARED_FILE = 'app/Domain/Onchain/Services/ValidatorRelationshipLocks.php';
     /** Calls that take an advisory lock themselves (directly or inside a helper). */
     private const LOCK_TAKERS = '/AdvisoryLock::acquire\(|createExclusiveClaim\(|ClaimRepository::revoke\(|ClaimService::revokeClaim\(/';
 
@@ -67,6 +73,11 @@ final class RelationshipLogLockOrderGuardTest extends TestCase
                     self::assertMatchesRegularExpression(self::RELEASE, $bodies['underLocks'], "{$relative} underLocks() releases the vrl lock");
                     continue;
                 }
+                $shared = strpos($body, self::SHARED_WRAP);
+                if ($shared !== false && $shared < $append[0][1]) {
+                    self::assertSharedRunnerTakesTheVrlLockFirst($label);
+                    continue;
+                }
 
                 // (c) a helper: every call site must be inside wrapped work.
                 $sites = 0;
@@ -77,12 +88,33 @@ final class RelationshipLogLockOrderGuardTest extends TestCase
                     }
                     ++$sites;
                     $callerWrap = strpos($callerBody, self::WRAP);
+                    if ($callerWrap === false || $callerWrap > $pos) {
+                        $callerWrap = strpos($callerBody, self::SHARED_WRAP);
+                        if ($callerWrap !== false && $callerWrap < $pos) {
+                            self::assertSharedRunnerTakesTheVrlLockFirst($label);
+                        }
+                    }
                     self::assertTrue($callerWrap !== false && $callerWrap < $pos, "{$label} is called from {$caller}() outside underLocks() work");
                 }
                 self::assertGreaterThan(0, $sites, "{$label} appends without the vrl lock and is not a wrapped helper");
             }
         }
         self::assertGreaterThanOrEqual(3, $checked, 'the scan found the known append paths (it is not scanning nothing)');
+    }
+
+    /**
+     * The shared runner takes the vrl lock as the FIRST lock of its
+     * underLocks() and releases it; anything else makes rule (b) fail for
+     * every caller that hands it work.
+     */
+    private static function assertSharedRunnerTakesTheVrlLockFirst(string $label): void
+    {
+        $runner = GateOrder::body(GateOrder::code(self::SHARED_FILE), 'underLocks');
+        self::assertMatchesRegularExpression(self::VRL, $runner, "{$label}: the shared runner's underLocks() takes the vrl lock");
+        self::assertMatchesRegularExpression(self::RELEASE, $runner, "{$label}: the shared runner's underLocks() releases the vrl lock");
+        preg_match(self::VRL, $runner, $vrl, PREG_OFFSET_CAPTURE);
+        preg_match('/AdvisoryLock::acquire\(/', $runner, $first, PREG_OFFSET_CAPTURE);
+        self::assertSame($vrl[0][1], $first[0][1] ?? -1, "{$label}: the shared runner takes the vrl lock before any other lock");
     }
 
     /** @return array<string, string> relative path => code without comments, for app/ files that append to the log */

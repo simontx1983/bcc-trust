@@ -64,11 +64,17 @@ final class DelegationRepository
         $now       = current_time('mysql', true);
         $expiresAt = gmdate('Y-m-d H:i:s', time() + $ttlSeconds);
 
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the delete+insert in autocommit with no
             // rollback on partial failure.
-            if ($wpdb->query('START TRANSACTION') === false) {
+            if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             // F-145: every write is checked. A failure used to be counted as

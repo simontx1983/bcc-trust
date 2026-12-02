@@ -138,6 +138,28 @@ namespace BCC\Trust\Tests\Integration {
             self::assertSame(0, $this->countForChain('bcc_wallet_links'));
         }
 
+        /**
+         * F-599: inside an open transaction the retirement's own START
+         * TRANSACTION is refused (it would commit that transaction first).
+         * This runs on init, so it backs off for an hour instead of throwing,
+         * and leaves the open transaction open and uncommitted.
+         */
+        public function testARetirementInsideAnOpenTransactionBacksOffAndLeavesItOpen(): void
+        {
+            global $wpdb;
+            $this->stargazeFixture();
+
+            self::assertNotFalse($wpdb->query('START TRANSACTION'));
+            \bcc_trust_retire_stargaze_chain();
+
+            self::assertSame(\BCC\Core\DB\TransactionState::INSIDE, \BCC\Core\DB\TransactionState::current(), 'the open transaction is left open');
+            $wpdb->query('ROLLBACK');
+            self::assertFalse(\get_option(self::RETIRED), 'a refusal must not stamp retired');
+            self::assertNotFalse(\get_transient(self::BACKOFF), 'a refusal re-checks hourly');
+            self::assertSame(1, $this->countForChain('bcc_onchain_collections'), 'nothing is deleted on a refusal');
+            self::assertNotNull($wpdb->get_var($wpdb->prepare("SELECT id FROM `{$wpdb->prefix}bcc_chains` WHERE id = %d", $this->chainId)));
+        }
+
         public function testAGatedGroupOnAStargazeCollectionRefusesTheRetirement(): void
         {
             global $wpdb;

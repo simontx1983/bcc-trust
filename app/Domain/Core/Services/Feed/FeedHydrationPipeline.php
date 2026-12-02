@@ -41,6 +41,7 @@ use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\CommentService;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
+use BCC\Trust\Core\Services\PostAnalyticsService;
 use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
@@ -1458,6 +1459,20 @@ final class FeedHydrationPipeline
      * PostsService::deletePost re-checks ownership/admin server-side on
      * the call itself regardless of what this says.
      *
+     * Also sets `permissions.can_view_analytics.allowed` (F-324) — true
+     * for the post's own author ONLY, by the same predicate
+     * `GET /me/posts/:id/analytics` enforces
+     * ({@see PostAnalyticsService::isOwner()}). No administrator bypass,
+     * and no unlock hint. The client shows the stats panel on it, and must
+     * never learn the answer by firing the request and reading a 404.
+     * ⚠ On the shared, anonymously hydrated /feed/hot payload this is
+     * `false` for every reader, exactly as can_report and can_delete are
+     * there; the panel lives on the post's own page, which is per viewer.
+     *
+     * Every entry keeps the post-local 2-key shape `{allowed, unlock_hint}`
+     * (contract §3.3, decided 2026-11-24): no `reason_code`, so the map
+     * stays homogeneous.
+     *
      * Server-side validation in ContentReportService/PostsService is
      * the source of truth — this just drives frontend affordance
      * visibility per §A2.
@@ -1477,6 +1492,8 @@ final class FeedHydrationPipeline
             $authorId   = is_int($author['id'] ?? null) ? $author['id'] : 0;
             $canReport  = $viewerId > 0 && $authorId > 0 && $authorId !== $viewerId;
             $canDelete  = $viewerId > 0 && $authorId > 0 && ($authorId === $viewerId || $isAdmin);
+            // F-324: the analytics route's own owner rule, not a copy of it.
+            $canViewAnalytics = PostAnalyticsService::isOwner($authorId, $viewerId);
 
             $perms = is_array($item['permissions'] ?? null) ? $item['permissions'] : [];
             $perms['can_report'] = [
@@ -1485,6 +1502,12 @@ final class FeedHydrationPipeline
             ];
             $perms['can_delete'] = [
                 'allowed'     => $canDelete,
+                'unlock_hint' => null,
+            ];
+            // No hint for anyone, anonymous included: signing in would not
+            // unlock another member's stats.
+            $perms['can_view_analytics'] = [
+                'allowed'     => $canViewAnalytics,
                 'unlock_hint' => null,
             ];
             $item['permissions'] = $perms;

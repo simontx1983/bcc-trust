@@ -1,0 +1,682 @@
+<?php
+
+namespace BCC\Trust\Onchain\Services;
+
+use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
+use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\ValueObjects\ClaimStatus;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * The writer of validator page TEAMS: administrators and representatives a
+ * page's owner (or staff) invites, who accept, decline, leave or are
+ * removed.
+ *
+ * ## The rules this class holds
+ *
+ *  - ONE lock order with the owner writes: every change runs inside
+ *    ValidatorRelationshipLocks::underLocks() (vrl → validator claim lock →
+ *    the page's claim lock → one transaction), so a team change can never
+ *    interleave with an owner link, end or wallet claim on the same page.
+ *  - Every decision is PageClaimRolePolicy's, made inside the transaction on
+ *    LIVE reads (C-b): the viewer's place on the page (placeOnPage()) and the
+ *    page's settings, both fail-closed. An invite holds no role.
+ *  - Team rows are written only through ClaimRepository's team writers,
+ *    which never upsert (C-a): an owner is never demoted, and an owner row
+ *    that ended never becomes a team row.
+ *  - Inviting an administrator, and inviting into a role that reaches the
+ *    validator's delegators, needs the inviter's password; so does removing
+ *    an administrator. The password arrives as a password-only step-up
+ *    grant bound to (actor, action, page, member, role), spent in the same
+ *    transaction. `reconfirmed` is set only by such a grant (C-c).
+ *  - Staff act under D3: never on a page whose owner is proven by a wallet
+ *    or key, or by an unknown method (`wallet_owner_present`). A staff add
+ *    is an invite like any other; the member still accepts it.
+ *  - A team member refused an action of the owner's (an administrator
+ *    adding an administrator, a representative managing representatives) is
+ *    refused AND audited.
+ *  - Every change appends one relationship log row naming the actor and the
+ *    membership's previous and new role and status, so an owner's team
+ *    changes can later be reversed by actor.
+ *  - A `co_owner` row is never read, written or counted here; owners are
+ *    whoever placeOnPage() says owns the page.
+ *
+ * Every method takes the acting user ids explicitly; nothing reads the
+ * current user. Results: ['ok' => true, ...] or
+ * ['ok' => false, 'reason' => string, 'status' => int (+ 'retry_after')].
+ *
+ * @phpstan-import-type TeamMembership from ClaimRepository
+ * @package BCC\Trust\Onchain\Services
+ */
+final class ValidatorTeamService
+{
+    /**
+     * Invites one page may WRITE per window (accepted or not). Only an invite
+     * that passed the decision is charged: the charge is a row in the
+     * invite's own transaction, so every refusal (the 429 included) rolls it
+     * back, and calls nobody may make can never use up the owner's allowance.
+     */
+    public const INVITES_PER_PAGE   = 20;
+    public const INVITE_WINDOW_SECS = 86400;
+
+    /** Active members plus open invites one page may hold. */
+    public const MAX_TEAM_SIZE = 50;
+
+    /** Why staff remove a member: keys the admin dashboard lists in order. */
+    public const STAFF_REMOVE_REASONS = ['added_in_error', 'owner_requested', 'member_requested', 'no_longer_with_validator'];
+
+    public const MAX_STAFF_NOTE = 2000;
+
+    public const ACTION_ADD    = 'add_team_member';
+    public const ACTION_REMOVE = 'remove_team_member';
+
+    /**
+     * A member of the page (its owner, or an active administrator or
+     * representative) invites $targetId into $role.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int, retry_after?: int}
+     */
+    public static function inviteByMember(int $actorId, int $pageId, int $targetId, string $role, ?string $stepUpId): array
+    {
+        if ($actorId <= 0 || $pageId <= 0 || $targetId <= 0 || !PageClaimRolePolicy::isTeamRole($role)) {
+            return self::refused('invalid_request', 422);
+        }
+        if ($targetId === $actorId) {
+            return self::refused('invite_not_possible', 409);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+        $limitKey = 'validator_team_invite:' . $pageId;
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $targetId, $role, $stepUpId, $limitKey): array {
+            $place    = self::actingMember($actorId, $pageId);
+            $settings = PageTeamSettings::read($pageId);
+            if (!PageClaimRolePolicy::mayInvite($place['role'], $role, $settings, $place['reconfirmed'])) {
+                throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+            // Charged only past the decision, inside this transaction: any
+            // later refusal rolls the charge back with the rest.
+            if (!RateLimiter::allowByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS)) {
+                throw new RelationshipRefusal('rate_limited', 429);
+            }
+            $passwordNeeded = $role === PageClaimRolePolicy::ROLE_ADMINISTRATOR || PageClaimRolePolicy::requiresPasswordToInvite($role, $settings);
+            $reconfirmed    = self::spendPassword($actorId, $stepUpId, self::ACTION_ADD, $pageId, $targetId, $role, $passwordNeeded);
+
+            return self::writeInvite($pageId, $targetId, $role, $actorId, 'member', $reconfirmed, null);
+        }, static fn (array $done): array => self::afterChange('invited', $pageId, $targetId, $actorId, 'member', $done), [$pageId]);
+
+        $out = self::finish($result, $actorId, $pageId, 'invite', $role);
+        if (!$out['ok'] && $out['reason'] === 'rate_limited') {
+            $out['retry_after'] = max(1, RateLimiter::retryAfterByKey($limitKey, self::INVITES_PER_PAGE, self::INVITE_WINDOW_SECS));
+        }
+
+        return $out;
+    }
+
+    /**
+     * Staff invite $targetId into $role (an invite: the member still
+     * accepts). Needs the staff member's password-only step-up, and D3.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function addByStaff(int $staffId, int $pageId, int $targetId, string $role, string $stepUpId, string $note): array
+    {
+        if ($staffId <= 0 || $pageId <= 0 || $targetId <= 0 || !PageClaimRolePolicy::isTeamRole($role)) {
+            return self::refused('invalid_request', 422);
+        }
+        if (!self::noteIsValid($note)) {
+            return self::refused('invalid_note', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $targetId, $role, $stepUpId, $note): array {
+            self::refuseUnlessStaffMayManage($pageId);
+            self::spendPassword($staffId, $stepUpId, self::ACTION_ADD, $pageId, $targetId, $role, true);
+
+            return self::writeInvite($pageId, $targetId, $role, $staffId, 'staff', true, $note);
+        }, static fn (array $done): array => self::afterChange('invited', $pageId, $targetId, $staffId, 'staff', $done), [$pageId]);
+
+        return self::finish($result, $staffId, $pageId, 'staff_add', $role);
+    }
+
+    /**
+     * The invitee accepts invite $membershipId: from then on they hold the
+     * role. They must still be an eligible member and not own the page.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function accept(int $userId, int $membershipId): array
+    {
+        return self::answerInvite($userId, $membershipId, true);
+    }
+
+    /**
+     * The invitee declines invite $membershipId (an expired one too).
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function decline(int $userId, int $membershipId): array
+    {
+        return self::answerInvite($userId, $membershipId, false);
+    }
+
+    /**
+     * A member of the page removes membership $membershipId (an active
+     * member, or a pending invite). Removing an administrator needs the
+     * remover's password-only step-up, bound to that member and role.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function removeByMember(int $actorId, int $pageId, int $membershipId, ?string $stepUpId): array
+    {
+        if ($actorId <= 0 || $pageId <= 0 || $membershipId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+        $memberRole = null;
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $membershipId, $stepUpId, &$memberRole): array {
+            $member     = self::openMembership($membershipId, $pageId);
+            $memberRole = $member['role'];
+            if ($member['user_id'] === $actorId) {
+                throw new RelationshipRefusal('use_leave', 409); // leaving is its own action, never an escalation
+            }
+            $place = self::actingMember($actorId, $pageId);
+            if (!PageClaimRolePolicy::mayRemove($place['role'], $member['role'], PageTeamSettings::read($pageId), $place['reconfirmed'])) {
+                throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+            $passwordNeeded = $member['role'] === PageClaimRolePolicy::ROLE_ADMINISTRATOR;
+            self::spendPassword($actorId, $stepUpId, self::ACTION_REMOVE, $pageId, $member['user_id'], $member['role'], $passwordNeeded);
+
+            return self::endMembership($member, 'removed', $actorId, 'member', null);
+        }, static fn (array $done): array => self::afterChange('removed', $pageId, (int) $done['user_id'], $actorId, 'member', $done), [$pageId]);
+
+        return self::finish($result, $actorId, $pageId, 'remove', $memberRole);
+    }
+
+    /**
+     * Staff remove membership $membershipId (or cancel a pending invite), for
+     * one of STAFF_REMOVE_REASONS. Password-only step-up bound to the
+     * member's CURRENT role, read under the lock; D3.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function removeByStaff(int $staffId, int $pageId, int $membershipId, string $reason, string $note, string $stepUpId): array
+    {
+        if ($staffId <= 0 || $pageId <= 0 || $membershipId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        if (!in_array($reason, self::STAFF_REMOVE_REASONS, true)) {
+            return self::refused('invalid_reason', 422);
+        }
+        if (!self::noteIsValid($note)) {
+            return self::refused('invalid_note', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $membershipId, $reason, $note, $stepUpId): array {
+            self::refuseUnlessStaffMayManage($pageId);
+            $member = self::openMembership($membershipId, $pageId);
+            self::spendPassword($staffId, $stepUpId, self::ACTION_REMOVE, $pageId, $member['user_id'], $member['role'], true);
+
+            return self::endMembership($member, $reason, $staffId, 'staff', $note);
+        }, static fn (array $done): array => self::afterChange('removed', $pageId, (int) $done['user_id'], $staffId, 'staff', $done), [$pageId]);
+
+        return self::finish($result, $staffId, $pageId, 'staff_remove', null);
+    }
+
+    /**
+     * An active team member leaves the page's team.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function leave(int $userId, int $pageId): array
+    {
+        if ($userId <= 0 || $pageId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $pageId): array {
+            $member = ClaimRepository::teamMembershipOfUserForUpdate($userId, $pageId);
+            if ($member === null || $member['status'] !== ClaimStatus::ACTIVE) {
+                throw new RelationshipRefusal('membership_not_found', 404);
+            }
+            if (!PageClaimRolePolicy::may($member['role'], PageClaimRolePolicy::SELF_LEAVE_TEAM, PageTeamSettings::read($pageId), $member['reconfirmed'])) {
+                throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+
+            return self::endMembership($member, 'left', $userId, 'member', null);
+        }, static fn (array $done): array => self::afterChange('left', $pageId, $userId, $userId, 'member', $done), [$pageId]);
+
+        return self::finish($result, $userId, $pageId, 'leave', null);
+    }
+
+    /**
+     * An active team member chooses whether the page shows them publicly.
+     * Choosing what is already set changes and logs nothing.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function setVisibility(int $userId, int $pageId, bool $showPublicly): array
+    {
+        if ($userId <= 0 || $pageId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $pageId, $showPublicly): array {
+            $member = ClaimRepository::teamMembershipOfUserForUpdate($userId, $pageId);
+            if ($member === null || $member['status'] !== ClaimStatus::ACTIVE) {
+                throw new RelationshipRefusal('membership_not_found', 404);
+            }
+            if (!PageClaimRolePolicy::may($member['role'], PageClaimRolePolicy::SELF_SET_VISIBILITY, PageTeamSettings::read($pageId), $member['reconfirmed'])) {
+                throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+            if ($member['show_publicly'] === $showPublicly) {
+                return ['membership_id' => $member['membership_id'], 'user_id' => $userId, 'role' => $member['role'], 'changed' => false];
+            }
+            ClaimRepository::updateTeamMembership($member, ['show_publicly' => $showPublicly ? 1 : 0]);
+            $appended = Log::append([
+                'action'          => 'team_visibility_changed',
+                'page_id'         => $pageId,
+                'subject_user_id' => $userId,
+                'actor_kind'      => 'member',
+                'actor_user_id'   => $userId,
+                'payload'         => ['membership_id' => $member['membership_id'], 'role' => $member['role'], 'show_publicly' => $showPublicly],
+            ]);
+
+            return ['membership_id' => $member['membership_id'], 'user_id' => $userId, 'role' => $member['role'], 'changed' => true, 'appended' => $appended];
+        }, static fn (array $done): array => ['ok' => true, 'membership_id' => (int) $done['membership_id']], [$pageId]);
+
+        return self::finish($result, $userId, $pageId, 'visibility', null);
+    }
+
+    /**
+     * The viewer's place on the page, read LIVE and fail-closed inside the
+     * caller's transaction: 'operator' for the page's verified owner, their
+     * ACTIVE team role, or null. Pages whose owner rows disagree (AMBIGUOUS)
+     * give nobody a place. This is the one "who owns this page" seam for team
+     * decisions (co-owners join it in A4).
+     *
+     * @return array{role: string|null, reconfirmed: bool}
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal when the page's ownership is unresolved
+     */
+    public static function placeOnPage(int $userId, int $pageId): array
+    {
+        $owner = ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId);
+        if ($owner['state'] === ClaimRepository::OPERATOR_AMBIGUOUS) {
+            throw new RelationshipRefusal('ownership_unresolved', 409);
+        }
+        if ($owner['state'] === ClaimRepository::OPERATOR_RESOLVED && $owner['user_id'] === $userId) {
+            return ['role' => PageClaimRolePolicy::ROLE_OPERATOR, 'reconfirmed' => true];
+        }
+        $member = ClaimRepository::activeTeamMembershipStrict($userId, $pageId);
+
+        return $member === null
+            ? ['role' => null, 'reconfirmed' => false]
+            : ['role' => $member['role'], 'reconfirmed' => $member['reconfirmed']];
+    }
+
+    /**
+     * The acting member's place, refusing anyone with none, and anyone whose
+     * account is not an eligible member any more (suspended, banned,
+     * unvalidated: they keep no team or owner powers).
+     *
+     * @return array{role: string, reconfirmed: bool}
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal
+     */
+    private static function actingMember(int $actorId, int $pageId): array
+    {
+        $place = self::placeOnPage($actorId, $pageId);
+        if ($place['role'] === null || !ValidatorLinkTargetCheck::eligible($actorId)) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+
+        return ['role' => $place['role'], 'reconfirmed' => $place['reconfirmed']];
+    }
+
+    /**
+     * Spend the actor's password-only step-up when one is given or needed.
+     * True when a password was confirmed (the member is then `reconfirmed`).
+     *
+     * @throws RelationshipRefusal password_required (422) when needed and absent; step_up_invalid (403) when it does not bind
+     */
+    private static function spendPassword(int $actorId, ?string $stepUpId, string $action, int $pageId, int $memberId, string $role, bool $needed): bool
+    {
+        if ($stepUpId === null || $stepUpId === '') {
+            if ($needed) {
+                throw new RelationshipRefusal('password_required', 422);
+            }
+            return false;
+        }
+        if (!ValidatorStepUpService::consumeInTransaction($actorId, $stepUpId, $action, $pageId, $memberId, $role)) {
+            throw new RelationshipRefusal('step_up_invalid', 403);
+        }
+
+        return true;
+    }
+
+    /**
+     * D3 for team changes: staff may manage the team of an unowned page or
+     * of a STAFF-approved owner, never of an owner proven by a wallet or key
+     * or whose method is unknown.
+     *
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal wallet_owner_present (409)
+     */
+    private static function refuseUnlessStaffMayManage(int $pageId): void
+    {
+        if (self::teamLockedForStaff($pageId)) {
+            throw new RelationshipRefusal('wallet_owner_present', 409);
+        }
+    }
+
+    /**
+     * Is the page's team locked for staff (D3)? True when any verified owner
+     * claim on the page is proven by a wallet or key, or by an unknown
+     * method. Read fail-closed (a failed read throws).
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function teamLockedForStaff(int $pageId): bool
+    {
+        foreach (ClaimRepository::ownerClaimsForPageStrict($pageId) as $claim) {
+            if (ValidatorRelationshipService::lockedForStaff($claim['verification_method'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The invite write, its checks on the invitee, and its log row.
+     *
+     * @return array<string, mixed>
+     * @throws RelationshipRefusal
+     * @throws RepositoryReadFailure
+     */
+    private static function writeInvite(int $pageId, int $targetId, string $role, int $actorId, string $actorKind, bool $reconfirmed, ?string $note): array
+    {
+        if (!ValidatorLinkTargetCheck::eligible($targetId)) {
+            throw new RelationshipRefusal('invite_not_possible', 409);
+        }
+        if (self::placeOnPage($targetId, $pageId)['role'] === PageClaimRolePolicy::ROLE_OPERATOR) {
+            throw new RelationshipRefusal('is_owner', 409);
+        }
+        $now  = time();
+        $open = 0;
+        foreach (ClaimRepository::teamMembershipsForPageStrict($pageId) as $member) {
+            if ($member['status'] === ClaimStatus::ACTIVE || !ClaimRepository::teamInviteExpired($member['invite_expires_at'], $now)) {
+                ++$open;
+            }
+        }
+        if ($open >= self::MAX_TEAM_SIZE) {
+            throw new RelationshipRefusal('invite_not_possible', 409);
+        }
+
+        $byStaff = $actorKind === 'staff';
+        $write   = ClaimRepository::inviteTeamMember($targetId, $pageId, $role, $actorId, $byStaff, $reconfirmed, $now);
+        if (!$write['ok']) {
+            throw new RelationshipRefusal($write['reason'], 409);
+        }
+        $appended = Log::append([
+            'action'          => 'team_member_invited',
+            'page_id'         => $pageId,
+            'subject_user_id' => $targetId,
+            'actor_kind'      => $actorKind,
+            'actor_user_id'   => $actorId,
+            'payload'         => [
+                'membership_id'  => $write['membership_id'],
+                'prev'           => $write['prev'],
+                'new'            => ['role' => $role, 'status' => ClaimStatus::INVITED],
+                'added_by_staff' => $byStaff,
+                'step_up'        => $reconfirmed ? 'password' : null,
+            ],
+            'evidence_note'   => $byStaff && $note !== null && $note !== '' ? $note : null,
+        ]);
+
+        return ['membership_id' => $write['membership_id'], 'user_id' => $targetId, 'role' => $role, 'appended' => $appended];
+    }
+
+    /**
+     * End a membership (revoked) and log it.
+     *
+     * @param TeamMembership $member
+     * @return array<string, mixed>
+     * @throws RepositoryReadFailure
+     */
+    private static function endMembership(array $member, string $reason, int $actorId, string $actorKind, ?string $note): array
+    {
+        ClaimRepository::updateTeamMembership($member, ['status' => ClaimStatus::REVOKED]);
+        $appended = Log::append([
+            'action'          => 'team_member_removed',
+            'page_id'         => $member['page_id'],
+            'subject_user_id' => $member['user_id'],
+            'actor_kind'      => $actorKind,
+            'actor_user_id'   => $actorId,
+            'payload'         => [
+                'membership_id' => $member['membership_id'],
+                'role'          => $member['role'],
+                'reason'        => $reason,
+                'prev'          => ['role' => $member['role'], 'status' => $member['status']],
+                'new'           => ['role' => $member['role'], 'status' => ClaimStatus::REVOKED],
+            ],
+            'evidence_note'   => $note !== null && $note !== '' ? $note : null,
+        ]);
+
+        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
+    }
+
+    /**
+     * The membership $membershipId on $pageId, locked, holding something (an
+     * invite or an active member; an expired invite can still be removed).
+     *
+     * @return TeamMembership
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal membership_not_found (404)
+     */
+    private static function openMembership(int $membershipId, int $pageId): array
+    {
+        $member = ClaimRepository::teamMembershipForUpdate($membershipId);
+        if ($member === null || $member['page_id'] !== $pageId
+            || !in_array($member['status'], [ClaimStatus::INVITED, ClaimStatus::ACTIVE], true)
+        ) {
+            throw new RelationshipRefusal('membership_not_found', 404);
+        }
+
+        return $member;
+    }
+
+    /**
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    private static function answerInvite(int $userId, int $membershipId, bool $accept): array
+    {
+        if ($userId <= 0 || $membershipId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        try {
+            $found = ClaimRepository::teamMembershipStrict($membershipId);
+        } catch (RepositoryReadFailure) {
+            return self::refused('unavailable', 503);
+        }
+        if ($found === null || $found['user_id'] !== $userId) {
+            return self::refused('membership_not_found', 404);
+        }
+        $pageId      = $found['page_id'];
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $membershipId, $pageId, $accept): array {
+            $member = ClaimRepository::teamMembershipForUpdate($membershipId);
+            if ($member === null || $member['user_id'] !== $userId || $member['page_id'] !== $pageId) {
+                throw new RelationshipRefusal('membership_not_found', 404);
+            }
+            if ($member['status'] !== ClaimStatus::INVITED) {
+                throw new RelationshipRefusal('not_pending', 409);
+            }
+            $now = time();
+            if (!$accept) {
+                ClaimRepository::updateTeamMembership($member, ['status' => ClaimStatus::REVOKED]);
+                $action = 'team_invite_declined';
+                $new    = ClaimStatus::REVOKED;
+            } else {
+                if (ClaimRepository::teamInviteExpired($member['invite_expires_at'], $now)) {
+                    throw new RelationshipRefusal('invite_expired', 409);
+                }
+                if (self::placeOnPage($userId, $pageId)['role'] === PageClaimRolePolicy::ROLE_OPERATOR) {
+                    throw new RelationshipRefusal('is_owner', 409);
+                }
+                if (!ValidatorLinkTargetCheck::eligible($userId)) {
+                    throw new RelationshipRefusal('invite_not_possible', 409);
+                }
+                ClaimRepository::updateTeamMembership($member, ['status' => ClaimStatus::ACTIVE, 'accepted_at' => gmdate('Y-m-d H:i:s', $now)]);
+                $action = 'team_invite_accepted';
+                $new    = ClaimStatus::ACTIVE;
+            }
+            $appended = Log::append([
+                'action'          => $action,
+                'page_id'         => $pageId,
+                'subject_user_id' => $userId,
+                'actor_kind'      => 'member',
+                'actor_user_id'   => $userId,
+                'payload'         => [
+                    'membership_id' => $membershipId,
+                    'role'          => $member['role'],
+                    'prev'          => ['role' => $member['role'], 'status' => $member['status']],
+                    'new'           => ['role' => $member['role'], 'status' => $new],
+                ],
+            ]);
+
+            return ['membership_id' => $membershipId, 'user_id' => $userId, 'role' => $member['role'], 'appended' => $appended];
+        }, static fn (array $done): array => self::afterChange($accept ? 'accepted' : 'declined', $pageId, $userId, $userId, 'member', $done), [$pageId]);
+
+        return self::finish($result, $userId, $pageId, $accept ? 'accept' : 'decline', null);
+    }
+
+    /**
+     * After a team change COMMITTED: the audit row and the change hook
+     * (bells and the owner's email listen). Never fails the change.
+     *
+     * @param array<string, mixed> $done
+     * @return array{ok: true, membership_id: int}
+     */
+    private static function afterChange(string $event, int $pageId, int $memberId, int $actorId, string $actorKind, array $done): array
+    {
+        $membershipId = (int) ($done['membership_id'] ?? 0);
+        $role         = (string) ($done['role'] ?? '');
+        try {
+            AuditLogger::log('validator_team_' . $event, $pageId, ['member_user_id' => $memberId, 'membership_id' => $membershipId, 'role' => $role, 'actor_kind' => $actorKind], 'page', $actorId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] validator team audit failed', ['event' => $event, 'error' => $e->getMessage()]);
+        }
+        try {
+            do_action('bcc_validator_team_changed', $event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role);
+        } catch (\Throwable $e) {
+            \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
+            \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => $event, 'error' => $e->getMessage()]);
+        }
+
+        return ['ok' => true, 'membership_id' => $membershipId];
+    }
+
+    /**
+     * The lock runner's result as this class returns it. A team member
+     * refused an owner's action is audited (an escalation attempt).
+     *
+     * @param array<string, mixed> $result
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    private static function finish(array $result, int $actorId, int $pageId, string $attempt, ?string $targetRole): array
+    {
+        if (($result['ok'] ?? false) === true) {
+            return ['ok' => true, 'membership_id' => (int) ($result['membership_id'] ?? 0)];
+        }
+        $reason = (string) ($result['reason'] ?? 'unavailable');
+        if ($reason === 'role_not_allowed') {
+            self::auditRefusedEscalation($actorId, $pageId, $attempt, $targetRole);
+        }
+
+        return self::refused($reason, (int) ($result['status'] ?? 503));
+    }
+
+    /**
+     * Audit a team member's refused attempt at a power they do not hold.
+     * Only a team member's attempt is an escalation; the owner is never
+     * refused by the policy, and a stranger is refused as `forbidden`.
+     */
+    private static function auditRefusedEscalation(int $actorId, int $pageId, string $attempt, ?string $targetRole): void
+    {
+        try {
+            $member = ClaimRepository::activeTeamMembershipStrict($actorId, $pageId);
+            if ($member === null) {
+                return;
+            }
+            AuditLogger::log('validator_team_escalation_refused', $pageId, ['attempt' => $attempt, 'actor_role' => $member['role'], 'target_role' => $targetRole], 'page', $actorId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
+            \BCC\Core\Log\Logger::warning('[bcc-trust] validator team escalation audit failed', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * The validator whose claim lock guards $pageId, or the refusal.
+     *
+     * @return int|array{ok: false, reason: string, status: int}
+     */
+    private static function validatorFor(int $pageId): int|array
+    {
+        try {
+            $validator = ValidatorRepository::findFirstByPageIdStrict($pageId);
+        } catch (RepositoryReadFailure) {
+            return self::refused('unavailable', 503);
+        }
+        if ($validator === null) {
+            return self::refused('not_a_validator_page', 404);
+        }
+
+        return (int) $validator->validator_id;
+    }
+
+    /** A staff note is optional plain text: valid UTF-8, bounded. */
+    private static function noteIsValid(string $note): bool
+    {
+        return mb_check_encoding($note, 'UTF-8') && mb_strlen($note) <= self::MAX_STAFF_NOTE;
+    }
+
+    /** @return array{ok: false, reason: string, status: int} */
+    private static function refused(string $reason, int $status): array
+    {
+        return ['ok' => false, 'reason' => $reason, 'status' => $status];
+    }
+}
