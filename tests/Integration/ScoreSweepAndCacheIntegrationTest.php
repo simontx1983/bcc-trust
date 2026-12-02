@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\ScoreRepository;
+use BCC\Trust\Core\Support\SiteClock;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -102,12 +103,10 @@ final class ScoreSweepAndCacheIntegrationTest extends TestCase
 
     public function testAFreshlyCalculatedPageIsNotStale(): void
     {
-        $this->seedRow(970605, 0, '2001-01-01 00:00:00');
-        $wpdb = $GLOBALS['wpdb'];
-        $wpdb->query($wpdb->prepare(
-            'UPDATE `' . TableRegistry::scores() . '` SET last_calculated_at = NOW() WHERE page_id = %d',
-            970605
-        ));
+        // Written on the site clock, the frame getStalePageIds() compares
+        // against, not the database server's NOW(): that clock is not always
+        // the site's, and then a row written "now" reads as hours old.
+        $this->seedRow(970605, 0, SiteClock::now());
 
         self::assertNotContains(970605, (new ScoreRepository())->getStalePageIds(1000));
     }

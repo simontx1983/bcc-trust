@@ -10,6 +10,8 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/FeedActivityFixture.php';
+
 /**
  * F-324 — the reach cascade, and the id discipline around it.
  *
