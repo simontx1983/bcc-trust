@@ -67,6 +67,7 @@
  *   - F-02 privacy     — ProfileAccess::publicProfileAmong()  ← the new one
  *   - shadow limiting  — ReputationRepository::getCautionAndRiskyUserIdsForExclusion()
  *   - listing opt-out  — PrivacySettings::flag(…, 'discovery_optout')
+ *   - staff exclusion  — PublicExclusionRepository::excludedAuthorIds()
  *   - target page      — PageAccess::visibleAmong()
  * plus, for REVIEW events only, the actor's own F-341 Reviews switch
  * ({@see ProfileSectionVisibility::SECTION_REVIEWS}).
@@ -95,6 +96,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Repositories\AttestationRepository;
+use BCC\Trust\Core\Repositories\PublicExclusionRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\UserMiniRepository;
@@ -382,6 +384,49 @@ final class FloorLedgerService
         }
         $suspended = array_flip($suspendedList);
 
+        // ⭐ THE STAFF "NOT FOR PUBLIC SURFACES" FLAG — the test and demo
+        // accounts an administrator has marked (owner decision 2026-12-02,
+        // A3: the data is KEPT, it is just kept off the surfaces a
+        // newcomer sees first). This panel is one of those surfaces; a test
+        // account's vouch under a "THIS WEEK" banner is the same
+        // disclosure the landing peek already excludes.
+        //
+        // ⚠ Reused, not restated. It is the SAME flag throughout: the hot
+        // feed reads it through this very reader, and the public member
+        // directory and member search apply it as a SQL clause
+        // ({@see \BCC\Trust\Core\Repositories\UserSyncRepository::publicExclusionSql()})
+        // because they have a query to attach it to — one flag, two
+        // shapes, so no public surface can hold a different idea of who is
+        // marked. Account-level by design: it covers every event the
+        // account has already produced and every one it produces later,
+        // and nothing anywhere reads what a post says.
+        //
+        // ⚠⚠ `null` IS UNKNOWN, NEVER "nobody is flagged". An exclusion
+        // list read as empty publishes precisely the content it was told
+        // to hide, so an unknown publishes nothing at all — the same
+        // direction as the suspension read above, and the same direction
+        // {@see \BCC\Trust\Core\Services\Feed\FeedRankingService} takes
+        // for this identical list.
+        //
+        // ⚠ The ENVELOPE differs from the feed's and that is deliberate
+        // rather than drift: there the read throws and the endpoint
+        // answers 503, while contract §4.36 pins THIS surface to 200 with
+        // an empty `items`, because the panel is off the critical path and
+        // the landing page omits it entirely. Both fail closed; only the
+        // way they say so differs.
+        //
+        // ⚠ NOT `ViewerExclusions::excludedAuthorIds()`. That same-named
+        // method is the VIEWER's blocks and mutes and returns `array`
+        // rather than `?array`, so reaching for it here would silently
+        // discard the unknown this whole block exists for.
+        $excludedList = PublicExclusionRepository::excludedAuthorIds();
+        if ($excludedList === null) {
+            Logger::error('[FloorLedgerService] not-for-public-surfaces list unknown — publishing nothing');
+
+            return null;
+        }
+        $excluded = array_flip($excludedList);
+
         // Viewer-INDEPENDENT F-02: the public rung and a listable role.
         // Anything it cannot judge is absent, so the default is to drop.
         $publicProfile = array_flip(ProfileAccess::publicProfileAmong(array_keys($memberIds)));
@@ -410,14 +455,14 @@ final class FloorLedgerService
         $kept = [];
         foreach ($candidates as $c) {
             $actorId = (int) $c['actor_id'];
-            if (!self::memberPasses($actorId, $suspended, $publicProfile, $shadowLimited)) {
+            if (!self::memberPasses($actorId, $suspended, $publicProfile, $shadowLimited, $excluded)) {
                 continue;
             }
 
             /** @var array{type: string, id: int} $target */
             $target = $c['target'];
             if ($target['type'] === 'member') {
-                if (!self::memberPasses($target['id'], $suspended, $publicProfile, $shadowLimited)) {
+                if (!self::memberPasses($target['id'], $suspended, $publicProfile, $shadowLimited, $excluded)) {
                     continue;
                 }
             } elseif (!isset($visiblePages[$target['id']])) {
@@ -445,20 +490,29 @@ final class FloorLedgerService
     }
 
     /**
+     * ⚠ EVERY SET-SHAPED GATE IS APPLIED HERE, and this method is called
+     * for the actor AND for a member target — so a gate added as an
+     * argument covers both parties at once, which is the point of the
+     * shape. A gate applied at one of the two call sites instead would
+     * read as working on half the rows.
+     *
      * @param array<int, int|string> $suspended
      * @param array<int, int|string> $publicProfile
      * @param array<int, int|string> $shadowLimited
+     * @param array<int, int|string> $excluded      staff not-for-public flag
      */
     private static function memberPasses(
         int $userId,
         array $suspended,
         array $publicProfile,
-        array $shadowLimited
+        array $shadowLimited,
+        array $excluded
     ): bool {
         if ($userId <= 0
             || isset($suspended[$userId])
             || !isset($publicProfile[$userId])
             || isset($shadowLimited[$userId])
+            || isset($excluded[$userId])
         ) {
             return false;
         }
