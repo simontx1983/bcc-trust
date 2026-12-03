@@ -80,11 +80,25 @@ final class AuthoredPostKinds
      * The closed allowlist. See the class docblock for why each is in or
      * out; add to it only for a kind a PERSON writes.
      *
+     * ⚠⚠ A KIND DOES NOT HAVE TO COME FROM A MODULE ID. `gif` is not in
+     * bcc-core's `MODULE_TO_KIND` at all: a status post carrying a Giphy
+     * attachment is PROMOTED to it inside
+     * {@see \BCC\Trust\Core\Services\Feed\FeedHydrationPipeline} while the
+     * page is hydrated. It is the same person's post either way, so it
+     * belongs here — and it was missing, which dropped those posts from the
+     * landing peek and withheld their view counts.
+     *
+     * That gap existed because this list's anti-drift guard enumerated
+     * kinds from the module map, so a kind bcc-trust invents was invisible
+     * to it. The guard now covers promoted kinds too; see
+     * `AuthoredPostKindsTest`.
+     *
      * @var list<string>
      */
     public const KINDS = [
         'status',
         'photo',
+        'gif',
         'review',
         'blog_excerpt',
         'announcement',
