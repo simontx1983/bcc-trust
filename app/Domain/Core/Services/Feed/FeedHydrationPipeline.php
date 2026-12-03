@@ -47,6 +47,7 @@ use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -132,6 +133,33 @@ final class FeedHydrationPipeline
      */
     public function hydrate(array $items, int $viewerId): array
     {
+        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
+        //
+        // A `page_claim` post is a DATED record of a page being claimed —
+        // the activity row is written when `bcc_page_claimed` fires, so its
+        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
+        // claim dates off every surface but the claimant's own.
+        // {@see PageClaimVisibility} for the rule, and for why the predicate
+        // is SHARED with the permalink's gate rather than copied.
+        //
+        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
+        // live. Two reasons, and the first is decisive: hydrateBodies() has
+        // no `$viewerId` — it takes only `$items` — so the rule simply
+        // cannot be expressed there. And it should not be: those two drops
+        // are BODY outcomes ("the row behind this post is no longer active"),
+        // while this one is a question about the READER. Keeping it at the
+        // top also means a withheld post costs none of the ten stages below.
+        //
+        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
+        // claim post enters it — and a signed-in claimant does not see their
+        // own there either. That is the cache's already-documented cost
+        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
+        // buildHotFeed(): "a signed-in reader's own non-public posts are
+        // ABSENT from /feed/hot, because the shared payload knows no
+        // viewer"), not a new rule. Their own /feed and their own activity
+        // tab are read for them and still show it.
+        $items = self::withholdClaimPosts($items, $viewerId);
+
         $items = $this->hydrateBodies($items);
         $items = $this->hydrateReactions($items, $viewerId);
         $items = $this->hydrateAuthorBadges($items);
@@ -149,6 +177,29 @@ final class FeedHydrationPipeline
         // author.handle is final when the permalink is composed.
         $items = $this->hydrateLinks($items);
         return $items;
+    }
+
+    /**
+     * Drop every `page_claim` post this viewer may not see, re-indexed.
+     *
+     * One decision, taken by {@see PageClaimVisibility::hiddenFrom()}, which
+     * the permalink's gate asks the same question of
+     * ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}::visibleActivity())
+     * — so a list and a permalink can never disagree about one post.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function withholdClaimPosts(array $items, int $viewerId): array
+    {
+        $kept = [];
+        foreach ($items as $item) {
+            if (!PageClaimVisibility::hiddenFrom($item, $viewerId)) {
+                $kept[] = $item;
+            }
+        }
+
+        return $kept;
     }
 
     // ──────────────────────────────────────────────────────────────────
