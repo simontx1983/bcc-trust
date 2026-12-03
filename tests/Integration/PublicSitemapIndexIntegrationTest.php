@@ -282,14 +282,24 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
         self::assertSame([], array_column($second['items'], 'path'));
         self::assertSame(951823, $second['next_after']);
 
-        // The last page is SHORT AND NON-EMPTY: one survivor, 828, scanned
-        // out of a limit of 5, so the walk ends here. Asserted so the pair
-        // above cannot be satisfied by a reader that simply stops returning
-        // members after the first page — something has to come back after
-        // the empty one.
+        // The last page is SHORT AND NON-EMPTY: three survivors — 828, 833
+        // and 834 — scanned out of a limit of 5, so the walk ends here.
+        // Asserted so the pair above cannot be satisfied by a reader that
+        // simply stops returning members after the first page — something
+        // has to come back after the empty one.
+        //
+        // ℹ 832 sits in this window and does NOT survive: it is the account
+        // staff marked as not-for-public-surfaces, removed by the staff
+        // clause in SQL. 833 and 834 carry that key with values the clause
+        // does NOT treat as set ('0' and 'yes'), so they survive — which is
+        // the engine-level proof that only the exact '1' hides, and is why
+        // those fixtures are listed members rather than excluded ones.
         $third = $index->membersAfter(951823, 5);
         self::assertNotNull($third);
-        self::assertSame(['/u/f518-legacy-off'], array_column($third['items'], 'path'));
+        self::assertSame(
+            ['/u/f518-legacy-off', '/u/f518-staff-flag-off', '/u/f518-staff-flag-yes'],
+            array_column($third['items'], 'path')
+        );
         self::assertNull($third['next_after'], 'fewer ids scanned than the limit = the end');
 
         // Walking to the end collects exactly the listed set, once each.
