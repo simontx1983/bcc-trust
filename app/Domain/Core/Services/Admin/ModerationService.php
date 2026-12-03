@@ -1007,7 +1007,7 @@ final class ModerationService
      */
     public function addToWhitelist(string $type, string $value): array
     {
-        $note = sanitize_text_field($_POST['whitelist_note'] ?? '');
+        $note = sanitize_text_field(wp_unslash((string) ($_POST['whitelist_note'] ?? '')));
 
         if (empty($value) || !in_array($type, ['ip', 'fingerprint'], true)) {
             echo '<div class="notice notice-error"><p>Invalid whitelist entry.</p></div>';

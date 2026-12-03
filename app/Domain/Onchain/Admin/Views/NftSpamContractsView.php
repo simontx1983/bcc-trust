@@ -160,9 +160,9 @@ final class NftSpamContractsView
         AdminActionSupport::requireNonce(self::ACTION_ADD);
 
         $cid      = isset($_POST['chain_id']) ? (int) $_POST['chain_id'] : 0;
-        $contract = isset($_POST['contract']) ? trim(sanitize_text_field((string) $_POST['contract'])) : '';
+        $contract = isset($_POST['contract']) ? trim(sanitize_text_field(wp_unslash((string) $_POST['contract']))) : '';
         $rule     = isset($_POST['rule']) ? sanitize_key((string) $_POST['rule']) : '';
-        $reason   = isset($_POST['reason']) ? sanitize_text_field((string) $_POST['reason']) : '';
+        $reason   = isset($_POST['reason']) ? sanitize_text_field(wp_unslash((string) $_POST['reason'])) : '';
 
         if ($cid <= 0 || $contract === '' || !in_array($rule, ['deny', 'allow'], true)) {
             self::redirect('add_invalid');
@@ -216,7 +216,7 @@ final class NftSpamContractsView
         AdminActionSupport::requireCapability();
 
         $cid      = isset($_POST['chain_id']) ? (int) $_POST['chain_id'] : 0;
-        $contract = isset($_POST['contract']) ? trim(sanitize_text_field((string) $_POST['contract'])) : '';
+        $contract = isset($_POST['contract']) ? trim(sanitize_text_field(wp_unslash((string) $_POST['contract']))) : '';
 
         if ($cid <= 0 || $contract === '') {
             self::redirect('remove_failed');
