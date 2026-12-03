@@ -73,6 +73,26 @@ if (!defined('ABSPATH')) {
 final class ValidatorPageMinter
 {
     /** Hard cap per invocation — protects the cron from a runaway insert loop. */
+    /**
+     * The post_meta key that marks a page as INDEXER-MINTED, declared here
+     * because this class is its only writer — `grep -rn` over `app/` finds
+     * exactly one write, the `meta_input` below.
+     *
+     * ⚠⚠ NOT `_bcc_gate_validator_id`. That one
+     * ({@see \BCC\Trust\Onchain\Repositories\ValidatorGroupRepository::META_VALIDATOR_ID})
+     * is a different key on a delegator GROUP post, and the two have
+     * already been confused once — see the note at
+     * {@see \BCC\Trust\Onchain\Repositories\GatedGroupRepository}.
+     *
+     * ⚠ The repositories that READ it still interpolate the literal into
+     * their SQL (ClaimRepository, ValidatorRepository, PageDiscoveryRepository
+     * and others). Those are not converted here: this constant gives the
+     * name an owner for the PHP-side readers, and migrating the SQL sites is
+     * a separate, mechanical change. The value is pinned by a test so a typo
+     * here cannot silently break the claim seam.
+     */
+    public const VALIDATOR_ID_META = '_bcc_onchain_validator_id';
+
     private const MAX_PER_INVOCATION = 500;
 
     /** Batch size for the eligibility query. Bounded; the cron and CLI
@@ -393,7 +413,7 @@ final class ValidatorPageMinter
                 'post_excerpt' => '',
                 'meta_input'   => [
                     '_bcc_page_type'            => PageTypeMap::KIND_TO_PAGE_TYPE['validator'],
-                    '_bcc_onchain_validator_id' => (string) $row->id,
+                    self::VALIDATOR_ID_META     => (string) $row->id,
                 ],
             ], true)
         );

@@ -67,6 +67,9 @@ require_once __DIR__ . '/Support/GateOrder.php';
 require_once __DIR__ . '/Support/EngagementWriteRoutes.php';
 require_once __DIR__ . '/Support/BootFileScope.php';
 require_once __DIR__ . '/Support/TxProbeAnswers.php';
+// A trait a suite `use`s in its CLASS body, so it must exist before the
+// class is declared - a per-test require in setUp() runs too late.
+require_once __DIR__ . '/Support/PageListCardHarness.php';
 
 // F-460 / F-463: group privacy comes from bcc-core's PeepSoGroupPrivacy, and
 // a group's kind, trust weighting and trust minimum from its
