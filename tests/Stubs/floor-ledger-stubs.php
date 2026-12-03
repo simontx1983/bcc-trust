@@ -8,7 +8,7 @@
  * shared converter, exercised rather than restated);
  * `MemberSelfPageService`'s id arithmetic; `SiteClock`'s window boundary;
  * `CardUrlMap`, `PageTypeMap` and `PublicIdentity`. Only the I/O edges and
- * the four gate CLASSES are doubled.
+ * the gate CLASSES themselves are doubled.
  *
  * ⚠⚠ WHY THE GATES ARE DOUBLED RATHER THAN RUN. They are doubled as SPIES,
  * because the property under test is not what each gate decides — each has
@@ -34,6 +34,8 @@
  *   suspended       => list<int>|null null = the read could not answer
  *   public_profile  => list<int>      ids ProfileAccess admits
  *   shadow_limited  => list<int>      §O4.1 exclusion list
+ *   public_excluded => list<int>|null staff not-for-public accounts;
+ *                                     null = the read could not answer
  *   visible_pages   => list<int>      ids PageAccess admits
  *   hides_reviews   => array<int,bool> actor id => hid their Reviews section
  *   members         => array<int, array{id,user_login,display_name,handle}>
@@ -60,6 +62,7 @@ namespace BCC\Trust\Tests\Stubs {
                 'suspended'        => [],
                 'public_profile'   => [],
                 'shadow_limited'   => [],
+                'public_excluded'  => [],
                 'visible_pages'    => [],
                 'hides_reviews'    => [],
                 'members'          => [],
@@ -219,6 +222,26 @@ namespace BCC\Trust\Core\Repositories {
                 FloorLedgerFakes::record('shadow_read', true);
 
                 return FloorLedgerFakes::fixture()['shadow_limited'];
+            }
+        }
+    }
+
+    if (!\class_exists(__NAMESPACE__ . '\\PublicExclusionRepository', false)) {
+        final class PublicExclusionRepository
+        {
+            /**
+             * ⚠ `?array` like the real one. `null` is "the read could not
+             * be trusted, or the list is past its cap" and NEVER "nobody
+             * is flagged"; a double that answered `[]` for a failure would
+             * make the fail-closed branch untestable.
+             *
+             * @return list<int>|null
+             */
+            public static function excludedAuthorIds(): ?array
+            {
+                FloorLedgerFakes::record('public_exclusion_read', true);
+
+                return FloorLedgerFakes::fixture()['public_excluded'];
             }
         }
     }

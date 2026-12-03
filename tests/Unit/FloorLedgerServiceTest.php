@@ -29,9 +29,10 @@
  *     two separate tests would both pass if the switch were applied to
  *     everything or to nothing.
  *
- * The four gates themselves are NOT re-tested here; each has its own
- * suite, and {@see FloorLedgerPublicProfileGateTest} covers the one this
- * change adds. What is tested here is the COMPOSITION.
+ * The gates themselves are NOT re-tested here — each has its own suite,
+ * and {@see FloorLedgerPublicProfileGateTest} covers the viewer-independent
+ * F-02 reader. What is tested here is the COMPOSITION. (⚠ No count: this
+ * sentence said "the four gates" and the list has grown twice since.)
  */
 
 declare(strict_types=1);
@@ -421,6 +422,106 @@ final class FloorLedgerServiceTest extends TestCase
             [self::ALICE, self::BOB, self::CAROL],
             $primes[0],
             'actors and member targets are primed together'
+        );
+    }
+
+    // ──────────────────────────────────────────────────────────────────
+    // ⭐ The staff "not for public surfaces" flag
+    // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * ⭐ A STAFF-FLAGGED TEST ACCOUNT IS NOT NAMED HERE, owner decision
+     * 2026-12-02 (A3). Asserted on the actor and on the member target in
+     * ONE test, because the gate lives in memberPasses() and a version
+     * that filtered only the actor would pass a test that checked only
+     * the actor.
+     */
+    public function testAStaffExcludedAccountIsAbsentAsActorAndAsTarget(): void
+    {
+        $this->seedOneOfEach();
+
+        // ALICE wrote the review; CAROL is the vouch's target.
+        $GLOBALS['__bcc_floor']['public_excluded'] = [self::ALICE, self::CAROL];
+
+        self::assertSame(
+            [],
+            $this->service()->ledger(8)['items'],
+            'the review loses its actor and the vouch loses its target'
+        );
+    }
+
+    /** The actor half alone, so the failure above is attributable. */
+    public function testOnlyTheStaffExcludedAccountsRowGoes(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['public_excluded'] = [self::ALICE];
+
+        $items = $this->service()->ledger(8)['items'];
+
+        self::assertCount(1, $items);
+        self::assertSame('vouch', $items[0]['kind'], "only ALICE's review should have gone");
+    }
+
+    /**
+     * ⭐ THE CONTROL, and it is keyed on IDENTITY rather than on the list
+     * being non-empty: an account nobody in this build is party to is
+     * flagged, and both rows still stand and the payload is still shared.
+     * A filter that dropped everything whenever the list was non-empty —
+     * or one that never cached — fails here and passes everything above.
+     */
+    public function testFlaggingAnUnrelatedAccountChangesNothing(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['public_excluded'] = [99];
+
+        $payload = $this->service()->ledger(8);
+
+        self::assertCount(2, $payload['items']);
+        self::assertCount(1, FloorLedgerFakes::calls('cache_set'));
+    }
+
+    /**
+     * ⚠⚠ AN UNREADABLE EXCLUSION LIST PUBLISHES NOTHING AND IS NOT CACHED.
+     * `[]` would mean "nobody is flagged" and publish exactly the accounts
+     * the flag exists to withhold, so the repository answers `null` and
+     * this is where that `null` is pinned to an empty, unshared payload.
+     * ⚠ The 200-with-empty-items envelope is contract §4.36's, not the hot
+     * feed's 503 — both fail closed, and the difference is deliberate.
+     */
+    public function testAnUnknownExclusionListPublishesNothingAndIsNotCached(): void
+    {
+        $this->seedOneOfEach();
+        $GLOBALS['__bcc_floor']['public_excluded'] = null;
+
+        $payload = $this->service()->ledger(8);
+
+        self::assertSame([], $payload['items']);
+        self::assertSame('7d', $payload['window'], 'the envelope is unchanged — no error shape here');
+        self::assertSame(
+            [],
+            FloorLedgerFakes::calls('cache_set'),
+            'an unknown must not be shared with every reader for the whole TTL'
+        );
+        self::assertNotEmpty(
+            FloorLedgerFakes::calls('log_error'),
+            'and it is logged, not swallowed'
+        );
+    }
+
+    /**
+     * One read for the whole build, not one per member: the list is
+     * site-wide, so a per-member read would be an N+1 over a usermeta
+     * table for an answer that cannot change inside one build.
+     */
+    public function testTheExclusionListIsReadOnceForTheWholeBuild(): void
+    {
+        $this->seedOneOfEach();
+        $this->service()->ledger(8);
+
+        self::assertCount(
+            1,
+            FloorLedgerFakes::calls('public_exclusion_read'),
+            'one batched read, not one per member'
         );
     }
 
