@@ -74,6 +74,9 @@ final class ValidatorTeamService
     /** Active members plus open invites one page may hold. */
     public const MAX_TEAM_SIZE = 50;
 
+    /** Batches of an ending member's invites cancelled before the change fails closed (far above any live count). */
+    private const MAX_CANCEL_ROUNDS = 10;
+
     /** Why staff remove a member: keys the admin dashboard lists in order. */
     public const STAFF_REMOVE_REASONS = ['added_in_error', 'owner_requested', 'member_requested', 'no_longer_with_validator'];
 
@@ -436,14 +439,10 @@ final class ValidatorTeamService
         if (self::placeOnPage($targetId, $pageId)['role'] === PageClaimRolePolicy::ROLE_OPERATOR) {
             throw new RelationshipRefusal('is_owner', 409);
         }
-        $now  = time();
-        $open = 0;
-        foreach (ClaimRepository::teamMembershipsForPageStrict($pageId) as $member) {
-            if ($member['status'] === ClaimStatus::ACTIVE || !ClaimRepository::teamInviteExpired($member['invite_expires_at'], $now)) {
-                ++$open;
-            }
-        }
-        if ($open >= self::MAX_TEAM_SIZE) {
+        $now = time();
+        // Live rows only, read in SQL: expired invites, however many, never
+        // hide a live row from the count (the read's limit is above the cap).
+        if (count(ClaimRepository::liveTeamMembershipsForPageStrict($pageId, $now)) >= self::MAX_TEAM_SIZE) {
             throw new RelationshipRefusal('invite_not_possible', 409);
         }
 
@@ -501,19 +500,25 @@ final class ValidatorTeamService
             'evidence_note'   => $note !== null && $note !== '' ? $note : null,
         ]);
 
+        // Read in SQL by inviter (accepted members, others' and staff invites,
+        // and dead invites never match), batch by batch: each cancelled batch
+        // leaves the read, so the next one is new. Past the bound the whole
+        // change fails closed (503, rolled back), never half-done.
         $cancelled = [];
         $now       = time();
-        foreach (ClaimRepository::teamMembershipsForPageStrict($member['page_id']) as $invite) {
-            if ($invite['status'] !== ClaimStatus::INVITED
-                || $invite['invited_by'] !== $member['user_id']
-                || $invite['added_by_staff']
-                || ClaimRepository::teamInviteExpired($invite['invite_expires_at'], $now)
-            ) {
-                continue; // accepted members, others' and staff invites, and dead invites stay
+        for ($round = 0; ; $round++) {
+            if ($round >= self::MAX_CANCEL_ROUNDS) {
+                throw new \RuntimeException("The ending member's invites did not clear within the bound.");
             }
-            ClaimRepository::updateTeamMembership($invite, ['status' => ClaimStatus::REVOKED]);
-            Log::append(self::systemEndEvent($invite, 'inviter_removed', ['inviter_user_id' => $member['user_id']]));
-            $cancelled[] = ['membership_id' => $invite['membership_id'], 'user_id' => $invite['user_id'], 'role' => $invite['role']];
+            $batch = ClaimRepository::liveInvitesSentByStrict($member['page_id'], $member['user_id'], $now);
+            foreach ($batch as $invite) {
+                ClaimRepository::updateTeamMembership($invite, ['status' => ClaimStatus::REVOKED]);
+                Log::append(self::systemEndEvent($invite, 'inviter_removed', ['inviter_user_id' => $member['user_id']]));
+                $cancelled[] = ['membership_id' => $invite['membership_id'], 'user_id' => $invite['user_id'], 'role' => $invite['role']];
+            }
+            if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
+                break;
+            }
         }
 
         return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended, 'cancelled' => $cancelled];
