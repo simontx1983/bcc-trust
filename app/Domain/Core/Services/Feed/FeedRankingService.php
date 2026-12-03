@@ -46,6 +46,7 @@ use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
+use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -1108,9 +1109,22 @@ final class FeedRankingService
 
     /**
      * May $viewerId open $actId's permalink? Exactly what `getActivityById()`
-     * answers when $viewerId makes the request (every gate is in
-     * visibleActivity(); hydration only decorates and never drops an item),
-     * without paying for the hydration.
+     * answers when $viewerId makes the request, without paying for the
+     * hydration: every gate is in visibleActivity(), which both methods
+     * share.
+     *
+     * ⚠ This used to say "hydration only decorates and never drops an
+     * item". That was already untrue — F-89 drops a `page_claim` whose
+     * claim is no longer verified, and F-88 a removed review, both inside
+     * hydration — so for those two cases canView() answers yes for a post
+     * getActivityById() then refuses. That divergence is PRE-EXISTING and is
+     * left as it is rather than quietly changed here.
+     *
+     * ⚠⚠ It is also why the claim-date rule is applied in
+     * visibleActivity() and NOT in hydration: a mention bell is owed only to
+     * a member the permalink would show the post to, so a drop that only
+     * hydration knew about would bell a member toward a 404.
+     * {@see PageClaimVisibility}.
      *
      * For a caller that needs only the yes/no: a mention bell is owed only
      * to a member the post's own permalink would show it to
@@ -1228,6 +1242,21 @@ final class FeedRankingService
         // every gate above, so it answers exactly as a missing id does
         // (security, F-438).
         if (self::dropFilteredItems([$item], $viewerId) === []) {
+            return null;
+        }
+
+        // The claim-date rule, applied at the GATE so getActivityById() and
+        // canView() cannot disagree about it — see this method's own
+        // docblock and {@see PageClaimVisibility}. A withheld claim post
+        // answers exactly as a missing id does, which is the same posture
+        // every check above takes (security, F-438): the answer must not
+        // tell the caller that the post exists.
+        //
+        // ⚠ So a shared link to someone else's claim post now 404s. That is
+        // the owner's decision (2026-12-03) and the honest one: a date one
+        // URL away is not hidden, and these are automatic posts rather than
+        // a member's writing. The claimant's own link still works.
+        if (PageClaimVisibility::hiddenFrom($item, $viewerId)) {
             return null;
         }
 

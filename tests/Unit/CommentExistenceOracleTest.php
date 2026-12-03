@@ -42,6 +42,8 @@ final class CommentExistenceOracleTest extends TestCase
     private const AUTHOR       = 9;
     private const PARENT_ACT   = 123;
     private const PARENT_POST  = 555;
+    private const CLAIM_ACT    = 1240;
+    private const CLAIM_POST   = 5560;
     private const GROUP_ID     = 4231;
     private const MISSING_ACT  = 999;
     private const NOTICE_ACT   = 205205;
@@ -149,6 +151,96 @@ final class CommentExistenceOracleTest extends TestCase
             'act_id'          => self::NOTICE_ACT,
             'act_external_id' => self::NOTICE_POST,
             'act_module_id'   => 205,
+            'act_status'      => 'publish',
+        ];
+    }
+
+    // ── a page_claim post's thread ───────────────────────
+
+    /**
+     * ⚠⚠ A `page_claim` post is withheld from everyone but its claimant,
+     * so its thread must answer the MISSING-ID 404 — not the 403 the access
+     * gate would give.
+     *
+     * The access gate's 403 says more than the rule allows about a post the
+     * viewer may not see, and a thread carries per-comment detail of its
+     * own. So this belongs in the same block as the secret-page notice
+     * above, before any membership check.
+     */
+    public function testAClaimPostsThreadListsExactlyLikeAMissingPost(): void
+    {
+        $this->seedClaim();
+        $service = self::service([self::CLAIM_ACT]);
+
+        $missing = $service->listByFeedId('feed_' . self::MISSING_ACT, self::VIEWER, 'oldest', null, 20);
+        $claim   = $service->listByFeedId('feed_' . self::CLAIM_ACT, self::VIEWER, 'oldest', null, 20);
+
+        self::assertSame(self::NOT_FOUND_POST, $claim);
+        self::assertSame($missing, $claim, 'a withheld claim must be indistinguishable from a missing id');
+    }
+
+    public function testAnonymousAlsoGetsTheMissingId404ForAClaimThread(): void
+    {
+        $this->seedClaim();
+
+        $result = self::service([self::CLAIM_ACT])
+            ->listByFeedId('feed_' . self::CLAIM_ACT, 0, 'oldest', null, 20);
+
+        self::assertSame(self::NOT_FOUND_POST, $result);
+    }
+
+    /**
+     * ⚠ Anti-vacuity, and the exception the rule keeps: the CLAIMANT's own
+     * thread is not withheld. Without this, a gate that refused every claim
+     * thread would pass the two tests above.
+     */
+    public function testTheClaimantsOwnThreadIsNotWithheld(): void
+    {
+        $this->seedClaim();
+
+        $result = self::service([self::CLAIM_ACT])
+            ->listByFeedId('feed_' . self::CLAIM_ACT, self::AUTHOR, 'oldest', null, 20);
+
+        self::assertNotSame(self::NOT_FOUND_POST, $result);
+    }
+
+    /**
+     * ⚠⚠ The WRITE path has its own 404 block, so it needs the same clause.
+     * Without it a stranger could comment on a claim they cannot read, and
+     * the attempt's answer would confirm the post exists.
+     */
+    public function testCommentingOnSomeoneElsesClaimPostIsTheMissingPosts404(): void
+    {
+        $this->seedClaim();
+
+        $result = self::service([self::CLAIM_ACT])
+            ->createComment('feed_' . self::CLAIM_ACT, self::VIEWER, 'hello');
+
+        self::assertSame(self::NOT_FOUND_POST, $result);
+    }
+
+    // ⚠ Anti-vacuity for the write path is
+    // testALivePostReachesTheMembershipGateOnCreate() below, which already
+    // proves an ordinary live post gets PAST this block on create — so the
+    // new clause cannot be refusing every write. A claimant-writes-own-claim
+    // case is deliberately NOT asserted here: past this block createComment
+    // goes on to do real work (mentions, media, the writer) that this
+    // suite's doubles do not carry, so such a test would fail for a reason
+    // that has nothing to do with the rule. The claimant's side of the
+    // predicate is pinned in PageClaimNotPublicTest and on the read path
+    // above.
+
+    /**
+     * The claim row carries its author, which is what the rule compares
+     * against the viewer. Module 201 is bcc-core's `page_claim`.
+     */
+    private function seedClaim(): void
+    {
+        CommentDeleteFakes::$activities[self::CLAIM_ACT] = (object) [
+            'act_id'          => self::CLAIM_ACT,
+            'act_external_id' => self::CLAIM_POST,
+            'act_module_id'   => 201,
+            'act_user_id'     => self::AUTHOR,
             'act_status'      => 'publish',
         ];
     }
