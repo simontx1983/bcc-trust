@@ -249,12 +249,29 @@ final class CardCoverWiringTest extends TestCase
              * Production pays no extra query for the new call:
              * `getScore()` already goes through `getByUserIdOrFail()` and
              * memoises the row, so the card's second question is a memo hit.
+             *
+             * ⚠⚠ BUILT BY THE REAL MAPPER, not by hand. The first version
+             * of this double returned `['vote_count' => 3, …]` — the
+             * SELECT's column names — which `mapSelfPageRow()` renames to
+             * `total_votes_received`. A hand-built row can agree with a
+             * wrong reader and prove nothing; going through the mapper means
+             * a rename breaks this instead of being confirmed by it.
              */
             public function getByUserIdOrFail(int $userId): object|null|false
             {
-                unset($userId);
+                $m = new \ReflectionMethod(ReputationRepository::class, 'mapSelfPageRow');
+                $m->setAccessible(true);
 
-                return (object) ['vote_count' => 3, 'contribution_bonus' => 0.0];
+                /** @var object $row */
+                $row = $m->invoke($this, $userId, (object) [
+                    'total_score'        => 72.0,
+                    'reputation_tier'    => 'trusted',
+                    'contribution_bonus' => 0.0,
+                    'vote_count'         => 3,
+                    'last_calculated_at' => '2026-12-03 00:00:00',
+                ]);
+
+                return $row;
             }
         };
 

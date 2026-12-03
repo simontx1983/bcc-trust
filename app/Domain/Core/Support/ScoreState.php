@@ -32,21 +32,57 @@
  *
  * ⚠⚠ The third exists because the two reads behind this both collapse a
  * failed read into "absent" ({@see \BCC\Trust\Core\Repositories\PageReadModelRepository}
- * answers null for both, by F-101's deliberate choice; `getScore()` answers
+ * answered null for both, by F-101's deliberate choice; `getScore()` answers
  * the neutral default for both). Keying `unscored` on absence alone would
  * relabel **every card on the site** as having no signals the moment that
  * table or its query failed — a fabricated fact, published, and cached.
- * Both callers therefore use the tri-state accessors that tell the two
- * apart, and a reader that cannot tell says nothing rather than guessing.
+ *
+ * ## ⭐ TWO WAYS TO BE SCORED, AND THE FIRST IS THE SAFETY NET
+ *
+ * **1. The score has moved off the neutral baseline.** Sufficient on its
+ * own, and deliberately checked FIRST. The stored score is the whole
+ * formula — `positive + negative + onchain + contribution +
+ * penalty_adjustment + attestation_bonus` — so a value other than neutral
+ * proves *something* moved it, including terms this class cannot see and
+ * terms added later.
+ *
+ * ⚠ That matters because the counters below do NOT cover the formula.
+ * `penalty_adjustment` is not even a column on the page projection, so an
+ * administrator's `applyPenalty()` moves an entity's score with every
+ * counter still at 0. On a member's row the gap is wider: the mapped shape
+ * carries no attestation or penalty field at all, so a vouch, the −5 for a
+ * rejected dispute and an admin penalty are *only* visible as a moved
+ * score.
+ *
+ * ⚠ The score read here is PRE-CAP — it comes off the stored row, before
+ * {@see \BCC\Trust\Core\Services\NewEntityReputationVelocityCap} clamps an
+ * entity's card value to 50. Reading the capped number would hide a real
+ * score for an entity's first 60 days, which is meaning (3) above wearing
+ * meaning (1)'s clothes.
+ *
+ * **2. A counter has moved.** Kept as well as the score check, because a
+ * signal can exist whose net effect on the score is zero — one upvote and
+ * one downvote of equal weight, for instance — and "nobody has engaged" is
+ * then still the wrong thing to say.
  *
  * ## Two inputs, ONE definition
  *
  * ⭐ An entity's signals live on its page read-model row; a member's live on
- * their self-page score row, which carries different columns. The two
- * classifiers below therefore read different fields — and they sit in one
+ * their self-page score row, which carries *different column names*. The
+ * two classifiers therefore read different fields — and they sit in one
  * class, under this docblock, precisely so that "unscored" cannot come to
  * mean two different things on two card kinds. Add a signal to either row
  * and it belongs in the matching method here, not at a call site.
+ *
+ * ⚠⚠ THE FIELDS ARE READ BY STATIC NAME, NOT THROUGH A LOOP. An earlier
+ * version walked a list of names with `$row->{$field}`, and dynamic
+ * property access is invisible to PHPStan — which is why it did not notice
+ * that the member classifier was reading `vote_count` and `total_score`,
+ * names the member row does not have. `ReputationRepository::mapSelfPageRow()`
+ * renames them to `total_votes_received` and `reputation_score`, so every
+ * member without a contribution bonus read "unscored" however many votes
+ * they had. The imported row types plus static access are what make a wrong
+ * name a type error instead of a silent zero.
  *
  * ## Not the word
  *
@@ -66,10 +102,24 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Trust\Core\Services\TrustScoreService;
+
 if (!defined('ABSPATH')) {
     exit;
 }
 
+/**
+ * ⚠ THE TYPE IMPORTS BELONG ON THE CLASS DOCBLOCK, NOT THE FILE'S.
+ * They were in the file-level docblock first, where PHPStan does not read
+ * them: `ReputationRow` then resolved as a CLASS in this namespace and the
+ * run failed with 13 `class.notFound` errors instead of checking anything.
+ * The point of having them at all is that a wrong field name becomes a type
+ * error — verified by reverting the member classifier to the old
+ * `vote_count` and watching PHPStan name it.
+ *
+ * @phpstan-import-type ReputationRow from \BCC\Trust\Core\Repositories\ReputationRepository
+ * @phpstan-import-type PageReadModelRow from \BCC\Trust\Core\Repositories\PageReadModelRepository
+ */
 final class ScoreState
 {
     /** The read ran and nothing has moved this score yet. */
@@ -79,60 +129,113 @@ final class ScoreState
     public const SCORED = 'scored';
 
     /**
+     * Float comparison tolerance for "is this score the neutral baseline".
+     * Scores are stored as DECIMAL and arrive as floats or numeric strings,
+     * so an exact `!==` would call a stored 50.000000 a signal.
+     */
+    private const EPSILON = 0.0001;
+
+    /**
      * An ENTITY page's signals, from its read-model row.
      *
-     * Every counter the projection carries that only a real signal can
-     * move. ⚠ `trust_score` and `reputation_tier` are deliberately NOT
-     * among them: both have non-zero defaults, so reading either would make
-     * every row look scored.
-     *
-     * ⚠ `follower_count` is also excluded, deliberately. A follow is not a
-     * trust signal — it moves no score — so a page nobody has reviewed but
-     * someone watched is still `unscored`, which is what its card should
-     * say.
-     *
-     * @param object $row a `PageReadModelRow`
+     * @phpstan-param PageReadModelRow $row
      * @return self::UNSCORED|self::SCORED
      */
     public static function forReadModel(object $row): string
     {
-        $signals = [
-            'vote_count',
-            'unique_voters',
-            'endorsement_count',
-            'positive_score',
-            'negative_score',
-            'attestation_bonus',
-            'onchain_bonus',
-        ];
-
-        foreach ($signals as $field) {
-            if (abs((float) ($row->{$field} ?? 0)) > 0.0) {
-                return self::SCORED;
-            }
+        // 1. The whole formula, including terms not projected as columns
+        //    (penalty_adjustment is not one). PRE-CAP: this is the stored
+        //    value, before the new-entity velocity cap clamps the card's.
+        if (self::movedOffNeutral($row->trust_score ?? null)) {
+            return self::SCORED;
         }
 
-        return self::UNSCORED;
+        // 2. The counters, for a signal whose net effect is zero.
+        //
+        // ⚠ `trust_score` and `reputation_tier` are deliberately absent
+        // here — both have non-zero defaults, so reading either as a
+        // counter would make every row look scored. The score is used
+        // above only as a DEVIATION from neutral, which is a different
+        // question.
+        //
+        // ⚠ `follower_count` is excluded too: a follow moves no score, so
+        // a page nobody has reviewed but someone watched is still
+        // unscored, which is what its card should say.
+        return self::anyNonZero([
+            $row->vote_count ?? null,
+            $row->unique_voters ?? null,
+            $row->endorsement_count ?? null,
+            $row->positive_score ?? null,
+            $row->negative_score ?? null,
+            $row->attestation_bonus ?? null,
+            $row->onchain_bonus ?? null,
+        ]);
     }
 
     /**
-     * A MEMBER's signals, from their self-page score row.
+     * A MEMBER's signals, from their self-page score row as
+     * {@see \BCC\Trust\Core\Repositories\ReputationRepository::getByUserIdOrFail()}
+     * answers it.
      *
-     * That row carries far fewer columns than the entity projection
-     * ({@see \BCC\Trust\Core\Repositories\ReputationRepository::getByUserIdOrFail()}
-     * selects `total_score, reputation_tier, contribution_bonus,
-     * vote_count`), so this reads the two that a signal moves.
+     * ⚠⚠ THE MAPPED NAMES, NOT THE COLUMN NAMES. That method SELECTs
+     * `total_score` and `vote_count` and then maps them to
+     * `reputation_score` and `total_votes_received`. Reading the column
+     * names here is the bug this comment exists to prevent; the imported
+     * type makes it a PHPStan error.
      *
-     * ⚠ `total_score` is NOT read, for the same reason `trust_score` is not
-     * read above: its default is the neutral baseline, not zero.
+     * ⚠ This row carries NO attestation or penalty field, so a vouch, a
+     * rejected dispute's −5 and an admin penalty are visible only through
+     * the score check. That is the main reason that check is first.
      *
-     * @param object $row a `ReputationRow`
+     * @phpstan-param ReputationRow $row
      * @return self::UNSCORED|self::SCORED
      */
     public static function forReputationRow(object $row): string
     {
-        foreach (['vote_count', 'contribution_bonus'] as $field) {
-            if (abs((float) ($row->{$field} ?? 0)) > 0.0) {
+        if (self::movedOffNeutral($row->reputation_score ?? null)) {
+            return self::SCORED;
+        }
+
+        return self::anyNonZero([
+            $row->total_votes_received ?? null,
+            $row->contribution_bonus ?? null,
+        ]);
+    }
+
+    /**
+     * Has this score moved off the neutral baseline?
+     *
+     * ⚠ A non-numeric or missing score is NOT a signal. An unreadable field
+     * must not be read as "something happened" — the caller's `null` state
+     * is how "we could not tell" is expressed, and it is decided before
+     * this class is reached.
+     *
+     * The baseline comes from {@see TrustScoreService::neutral()} rather
+     * than a literal, so this cannot drift from the value the writers use;
+     * that accessor resolves at any load order and falls back to 50.
+     */
+    private static function movedOffNeutral(mixed $score): bool
+    {
+        if (!is_numeric($score)) {
+            return false;
+        }
+
+        return abs((float) $score - (float) TrustScoreService::neutral()) > self::EPSILON;
+    }
+
+    /**
+     * Is any of these counters non-zero?
+     *
+     * ⚠ By MAGNITUDE. `negative_score` is stored positive today, but a sign
+     * flip upstream must not come to read as "nothing happened".
+     *
+     * @param list<mixed> $values
+     * @return self::UNSCORED|self::SCORED
+     */
+    private static function anyNonZero(array $values): string
+    {
+        foreach ($values as $value) {
+            if (is_numeric($value) && abs((float) $value) > 0.0) {
                 return self::SCORED;
             }
         }
