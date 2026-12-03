@@ -329,6 +329,11 @@ class UserLifecycleService
             TableRegistry::suspensions() => 'user_id',
             TableRegistry::pageFlags()   => 'user_id',
             TableRegistry::scoreEvents() => 'actor_user_id',
+            // F-618: the digest send ledger. Its TTL would age these out
+            // within two windows anyway, but erasure must not wait on a
+            // retention sweep, and the schema docblock promises the row
+            // goes with the member.
+            TableRegistry::digestSends() => 'user_id',
         ]);
 
         // Identity verifications (github / x / wallet).

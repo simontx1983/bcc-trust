@@ -710,6 +710,23 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// F-618: the background run the admin "Run now" button queues. A one-shot
+// hook of its own, because DigestScheduler::apply()/realign() both call
+// wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending
+// manual run.
+add_action(
+    \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
+    [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
+);
+// F-618: age out the digest send ledger (14-day TTL + row cap).
+//
+// Hung on the existing daily-cleanup hook rather than a new recurring one:
+// a new hook would need registering in the drift detector and the cron
+// registry for a job that only DELETEs. Its own callback, not a line inside
+// dailyCleanup(), so the sweep is independent of that method's internals.
+add_action('bcc_trust_daily_cleanup', function () {
+    \BCC\Trust\Core\Repositories\DigestSendLedgerRepository::sweep();
+});
 add_action('bcc_trust_weekly_digest', function () {
     \BCC\Trust\Core\Plugin::instance()->digestService()->sendWeeklyDigest(
         \BCC\Trust\Core\Services\DigestService::TRIGGER_CRON
