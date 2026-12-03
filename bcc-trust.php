@@ -2837,4 +2837,9 @@ if (is_admin()) {
     \BCC\Trust\Core\Admin\EmailDigestPage::register();
     // One-off cleanup of removed add-ons' data (hidden page, dry run first).
     \BCC\Trust\Core\Admin\PeepSoLeftoversPage::register();
+
+    // The per-account "keep off public surfaces" flag, on the wp-admin user
+    // screen. Staff-only and never on your own account — the class docblock
+    // carries the three gates.
+    \BCC\Trust\Core\Admin\PublicExclusionUserField::register();
 }

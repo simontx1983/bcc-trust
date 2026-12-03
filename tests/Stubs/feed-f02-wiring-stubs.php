@@ -460,6 +460,39 @@ namespace BCC\Trust\Core\Repositories {
             return 1;
         }
     }
+
+    /**
+     * The not-for-public-surfaces account list, stubbed like its two
+     * siblings above.
+     *
+     * ⚠ THE DEFAULT IS AN EMPTY LIST, NOT NULL. `[]` means "staff have
+     * flagged nobody", which is the right default for every suite here —
+     * none of them is about this feature, and the hot feed must build
+     * normally for them.
+     *
+     * Drive it with:
+     *   `excluded_accounts`            list<int>, the flagged accounts
+     *   `excluded_accounts_unreadable` bool, the read did not run, which
+     *                                  the real repository answers null for
+     *                                  and the feed turns into a 503
+     */
+    final class PublicExclusionRepository
+    {
+        public const META_KEY = '_bcc_excluded_from_public';
+        public const META_ON  = '1';
+
+        /** @return list<int>|null */
+        public static function excludedAuthorIds(): ?array
+        {
+            if (!empty($GLOBALS['__bcc_f02feed']['excluded_accounts_unreadable'])) {
+                return null;
+            }
+
+            $ids = $GLOBALS['__bcc_f02feed']['excluded_accounts'] ?? [];
+
+            return is_array($ids) ? array_values(array_map('intval', $ids)) : [];
+        }
+    }
 }
 
 namespace BCC\Trust\Core\Services {
