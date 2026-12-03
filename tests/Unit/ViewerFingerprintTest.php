@@ -139,6 +139,89 @@ final class ViewerFingerprintTest extends TestCase
      * and logs — and `forDay()` propagates that null, which the type
      * signature pins.
      */
+    // ──────────────────────────────────────────────────────────────────
+    // The repeat WINDOW's own code (F-622, private tracker)
+    // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * ⭐ THE PROPERTY THE FIX EXISTS FOR: for a signed-out caller the window
+     * code is keyed on the coarsened network ALONE, so nothing the caller
+     * supplies can change it. The second assertion is what makes the first
+     * mean something — the same two inputs DO produce different
+     * daily-unique codes, so the sameness above comes from the purpose and
+     * not from the inputs being equal.
+     */
+    public function testTheWindowCodeIgnoresTheUserAgentWhenSignedOut(): void
+    {
+        self::assertSame(
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', 'UA/1', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', 'UA/2', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            'the window must not depend on a client-supplied value'
+        );
+
+        self::assertNotSame(
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', 'UA/1'),
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', 'UA/2'),
+            'control: the DAILY-UNIQUE code still separates those two, unchanged by this fix'
+        );
+    }
+
+    /** And it is not a constant: a different network is a different window. */
+    public function testTheWindowCodeStillSeparatesNetworks(): void
+    {
+        self::assertNotSame(
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', '', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.114.9', '', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            'a different /24 gets its own window'
+        );
+    }
+
+    /**
+     * ⚠ The two codes occupy DISJOINT spaces, which is why the window gets
+     * its own purpose rather than the same purpose with a thinner subject:
+     * one claim can never be mistaken for the other.
+     */
+    public function testTheWindowCodeCannotCollideWithTheDailyCode(): void
+    {
+        self::assertNotSame(
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', '', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            ViewerFingerprint::forDay(self::DAY, 0, '203.0.113.9', ''),
+            'same subject, different purpose => different code space'
+        );
+    }
+
+    /**
+     * ⭐ SIGNED-IN IS UNTOUCHED. Both codes resolve from the user id, so a
+     * signed-in reader's window behaviour is exactly what it was.
+     */
+    public function testASignedInViewersWindowCodeIgnoresIpAndUserAgentToo(): void
+    {
+        self::assertSame(
+            ViewerFingerprint::forDay(self::DAY, 42, '203.0.113.9', 'Firefox', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            ViewerFingerprint::forDay(self::DAY, 42, '198.51.100.7', 'Chrome', ViewerFingerprint::PURPOSE_VIEW_WINDOW),
+            'a signed-in subject is the user id in either purpose'
+        );
+    }
+
+    /**
+     * ⚠ NO IP MEANS NO WINDOW, even when a user-agent was sent. The window's
+     * subject is the network alone, so without an address there is nothing
+     * to de-duplicate on — and the caller treats a null as "count it",
+     * which is the right direction: better to count a repeat than to share
+     * one window across every anonymous reader.
+     */
+    public function testTheWindowCodeIsRefusedWithoutAnAddress(): void
+    {
+        self::assertNull(
+            ViewerFingerprint::forDay(self::DAY, 0, '', 'UA/1', ViewerFingerprint::PURPOSE_VIEW_WINDOW)
+        );
+
+        self::assertNotNull(
+            ViewerFingerprint::forDay(self::DAY, 0, '', 'UA/1'),
+            'control: the DAILY-UNIQUE code still accepts a UA-only subject, unchanged'
+        );
+    }
+
     public function testTheKeylessPathIsDocumentedAsUncoveredHere(): void
     {
         self::assertTrue(defined('BCC_ENCRYPTION_KEY'), 'see the docblock above');
