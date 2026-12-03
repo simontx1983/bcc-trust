@@ -102,6 +102,13 @@ final class HotFeedIdentityInvalidationTest extends TestCase
         yield 'real name hidden'  => ['bcc_privacy_settings_changed', [70, ['real_name_hidden']], 'real_name_hidden'];
         yield 'profile made private' => ['bcc_profile_visibility_changed', [70, 40], 'profile_visibility_changed'];
         yield 'suspended'            => ['bcc_user_suspension_changed', [70], 'suspension_changed'];
+        // An account marked (or un-marked) as not-for-public-surfaces. Same
+        // class of event as the five above, and the one with the sharpest
+        // consequence if it did not sweep: the flagged account's posts are
+        // already IN the cached shared page, and the warm cron would keep
+        // writing them back, so "hidden" would mean "hidden in about five
+        // minutes, most of the time".
+        yield 'kept off public surfaces' => ['bcc_public_exclusion_changed', [70], 'public_exclusion_changed'];
     }
 
     /** @param list<mixed> $args */

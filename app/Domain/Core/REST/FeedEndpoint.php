@@ -98,7 +98,19 @@ final class FeedEndpoint
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [$instance, 'hot'],
                 'permission_callback' => '__return_true',
-                'args'                => $sharedArgs,
+                // ⚠ `authored_only` is declared HERE and not in
+                // $sharedArgs: /feed/tag and /feed read the same shared
+                // page sizes, but neither builds the authored variant, so
+                // advertising the parameter on them would promise a filter
+                // that silently does nothing.
+                'args'                => $sharedArgs + [
+                    'authored_only' => [
+                        'required'          => false,
+                        'type'              => 'boolean',
+                        'default'           => false,
+                        'sanitize_callback' => 'rest_sanitize_boolean',
+                    ],
+                ],
             ]
         );
 
@@ -181,8 +193,25 @@ final class FeedEndpoint
         // so the viewer is passed through; 0 keeps the anonymous posture.
         $viewerId = get_current_user_id();
 
+        // §F2 "on the floor" peek: posts people WROTE, never the automatic
+        // items ({@see \BCC\Trust\Core\Support\AuthoredPostKinds}).
+        //
+        // ⚠ Refused alongside a cursor, rather than quietly ignored. The
+        // authored page is built by filtering a candidate page, so its
+        // `next_cursor` is always null and a caller that passed one would be
+        // paging a feed whose cursor cannot mean what it thinks. Saying so
+        // is better than returning a first page forever.
+        $authoredOnly = (bool) $request->get_param('authored_only');
+        if ($authoredOnly && $cursor !== null) {
+            return ApiResponse::error(
+                'bcc_invalid_request',
+                'authored_only cannot be combined with a cursor.',
+                400
+            );
+        }
+
         try {
-            $payload = Plugin::instance()->feedRankingService()->getHotFeed($cursor, $limit, $viewerId);
+            $payload = Plugin::instance()->feedRankingService()->getHotFeed($cursor, $limit, $viewerId, $authoredOnly);
         } catch (ActivityReadFailedException) {
             // ⚠ Not hotCacheHeaders(): an outage must never be shared-cached.
             return FeedUnavailable::response();
