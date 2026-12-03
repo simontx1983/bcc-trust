@@ -32,6 +32,7 @@ use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
+use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Services\AttestationService;
@@ -43,11 +44,13 @@ use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Services\PostAnalyticsService;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\PostReachDisclosure;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -173,6 +176,9 @@ final class FeedHydrationPipeline
         $items = $this->gateReactionSignals($items, $viewerId);
         $items = self::hydratePageContexts($items, $viewerId);
         $items = $this->hydrateCommentCounts($items, $viewerId);
+        // After the group contexts and the comment counts, because it
+        // reuses the same membership gate they do.
+        $items = $this->hydrateViewCounts($items, $viewerId);
         // Links stage runs LAST — after hydrateAuthorBadges/Ranks, so
         // author.handle is final when the permalink is composed.
         $items = $this->hydrateLinks($items);
@@ -1532,6 +1538,107 @@ final class FeedHydrationPipeline
     // ──────────────────────────────────────────────────────────────────
     // Comment-count hydration (v1.5)
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Attach `view_count: int` to every authored post that has reached the
+     * public floor, via ONE batched read for the whole page.
+     *
+     * ⭐ ABSENT, NEVER ZERO. The key is omitted — not set to 0 or null —
+     * whenever the figure may not be shown, and four different situations
+     * produce that one answer: the post is below
+     * {@see \BCC\Trust\Core\Support\PostReachDisclosure::MIN_PUBLIC_VIEWS},
+     * the reach read did not run, the viewer may not see engagement signal
+     * on that post, or the post is not an authored kind. The conflation is
+     * deliberate and that class's docblock explains why: telling those
+     * cases apart would publish the very number the floor withholds.
+     *
+     * ⚠ THE GROUP GATE IS THE COMMENT-COUNT GATE, not a copy of it. A view
+     * count is engagement signal, so a non-member of a holder or delegator
+     * group must not read it off a post in that group — the same leak
+     * {@see hydrateCommentCounts()} guards, through the same
+     * {@see unreadableGroupExternalIds()} predicate, so the two cannot
+     * drift apart.
+     *
+     * ⚠ One difference from comment counts, and it is intentional: a gated
+     * comment count is set to 0, a safe figure that keeps the count chip
+     * rendered. A gated VIEW count is REMOVED, because "0 views" on a post
+     * someone is reading is visibly false, and because the owner's rule is
+     * that a count below the floor is never shown as a number.
+     *
+     * ⚠ AUTHORED KINDS ONLY, reusing {@see AuthoredPostKinds} — the same
+     * allowlist the landing peek filters on. A `watch_batch` or a
+     * `page_claim` carrying "12 views" would read as a metric about a
+     * system event rather than about something a person wrote.
+     *
+     * ## N+1 and cache
+     *
+     * ⚠ ONE query per page, never per item: the act_ids come from
+     * {@see actIdsByItemIndex()} and go to the repository in a single
+     * `GROUP BY` read. A page whose items are all gated or unauthored makes
+     * NO query at all.
+     *
+     * ⚠ On the shared `/feed/hot` payload this figure is baked into a
+     * build cached for 300s, behind a CDN `s-maxage=300` and the frontend's
+     * own 300s revalidate — so a hot-feed count can lag by up to about
+     * fifteen minutes. Accepted (owner, 2026-12-03) rather than overlooked:
+     * the alternative is a second per-request read on the hottest path for
+     * a number the contract already calls indicative, and the figure
+     * converges on its own.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private function hydrateViewCounts(array $items, int $viewerId): array
+    {
+        if ($items === []) {
+            return [];
+        }
+
+        $gatedSkip = $this->unreadableGroupExternalIds($items, $viewerId);
+        $actByItem = self::actIdsByItemIndex($items);
+
+        $wanted = [];
+        foreach ($actByItem as $idx => $actId) {
+            $item     = $items[$idx];
+            $postKind = is_string($item['post_kind'] ?? null) ? $item['post_kind'] : '';
+            if (!AuthoredPostKinds::isAuthored($postKind)) {
+                continue;
+            }
+            $eid = (int) ($item['external_id'] ?? 0);
+            if ($eid > 0 && isset($gatedSkip[$eid])) {
+                continue;
+            }
+            $wanted[$idx] = $actId;
+        }
+
+        if ($wanted === []) {
+            return $items;
+        }
+
+        $views = PostReachRepository::viewsForPosts(array_values(array_unique($wanted)));
+        if ($views === null) {
+            // The read did not run. Publish no counts at all rather than a
+            // page where some posts look unread.
+            return $items;
+        }
+
+        // Rebuilt in order rather than written by index: these items are a
+        // LIST all the way through the pipeline, and every other stage
+        // returns a freshly appended one for the same reason.
+        $hydrated = [];
+        foreach ($items as $idx => $item) {
+            $actId = $wanted[$idx] ?? 0;
+            if ($actId > 0) {
+                $public = PostReachDisclosure::publicCount($views[$actId] ?? null);
+                if ($public !== null) {
+                    $item['view_count'] = $public;
+                }
+            }
+            $hydrated[] = $item;
+        }
+
+        return $hydrated;
+    }
 
     /**
      * `item index => act_id`, parsed from each item's normalized
