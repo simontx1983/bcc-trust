@@ -232,22 +232,8 @@ final class FeedHydrationPipeline
             return [];
         }
 
-        // Extract act_ids from the normalized 'feed_<actId>' id — same
-        // parse as hydrateReactions / hydrateSocialProofReactors.
-        $actIds    = [];
-        $actByItem = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]        = $actId;
-            $actByItem[$idx] = $actId;
-        }
+        $actByItem = self::actIdsByItemIndex($items);
+        $actIds    = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -1123,20 +1109,8 @@ final class FeedHydrationPipeline
 
         // Extract act_ids the same way hydrateReactions does — from
         // the normalized 'feed_<actId>' id field.
-        $actIds  = [];
-        $actByItem = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]            = $actId;
-            $actByItem[$idx]     = $actId;
-        }
+        $actByItem = self::actIdsByItemIndex($items);
+        $actIds    = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -1387,20 +1361,8 @@ final class FeedHydrationPipeline
 
         // Extract act_ids from each item's normalized 'feed_<actId>' id.
         // (act_id, not external_id — external_id is module-specific.)
-        $actIds  = [];
-        $actById = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]         = $actId;
-            $actById[$idx]    = $actId;
-        }
+        $actById = self::actIdsByItemIndex($items);
+        $actIds  = array_values($actById);
 
         if ($actIds === []) {
             return $items;
@@ -1570,6 +1532,47 @@ final class FeedHydrationPipeline
     // ──────────────────────────────────────────────────────────────────
     // Comment-count hydration (v1.5)
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * `item index => act_id`, parsed from each item's normalized
+     * `feed_<act_id>` id. Items without a usable id are simply absent.
+     *
+     * ⭐ ONE PARSE, because there were FOUR. This exact loop stood in
+     * hydrateLinks, hydrateReactions and hydrateSocialProofReactors, each
+     * carrying a comment pointing at the others as "the same parse", and
+     * the view-count stage would have made a fourth copy of a rule that is
+     * really about the wire format of one field. The maps differed only in
+     * their variable name.
+     *
+     * ⚠ The `feed_` prefix is REQUIRED, not optional: a bare numeric id is
+     * rejected rather than coerced, so a future id shape cannot be read as
+     * an act_id by accident. And a non-positive id is dropped rather than
+     * returned as 0, so no caller can send 0 to a repository.
+     *
+     * ⚠ Keys are ITEM INDEXES, so a caller can write back to `$items[$idx]`;
+     * values may repeat if two items ever carry one act_id (they do not
+     * today). `array_values()` on the result is what the batched readers
+     * want as their id list, which is how each call site uses it.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return array<int, int>
+     */
+    private static function actIdsByItemIndex(array $items): array
+    {
+        $out = [];
+        foreach ($items as $idx => $item) {
+            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
+            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
+                continue;
+            }
+            $actId = (int) substr($rawId, 5);
+            if ($actId > 0) {
+                $out[$idx] = $actId;
+            }
+        }
+
+        return $out;
+    }
 
     /**
      * external_ids of the page's GROUP items whose group the viewer cannot
