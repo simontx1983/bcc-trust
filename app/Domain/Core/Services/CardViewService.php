@@ -42,6 +42,7 @@ use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
 use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
+use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
@@ -445,6 +446,9 @@ final class CardViewService
             'id'                  => $pageId,
             'name'                => $name,
             'handle'              => $handle,
+            // Was that handle CHOSEN by a person, or GENERATED at mint?
+            // ENTITY cards only; see handleIsMachineMade().
+            'handle_is_machine_made' => self::handleIsMachineMade($pageId),
             'card_kind'           => $kind,
             'bio'                 => self::resolvePageBio($post),
             'cover_photo_url'     => self::resolvePageCoverUrl($post),
@@ -3076,5 +3080,57 @@ final class CardViewService
         $moniker = $moniker === null ? '' : trim($moniker);
 
         return $moniker !== '' ? $moniker : $fallback;
+    }
+
+    /**
+     * Was this page's HANDLE made by a machine?
+     *
+     * ⭐ The other half of {@see preferMoniker()}, and the reason both
+     * belong in this file. That one fixed the NAME, which resyncs; this one
+     * describes the HANDLE, which never does — so a card can say which of
+     * its two identifiers a person actually chose.
+     *
+     * `ValidatorPageMinter` mints a slug of
+     * `{moniker-slug}-{chain-slug}-{addr-tail-6}`, falling back to
+     * `{chain-slug}-validator-{addr-tail-6}` when a chain returns no moniker
+     * (jailed validators sometimes do not). Nobody picked that, and a client
+     * that renders it as a chosen name invents an identity for an operator
+     * who has not claimed the page.
+     *
+     * ⭐ PERMANENT, NOT A LIFECYCLE STATE, and that is a decision rather
+     * than an omission. Claiming cannot change it: `$handle` is `post_name`
+     * and there is no `wp_update_post` anywhere in `Domain/Onchain`, because
+     * freezing the slug is exactly what keeps a shared `/v/<slug>` link
+     * working across a rename (see the ⛔ block in the entity builder above,
+     * and `ValidatorProfileMonikerTest::testPageIdentityIsNotTouched()`
+     * which pins it). So a `true` here never has to become `false`.
+     *
+     * ## ⚠⚠ TWO STATES, where score_state has three
+     *
+     * {@see \BCC\Trust\Core\Support\ScoreState} needs a `null` because
+     * its inputs come from a SEPARATE table read that collapses a failed
+     * read into "absent" — so `unscored` would have been a fabricated fact.
+     * This flag's input arrives in the SAME post record the card's kind,
+     * title and slug come from: `PageCardPrefetcher` primes every postmeta
+     * row for the batch in one round trip, and the builder has already read
+     * `_bcc_page_type` off that cache to decide this card's KIND. If that
+     * read cannot be trusted there is no card to carry a flag. So `false`
+     * here means "no mint marker on a page we are otherwise rendering",
+     * which is a fact and not a guess.
+     *
+     * ⚠ COSTS NOTHING ON THE LIST PATH for the same reason — one primed
+     * cache hit per card, no query and no new prefetch map. A single-card
+     * request pays exactly what its `_bcc_page_type` read already pays.
+     *
+     * ⚠ Not kind-gated. A project or creator page has no mint marker, so it
+     * answers `false` from the same cache hit; gating would make `absent`
+     * mean two different things on an entity card. Member and community
+     * cards do not carry the key at all.
+     */
+    private static function handleIsMachineMade(int $pageId): bool
+    {
+        $marker = get_post_meta($pageId, ValidatorPageMinter::VALIDATOR_ID_META, true);
+
+        return is_scalar($marker) && trim((string) $marker) !== '';
     }
 }

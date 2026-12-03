@@ -7,13 +7,13 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Tests\Support\PageListCardHarness;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
-use ReflectionObject;
 
 /**
  * `cover_photo_url` survives all the way onto a card a LIST PRODUCER built.
@@ -49,6 +49,10 @@ use ReflectionObject;
 #[PreserveGlobalState(false)]
 final class CardCoverWiringTest extends TestCase
 {
+    // The page-card harness this suite introduced, now shared with
+    // CardHandleProvenanceTest. Moved verbatim; see the trait.
+    use PageListCardHarness;
+
     private const MEMBER_ID = 8100;
     private const PAGE_ID   = 8200;
 
@@ -107,7 +111,7 @@ final class CardCoverWiringTest extends TestCase
         $GLOBALS['__bcc_ccw']['meta'][self::PAGE_ID]['page_cover_photo']
             = 'https://stage.example.test/wp-content/peepso/pages/8200/cover.jpg';
 
-        $card = $this->pageListCard();
+        $card = $this->pageListCard(self::PAGE_ID);
 
         self::assertArrayHasKey('cover_photo_url', $card, 'the field is not on the page card at all');
         self::assertSame(
@@ -120,84 +124,12 @@ final class CardCoverWiringTest extends TestCase
     /** And a page with no cover carries the documented null. */
     public function testAPageListCardWithoutACoverCarriesNull(): void
     {
-        $card = $this->pageListCard();
+        $card = $this->pageListCard(self::PAGE_ID);
 
         self::assertArrayHasKey('cover_photo_url', $card);
         self::assertNull($card['cover_photo_url']);
     }
 
-    /**
-     * One page card, through the list entry point.
-     *
-     * ⭐ The PREFETCH BUNDLE is what makes this reachable: with one
-     * supplied the builder skips `PageAccess::viewerMaySee()` — a list
-     * caller's ids already came from a query that applied the privacy SQL
-     * — and takes the read model from the map rather than the repository.
-     * So this needs no `$wpdb` and no read-model double.
-     *
-     * @return array<string, mixed>
-     */
-    private function pageListCard(): array
-    {
-        $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
-
-        // The same declared doubles the member path uses.
-        $this->inject($service, 'attestationService', new \BCC\Trust\Core\Services\AttestationService());
-        $this->inject(
-            $service,
-            'divergenceClassifier',
-            (new ReflectionClass(\BCC\Trust\Core\Services\DivergenceStateClassifier::class))->newInstanceWithoutConstructor()
-        );
-
-        // Final, no constructor: built without one, like the classifier.
-        $this->inject(
-            $service,
-            'newEntityVelocityCap',
-            (new ReflectionClass(\BCC\Trust\Core\Services\NewEntityReputationVelocityCap::class))
-                ->newInstanceWithoutConstructor()
-        );
-
-        /** @var array<string, mixed>|null $card */
-        $card = $service->getPageCardForList('validator', self::PAGE_ID, 0, [
-            'read_models'                => [],
-            'claimed_pages'              => [],
-            'viewer_claims'              => [],
-            'viewer_votes'               => [],
-            'viewer_watches'             => [],
-            // Populated for THIS page, because the prefetch branch falls
-            // back to the endorsement service when the id is absent. The
-            // shape is the service's own anonymous answer
-            // (EndorsementService::getEndorseEligibility, viewerId <= 0).
-            'endorse_eligibility'        => [
-                self::PAGE_ID => [
-                    'allowed'     => false,
-                    'unlock_hint' => 'Sign in to vouch.',
-                    'reason_code' => 'auth_required',
-                ],
-            ],
-            'viewer_attestations'        => [],
-            'validator_rows'             => [],
-            'validator_logos'            => [],
-            'operator_profiles'          => [],
-            // ⭐ EVERY key the service reads, enumerated from the source
-            // rather than discovered one error at a time. A key that is
-            // PRESENT sends the builder down its prefetch branch, which is
-            // what keeps the repositories (and their core DB and $wpdb
-            // doubles) out of this harness entirely.
-            'page_entities'              => [],
-            'page_operators'             => [],
-            'page_activations'           => [],
-            'message_eligibility'        => [],
-            'delegator_groups'           => [],
-            'dispute_active_counts'      => [],
-            'attestation_active_counts'  => [],
-            'attestation_revoked_counts' => [],
-        ]);
-
-        self::assertIsArray($card, 'the harness did not produce a page card at all');
-
-        return $card;
-    }
     /**
      * One member card, through the list entry point.
      *
@@ -300,9 +232,4 @@ final class CardCoverWiringTest extends TestCase
         return $card;
     }
 
-    private function inject(object $service, string $property, object $double): void
-    {
-        $prop = (new ReflectionObject($service))->getProperty($property);
-        $prop->setValue($service, $double);
-    }
 }
