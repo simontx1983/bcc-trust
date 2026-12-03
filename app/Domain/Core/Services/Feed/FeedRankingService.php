@@ -45,6 +45,7 @@ use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -93,6 +94,30 @@ final class FeedRankingService
      * uncached rather than cached somewhere a delete cannot find it.
      */
     public const HOT_CACHE_MAX_LIMIT = 50;
+
+    /**
+     * How many candidate rows the AUTHORED variant reads per item it may
+     * return ({@see buildHotFeed()}).
+     *
+     * The authored filter runs on the hydrated page, not in the candidate
+     * query, so a page of `$limit` rows would come back mostly empty
+     * whenever the hottest rows are automatic items — which is exactly the
+     * situation the variant exists for. Reading `$limit * this` and keeping
+     * the authored ones gives the filter something to work with.
+     *
+     * ⚠ 10 is a judgement, not a measurement: the landing peek asks for 3,
+     * so it reads 30 — the largest page the candidate query will serve
+     * (bcc-core clamps `getFeed()` to 50, and HOT_CACHE_MAX_LIMIT is 50).
+     * Raising it cannot widen what the feed may show (every visibility gate
+     * runs on the candidate query, untouched); it only pays more hydration
+     * for a fuller page.
+     *
+     * ⚠ If the 30 hottest rows hold fewer than the asked-for number of
+     * authored posts, the page comes back SHORT. That is deliberate and is
+     * not refilled — see buildHotFeed()'s note, and the same no-refill
+     * choice `dropFilteredItems()` already makes.
+     */
+    public const HOT_AUTHORED_OVERFETCH = 10;
 
     /**
      * Candidate-batch size for the exact mutual-block probe.
@@ -158,7 +183,8 @@ final class FeedRankingService
     public function getHotFeed(
         ?string $cursor = null,
         int $limit = self::HOT_WARM_LIMIT,
-        int $viewerId = 0
+        int $viewerId = 0,
+        bool $authoredOnly = false
     ): array {
         // F-455: a signed-in reader's block lists are read FIRST, so an
         // unreadable block table answers 503 whatever the page holds. The
@@ -168,7 +194,7 @@ final class FeedRankingService
         // reads no blocks.
         self::blockedEitherWayOrThrow($viewerId);
 
-        $payload = $this->hotFeedPayload($cursor, $limit);
+        $payload = $this->hotFeedPayload($cursor, $limit, $authoredOnly);
 
         // ⚠⚠ PER-VIEWER FILTERS, APPLIED AFTER THE SHARED CACHE AND NEVER
         // WRITTEN BACK INTO IT. The payload above is built with the
@@ -210,13 +236,13 @@ final class FeedRankingService
      *
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      */
-    private function hotFeedPayload(?string $cursor, int $limit): array
+    private function hotFeedPayload(?string $cursor, int $limit, bool $authoredOnly = false): array
     {
         if ($cursor !== null || $limit < 1 || $limit > self::HOT_CACHE_MAX_LIMIT) {
-            return $this->buildHotFeed($cursor, $limit);
+            return $this->buildHotFeed($cursor, $limit, $authoredOnly);
         }
 
-        $key    = self::hotFeedCacheKey($limit);
+        $key    = self::hotFeedCacheKey($limit, $authoredOnly);
         $cached = wp_cache_get($key, self::HOT_CACHE_GROUP);
         if (is_array($cached) && isset($cached['items'], $cached['pagination'])) {
             /** @var array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}} $cached */
@@ -227,7 +253,7 @@ final class FeedRankingService
         // never reaches this write. Keep the write after the build: caching
         // a failed build would serve an empty hot feed to every reader for
         // HOT_CACHE_TTL after the database recovered.
-        [$payload, $cacheable] = $this->buildHotFeedForSharedCache($limit);
+        [$payload, $cacheable] = $this->buildHotFeedForSharedCache($limit, $authoredOnly);
         if ($cacheable) {
             wp_cache_set($key, $payload, self::HOT_CACHE_GROUP, self::HOT_CACHE_TTL);
         }
@@ -250,10 +276,10 @@ final class FeedRankingService
      *
      * @return array{0: array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}, 1: bool}
      */
-    private function buildHotFeedForSharedCache(int $limit): array
+    private function buildHotFeedForSharedCache(int $limit, bool $authoredOnly = false): array
     {
         $before  = [ActivityFeedService::authorReadFailures(), PrivacySettings::unreadReads()];
-        $payload = $this->buildHotFeed(null, $limit);
+        $payload = $this->buildHotFeed(null, $limit, $authoredOnly);
 
         return [$payload, [ActivityFeedService::authorReadFailures(), PrivacySettings::unreadReads()] === $before];
     }
@@ -308,8 +334,12 @@ final class FeedRankingService
         // Every first-page size that can be cached (the key folds in the
         // limit; see HOT_CACHE_MAX_LIMIT), not only the warmed one.
         $deletedId = 'feed_' . $actId;
-        for ($limit = 1; $limit <= self::HOT_CACHE_MAX_LIMIT; $limit++) {
-            $key    = self::hotFeedCacheKey($limit);
+        // ⚠⚠ BOTH VARIANTS. The authored page (`authored_only=1`) is its own
+        // cache entry, and a deleted post sitting on the landing page for
+        // HOT_CACHE_TTL is exactly what this method exists to prevent. A
+        // sweep that only cleared the default variant would leave the
+        // highest-traffic anonymous surface holding the deleted post.
+        foreach (self::hotFeedCacheKeys() as $key) {
             $cached = wp_cache_get($key, self::HOT_CACHE_GROUP);
             if (!is_array($cached) || !isset($cached['items'], $cached['pagination']) || !is_array($cached['items'])) {
                 continue;
@@ -352,9 +382,35 @@ final class FeedRankingService
      */
     public function forgetHotFeed(): void
     {
-        for ($limit = 1; $limit <= self::HOT_CACHE_MAX_LIMIT; $limit++) {
-            wp_cache_delete(self::hotFeedCacheKey($limit), self::HOT_CACHE_GROUP);
+        // ⚠ BOTH variants, for the same reason forgetDeletedPost() sweeps
+        // both: an identity or privacy change must not linger on the
+        // authored landing page any more than on the default one.
+        foreach (self::hotFeedCacheKeys() as $key) {
+            wp_cache_delete($key, self::HOT_CACHE_GROUP);
         }
+    }
+
+    /**
+     * Every cache key an anon hot-feed first page can occupy: each cacheable
+     * size, in each variant.
+     *
+     * ⭐ THE ONE PLACE THAT KNOWS THE KEY SPACE. Both sweeps above walk this,
+     * so a new variant or a new size cannot be added to the key without the
+     * sweeps picking it up — which is the failure the F-277 note on
+     * HOT_CACHE_MAX_LIMIT warns about, now structural instead of a comment.
+     *
+     * @return list<string>
+     */
+    private static function hotFeedCacheKeys(): array
+    {
+        $keys = [];
+        for ($limit = 1; $limit <= self::HOT_CACHE_MAX_LIMIT; $limit++) {
+            foreach ([false, true] as $authoredOnly) {
+                $keys[] = self::hotFeedCacheKey($limit, $authoredOnly);
+            }
+        }
+
+        return $keys;
     }
 
     /**
@@ -387,6 +443,14 @@ final class FeedRankingService
         add_action('bcc_user_suspension_changed', static function ($userId) use ($forget): void {
             $forget('suspension_changed', (int) $userId);
         }, 30, 1);
+        // An account marked (or un-marked) as not-for-public-surfaces. Same
+        // class of event as the five above: a visibility decision that must
+        // not wait out HOT_CACHE_TTL on a shared, publicly cached page —
+        // and worse than the others if it did, because the warm cron would
+        // keep writing the flagged account's posts back.
+        add_action('bcc_public_exclusion_changed', static function ($userId) use ($forget): void {
+            $forget('public_exclusion_changed', (int) $userId);
+        }, 30, 1);
     }
 
     /**
@@ -394,7 +458,7 @@ final class FeedRankingService
      *
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      */
-    private function buildHotFeed(?string $cursor, int $limit): array
+    private function buildHotFeed(?string $cursor, int $limit, bool $authoredOnly = false): array
     {
         // F-438 / F-454: a caution or hidden list that could not be read
         // throws (503), and nothing is cached: hotFeedPayload() writes only
@@ -402,6 +466,26 @@ final class FeedRankingService
         // copy is a real list, and may be cached.
         $excluded = $this->cautionListOrThrow();
         $hidden   = $this->hiddenIdsOrThrow();
+
+        // Accounts staff marked as not-for-public-surfaces (test and demo
+        // accounts) join the SAME exclusion list the caution list uses, so
+        // they are excluded in the candidate QUERY rather than filtered off
+        // the page afterwards. Nothing is deleted, and nothing about any
+        // other surface changes.
+        //
+        // ⚠ On the SHARED payload, so it applies to every reader of
+        // /feed/hot and not only the anonymous ones. That is the owner's
+        // call (2026-12-02): one payload and one cache entry, rather than a
+        // second cached variant for the two postures to drift apart in.
+        $excluded = self::mergeAuthorIds($excluded, $this->excludedAuthorsOrThrow());
+
+        // The authored variant reads more candidates than it will return,
+        // because its filter runs on the hydrated page.
+        // {@see HOT_AUTHORED_OVERFETCH} for why, and for what a short page
+        // means.
+        $fetchLimit = $authoredOnly
+            ? min(self::HOT_CACHE_MAX_LIMIT, $limit * self::HOT_AUTHORED_OVERFETCH)
+            : $limit;
 
         // ⚠ NO RESTRICTED-GROUP LIST IS COMPUTED HERE, DELIBERATELY.
         //
@@ -448,7 +532,7 @@ final class FeedRankingService
             0,
             ActivityFeedService::SCOPE_FOR_YOU,
             $cursor,
-            $limit,
+            $fetchLimit,
             $excluded === [] ? null : $excluded,
             $hidden === []   ? null : $hidden,
             null,
@@ -460,7 +544,46 @@ final class FeedRankingService
         // viewerId=0 — anonymous; reaction hydration fills counts but
         // skips viewer_reaction (always null for anon).
         $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], 0);
+
+        if ($authoredOnly) {
+            $payload = self::keepAuthoredPage($payload, $limit);
+        }
+
         return $payload;
+    }
+
+    /**
+     * Keep only the posts a person wrote, and cut the page back to the size
+     * the caller asked for.
+     *
+     * ⚠⚠ THE CURSOR IS DELIBERATELY DROPPED. `has_more` and `next_cursor`
+     * describe the CANDIDATE page, and this filter removed rows from inside
+     * it — so following that cursor would resume after the last candidate
+     * read, silently skipping every authored post the filter did not have
+     * room for. An honest "there is no next page" is the only answer this
+     * method can give without a second read, and the variant's only caller
+     * (the landing peek) has no load-more. A cursor was already refused for
+     * this variant upstream: {@see hotFeedPayload()} only caches a page with
+     * `$cursor === null`, and {@see FeedEndpoint} does not accept the two
+     * together.
+     *
+     * ⚠ NO REFILL. A short page is returned short, exactly as
+     * {@see dropFilteredItems()} already does for its own filters. Refilling
+     * would mean a second candidate read per page, and the client's rule for
+     * this section is to hide itself below three items — so a short page is
+     * already a designed outcome rather than a gap to paper over.
+     *
+     * @param  array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}} $payload
+     * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     */
+    private static function keepAuthoredPage(array $payload, int $limit): array
+    {
+        $kept = AuthoredPostKinds::keepAuthored($payload['items']);
+
+        return [
+            'items'      => array_slice($kept, 0, max(1, $limit)),
+            'pagination' => ['next_cursor' => null, 'has_more' => false],
+        ];
     }
 
     /**
@@ -468,9 +591,27 @@ final class FeedRankingService
      * keyed on the moderation hidden-list (instant invalidation on
      * hide/unhide — stale generations age out via TTL).
      */
-    private static function hotFeedCacheKey(int $limit): string
+    private static function hotFeedCacheKey(int $limit, bool $authoredOnly = false): string
     {
-        return 'hot:v1:' . $limit . ':g' . HiddenActivityRepository::getGeneration();
+        // ⚠ The variant is in the key because the authored page and the
+        // default page are different payloads at the SAME SIZE; one key
+        // would serve whichever was built first to both callers, and which
+        // one that is depends only on who missed the cache first.
+        //
+        // ⚠⚠ AND NOTHING ELSE IS. Flagging an account also changes the
+        // payload, and folding a second generation counter in here was the
+        // obvious way to invalidate it — but this method is called on the
+        // hot path by every hot-feed test, several of which stub
+        // HiddenActivityRepository rather than the object cache underneath
+        // it. A second REAL collaborator here broke 13 of them. The flag
+        // change goes through {@see forgetHotFeed()} instead, which exists
+        // for exactly this class of event (an account deleted, a handle
+        // changed, a real name hidden, a profile made private) and is
+        // already wired, already tested, and costs one sweep on a rare
+        // admin action rather than a dependency on every key build.
+        return 'hot:v1:' . $limit
+            . ($authoredOnly ? ':authored' : '')
+            . ':g' . HiddenActivityRepository::getGeneration();
     }
 
     /**
@@ -2081,6 +2222,57 @@ final class FeedRankingService
                 $e
             );
         }
+    }
+
+    /**
+     * The accounts staff marked as not-for-public-surfaces.
+     *
+     * ⚠⚠ THROWS RATHER THAN ANSWERING `[]`, and that is the whole point. An
+     * exclusion list read as empty when it could not be read publishes
+     * precisely the content it was told to hide — the fail-open shape this
+     * file already refuses twice over, in {@see cautionListOrThrow()} and
+     * {@see hiddenIdsOrThrow()}. A 503 here is the same answer the hot feed
+     * already gives when either of those reads fails, and nothing is
+     * cached, so recovery is immediate.
+     *
+     * ⚠ The honest cost: a usermeta read failure takes the public hot feed
+     * and the landing peek down, for an exclusion that is cosmetic rather
+     * than protective. Two different failure postures inside ONE build path
+     * is how the two drift, so this follows its siblings; if the owner would
+     * rather the landing page stay up and risk showing a test post, this is
+     * the one line to change.
+     *
+     * @return list<int>
+     * @throws ActivityReadFailedException when the list could not be read
+     */
+    private function excludedAuthorsOrThrow(): array
+    {
+        $ids = \BCC\Trust\Core\Repositories\PublicExclusionRepository::excludedAuthorIds();
+        if ($ids === null) {
+            throw new ActivityReadFailedException(
+                '[bcc-trust] FeedRankingService: the not-for-public-surfaces account list could not be read. An empty result here is NOT "no account is excluded".'
+            );
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Merge two author-exclusion lists into one, de-duplicated and
+     * re-indexed. Exclusions only ever NARROW a feed, so the union is
+     * always the safe combination.
+     *
+     * @param  list<int> $a
+     * @param  list<int> $b
+     * @return list<int>
+     */
+    private static function mergeAuthorIds(array $a, array $b): array
+    {
+        if ($b === []) {
+            return $a;
+        }
+
+        return array_values(array_unique(array_merge($a, $b)));
     }
 
     /**
