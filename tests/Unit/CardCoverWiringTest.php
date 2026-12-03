@@ -231,6 +231,31 @@ final class CardCoverWiringTest extends TestCase
 
                 return 72.0;
             }
+
+            /**
+             * The member card now also asks whether anything has ever moved
+             * that score ({@see \BCC\Trust\Core\Support\ScoreState}), so
+             * this double has to answer it.
+             *
+             * ⚠ Returning a ROW, not null and not false. This suite is
+             * about `cover_photo_url`, and the three answers mean different
+             * things on a card: false would make it claim the score is
+             * unknown, null would make it claim no signals. A row with a
+             * vote on it is the ordinary case, and keeps every assertion
+             * here about the thing it tests.
+             *
+             * ⚠ Needed because the real method reads `$wpdb`, which this
+             * suite has none of — the parent constructor is skipped above.
+             * Production pays no extra query for the new call:
+             * `getScore()` already goes through `getByUserIdOrFail()` and
+             * memoises the row, so the card's second question is a memo hit.
+             */
+            public function getByUserIdOrFail(int $userId): object|null|false
+            {
+                unset($userId);
+
+                return (object) ['vote_count' => 3, 'contribution_bonus' => 0.0];
+            }
         };
 
         $this->inject($service, 'userViewService', $summary);

@@ -61,6 +61,7 @@ if (!defined('ABSPATH')) {
  *
  * @phpstan-type PageCardPrefetchBundle array{
  *   read_models: array<int, PageReadModelRow>,
+ *   read_models_unreadable: bool,
  *   claimed_pages: array<int, bool>,
  *   viewer_claims: array<int, ClaimRow>,
  *   viewer_votes: array<int, true>,
@@ -133,6 +134,10 @@ final class PageCardPrefetcher
 
         $empty = [
             'read_models'                => [],
+            // ⚠ FALSE, not true. An empty bundle means there was nothing to
+            // prefetch (no page ids), which is not a failed read — and a
+            // card must not claim "unknown" because the list was empty.
+            'read_models_unreadable'     => false,
             'claimed_pages'              => [],
             'viewer_claims'              => [],
             'viewer_votes'               => [],
@@ -212,7 +217,17 @@ final class PageCardPrefetcher
         }
 
         // ── 3. Viewer-independent batches ───────────────────────────
-        $readModels = (new PageReadModelRepository())->getByPageIds($pageIds);
+        //
+        // ⚠⚠ THE TRI-STATE READ, not getByPageIds(). That one answers `[]`
+        // for a failed read exactly as it does for "none of these pages is
+        // projected", and {@see \BCC\Trust\Core\Support\ScoreState} has to
+        // tell those apart: absence is a FACT about a page (an
+        // indexer-minted page is never projected), while a failure is not.
+        // Reading `[]` as absence on a 50-card list would have every card
+        // claim "no signals yet" at once.
+        $readModelsOrFail        = (new PageReadModelRepository())->getByPageIdsOrFail($pageIds);
+        $readModelsUnreadable    = $readModelsOrFail === null;
+        $readModels              = $readModelsOrFail ?? [];
 
         // is_claimed ≡ getForEntity('page', id, OWNER_ROLES) !== [] — reduce
         // the verified owner-claims batch to a presence map (every page
@@ -357,6 +372,7 @@ final class PageCardPrefetcher
 
         return [
             'read_models'                => $readModels,
+            'read_models_unreadable'     => $readModelsUnreadable,
             'claimed_pages'              => $claimedPages,
             'viewer_claims'              => $viewerClaims,
             'viewer_votes'               => $viewerVotes,

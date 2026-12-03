@@ -431,6 +431,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\ReputationTierMap' => $baseDir . '/app/Domain/Core/Support/ReputationTierMap.php',
     'BCC\\Trust\\Core\\Support\\RestrictedGroups' => $baseDir . '/app/Domain/Core/Support/RestrictedGroups.php',
     'BCC\\Trust\\Core\\Support\\RingIdentity' => $baseDir . '/app/Domain/Core/Support/RingIdentity.php',
+    'BCC\\Trust\\Core\\Support\\ScoreState' => $baseDir . '/app/Domain/Core/Support/ScoreState.php',
     'BCC\\Trust\\Core\\Support\\SiteClock' => $baseDir . '/app/Domain/Core/Support/SiteClock.php',
     'BCC\\Trust\\Core\\Support\\StrictBoolParam' => $baseDir . '/app/Domain/Core/Support/StrictBoolParam.php',
     'BCC\\Trust\\Core\\Support\\UserSlugResolver' => $baseDir . '/app/Domain/Core/Support/UserSlugResolver.php',
