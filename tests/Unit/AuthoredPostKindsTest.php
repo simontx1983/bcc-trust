@@ -112,6 +112,96 @@ final class AuthoredPostKindsTest extends TestCase
     }
 
     /**
+     * ⭐⭐ THE HOLE THE TEST ABOVE COULD NOT SEE, now covered.
+     *
+     * That one enumerates kinds from bcc-core's module map, so it is blind
+     * to a kind **bcc-trust itself invents**. `gif` is exactly that: a
+     * status post with a Giphy attachment is PROMOTED to `gif` inside
+     * `FeedHydrationPipeline` during hydration, and the authored filter runs
+     * AFTER hydration — verified: `FeedRankingService` calls
+     * `$this->hydrationPipeline->hydrate(...)` and only then
+     * `keepAuthoredPage(...)`. So the promoted kind is what the filter sees,
+     * and while `gif` was unclassified every such post was dropped from the
+     * landing peek and denied a view count.
+     *
+     * ⚠ This reads the pipeline's SOURCE, which is a weak kind of test on
+     * its own — so it carries a positive control: the scan must find `gif`.
+     * A regex that matched nothing would otherwise pass while checking
+     * nothing, which is how the original gap survived.
+     */
+    public function testEveryKindTheHydrationPipelinePromotesIsClassified(): void
+    {
+        $src = file_get_contents(
+            dirname(__DIR__, 2) . '/app/Domain/Core/Services/Feed/FeedHydrationPipeline.php'
+        );
+        self::assertNotFalse($src, 'could not read FeedHydrationPipeline.php');
+
+        // Assignments of a LITERAL kind onto an item — the only way this
+        // file can introduce a kind the module map never had.
+        self::assertSame(
+            1,
+            preg_match_all("/\\['post_kind'\\]\\s*=\\s*'([a-z_]+)'/", (string) $src, $m) !== false ? 1 : 0,
+            'the scan itself must run'
+        );
+        $promoted = array_values(array_unique($m[1] ?? []));
+
+        // ⭐ POSITIVE CONTROL: if this scan finds nothing, every assertion
+        // below is vacuous — which is precisely how `gif` went unnoticed.
+        self::assertContains(
+            'gif',
+            $promoted,
+            'the scan must see the gif promotion, or it is not looking at anything'
+        );
+
+        $classified   = array_merge(AuthoredPostKinds::KINDS, self::NOT_AUTHORED);
+        $unclassified = array_values(array_diff($promoted, $classified));
+
+        self::assertSame(
+            [],
+            $unclassified,
+            'FeedHydrationPipeline promotes these kinds and this class has not classified them: '
+            . implode(', ', $unclassified)
+            . '. The authored filter runs AFTER hydration, so a promoted kind reaches it. Decide '
+            . 'whether a PERSON writes it (→ AuthoredPostKinds::KINDS) or the platform does '
+            . '(→ NOT_AUTHORED in this test).'
+        );
+    }
+
+    /**
+     * A member's GIF post is their own writing, so the landing peek keeps it.
+     * ⚠ With the automatic kinds asserted in the same test, because "gif is
+     * authored" would also pass on an allowlist that admitted everything.
+     */
+    public function testAGifPostIsAuthoredWhileTheAutomaticKindsAreNot(): void
+    {
+        self::assertTrue(AuthoredPostKinds::isAuthored('gif'));
+
+        foreach (self::NOT_AUTHORED as $kind) {
+            self::assertFalse(
+                AuthoredPostKinds::isAuthored($kind),
+                "{$kind} must stay out"
+            );
+        }
+    }
+
+    /** And it survives the filter the landing peek actually calls. */
+    public function testKeepAuthoredKeepsAGifPost(): void
+    {
+        self::assertSame(
+            [
+                ['id' => 'feed_1', 'post_kind' => 'gif'],
+                ['id' => 'feed_3', 'post_kind' => 'status'],
+            ],
+            AuthoredPostKinds::keepAuthored([
+                ['id' => 'feed_1', 'post_kind' => 'gif'],
+                ['id' => 'feed_2', 'post_kind' => 'watch_batch'],
+                ['id' => 'feed_3', 'post_kind' => 'status'],
+            ]),
+            'the gif stays, the automatic item goes, and the list is re-indexed'
+        );
+    }
+
+    /**
      * The two sets are disjoint. Without this, a kind could sit on both
      * lists and the test above would still pass while the allowlist admitted
      * something the test calls automatic.
