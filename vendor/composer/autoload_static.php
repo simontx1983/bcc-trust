@@ -562,6 +562,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Support\\NotificationType' => __DIR__ . '/../..' . '/app/Domain/Core/Support/NotificationType.php',
         'BCC\\Trust\\Core\\Support\\PageAccess' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageAccess.php',
         'BCC\\Trust\\Core\\Support\\PageCardPrefetcher' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageCardPrefetcher.php',
+        'BCC\\Trust\\Core\\Support\\PageClaimVisibility' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageClaimVisibility.php',
         'BCC\\Trust\\Core\\Support\\PageCoverUrl' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageCoverUrl.php',
         'BCC\\Trust\\Core\\Support\\PageOwnerDecision' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageOwnerDecision.php',
         'BCC\\Trust\\Core\\Support\\PageTypeMap' => __DIR__ . '/../..' . '/app/Domain/Core/Support/PageTypeMap.php',

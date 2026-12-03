@@ -34,6 +34,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
+use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
@@ -323,7 +324,7 @@ final class MemberProfileComposer
         );
 
         // ── Live shift — recent act rows the user authored.
-        $base['live_shift'] = self::buildLiveShift($userId);
+        $base['live_shift'] = self::buildLiveShift($userId, $viewerId);
 
         // ── Tabs — counts for the on-file strip.
         $base['tabs'] = self::buildTabs($base);
@@ -1038,7 +1039,7 @@ final class MemberProfileComposer
     /**
      * @return list<array{id: string, label: string, ago: string, metric: string|null}>
      */
-    private static function buildLiveShift(int $userId): array
+    private static function buildLiveShift(int $userId, int $viewerId): array
     {
         if ($userId <= 0) {
             return [];
@@ -1057,6 +1058,20 @@ final class MemberProfileComposer
             $module = isset($row->act_module_id) && is_string($row->act_module_id)
                 ? $row->act_module_id
                 : '';
+
+            // ⚠⚠ THIS READ DOES NOT GO THROUGH THE FEED PIPELINE, so the
+            // kind rules that pipeline applies have to be applied here too.
+            // The entries below carry per-event detail, which for a
+            // `page_claim` row is more than {@see PageClaimVisibility}
+            // allows a reader other than the claimant.
+            //
+            // ⚠ Through hiddenFromRow(), which owns the row-to-item
+            // conversion, so this call site does not restate which column
+            // holds the author or which module number means a claim.
+            if (PageClaimVisibility::hiddenFromRow($row, $viewerId)) {
+                continue;
+            }
+
             $verb = self::MODULE_TO_LIVE_VERB[$module] ?? 'Activity';
             $time = isset($row->act_time) && is_string($row->act_time) ? $row->act_time : '';
 
