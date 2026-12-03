@@ -72,7 +72,6 @@ if (!defined('ABSPATH')) {
 
 final class ValidatorPageMinter
 {
-    /** Hard cap per invocation — protects the cron from a runaway insert loop. */
     /**
      * The post_meta key that marks a page as INDEXER-MINTED, declared here
      * because this class is its only writer — `grep -rn` over `app/` finds
@@ -93,6 +92,7 @@ final class ValidatorPageMinter
      */
     public const VALIDATOR_ID_META = '_bcc_onchain_validator_id';
 
+    /** Hard cap per invocation — protects the cron from a runaway insert loop. */
     private const MAX_PER_INVOCATION = 500;
 
     /** Batch size for the eligibility query. Bounded; the cron and CLI
