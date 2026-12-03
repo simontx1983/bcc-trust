@@ -733,6 +733,10 @@ final class PrivacySettings
         // carry the flag: filterPeepSoSearchArgs() decides that.
         self::excludeSearchOptOuts($query);
 
+        // Accounts staff marked as not-for-public-surfaces, on the same
+        // query var and therefore the same surfaces.
+        self::excludePublicExclusions($query);
+
         // peepso-friends present ⇒ its own clause owns level 30.
         if (class_exists('\\PeepSoFriendsPlugin')) {
             return;
@@ -793,6 +797,55 @@ final class PrivacySettings
         $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::listingOptOutSqlForUserQuery(
             self::legacyOptOutStillRead()
         );
+        if (str_contains($query->query_where, $clause)) {
+            return;
+        }
+        $query->query_where .= ' AND ' . $clause;
+    }
+
+    /**
+     * Leave out every account staff marked as not-for-public-surfaces, in
+     * SQL.
+     *
+     * ⭐ ONE CHANGE COVERS THREE SURFACES, because they already share this
+     * path. `pre_user_query` fires for every PeepSo-flagged `WP_User_Query`,
+     * and both the member directory (`GET /users/members`, including its `q`
+     * search) and bcc-search's member search construct their query through
+     * `PeepSoUserSearch` — bcc-search references no bcc-trust class at all,
+     * so it inherits this clause rather than needing its own copy. The
+     * sitemap and the profile's `indexable` flag are the one surface NOT on
+     * this path; they take the same predicate directly, in
+     * {@see \BCC\Trust\Core\Repositories\PublicIndexRepository}.
+     *
+     * ⚠ ON THE SAME QUERY VAR as the search opt-out above, deliberately. It
+     * gives both rules identical gating — the admin exemption and the
+     * group-roster carve-out that {@see filterPeepSoSearchArgs()} decides —
+     * so the two can never drift about WHICH surfaces they cover, only about
+     * who they hide. A second var would be a second thing to keep in step
+     * for no behavioural gain.
+     *
+     * ⚠ Admins are exempt, through that gating: staff have to be able to
+     * find the accounts they flagged, which is the same reason the opt-out
+     * exempts them.
+     *
+     * ⚠ Group rosters are NOT covered, matching `hide_from_search` (user
+     * decision 2026-11-12: rosters follow profile privacy instead). A
+     * flagged account is still listed to the members of a group it belongs
+     * to; this rule is about public surfaces.
+     *
+     * ⚠ SQL, not a `meta_query`, and not a filter over the returned page —
+     * for the reason the directory's own comment gives: a post-filter
+     * under-fills the page (ask for 20, get 14) and leaves `total` counting
+     * rows the viewer may not see. In the query, both stay exact.
+     *
+     * Once only: `pre_user_query` can fire again on the same object.
+     */
+    private static function excludePublicExclusions(\WP_User_Query $query): void
+    {
+        if (empty($query->query_vars[self::QV_EXCLUDE_SEARCH_OPTOUT])) {
+            return;
+        }
+        $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::publicExclusionSqlForUserQuery();
         if (str_contains($query->query_where, $clause)) {
             return;
         }
