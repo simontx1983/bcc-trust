@@ -239,6 +239,18 @@ final class PageClaimRolePolicyTest extends TestCase
         self::assertTrue(P::requiresPasswordToInvite('operator', []), 'not a team role: ask');
     }
 
+    public function testOnlyAMemberAddedWithoutAPasswordWhoseRoleReachesDelegatorsNeedsReconfirming(): void
+    {
+        $quiet = ['representative' => array_fill_keys(self::REACHING, false)];
+        self::assertTrue(P::needsReconfirm('representative', false, []));
+        self::assertTrue(P::needsReconfirm('administrator', false, $quiet), 'the other role is unchanged');
+        self::assertFalse(P::needsReconfirm('representative', true, []), 'already re-confirmed');
+        self::assertFalse(P::needsReconfirm('representative', false, $quiet), 'nothing reaches delegators');
+        self::assertTrue(P::needsReconfirm('representative', false, null), 'unreadable settings: ask');
+        self::assertFalse(P::needsReconfirm('operator', false, []), 'an owner is never a member to re-confirm');
+        self::assertFalse(P::needsReconfirm('holder', false, []), 'not a team role');
+    }
+
     public function testAFullGridParsesAndAnythingElseNamesTheField(): void
     {
         $full = ['administrator' => array_fill_keys(self::POWERS, false), 'representative' => array_fill_keys(self::POWERS, true)];

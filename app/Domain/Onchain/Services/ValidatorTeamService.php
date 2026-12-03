@@ -85,6 +85,12 @@ final class ValidatorTeamService
     public const ACTION_ADD    = 'add_team_member';
     public const ACTION_REMOVE = 'remove_team_member';
 
+    /** The password step-up that re-confirms a member (bound to them and their role). */
+    public const ACTION_RECONFIRM = 'reconfirm_team_member';
+
+    /** The password step-up that saves the permissions page (bound to target 0, role ''). */
+    public const ACTION_CHANGE_PERMISSIONS = 'change_team_permissions';
+
     /**
      * A member of the page (its owner, or an active administrator or
      * representative) invites $targetId into $role.
@@ -322,6 +328,177 @@ final class ValidatorTeamService
         }, static fn (array $done): array => ['ok' => true, 'membership_id' => (int) $done['membership_id']], [$pageId]);
 
         return self::finish($result, $userId, $pageId, 'visibility', null);
+    }
+
+    /**
+     * The owner's permissions page: the effective grid for both team roles,
+     * the defaults, the locked powers, and who saved it when. Owner only.
+     * Unreadable settings are `unavailable`, never the defaults.
+     *
+     * @return array{ok: true, roles: array{administrator: array<string, bool>, representative: array<string, bool>}, defaults: array{administrator: array<string, bool>, representative: array<string, bool>}, locked: list<string>, updated_at: string|null, updated_by: int|null}|array{ok: false, reason: string, status: int}
+     */
+    public static function permissionsView(int $actorId, int $pageId): array
+    {
+        if ($actorId <= 0 || $pageId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        try {
+            $place = self::placeOnPage($actorId, $pageId);
+            if ($place['role'] !== PageClaimRolePolicy::ROLE_OPERATOR || !ValidatorLinkTargetCheck::eligible($actorId)) {
+                return self::refused('forbidden', 403);
+            }
+            $view = PageTeamSettings::readView($pageId);
+        } catch (RepositoryReadFailure) {
+            return self::refused('unavailable', 503);
+        } catch (RelationshipRefusal $refusal) {
+            return self::refused($refusal->reason, $refusal->status);
+        }
+        if ($view === null) {
+            return self::refused('unavailable', 503);
+        }
+
+        return [
+            'ok'         => true,
+            'roles'      => $view['roles'],
+            'defaults'   => PageClaimRolePolicy::DEFAULTS,
+            'locked'     => PageClaimRolePolicy::LOCKED,
+            'updated_at' => $view['updated_at'],
+            'updated_by' => $view['updated_by'],
+        ];
+    }
+
+    /**
+     * The owner saves the permissions page: the full grid for both team
+     * roles, confirmed with their password. Logged with the grid before and
+     * after; NOT revertable. A team member trying it is refused `forbidden`
+     * and audited as an escalation; a malformed grid is `invalid_field`
+     * naming the field, checked only once the caller is known to be the owner.
+     *
+     * @return array{ok: true, changed: bool}|array{ok: false, reason: string, status: int, field?: string}
+     */
+    public static function changePermissions(int $actorId, int $pageId, mixed $grid, ?string $stepUpId): array
+    {
+        if ($actorId <= 0 || $pageId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        try {
+            $new = PageClaimRolePolicy::parseGrid($grid);
+        } catch (\InvalidArgumentException $e) {
+            $new = $e->getMessage(); // the offending field, said only to the owner
+        }
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $new, $stepUpId): array {
+            $actor = self::actingMember($actorId, $pageId);
+            if ($actor['role'] !== PageClaimRolePolicy::ROLE_OPERATOR) {
+                throw new RelationshipRefusal('forbidden', 403);
+            }
+            if (is_string($new)) {
+                throw new RelationshipRefusal('invalid_field', 422);
+            }
+            self::spendPassword($actorId, $stepUpId, self::ACTION_CHANGE_PERMISSIONS, $pageId, 0, '', true);
+            $stored = PageTeamSettings::read($pageId);
+            if ($stored === null) {
+                throw new RelationshipRefusal('unavailable', 503);
+            }
+            $prev = PageClaimRolePolicy::effective($stored);
+            if ($prev === $new) {
+                return ['changed' => false];
+            }
+            PageTeamSettings::write($pageId, $new, $actorId, time());
+            $appended = Log::append([
+                'action'          => 'team_permissions_changed',
+                'page_id'         => $pageId,
+                'subject_user_id' => $actorId,
+                'actor_kind'      => 'member',
+                'actor_user_id'   => $actorId,
+                'payload'         => ['prev' => $prev, 'new' => $new],
+            ]);
+
+            return ['changed' => true, 'appended' => $appended];
+        }, static function (array $done) use ($actorId, $pageId): array {
+            if ($done['changed'] === true) {
+                self::afterChange('permissions_changed', $pageId, $actorId, $actorId, 'member', ['membership_id' => 0, 'role' => '']);
+            }
+
+            return ['ok' => true, 'changed' => (bool) $done['changed']];
+        }, [$pageId]);
+
+        if (($result['ok'] ?? false) === true) {
+            return ['ok' => true, 'changed' => (bool) ($result['changed'] ?? false)];
+        }
+        $reason = (string) ($result['reason'] ?? 'unavailable');
+        if ($reason === 'forbidden') {
+            self::auditRefusedEscalation($actorId, $pageId, 'change_permissions', null);
+        }
+        $out = self::refused($reason, (int) ($result['status'] ?? 503));
+        if ($reason === 'invalid_field' && is_string($new)) {
+            $out['field'] = $new;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Re-confirm a member with the actor's password, so powers that reach
+     * delegators (newly granted to their role after they joined without one)
+     * apply to them. The owner re-confirms anyone; an administrator only a
+     * representative whose every power they hold (the invite rule). Never
+     * oneself. An already re-confirmed member is a no-op, with no password spent.
+     *
+     * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function reconfirm(int $actorId, int $pageId, int $membershipId, ?string $stepUpId): array
+    {
+        if ($actorId <= 0 || $pageId <= 0 || $membershipId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $targetRole = null;
+        $result     = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($actorId, $pageId, $membershipId, $stepUpId, &$targetRole): array {
+            $actor  = self::actingMember($actorId, $pageId);
+            $member = ClaimRepository::teamMembershipForUpdate($membershipId);
+            if ($member === null || $member['page_id'] !== $pageId || $member['status'] !== ClaimStatus::ACTIVE) {
+                throw new RelationshipRefusal('membership_not_found', 404);
+            }
+            $targetRole = $member['role'];
+            if ($member['user_id'] === $actorId
+                || !PageClaimRolePolicy::mayInvite($actor['role'], $member['role'], PageTeamSettings::read($pageId), $actor['reconfirmed'])
+            ) {
+                throw new RelationshipRefusal('role_not_allowed', 409);
+            }
+            if ($member['reconfirmed']) {
+                return ['membership_id' => $membershipId, 'user_id' => $member['user_id'], 'role' => $member['role'], 'changed' => false];
+            }
+            self::spendPassword($actorId, $stepUpId, self::ACTION_RECONFIRM, $pageId, $member['user_id'], $member['role'], true);
+            ClaimRepository::updateTeamMembership($member, ['reconfirmed' => 1]);
+            $appended = Log::append([
+                'action'          => 'team_member_reconfirmed',
+                'page_id'         => $pageId,
+                'subject_user_id' => $member['user_id'],
+                'actor_kind'      => 'member',
+                'actor_user_id'   => $actorId,
+                'payload'         => [
+                    'membership_id' => $membershipId,
+                    'role'          => $member['role'],
+                    'prev'          => ['reconfirmed' => false],
+                    'new'           => ['reconfirmed' => true],
+                ],
+            ]);
+
+            return ['membership_id' => $membershipId, 'user_id' => $member['user_id'], 'role' => $member['role'], 'changed' => true, 'appended' => $appended];
+        }, static fn (array $done): array => $done['changed'] === true
+            ? self::afterChange('reconfirmed', $pageId, (int) $done['user_id'], $actorId, 'member', $done)
+            : ['ok' => true, 'membership_id' => (int) $done['membership_id']], [$pageId]);
+
+        return self::finish($result, $actorId, $pageId, 'reconfirm', $targetRole);
     }
 
     /**
