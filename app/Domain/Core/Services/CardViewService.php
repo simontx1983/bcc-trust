@@ -56,6 +56,7 @@ use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
+use BCC\Trust\Core\Support\ScoreState;
 use BCC\Trust\Core\ValueObjects\OwnerVerification;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
@@ -248,10 +249,32 @@ final class CardViewService
         }
 
         $pageId = (int) $post->ID;
+
+        // ⚠⚠ THREE OUTCOMES, NOT TWO: the row, "not projected", and "the
+        // read did not run". `$rm === null` cannot tell the last two apart
+        // (F-101), and `$scoreState` is the field that must not guess —
+        // see {@see \BCC\Trust\Core\Support\ScoreState}. The SCORE itself is
+        // unchanged in every case, including a failed read, so nothing a
+        // client already renders moves.
         if ($prefetched !== null && isset($prefetched['read_models'])) {
-            $rm = $prefetched['read_models'][$pageId] ?? null;
+            $rm         = $prefetched['read_models'][$pageId] ?? null;
+            $rmReadable = empty($prefetched['read_models_unreadable']);
         } else {
-            $rm = $this->pageReadModelRepo->getByPageId($pageId);
+            $fetched    = $this->pageReadModelRepo->getByPageIdOrFail($pageId);
+            $rmReadable = $fetched !== false;
+            $rm         = $rmReadable ? $fetched : null;
+        }
+
+        // Not projected is a FACT about the page — `ValidatorPageMinter`
+        // seeds no score row, so it is the normal state of every minted
+        // validator page, which is the case the directory showed as
+        // `Trust 50` on every card. A read we could not trust says nothing.
+        if (!$rmReadable) {
+            $scoreState = null;
+        } else {
+            $scoreState = $rm !== null
+                ? ScoreState::forReadModel($rm)
+                : ScoreState::UNSCORED;
         }
 
         $tier        = $rm !== null ? (string) $rm->reputation_tier : 'neutral';
@@ -430,6 +453,10 @@ final class CardViewService
             // pages receive null rather than another operator's profile.
             'operator_profile'   => self::shapeOperatorProfile($operatorProfile, $operatorProfileLogo),
             'trust_score'         => $trustScore,
+            // Has anything ever moved that number? `unscored` / `scored`,
+            // or null when the read could not be trusted. The client prints
+            // the word; this is the fact. {@see \BCC\Trust\Core\Support\ScoreState}
+            'score_state'         => $scoreState,
             'reputation_tier'     => $tier,
             // v1.57: entity cards now carry the SAME trust vocabulary as
             // members. They used to emit rarity words here and a null
@@ -823,6 +850,20 @@ final class CardViewService
 
         $tier        = $this->reputationRepo->getTier($userId);
         $trustScore  = (int) round($this->reputationRepo->getScore($userId));
+
+        // ⭐ No new accessor needed here: ReputationRepository already
+        // answers tri-state (the row, null for "no row — a new member",
+        // false for "the read did not run"), and this reuses it rather than
+        // adding a second convention. `getScore()` above keeps collapsing
+        // all three into the neutral default, so the NUMBER is unchanged.
+        //
+        // ⚠ `=== false` on purpose: a loose falsy check would read "no row"
+        // as "unknown" and the card would say nothing where it should say
+        // `unscored` — that repository's own docblock carries the warning.
+        $repRow     = $this->reputationRepo->getByUserIdOrFail($userId);
+        $scoreState = $repRow === false
+            ? null
+            : ($repRow !== null ? ScoreState::forReputationRow($repRow) : ScoreState::UNSCORED);
         $resolvedHandle = self::resolveMemberHandle($user);
         // §J.6 viewer_attestation on member cards. Member card
         // target_kind is `user_profile` per §J.1. Anon viewers get
@@ -871,6 +912,10 @@ final class CardViewService
             'bio'                 => self::resolveMemberBio($user, $viewerId),
             'cover_photo_url'     => self::resolveMemberCoverUrl($userId),
             'trust_score'         => $trustScore,
+            // {@see \BCC\Trust\Core\Support\ScoreState} — same field, same
+            // vocabulary as the entity card above, so one client branch
+            // serves both.
+            'score_state'         => $scoreState,
             'reputation_tier'     => $tier,
             // The member trust chip (Risky…Elite) — the sole tier vocabulary
             // since v1.57.

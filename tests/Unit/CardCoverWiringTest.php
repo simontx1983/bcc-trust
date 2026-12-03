@@ -231,6 +231,48 @@ final class CardCoverWiringTest extends TestCase
 
                 return 72.0;
             }
+
+            /**
+             * The member card now also asks whether anything has ever moved
+             * that score ({@see \BCC\Trust\Core\Support\ScoreState}), so
+             * this double has to answer it.
+             *
+             * ⚠ Returning a ROW, not null and not false. This suite is
+             * about `cover_photo_url`, and the three answers mean different
+             * things on a card: false would make it claim the score is
+             * unknown, null would make it claim no signals. A row with a
+             * vote on it is the ordinary case, and keeps every assertion
+             * here about the thing it tests.
+             *
+             * ⚠ Needed because the real method reads `$wpdb`, which this
+             * suite has none of — the parent constructor is skipped above.
+             * Production pays no extra query for the new call:
+             * `getScore()` already goes through `getByUserIdOrFail()` and
+             * memoises the row, so the card's second question is a memo hit.
+             *
+             * ⚠⚠ BUILT BY THE REAL MAPPER, not by hand. The first version
+             * of this double returned `['vote_count' => 3, …]` — the
+             * SELECT's column names — which `mapSelfPageRow()` renames to
+             * `total_votes_received`. A hand-built row can agree with a
+             * wrong reader and prove nothing; going through the mapper means
+             * a rename breaks this instead of being confirmed by it.
+             */
+            public function getByUserIdOrFail(int $userId): object|null|false
+            {
+                $m = new \ReflectionMethod(ReputationRepository::class, 'mapSelfPageRow');
+                $m->setAccessible(true);
+
+                /** @var object $row */
+                $row = $m->invoke($this, $userId, (object) [
+                    'total_score'        => 72.0,
+                    'reputation_tier'    => 'trusted',
+                    'contribution_bonus' => 0.0,
+                    'vote_count'         => 3,
+                    'last_calculated_at' => '2026-12-03 00:00:00',
+                ]);
+
+                return $row;
+            }
         };
 
         $this->inject($service, 'userViewService', $summary);
