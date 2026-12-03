@@ -2108,6 +2108,68 @@ class ClaimRepository {
     }
 
     /**
+     * The LIVE team rows on a page: active members, and invites that have
+     * not expired. Oldest first, at most TEAM_READ_LIMIT, read FAIL-CLOSED
+     * (the team cap and the owner-change clear). Expired invites can never
+     * be accepted, so leaving them out means however many pile up, they
+     * never push a live row out of the read.
+     *
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function liveTeamMembershipsForPageStrict(int $pageId, int $now): array
+    {
+        if ($pageId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND entity_id = %d AND {$roleSql}
+                AND (status = 'active' OR (status = 'invited' AND invite_expires_at > %s))
+              ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$roleArgs, gmdate('Y-m-d H:i:s', $now), self::TEAM_READ_LIMIT]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
+     * The invites $inviterId sent on a page that can still be accepted:
+     * status invited, not added by staff, not expired. Oldest first, at
+     * most TEAM_READ_LIMIT, read FAIL-CLOSED (an ending member's invites
+     * are cancelled with them, however many other rows the page holds).
+     *
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function liveInvitesSentByStrict(int $pageId, int $inviterId, int $now): array
+    {
+        if ($pageId <= 0 || $inviterId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND entity_id = %d AND {$roleSql}
+                AND status = 'invited' AND invited_by = %d AND added_by_staff = 0
+                AND invite_expires_at > %s
+              ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$roleArgs, $inviterId, gmdate('Y-m-d H:i:s', $now), self::TEAM_READ_LIMIT]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
      * C-b: the user's ACTIVE team membership on a page, the live
      * authorization read, FAIL-CLOSED (a failed read throws; it never reads
      * as "no role" to a caller that would then try another path). An invite

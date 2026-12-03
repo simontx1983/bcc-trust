@@ -10,6 +10,8 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository as StepUps;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
+use BCC\Trust\Onchain\Services\PageOwnershipAligner;
+use BCC\Trust\Onchain\Services\ValidatorRelationshipService;
 use BCC\Trust\Onchain\Services\ValidatorTeamService as Team;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -42,6 +44,8 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
     private const STAFF = 972005;
     private const PAGE  = 972101;
     private const CAP_BASE = 973000;
+    private const BULK_BASE = 975000;
+    private const PAGE2 = 972102;
 
     private int $validatorId = 0;
 
@@ -86,6 +90,8 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
             'DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id IN (%d, %d, %d, %d) OR user_id BETWEEN %d AND %d',
             self::OWNER, self::ADMIN, self::REP, self::OTHER, self::CAP_BASE, self::CAP_BASE + 99
         ));
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id BETWEEN %d AND %d', self::BULK_BASE, self::BULK_BASE + 9999));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", self::PAGE2));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . StepUps::table() . '` WHERE user_id IN (%d, %d, %d)', self::OWNER, self::ADMIN, self::STAFF));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'Team Fixture'");
@@ -97,6 +103,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         ));
         $wpdb->query("DELETE FROM `" . \BCC\Trust\Core\Database\TableRegistry::activity() . "` WHERE action LIKE 'validator_team_%'");
         delete_option(RelationshipLogAnchor::OPTION);
+        delete_option(PageOwnershipAligner::PENDING);
         // The page's invite allowance, both buckets the sliding window weighs
         // (RateLimiter keeps each as an options row: _transient_bcc_rl_ +
         // md5(key + '_b' + bucket)), so no count survives into the next test.
@@ -132,12 +139,13 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         }
     }
 
-    private static function seedMember(int $userId, string $role, string $status = 'active', bool $reconfirmed = true, ?int $expiresIn = 86400): int
+    private static function seedMember(int $userId, string $role, string $status = 'active', bool $reconfirmed = true, ?int $expiresIn = 86400, int $invitedBy = self::OWNER, bool $byStaff = false): int
     {
         global $wpdb;
         $wpdb->insert(ClaimRepository::table(), [
             'user_id' => $userId, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => '', 'chain_id' => 0,
-            'claim_role' => $role, 'status' => $status, 'verification_method' => 'team', 'invited_by' => self::OWNER,
+            'claim_role' => $role, 'status' => $status, 'verification_method' => 'team', 'invited_by' => $invitedBy,
+            'added_by_staff' => $byStaff ? 1 : 0,
             'invite_expires_at' => $expiresIn === null ? null : gmdate('Y-m-d H:i:s', time() + $expiresIn),
             'accepted_at' => $status === 'active' ? gmdate('Y-m-d H:i:s') : null, 'reconfirmed' => $reconfirmed ? 1 : 0,
         ]);
@@ -681,5 +689,300 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
     public function testAPageWithNoValidatorIsNotFound(): void
     {
         self::assertSame(self::refusal('not_a_validator_page', 404), Team::inviteByMember(self::OWNER, self::PAGE + 7, self::ADMIN, 'administrator', null));
+    }
+
+    // ── memberships the system ends (Phillip, 2026-12-02) ──────────────
+
+    /** @return list<array<mixed>> the bcc_validator_team_changed calls, in order */
+    private static function teamHooks(): array
+    {
+        return array_values(array_filter($GLOBALS['__actions'], static fn (array $a): bool => $a[0] === 'bcc_validator_team_changed'));
+    }
+
+    /** @return array<string, mixed> */
+    private function walletClaim(int $userId): array
+    {
+        return ValidatorRelationshipService::claimByWallet($userId, $this->validatorId, 'cosmos1proof' . $userId, 7, self::PAGE);
+    }
+
+    public function testARemovedMemberTakesTheirOpenInvitesWithThem(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $admin = self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN);                 // open, theirs: cancelled
+        self::seedMember(self::OTHER, 'representative', 'invited', true, -60, self::ADMIN);                 // expired: stays
+        self::seedMember(self::CAP_BASE, 'representative', 'invited', true, 86400);                          // the owner's: stays
+        self::seedMember(self::CAP_BASE + 1, 'representative', 'invited', true, 86400, self::ADMIN, true);   // added by staff: stays
+        self::seedMember(self::CAP_BASE + 2, 'representative', 'active', true, 86400, self::ADMIN);          // accepted: stays
+
+        self::assertTrue(Team::removeByMember(self::OWNER, self::PAGE, $admin, self::password(self::OWNER, Team::ACTION_REMOVE, self::ADMIN, 'administrator'))['ok']);
+
+        self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+        self::assertSame(
+            ['invited', 'invited', 'invited', 'active'],
+            [self::row(self::OTHER)['status'] ?? null, self::row(self::CAP_BASE)['status'] ?? null, self::row(self::CAP_BASE + 1)['status'] ?? null, self::row(self::CAP_BASE + 2)['status'] ?? null]
+        );
+        $log = self::log();
+        self::assertSame(['team_member_removed', 'team_member_removed'], array_column($log, 'action'));
+        self::assertSame(['system', null, self::REP], [$log[1]['actor_kind'], $log[1]['actor'], $log[1]['subject']]);
+        self::assertSame(['inviter_removed', self::ADMIN], [$log[1]['payload']['reason'] ?? null, $log[1]['payload']['inviter_user_id'] ?? null]);
+        self::assertSame(['removed', self::PAGE, self::REP, 0, 'system'], array_slice(self::teamHooks()[1] ?? [], 1, 5));
+        self::assertSame(2, self::audited('validator_team_removed'));
+        self::assertSame(self::refusal('not_pending', 409), Team::accept(self::REP, (int) (self::row(self::REP)['id'] ?? 0)));
+    }
+
+    /** Any member who sent invites, not only administrators (a representative the owner let manage representatives). */
+    public function testARepresentativesInvitesEndWithThem(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $rep = self::seedMember(self::REP, 'representative');
+        self::seedMember(self::OTHER, 'representative', 'invited', true, 86400, self::REP);
+
+        self::assertTrue(Team::removeByMember(self::OWNER, self::PAGE, $rep, null)['ok']);
+
+        self::assertSame(['revoked', 'revoked'], [self::row(self::REP)['status'] ?? null, self::row(self::OTHER)['status'] ?? null]);
+    }
+
+    public function testLeavingCancelsTheInvitesYouSent(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN);
+
+        self::assertTrue(Team::leave(self::ADMIN, self::PAGE)['ok']);
+
+        self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+        self::assertSame('inviter_removed', self::log()[1]['payload']['reason'] ?? null);
+    }
+
+    public function testAStaffRemovalCancelsTheMembersInvitesToo(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        $admin = self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN);
+
+        self::assertTrue(Team::removeByStaff(self::STAFF, self::PAGE, $admin, 'owner_requested', '', self::password(self::STAFF, Team::ACTION_REMOVE, self::ADMIN, 'administrator'))['ok']);
+
+        self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+    }
+
+    /** Stated reading: the first wallet or key proof on an UNOWNED page clears the team staff built there. */
+    public function testAProofOnAnUnownedPageClearsTheTeamStaffBuilt(): void
+    {
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::STAFF, true);
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::STAFF, true);
+
+        self::assertTrue($this->walletClaim(self::OTHER)['success']);
+
+        self::assertSame(['revoked', 'revoked'], [self::row(self::ADMIN)['status'] ?? null, self::row(self::REP)['status'] ?? null]);
+        $log = self::log();
+        self::assertSame(['team_member_removed', 'team_member_removed', 'owner_linked'], array_column($log, 'action'));
+        self::assertSame(
+            ['system', null, self::ADMIN, 'owner_changed', self::OTHER],
+            [$log[0]['actor_kind'], $log[0]['actor'], $log[0]['subject'], $log[0]['payload']['reason'] ?? null, $log[0]['payload']['new_owner_user_id'] ?? null]
+        );
+        self::assertSame(
+            [['removed', self::ADMIN, 'system'], ['removed', self::REP, 'system']],
+            array_map(static fn (array $h): array => [$h[1], $h[3], $h[5]], self::teamHooks())
+        );
+        self::assertSame(2, self::audited('validator_team_removed'));
+        self::assertSame(self::refusal('not_pending', 409), Team::accept(self::REP, (int) (self::row(self::REP)['id'] ?? 0)));
+    }
+
+    public function testAProofSupersedingAStaffOwnerClearsTheirTeam(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN);
+
+        $result = $this->walletClaim(self::OTHER);
+
+        self::assertSame([true, [self::OWNER]], [$result['success'], $result['superseded_user_ids']]);
+        self::assertSame(['revoked', 'revoked'], [self::row(self::ADMIN)['status'] ?? null, self::row(self::REP)['status'] ?? null]);
+        self::assertSame(['owner_superseded', 'team_member_removed', 'team_member_removed', 'owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    /**
+     * The same owner proving a page they already hold keeps the team they
+     * built. A page's owner is whoever holds its bound validators, so this
+     * is only reachable on a page bound to two validators: the owner holds
+     * one and proves the other (holding the proven one is the idempotent path).
+     */
+    public function testAnOwnerProvingThePageTheyHoldKeepsTheirTeam(): void
+    {
+        global $wpdb;
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', [
+            'wallet_link_id' => null, 'operator_address' => 'cosmosvaloper1team' . uniqid(), 'chain_id' => $chainId,
+            'moniker' => 'Team Fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+        $second = (int) $wpdb->insert_id;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $second]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OWNER, 'entity_type' => 'validator', 'entity_id' => $second, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        self::seedMember(self::ADMIN, 'administrator');
+        self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OWNER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+
+        $result = $this->walletClaim(self::OWNER);
+
+        self::assertSame([true, true], [$result['success'], $result['mirror_written']]);
+        self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame(['owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    /** A proof that does not take the page (another member still holds an owner row on it) clears nothing. */
+    public function testAProofThatDoesNotTakeThePageClearsNothing(): void
+    {
+        global $wpdb;
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => 'cosmos1x', 'chain_id' => 7,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::OTHER);
+
+        $result = $this->walletClaim(self::OWNER);
+
+        self::assertSame([true, false], [$result['success'], $result['mirror_written']]);
+        self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
+    }
+
+    public function testAProofRepeatedByTheSameOwnerClearsNothing(): void
+    {
+        self::assertTrue($this->walletClaim(self::OWNER)['success']);
+        self::seedMember(self::ADMIN, 'administrator');
+
+        self::assertTrue($this->walletClaim(self::OWNER)['success']);
+
+        self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame(['owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    // ── more rows than one read (review of #948) ────────────────────────
+
+    /** $count invites on the page from BULK_BASE + $from up, all sent by $inviter, expired or live. */
+    private static function bulkInvites(int $from, int $count, bool $expired, int $inviter = self::OWNER): void
+    {
+        global $wpdb;
+        $expires = gmdate('Y-m-d H:i:s', time() + ($expired ? -60 : 86400));
+        $values  = [];
+        for ($i = 0; $i < $count; $i++) {
+            $values[] = $wpdb->prepare(
+                "(%d, 'page', %d, '', 0, 'representative', 'invited', 'team', %d, 0, %s, 1)",
+                self::BULK_BASE + $from + $i, self::PAGE, $inviter, $expires
+            );
+        }
+        $wpdb->query('INSERT INTO `' . ClaimRepository::table() . '` (user_id, entity_type, entity_id, wallet_address, chain_id, claim_role, status, verification_method, invited_by, added_by_staff, invite_expires_at, reconfirmed) VALUES ' . implode(', ', $values));
+    }
+
+    public function testAnEndingMembersNewestInviteIsCancelledHoweverManyOlderRowsThePageHolds(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::bulkInvites(0, ClaimRepository::TEAM_READ_LIMIT + 1, true); // older, expired: fill a whole read
+        $admin = self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN); // newest, theirs
+
+        self::assertTrue(Team::leave(self::ADMIN, self::PAGE)['ok']);
+
+        self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+        self::assertSame(self::refusal('not_pending', 409), Team::accept(self::REP, (int) (self::row(self::REP)['id'] ?? 0)));
+        self::assertNotSame(0, $admin);
+    }
+
+    public function testTheTeamCapCountsLiveRowsHoweverManyExpiredInvitesComeFirst(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::bulkInvites(0, ClaimRepository::TEAM_READ_LIMIT, true);       // older, expired
+        self::bulkInvites(1000, Team::MAX_TEAM_SIZE, false);                 // newer, live: the team is full
+
+        self::assertSame(
+            self::refusal('invite_not_possible', 409),
+            Team::inviteByMember(self::OWNER, self::PAGE, self::REP, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::REP, 'representative'))
+        );
+        self::assertNull(self::row(self::REP));
+    }
+
+    public function testExpiredInvitesNeverBlockAnOwnersProof(): void
+    {
+        self::bulkInvites(0, ClaimRepository::TEAM_READ_LIMIT * 10 + 1, true); // past the clear's old bound
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::STAFF, true);
+
+        self::assertTrue($this->walletClaim(self::OTHER)['success']);
+
+        self::assertSame('revoked', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame(['team_member_removed', 'owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    /** A validator bound to two pages: a proof through one takes both, so both teams are cleared. */
+    public function testAProofClearsTheTeamOfEveryPageTheValidatorIsBoundTo(): void
+    {
+        global $wpdb;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE2, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::ADMIN, 'entity_type' => 'page', 'entity_id' => self::PAGE2, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'administrator', 'status' => 'active', 'verification_method' => 'team', 'invited_by' => self::STAFF,
+            'added_by_staff' => 1, 'invite_expires_at' => gmdate('Y-m-d H:i:s', time() + 86400), 'accepted_at' => gmdate('Y-m-d H:i:s'), 'reconfirmed' => 1,
+        ]);
+        $second = (int) $wpdb->insert_id;
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::STAFF, true);
+        self::assertSame(['state' => 'UNCLAIMED', 'user_id' => null], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE2));
+
+        self::assertTrue($this->walletClaim(self::OTHER)['success']);
+
+        self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OTHER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE2));
+        self::assertSame('revoked', (string) $wpdb->get_var($wpdb->prepare('SELECT status FROM `' . ClaimRepository::table() . '` WHERE id = %d', $second)));
+        self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+        $ends = array_values(array_filter(Log::rowsAfter(0, 50), static fn (object $r): bool => (string) $r->action === 'team_member_removed'));
+        self::assertEqualsCanonicalizing([self::PAGE, self::PAGE2], array_map(static fn (object $r): int => (int) $r->page_id, $ends));
+        self::assertEqualsCanonicalizing(
+            [[self::PAGE, self::REP], [self::PAGE2, self::ADMIN]],
+            array_map(static fn (array $h): array => [$h[2], $h[3]], self::teamHooks())
+        );
+    }
+
+    /** A proof that leaves the page contested (another member owns its other validator) takes nothing, so clears nothing. */
+    public function testAProofThatLeavesThePageContestedClearsNothing(): void
+    {
+        global $wpdb;
+        if (!function_exists('get_current_user_id')) {
+            // The resolver audits the page turning contested; this process only.
+            eval('function get_current_user_id(): int { return 0; }');
+        }
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', [
+            'wallet_link_id' => null, 'operator_address' => 'cosmosvaloper1team' . uniqid(), 'chain_id' => $chainId,
+            'moniker' => 'Team Fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+        $second = (int) $wpdb->insert_id;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $second]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OWNER, 'entity_type' => 'validator', 'entity_id' => $second, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        self::seedMember(self::ADMIN, 'administrator');
+
+        self::assertTrue($this->walletClaim(self::OTHER)['success']);
+
+        self::assertSame('AMBIGUOUS', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+        self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame([], array_values(array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_member_removed')));
+    }
+
+    /** More live invites from one member than one read holds (seeded past the cap): every batch is cancelled. */
+    public function testEveryBatchOfAnEndingMembersInvitesIsCancelled(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $admin = self::seedMember(self::ADMIN, 'administrator');
+        self::bulkInvites(0, ClaimRepository::TEAM_READ_LIMIT + 5, false, self::ADMIN);
+
+        self::assertTrue(Team::removeByMember(self::OWNER, self::PAGE, $admin, self::password(self::OWNER, Team::ACTION_REMOVE, self::ADMIN, 'administrator'))['ok']);
+
+        global $wpdb;
+        self::assertSame('0', (string) $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM `' . ClaimRepository::table() . "` WHERE entity_type = 'page' AND entity_id = %d AND status = 'invited' AND invited_by = %d",
+            self::PAGE,
+            self::ADMIN
+        )));
     }
 }

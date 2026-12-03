@@ -205,7 +205,14 @@ final class ValidatorRelationshipService
      *
      * The same user re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
-     * end is logged (team_member_removed, became_owner). The page mirror is a
+     * end is logged (team_member_removed, became_owner). Every page bound
+     * to the validator is locked, and each one the proof passes to the
+     * claimer from anyone else (a superseded staff owner, or no owner at all)
+     * has the rest of its live team ended in the same run (owner_changed):
+     * the proven owner starts with no team they did not choose. A page that
+     * stays its owner's, ends up contested, or still carries another user's
+     * owner row keeps its team. A staff owner proving their own page keeps
+     * it. The page mirror is a
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
      *
@@ -217,10 +224,25 @@ final class ValidatorRelationshipService
             return ['success' => false, 'error' => 'invalid_request', 'message' => 'Invalid claim.'];
         }
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId): array {
+        // Every page bound to the validator is locked: the proof can move the
+        // ownership (and so clear the team) of each of them, not only $pageId.
+        try {
+            $lockedPages = ClaimRepository::boundPagesFor('validator', $validatorId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return ['success' => false, 'error' => 'transient', 'message' => 'Could not complete the claim right now. Please try again.'];
+        }
+        if ($pageId > 0 && !in_array($pageId, $lockedPages, true)) {
+            $lockedPages[] = $pageId;
+        }
+        sort($lockedPages);
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages): array {
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
-            $page = ($pageId > 0 && in_array($pageId, ClaimRepository::boundPagesFor('validator', $validatorId), true)) ? $pageId : 0;
+            $bound = ClaimRepository::boundPagesFor('validator', $validatorId);
+            $page  = ($pageId > 0 && in_array($pageId, $bound, true)) ? $pageId : 0;
+            // The pages whose team this proof may clear: bound now AND locked here.
+            $teamPages = array_values(array_intersect($bound, $lockedPages));
 
             $mine   = null;
             $others = [];
@@ -238,6 +260,13 @@ final class ValidatorRelationshipService
                 if (self::lockedForStaff($other['verification_method'])) {
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
+            }
+            // Who owned each bound page before this proof: a page the proof
+            // passes to the claimer from anyone else starts with no team (the
+            // old owner's, or staff's, is cleared).
+            $ownersBefore = [];
+            foreach ($teamPages as $teamPage) {
+                $ownersBefore[$teamPage] = ClaimRepository::resolveVerifiedOperatorForPageStrict($teamPage);
             }
 
             $superseded = [];
@@ -272,11 +301,7 @@ final class ValidatorRelationshipService
             $mirror    = false;
             $converted = [];
             if ($page > 0) {
-                $otherOwnerOnPage = false;
-                foreach (ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $page) as $row) {
-                    $otherOwnerOnPage = $otherOwnerOnPage || $row['user_id'] !== $userId;
-                }
-                if (!$otherOwnerOnPage) {
+                if (!self::otherOwnerRowOnPage($page, $userId)) {
                     $teamRole = ClaimRepository::teamRoleOnPageForUpdate($userId, $page);
                     if ($teamRole !== null) {
                         $converted[$page] = $teamRole;
@@ -288,6 +313,20 @@ final class ValidatorRelationshipService
                 }
             }
             self::appendMembershipEnds($converted, $userId, $userId, 'member');
+            // A page is taken when it now resolves to the claimer, did not
+            // before, and no other user still holds an owner row on it (the
+            // mirror-skip case). Each taken page's team is cleared.
+            $clearedTeams = [];
+            foreach ($teamPages as $teamPage) {
+                $before = $ownersBefore[$teamPage];
+                $after  = ClaimRepository::resolveVerifiedOperatorForPageStrict($teamPage);
+                if ($after['state'] === ClaimRepository::OPERATOR_RESOLVED && $after['user_id'] === $userId
+                    && !($before['state'] === ClaimRepository::OPERATOR_RESOLVED && $before['user_id'] === $userId)
+                    && !self::otherOwnerRowOnPage($teamPage, $userId)
+                ) {
+                    $clearedTeams[$teamPage] = self::clearTeamForNewOwner($teamPage, $userId);
+                }
+            }
 
             $appended = Log::append([
                 'action'          => 'owner_linked',
@@ -304,11 +343,12 @@ final class ValidatorRelationshipService
             ]);
 
             return [
-                'claim_id'   => $claim['id'],
-                'appended'   => $appended,
-                'superseded' => $superseded,
-                'mirror'     => $mirror,
-                'page'       => $page,
+                'claim_id'     => $claim['id'],
+                'appended'     => $appended,
+                'superseded'   => $superseded,
+                'mirror'       => $mirror,
+                'page'         => $page,
+                'cleared_team' => $clearedTeams,
             ];
         }, static function (array $done) use ($userId, $validatorId): array {
             $pageId = (int) ($done['page'] ?? 0);
@@ -323,6 +363,13 @@ final class ValidatorRelationshipService
             if (!($done['idempotent'] ?? false)) {
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
                     self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
+                }
+            }
+            /** @var array<int, list<array{membership_id: int, user_id: int, role: string}>> $clearedTeams */
+            $clearedTeams = $done['cleared_team'] ?? [];
+            foreach ($clearedTeams as $clearedPage => $clearedTeam) {
+                if ($clearedTeam !== []) {
+                    self::safely('team_cleared', static fn () => ValidatorTeamService::announceSystemEnds((int) $clearedPage, $clearedTeam, 'owner_changed'));
                 }
             }
             if ($superseded !== []) {
@@ -345,7 +392,7 @@ final class ValidatorRelationshipService
                 'mirror_written'      => (bool) ($done['mirror'] ?? false),
                 'superseded_user_ids' => array_map(static fn (array $o): int => $o['user_id'], $superseded),
             ];
-        }, $pageId > 0 ? [$pageId] : []);
+        }, $lockedPages);
 
         if (($result['ok'] ?? false) !== true) {
             $reason = (string) ($result['reason'] ?? 'unavailable');
@@ -606,6 +653,63 @@ final class ValidatorRelationshipService
         }
 
         return $last;
+    }
+
+    /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
+    private const MAX_TEAM_CLEAR_ROUNDS = 10;
+
+    /**
+     * Does a user other than $userId hold a verified owner row on $page? Then
+     * a proof does not take that page: its mirror is skipped and its team
+     * is left alone.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function otherOwnerRowOnPage(int $page, int $userId): bool
+    {
+        foreach (ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $page) as $row) {
+            if ($row['user_id'] !== $userId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A DIFFERENT owner proved the page (Phillip, 2026-12-02): every live
+     * team row there ends, active members and invites that can still be
+     * accepted (staff invites included), so the proven owner starts with no
+     * team they did not choose. Each is revoked with one `team_member_removed`
+     * log row (`owner_changed`, actor 'system'). Runs inside claimByWallet()'s
+     * locked transaction, once per bound page the proof takes. On the
+     * requested page the claimer's own team row has already become their
+     * owner row (`became_owner`); on another bound page it ends here too.
+     * Expired invites are left as they are: they can never be accepted, and
+     * reading only live rows keeps the clear within its bound however many
+     * of them pile up.
+     *
+     * @return list<array{membership_id: int, user_id: int, role: string}>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     * @throws \RuntimeException when the team does not clear within the bound
+     */
+    private static function clearTeamForNewOwner(int $pageId, int $newOwnerId): array
+    {
+        $cleared = [];
+        $now     = time();
+        for ($round = 0; $round < self::MAX_TEAM_CLEAR_ROUNDS; $round++) {
+            $batch = ClaimRepository::liveTeamMembershipsForPageStrict($pageId, $now);
+            foreach ($batch as $member) {
+                ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
+                Log::append(ValidatorTeamService::systemEndEvent($member, 'owner_changed', ['new_owner_user_id' => $newOwnerId]));
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role']];
+            }
+            if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
+                return $cleared;
+            }
+        }
+
+        throw new \RuntimeException('The page team did not clear within the bound.');
     }
 
     /**
