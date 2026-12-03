@@ -368,7 +368,16 @@ final class RecordingStewardshipSweep extends StewardshipSweepService
     /** In-memory stand-in for the bcc_rank_stewardship_cursor wp_option. */
     public int $cursor;
 
-    /** True: the poster counts are unknown (the moderated posts could not be read). */
+    /**
+     * True: the poster counts are unknown.
+     *
+     * ⚠ EITHER read can cause it — the moderated posts, or the activity
+     * read itself (bcc-core #196). Which one is irrelevant here: this double
+     * replaces activityHeat() wholesale, so it pins only what run() does with
+     * a null. That the real method actually answers null on an untrusted
+     * activity read is pinned in GroupActivityHeatIntegrationTest::
+     * testStewardshipPosterCountIsUnknownWhenTheActivityReadFails.
+     */
     public bool $heatUnknown = false;
 
     /** @var list<int> Cursor values persisted, in order. */
