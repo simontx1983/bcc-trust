@@ -73,6 +73,35 @@ final class PageClaimVisibility
     public const KIND = 'page_claim';
 
     /**
+     * The activity module id that carries {@see self::KIND}.
+     *
+     * ⚠⚠ A LOCAL WIRE CONSTANT, DELIBERATELY, and this is the one
+     * duplication in the design. {@see self::hiddenFromRow()} is called from
+     * `CommentService` and `MemberProfileComposer`, paths that a dozen unit
+     * suites exercise with their own cut-down `FeedItemNormalizer` doubles —
+     * several declare `publicFeedModuleIds()` and nothing else. Reading
+     * bcc-core's `MODULE_TO_KIND` here made 14 of those tests fail on an
+     * undefined constant, for a reason that had nothing to do with what they
+     * test.
+     *
+     * The same trade-off {@see NoReactionsGate} makes, and for the same
+     * reason: a repeated wire value whose agreement is ASSERTED beats a
+     * compile-time dependency reaching into every caller's test doubles.
+     * `LiveShiftClaimPrivacyTest::testTheModuleIdsAreTheOnesCoreAssigns()`
+     * reads bcc-core's real map and fails if 201 ever means something other
+     * than `page_claim`, so the duplication cannot drift silently. That test
+     * lives there because it is the one file in this rule's set that loads
+     * the real `FeedItemNormalizer` rather than a suite double — which is
+     * the whole reason this constant exists.
+     *
+     * ⚠ The POLICY is not duplicated. Which kind is withheld, and from whom,
+     * lives only here; this constant is the wire value that names the kind
+     * on a raw row, nothing more. The feed paths never use it — they read
+     * the `post_kind` bcc-core already resolved.
+     */
+    public const MODULE_ID = '201';
+
+    /**
      * Must this item be withheld from this viewer?
      *
      * True only for a `page_claim` post read by someone other than its own
@@ -117,5 +146,43 @@ final class PageClaimVisibility
         $authorId = is_int($raw) ? $raw : (is_string($raw) && ctype_digit($raw) ? (int) $raw : 0);
 
         return $authorId !== $viewerId;
+    }
+
+    /**
+     * The same question, asked of a RAW `peepso_activities` row.
+     *
+     * ⭐ ONE CONVERSION, for every caller that reads activity rows without
+     * going through the feed hydration pipeline — the profile's `live_shift`
+     * and the comments listing today. Those callers each have a row, not a
+     * FeedItem, and writing the conversion at each of them is how the two
+     * drift: one would read `act_user_id`, the next would forget it and
+     * compare against a user id it happened to have in scope.
+     *
+     * ⚠ The module is matched against {@see self::MODULE_ID}, a local wire
+     * constant whose agreement with bcc-core's map is asserted by a test —
+     * see that constant for why it is not read from the map directly. Any
+     * other module is not withheld, which is right: this rule is about one
+     * kind.
+     *
+     * ⚠ Compared as a STRING. The column is a SMALLINT and wpdb hands it
+     * back as a numeric string, but a caller may well have an int, so both
+     * are normalised rather than trusted.
+     *
+     * @param object $row a row as `PeepSoActivityRepository` returns it
+     */
+    public static function hiddenFromRow(object $row, int $viewerId): bool
+    {
+        $module = isset($row->act_module_id) ? (string) $row->act_module_id : '';
+        if ($module !== self::MODULE_ID) {
+            return false;
+        }
+
+        return self::hiddenFrom(
+            [
+                'post_kind' => self::KIND,
+                'author'    => ['id' => (int) ($row->act_user_id ?? 0)],
+            ],
+            $viewerId
+        );
     }
 }
