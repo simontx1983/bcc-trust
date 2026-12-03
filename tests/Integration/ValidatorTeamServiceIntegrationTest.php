@@ -9,6 +9,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository as StepUps;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
 use BCC\Trust\Onchain\Services\ValidatorRelationshipService;
@@ -984,5 +985,283 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
             self::PAGE,
             self::ADMIN
         )));
+    }
+
+    // ── the permissions page (C2b-2) ────────────────────────────────────
+
+    public function testTheOwnerSeesThePermissionsPageWithTheDefaultsWhenNothingIsSaved(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+
+        $view = Team::permissionsView(self::OWNER, self::PAGE);
+
+        self::assertTrue($view['ok']);
+        self::assertSame(PageClaimRolePolicy::DEFAULTS, $view['roles']);
+        self::assertSame(PageClaimRolePolicy::DEFAULTS, $view['defaults']);
+        self::assertContains(PageClaimRolePolicy::LOCKED_CHANGE_PERMISSIONS, $view['locked']);
+        self::assertNull($view['updated_at']);
+        self::assertNull($view['updated_by']);
+    }
+
+    public function testOnlyTheOwnerSeesThePermissionsPage(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+
+        self::assertSame(self::refusal('forbidden', 403), Team::permissionsView(self::ADMIN, self::PAGE));
+        self::assertSame(self::refusal('forbidden', 403), Team::permissionsView(self::OTHER, self::PAGE));
+    }
+
+    public function testUnreadableSettingsAreUnavailableNeverTheDefaults(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings('not a grid');
+
+        self::assertSame(self::refusal('unavailable', 503), Team::permissionsView(self::OWNER, self::PAGE));
+    }
+
+    public function testTheOwnerSavesThePermissionsWithTheirPasswordAndTheLogKeepsBothGrids(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid['representative']['post_feed'] = true;
+
+        $result = Team::changePermissions(self::OWNER, self::PAGE, $grid, self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, ''));
+
+        self::assertSame(['ok' => true, 'changed' => true], $result);
+        $view = Team::permissionsView(self::OWNER, self::PAGE);
+        self::assertTrue($view['ok']);
+        self::assertSame($grid, $view['roles']);
+        self::assertSame(self::OWNER, $view['updated_by']);
+        self::assertNotNull($view['updated_at']);
+        $changes = array_values(array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_permissions_changed'));
+        self::assertCount(1, $changes);
+        self::assertSame('member', $changes[0]['actor_kind']);
+        self::assertSame(self::OWNER, $changes[0]['actor']);
+        self::assertEquals(PageClaimRolePolicy::DEFAULTS, $changes[0]['payload']['prev']);
+        self::assertEquals($grid, $changes[0]['payload']['new']);
+        self::assertSame(1, self::audited('validator_team_permissions_changed'));
+        self::assertSame(['permissions_changed'], array_map(static fn (array $a): string => $a[1], self::teamHooks()));
+    }
+
+    public function testSavingTheSameGridChangesNothing(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+
+        $result = Team::changePermissions(self::OWNER, self::PAGE, PageClaimRolePolicy::DEFAULTS, self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, ''));
+
+        self::assertSame(['ok' => true, 'changed' => false], $result);
+        self::assertSame([], array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_permissions_changed'));
+        $view = Team::permissionsView(self::OWNER, self::PAGE);
+        self::assertTrue($view['ok']);
+        self::assertNull($view['updated_by']);
+        self::assertSame([], self::teamHooks());
+    }
+
+    public function testSavingThePermissionsNeedsTheOwnersOwnPasswordBoundToThisChange(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid['administrator']['edit_links'] = false;
+
+        self::assertSame(self::refusal('password_required', 422), Team::changePermissions(self::OWNER, self::PAGE, $grid, null));
+        $other = self::password(self::OWNER, Team::ACTION_RECONFIRM, 0, '');
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::changePermissions(self::OWNER, self::PAGE, $grid, $other));
+        self::assertSame(PageClaimRolePolicy::DEFAULTS, Team::permissionsView(self::OWNER, self::PAGE)['roles'] ?? null);
+    }
+
+    public function testATeamMemberCannotChangeThePermissionsAndIsAuditedAStrangerIsNot(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid['administrator']['message_history_before_join'] = true;
+
+        self::assertSame(self::refusal('forbidden', 403), Team::changePermissions(self::ADMIN, self::PAGE, $grid, self::password(self::ADMIN, Team::ACTION_CHANGE_PERMISSIONS, 0, '')));
+        self::assertSame(1, self::audited('validator_team_escalation_refused'));
+        self::assertSame(self::refusal('forbidden', 403), Team::changePermissions(self::OTHER, self::PAGE, $grid, self::password(self::OTHER, Team::ACTION_CHANGE_PERMISSIONS, 0, '')));
+        self::assertSame(1, self::audited('validator_team_escalation_refused'));
+        self::assertSame(PageClaimRolePolicy::DEFAULTS, Team::permissionsView(self::OWNER, self::PAGE)['roles'] ?? null);
+    }
+
+    public function testAMalformedGridNamesTheFieldOnlyToTheOwnerAndSpendsNoPassword(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $bad = PageClaimRolePolicy::DEFAULTS;
+        $bad['administrator']['change_permissions'] = true;
+        $password = self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, '');
+
+        self::assertSame(
+            ['ok' => false, 'reason' => 'invalid_field', 'status' => 422, 'field' => 'roles.administrator.change_permissions'],
+            Team::changePermissions(self::OWNER, self::PAGE, $bad, $password)
+        );
+        self::assertSame(self::refusal('forbidden', 403), Team::changePermissions(self::ADMIN, self::PAGE, $bad, self::password(self::ADMIN, Team::ACTION_CHANGE_PERMISSIONS, 0, '')));
+        $good = PageClaimRolePolicy::DEFAULTS;
+        $good['administrator']['edit_community'] = false;
+        self::assertSame(['ok' => true, 'changed' => true], Team::changePermissions(self::OWNER, self::PAGE, $good, $password));
+    }
+
+    // ── reconfirm (C2b-2) ───────────────────────────────────────────────
+
+    public function testTheOwnerReconfirmsAMemberWithTheirPassword(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        $result = Team::reconfirm(self::OWNER, self::PAGE, $membership, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative'));
+
+        self::assertSame(['ok' => true, 'membership_id' => $membership], $result);
+        self::assertSame('1', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+        $rows = array_values(array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_member_reconfirmed'));
+        self::assertCount(1, $rows);
+        self::assertSame(self::REP, $rows[0]['subject']);
+        self::assertSame(self::OWNER, $rows[0]['actor']);
+        self::assertEquals(['reconfirmed' => false], $rows[0]['payload']['prev']);
+        self::assertEquals(['reconfirmed' => true], $rows[0]['payload']['new']);
+        self::assertSame(1, self::audited('validator_team_reconfirmed'));
+        self::assertSame(['reconfirmed'], array_map(static fn (array $a): string => $a[1], self::teamHooks()));
+    }
+
+    public function testAnAdministratorReconfirmsARepresentativeWhenTheyHoldEveryPowerOfTheRole(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        self::assertTrue(Team::reconfirm(self::ADMIN, self::PAGE, $membership, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::REP, 'representative'))['ok']);
+        self::assertSame('1', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
+
+    public function testAnAdministratorMissingAPowerOfTheRoleCannotReconfirmAndIsAudited(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings(['administrator' => ['publish_announcements' => false], 'representative' => ['publish_announcements' => true]]);
+        self::seedMember(self::ADMIN, 'administrator');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        self::assertSame(self::refusal('role_not_allowed', 409), Team::reconfirm(self::ADMIN, self::PAGE, $membership, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+        self::assertSame(1, self::audited('validator_team_escalation_refused'));
+    }
+
+    public function testNobodyReconfirmsThemselvesOrAnAdministratorBesideThem(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $self  = self::seedMember(self::ADMIN, 'administrator', 'active', false);
+        $other = self::seedMember(self::OTHER, 'administrator', 'active', false);
+
+        self::assertSame(self::refusal('role_not_allowed', 409), Team::reconfirm(self::ADMIN, self::PAGE, $self, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::ADMIN, 'administrator')));
+        self::assertSame(self::refusal('role_not_allowed', 409), Team::reconfirm(self::ADMIN, self::PAGE, $other, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::OTHER, 'administrator')));
+        self::assertSame('0', (string) (self::row(self::ADMIN)['reconfirmed'] ?? ''));
+        self::assertSame('0', (string) (self::row(self::OTHER)['reconfirmed'] ?? ''));
+    }
+
+    public function testReconfirmingAReconfirmedMemberIsANoOpWithNoPassword(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $membership = self::seedMember(self::REP, 'representative', 'active', true);
+
+        self::assertSame(['ok' => true, 'membership_id' => $membership], Team::reconfirm(self::OWNER, self::PAGE, $membership, null));
+        self::assertSame([], array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_member_reconfirmed'));
+        self::assertSame([], self::teamHooks());
+    }
+
+    public function testReconfirmNeedsAPasswordBoundToThatMember(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        self::assertSame(self::refusal('password_required', 422), Team::reconfirm(self::OWNER, self::PAGE, $membership, null));
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::reconfirm(self::OWNER, self::PAGE, $membership, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::ADMIN, 'representative')));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
+
+    public function testOnlyAnActiveMembershipOnThisPageIsReconfirmedAndOnlyByAMember(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $invite = self::seedMember(self::REP, 'representative', 'invited', false);
+        $active = self::seedMember(self::ADMIN, 'administrator', 'active', false);
+
+        self::assertSame(self::refusal('membership_not_found', 404), Team::reconfirm(self::OWNER, self::PAGE, $invite, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame(self::refusal('forbidden', 403), Team::reconfirm(self::OTHER, self::PAGE, $active, self::password(self::OTHER, Team::ACTION_RECONFIRM, self::ADMIN, 'administrator')));
+        self::assertSame('0', (string) (self::row(self::ADMIN)['reconfirmed'] ?? ''));
+    }
+
+    public function testUnreadableSettingsRefuseAPermissionsSaveNeverCompareAgainstTheDefaults(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings('not a grid');
+
+        self::assertSame(self::refusal('unavailable', 503), Team::changePermissions(self::OWNER, self::PAGE, PageClaimRolePolicy::DEFAULTS, self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, '')));
+        self::assertSame([], array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_permissions_changed'));
+    }
+
+    public function testAMemberWhoMayManageTheirOwnRoleStillCannotReconfirmThemselves(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings(['representative' => ['manage_representatives' => true]]);
+        $self = self::seedMember(self::REP, 'representative', 'active', true);
+
+        self::assertSame(self::refusal('role_not_allowed', 409), Team::reconfirm(self::REP, self::PAGE, $self, null));
+    }
+
+    public function testAMembershipOnAnotherPageIsNotFound(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        global $wpdb;
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::REP, 'entity_type' => 'page', 'entity_id' => self::PAGE + 1, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'representative', 'status' => 'active', 'verification_method' => 'team', 'invited_by' => self::OTHER,
+            'invite_expires_at' => gmdate('Y-m-d H:i:s', time() + 86400), 'accepted_at' => gmdate('Y-m-d H:i:s'), 'reconfirmed' => 0,
+        ]);
+        $elsewhere = (int) $wpdb->insert_id;
+
+        self::assertSame(self::refusal('membership_not_found', 404), Team::reconfirm(self::OWNER, self::PAGE, $elsewhere, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame('0', (string) $wpdb->get_var($wpdb->prepare('SELECT reconfirmed FROM `' . ClaimRepository::table() . '` WHERE id = %d', $elsewhere)));
+    }
+
+    // ── review of #950 ──────────────────────────────────────────────────
+
+    /** Unreadable settings are no answer: never judged, or audited, as the actor lacking the power. */
+    public function testUnreadableSettingsMakeAReconfirmUnavailableNeverAnAuditedRefusal(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings('not a grid');
+        self::seedMember(self::ADMIN, 'administrator');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        self::assertSame(self::refusal('unavailable', 503), Team::reconfirm(self::ADMIN, self::PAGE, $membership, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame(0, self::audited('validator_team_escalation_refused'));
+        self::assertSame(self::refusal('unavailable', 503), Team::reconfirm(self::OWNER, self::PAGE, $membership, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
+
+    public function testAPermissionsStepUpIsSpentOnceAndCannotBeReplayed(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $password = self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, '');
+        $first    = PageClaimRolePolicy::DEFAULTS;
+        $first['representative']['post_feed'] = true;
+        $second   = PageClaimRolePolicy::DEFAULTS;
+        $second['administrator']['edit_links'] = false;
+
+        self::assertSame(['ok' => true, 'changed' => true], Team::changePermissions(self::OWNER, self::PAGE, $first, $password));
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::changePermissions(self::OWNER, self::PAGE, $second, $password));
+        self::assertSame($first, Team::permissionsView(self::OWNER, self::PAGE)['roles'] ?? null);
+    }
+
+    public function testAReconfirmStepUpIsSpentOnceAndCannotBeReplayed(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+        $password   = self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative');
+
+        self::assertTrue(Team::reconfirm(self::OWNER, self::PAGE, $membership, $password)['ok']);
+        $wpdb->update(ClaimRepository::table(), ['reconfirmed' => 0], ['id' => $membership]); // not re-confirmed again, as if it had never happened
+
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::reconfirm(self::OWNER, self::PAGE, $membership, $password));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
     }
 }
