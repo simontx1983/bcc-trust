@@ -244,7 +244,23 @@ final class PublicIndexRepository
         $where = "bcc_pub_acc.usr_role NOT IN ({$roles})"
             . ' AND bcc_pub_acc.usr_profile_acc <= ' . self::PUBLIC_PROFILE_ACC_MAX
             . $suspension['where']
-            . ' AND ' . UserSyncRepository::listingOptOutSql("{$wpdb->users}.ID", $withLegacyOptOut);
+            . ' AND ' . UserSyncRepository::listingOptOutSql("{$wpdb->users}.ID", $withLegacyOptOut)
+            // Accounts staff marked as not-for-public-surfaces. A SEPARATE
+            // clause from the member's own opt-out above, ANDed with it, so
+            // neither setting can mask the other — see
+            // UserSyncRepository::publicExclusionSql().
+            //
+            // ⚠ This predicate is built ONCE and serves both the sitemap
+            // list and the single-member check behind the profile's
+            // `indexable` flag, so the sitemap and a page's robots tag
+            // cannot disagree about a flagged account. That is the whole
+            // reason this method exists.
+            //
+            // ⚠ NO ADMIN EXEMPTION here, unlike the directory and search:
+            // the public index never exempts anyone (see the class
+            // docblock). An administrator's own view of a sitemap is not a
+            // reason to publish a test account to search engines.
+            . ' AND ' . UserSyncRepository::publicExclusionSql("{$wpdb->users}.ID");
 
         return [$from, $where];
     }

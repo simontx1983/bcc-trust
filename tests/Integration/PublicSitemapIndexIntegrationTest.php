@@ -50,6 +50,10 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
     private static function members(): array
     {
         $hide   = 'peepso_is_hide_profile_from_user_listing';
+        // The staff-set exclusion, read from the repository that writes it
+        // rather than retyped, so a key change cannot leave this fixture
+        // asserting a key nothing uses.
+        $staffHide = \BCC\Trust\Core\Repositories\PublicExclusionRepository::META_KEY;
         $member = ['member', 10];
 
         return [
@@ -82,6 +86,19 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             951829 => ['f518-hide-off-legacy-on', $member, null, [[$hide, '0'], ['bcc_privacy_discovery_optout', '1']], false, "hide '0' but legacy '1', fold not done"],
             951830 => ['f518-hide-on', $member, null, [[$hide, 'on']], false, 'hide stored as "on"'],
             951831 => ['f518-hide-true', $member, null, [[$hide, 'true']], false, 'hide stored as "true"'],
+            // The staff-set "keep off public surfaces" flag. One row here
+            // proves BOTH properties on a real engine, because
+            // testEachMemberIsListedExactlyWhenEveryRuleAllowsIt() and
+            // testIsIndexableAgreesWithTheListForEveryMember() both walk
+            // this table — so the sitemap and the profile's robots tag
+            // cannot disagree about a flagged account.
+            951832 => ['f518-staff-hidden', $member, null, [[$staffHide, '1']], false, 'staff marked the account off public surfaces'],
+            // ⚠ Anti-vacuity, and the difference from the member's own
+            // opt-out above: ONLY the exact '1' counts. The opt-out folds
+            // several legacy spellings ('yes', 'true', 'on'); this key has
+            // one writer and no history, so anything else is not a flag.
+            951833 => ['f518-staff-flag-off', $member, null, [[$staffHide, '0']], true, "the staff flag reading '0' does not hide"],
+            951834 => ['f518-staff-flag-yes', $member, null, [[$staffHide, 'yes']], true, '"yes" is not an on-value for this flag, unlike the member opt-out'],
         ];
     }
 

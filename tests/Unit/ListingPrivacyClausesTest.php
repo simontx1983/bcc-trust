@@ -91,7 +91,114 @@ final class ListingPrivacyClausesTest extends TestCase
         return $q;
     }
 
+    /** The staff-set exclusion's predicate, as the user query must carry it. */
+    private static function publicExclusionClause(): string
+    {
+        return UserSyncRepository::publicExclusionSql($GLOBALS['wpdb']->users . '.ID');
+    }
+
+    // ── the staff-set public exclusion: same path, same gating ───────
+
+    /**
+     * ⭐ The clause the directory AND bcc-search both inherit. Both build
+     * their query through `PeepSoUserSearch`, so both arrive here; bcc-search
+     * references no bcc-trust class at all and needs no copy of this rule.
+     */
+    public function testASearchExcludesStaffFlaggedAccounts(): void
+    {
+        $q = $this->searchQuery();
+
+        self::assertStringContainsString(
+            ' AND ' . self::publicExclusionClause(),
+            $q->query_where,
+            'a flagged account must be excluded in the query'
+        );
+    }
+
+    /**
+     * ⚠⚠ BOTH clauses, ANDed, neither replacing the other. They are
+     * different settings with different owners, and a member turning their
+     * own listing back on must not un-hide a staff-flagged test account.
+     */
+    public function testBothExclusionsApplyTogether(): void
+    {
+        $q = $this->searchQuery();
+
+        self::assertStringContainsString(' AND ' . self::optOutClause(), $q->query_where);
+        self::assertStringContainsString(' AND ' . self::publicExclusionClause(), $q->query_where);
+    }
+
+    /**
+     * ⚠ And the two use different table aliases, so MySQL accepts the
+     * statement. A shared alias would make it fail outright with "Not unique
+     * table/alias" — a listing that fails hard rather than filtering wrongly,
+     * but a listing that fails.
+     */
+    public function testTheTwoClausesDoNotCollideOnAnAlias(): void
+    {
+        $where = $this->searchQuery()->query_where;
+
+        // ⚠ Count the alias DECLARATIONS, not every mention: each clause
+        // names its own alias four times (the FROM, then three columns), so
+        // counting the bare word measures nothing.
+        self::assertSame(1, substr_count($where, 'wp_usermeta bcc_optout'), 'one opt-out alias declared');
+        self::assertSame(1, substr_count($where, 'wp_usermeta bcc_pubx'), 'one public-exclusion alias declared');
+        self::assertNotSame('bcc_optout', 'bcc_pubx');
+    }
+
+    public function testFilteringTwiceAppendsThePublicExclusionOnce(): void
+    {
+        $q = $this->searchQuery();
+        PrivacySettings::filterPeepSoUserQuery($q);
+
+        self::assertSame(
+            1,
+            substr_count($q->query_where, self::publicExclusionClause()),
+            'pre_user_query can fire again on the same object'
+        );
+    }
+
+    /**
+     * ⚠ Anti-vacuity: an UNFLAGGED query gets neither clause. Without this,
+     * a filter that appended unconditionally would pass everything above
+     * while also hiding flagged accounts from group rosters — which the
+     * owner's 2026-11-12 decision keeps out of scope.
+     */
+    public function testAnUnflaggedQueryGetsNoPublicExclusion(): void
+    {
+        $q = $this->query();
+        PrivacySettings::filterPeepSoUserQuery($q);
+
+        self::assertStringNotContainsString(self::publicExclusionClause(), $q->query_where);
+    }
+
+    /**
+     * ⚠ ADMINS ARE EXEMPT, through the same gating the opt-out uses: staff
+     * have to be able to find the accounts they flagged. The args filter
+     * never flags an admin's query, so neither clause is added.
+     */
+    public function testAdminsAreExemptFromThePublicExclusion(): void
+    {
+        $GLOBALS['__bcc_lp']['admin'] = true;
+
+        $q = $this->searchQuery();
+
+        self::assertArrayNotHasKey(PrivacySettings::QV_EXCLUDE_SEARCH_OPTOUT, $q->query_vars);
+        self::assertStringNotContainsString(self::publicExclusionClause(), $q->query_where);
+    }
+
+    /** No `meta_query` form of the staff flag is left on the query. */
+    public function testNoMetaQueryFormOfThePublicExclusionIsLeft(): void
+    {
+        $q    = $this->searchQuery();
+        $json = (string) json_encode($q->query_vars);
+
+        self::assertStringNotContainsString('_bcc_excluded_from_public', $json);
+        self::assertStringContainsString('_bcc_excluded_from_public', self::publicExclusionClause());
+    }
+
     public function testASearchExcludesOptOutsWithTheSharedPredicate(): void
+
     {
         $q = $this->searchQuery();
 
