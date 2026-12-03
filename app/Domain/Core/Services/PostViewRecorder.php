@@ -128,10 +128,30 @@ final class PostViewRecorder
                 ViewerFingerprint::PURPOSE_VIEW
             );
 
+            // ⭐ THE WINDOW IS KEYED ON THE NETWORK ALONE WHEN SIGNED OUT
+            // (F-622, private tracker). The daily-unique code above keeps
+            // every signal it has; this one deliberately takes less, because
+            // the repeat window is the check that decides whether a view is
+            // counted at all, and it must not depend on anything the caller
+            // supplies. A signed-IN reader is unchanged: both codes resolve
+            // from the user id.
+            //
+            // ⚠ Its own purpose, so the two code spaces stay disjoint — see
+            // {@see ViewerFingerprint::PURPOSE_VIEW_WINDOW}.
+            $windowHash = $viewerId > 0
+                ? $hash
+                : ViewerFingerprint::forDay(
+                    $day,
+                    $viewerId,
+                    IpResolver::getClientIp(),
+                    '',
+                    ViewerFingerprint::PURPOSE_VIEW_WINDOW
+                );
+
             // 30-minute window: a refresh does not make a second view.
             // Checked BEFORE the daily claim so a repeat inside the window
             // costs no DB work at all.
-            if (!self::claimViewWindow($actId, $hash)) {
+            if (!self::claimViewWindow($actId, $windowHash)) {
                 return 'ignored_repeat_window';
             }
 
