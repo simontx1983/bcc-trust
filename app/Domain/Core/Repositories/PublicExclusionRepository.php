@@ -13,8 +13,9 @@
  *
  * One user meta key, {@see self::META_KEY}, written only by
  * {@see \BCC\Trust\Core\Admin\PublicExclusionUserField} behind
- * `edit_users`-grade capability. There is deliberately no REST route, no
- * self-service control and no per-post variant:
+ * `manage_options` — the capability every other BCC admin surface
+ * requires, and the one that field actually checks. There is deliberately
+ * no REST route, no self-service control and no per-post variant:
  *
  *   - **account-level, not post-level** — it covers every post the account
  *     has already made and every one it makes later, with no backfill and

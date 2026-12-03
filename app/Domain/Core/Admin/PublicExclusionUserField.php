@@ -36,7 +36,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Admin;
 
+use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Repositories\PublicExclusionRepository;
+use BCC\Trust\Core\Security\AuditLogger;
 use WP_User;
 
 if (!defined('ABSPATH')) {
@@ -128,20 +130,62 @@ final class PublicExclusionUserField
         }
 
         $wanted = isset($_POST[self::FIELD]);
-        if ($wanted) {
-            update_user_meta($userId, PublicExclusionRepository::META_KEY, PublicExclusionRepository::META_ON);
-        } else {
-            delete_user_meta($userId, PublicExclusionRepository::META_KEY);
+
+        // ⚠ THE RETURN VALUE OF THESE TWO IS NOT A SIGNAL.
+        // `update_user_meta()` answers false for an UNCHANGED value exactly
+        // as for a failed write, and `delete_user_meta()` answers false when
+        // there was nothing to delete — so "did the database accept this?"
+        // cannot be read off either. {@see DbWriteCheck} exists for this
+        // ambiguity and uses `$wpdb->last_error` instead; it is a
+        // last-resort check and its own docblock says what it cannot see.
+        $accepted = DbWriteCheck::run(static function () use ($userId, $wanted) {
+            return $wanted
+                ? update_user_meta($userId, PublicExclusionRepository::META_KEY, PublicExclusionRepository::META_ON)
+                : delete_user_meta($userId, PublicExclusionRepository::META_KEY);
+        });
+
+        // A staff decision that changes where ANOTHER member's posts appear,
+        // so it is a state transition and belongs in the audit log — who
+        // changed it, for whom, and to what. (`pattern-registry.md` forbids
+        // auditing READ paths; this is a write.)
+        //
+        // ⚠ `accepted` is recorded rather than assumed. A row claiming a
+        // change the database refused would be worse than no row, because the
+        // log is what someone reads when they cannot work out why an account
+        // is still visible.
+        AuditLogger::log(
+            'public_exclusion_changed',
+            $userId,
+            ['excluded' => $wanted, 'accepted' => $accepted],
+            'user'
+        );
+
+        if (!$accepted) {
+            // Visible to operators now; the admin screen itself still says
+            // nothing, which is the follow-up noted on the PR — the
+            // user-profile screen has no per-save notice mechanism in this
+            // plugin, and a transient-based one for a single field is more
+            // machinery than this warrants.
+            \BCC\Core\Log\Logger::error(
+                '[bcc-trust] the not-for-public-surfaces flag was not saved',
+                ['target' => $userId, 'wanted' => $wanted]
+            );
         }
 
         // ⚠⚠ The shared hot-feed pages have to go, or the flagged
-        // account's posts sit on the signed-out landing page for up to
-        // HOT_CACHE_TTL while the warm cron keeps writing them back — a
-        // visibility instruction that lands "in about five minutes, most of
-        // the time" is not one. FeedRankingService::registerIdentityHooks()
-        // listens for this and drops every cached anon page, which is what
-        // it already does for an account deletion, a handle change and a
-        // profile made private.
+        // account's posts sit on the signed-out landing page while the warm
+        // cron keeps writing them back.
+        // FeedRankingService::registerIdentityHooks() listens for this and
+        // drops every cached anon page, which is what it already does for an
+        // account deletion, a handle change and a profile made private.
+        //
+        // ⚠ NOT INSTANT, and nothing here should be described as if it
+        // were. Two windows survive this, both pre-existing and shared with
+        // those five events: a build already in flight can write the old
+        // page back after the drop, and the anonymous response carries
+        // `public, max-age=60, stale-while-revalidate=120`, so a browser or
+        // intermediary may hold a page beyond the server's reach. Acceptable
+        // for test accounts; it would not be for a real privacy control.
         //
         // ⚠ Fired UNCONDITIONALLY, not only when the value changed:
         // update_user_meta() answers false for an unchanged value exactly as
