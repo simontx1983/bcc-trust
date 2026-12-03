@@ -78,7 +78,6 @@ final class PostReachRepository
      */
     public const DEDUPE_MAX_ROWS = 200000;
 
-    /** Bounded age-delete: rows per batch, and max batches per sweep. */
     /**
      * Cap on one batched views read. A feed page is tens of items; this is
      * a guard against an unbounded `IN (...)`, and past it the read answers
@@ -86,6 +85,7 @@ final class PostReachRepository
      */
     public const MAX_BATCH_POSTS = 200;
 
+    /** Bounded age-delete: rows per batch, and max batches per sweep. */
     private const CLEANUP_BATCH_SIZE     = 5000;
     private const CLEANUP_MAX_ITERATIONS = 20;
 
