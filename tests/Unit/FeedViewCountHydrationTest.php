@@ -223,6 +223,48 @@ final class FeedViewCountHydrationTest extends TestCase
         self::assertSame(40, $out[0]['view_count']);
     }
 
+    /**
+     * ⭐⭐ THE FAIL-CLOSED CASE THE GATE'S FIX EXISTS FOR. A post IS in a
+     * group — `peepso_group_id` says so — but its group context did not
+     * resolve, so `hydrateGroupContexts()` attached NO `group` block. A gate
+     * keyed on that block's presence reads the row as "not in a group" and
+     * publishes its count to a non-member. Keyed on the recorded meta, the
+     * membership check runs and its unknown answer withholds the figure.
+     *
+     * ⚠ The item deliberately carries no `group` key at all.
+     */
+    public function testAGroupPostWithNoResolvedContextIsStillGated(): void
+    {
+        $GLOBALS['__bcc_views']['views'] = [self::ACT_A => 40];
+
+        $out = $this->hydrate(
+            [$this->post(self::ACT_A, self::EXT_A)],
+            self::VIEWER,
+            [0 => self::GROUP]
+        );
+
+        self::assertArrayNotHasKey('view_count', $out[0], 'an unresolvable group must not leak the count');
+    }
+
+    /**
+     * ⭐ THE CONTROL for the case above: the same post, for a viewer who IS
+     * a member, publishes its count. Without this, a gate that withheld
+     * everything once the map was non-empty would pass the test above.
+     */
+    public function testAMemberStillSeesTheCountWhenTheContextDidNotResolve(): void
+    {
+        $GLOBALS['__bcc_views']['views'] = [self::ACT_A => 40];
+        $GLOBALS['__bcc_gate_fixture']['status_map'][self::VIEWER . ':' . self::GROUP] = 'member';
+
+        $out = $this->hydrate(
+            [$this->post(self::ACT_A, self::EXT_A)],
+            self::VIEWER,
+            [0 => self::GROUP]
+        );
+
+        self::assertSame(40, $out[0]['view_count']);
+    }
+
     // ──────────────────────────────────────────────────────────────────
     // N+1
     // ──────────────────────────────────────────────────────────────────
@@ -296,9 +338,17 @@ final class FeedViewCountHydrationTest extends TestCase
      * @param  list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
-    private function hydrate(array $items, int $viewerId): array
+    private function hydrate(array $items, int $viewerId, array $groupIdsByItemIndex = []): array
     {
         $pipeline = (new ReflectionClass(FeedHydrationPipeline::class))->newInstanceWithoutConstructor();
+
+        // What hydrateGroupContexts() records from `peepso_group_id` before
+        // it looks a context up. Empty here means "no group stage ran",
+        // which is the fallback path every other case exercises.
+        if ($groupIdsByItemIndex !== []) {
+            $prop = (new ReflectionClass(FeedHydrationPipeline::class))->getProperty('groupIdsByItemIndex');
+            $prop->setValue($pipeline, $groupIdsByItemIndex);
+        }
 
         $m = new ReflectionMethod(FeedHydrationPipeline::class, 'hydrateViewCounts');
         $m->setAccessible(true);

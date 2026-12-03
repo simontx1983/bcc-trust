@@ -459,6 +459,15 @@ final class FeedHydrationPipeline
                 $allGroupIds[$gid]     = true;
             }
         }
+
+        // ⭐ RECORDED HERE, BEFORE THE LOOKUP AND BEFORE THE EARLY RETURNS.
+        // Every later stage's leak gate reads this rather than the `group`
+        // block, because the block is absent in precisely the cases that
+        // need gating most — an unresolvable context, or a context read
+        // that answered nothing at all.
+        // {@see $groupIdsByItemIndex}, {@see unreadableGroupExternalIds()}.
+        $this->groupIdsByItemIndex = $groupIdsByItem;
+
         if ($allGroupIds === []) {
             return $items;
         }
@@ -1708,10 +1717,15 @@ final class FeedHydrationPipeline
     private function unreadableGroupExternalIds(array $items, int $viewerId): array
     {
         $gated = [];
-        foreach ($items as $item) {
-            $groupId = isset($item['group']) && is_array($item['group'])
-                ? (int) ($item['group']['id'] ?? 0)
-                : 0;
+        foreach ($items as $idx => $item) {
+            // The recorded meta first; the block only when no group stage
+            // has run for these items. {@see $groupIdsByItemIndex}.
+            $groupId = (int) ($this->groupIdsByItemIndex[$idx] ?? 0);
+            if ($groupId <= 0 && $this->groupIdsByItemIndex === []) {
+                $groupId = isset($item['group']) && is_array($item['group'])
+                    ? (int) ($item['group']['id'] ?? 0)
+                    : 0;
+            }
             if ($groupId <= 0) {
                 continue;
             }
@@ -1742,6 +1756,33 @@ final class FeedHydrationPipeline
 
     /** @var array<string, string|null> "viewerId:groupId" => gm_user_status (null = no row) */
     private array $groupStatusMemo = [];
+
+    /**
+     * `item index => peepso_group_id`, recorded by
+     * {@see hydrateGroupContexts()} from the post meta it reads anyway.
+     *
+     * ⭐ WHY THE GATE CANNOT READ THE `group` BLOCK INSTEAD. That block is
+     * only attached once a group CONTEXT resolves, and
+     * `hydrateGroupContexts()` skips an item whose context is missing and
+     * returns early when the whole context read answers nothing. A post in
+     * a group would then carry no block, and a predicate keyed on the
+     * block's presence would read it as "not in a group" and show its
+     * engagement signal — comment count, reaction signals and now the view
+     * count — to a non-member. Keyed here, on the meta, the membership
+     * check still runs and its unknown answer gates the row. Fail closed.
+     *
+     * ⚠ Filled BEFORE the context lookup and before every early return in
+     * that method, which is the whole point: the cases this protects are
+     * exactly the ones where the lookup produced nothing.
+     *
+     * ⚠ Empty when a caller invokes a later stage DIRECTLY without running
+     * the group stage (three unit suites do). The gate then falls back to
+     * the block, which is the behaviour those suites assert. In production
+     * the stage order guarantees this map is populated first.
+     *
+     * @var array<int, int>
+     */
+    private array $groupIdsByItemIndex = [];
 
     /**
      * ⚠ F-90: reaction signals on a group item the viewer cannot read are
