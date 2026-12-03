@@ -445,9 +445,12 @@ final class ValidatorTeamService
     /**
      * Re-confirm a member with the actor's password, so powers that reach
      * delegators (newly granted to their role after they joined without one)
-     * apply to them. The owner re-confirms anyone; an administrator only a
-     * representative whose every power they hold (the invite rule). Never
-     * oneself. An already re-confirmed member is a no-op, with no password spent.
+     * apply to them. Who may re-confirm a member is who may invite into
+     * their role (the invite rule, PageClaimRolePolicy::mayInvite()): the
+     * owner anyone, and a member allowed by the invite rule a representative
+     * whose every power they hold. Never oneself. Unreadable settings are
+     * `unavailable`, never read as a refusal of the actor. An already
+     * re-confirmed member is a no-op, with no password spent.
      *
      * @return array{ok: true, membership_id: int}|array{ok: false, reason: string, status: int}
      */
@@ -469,8 +472,14 @@ final class ValidatorTeamService
                 throw new RelationshipRefusal('membership_not_found', 404);
             }
             $targetRole = $member['role'];
+            // Read once; unreadable settings are no answer, so they are never
+            // judged (and audited) as the actor lacking the power.
+            $settings = PageTeamSettings::read($pageId);
+            if ($settings === null) {
+                throw new RelationshipRefusal('unavailable', 503);
+            }
             if ($member['user_id'] === $actorId
-                || !PageClaimRolePolicy::mayInvite($actor['role'], $member['role'], PageTeamSettings::read($pageId), $actor['reconfirmed'])
+                || !PageClaimRolePolicy::mayInvite($actor['role'], $member['role'], $settings, $actor['reconfirmed'])
             ) {
                 throw new RelationshipRefusal('role_not_allowed', 409);
             }

@@ -1220,4 +1220,48 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(self::refusal('membership_not_found', 404), Team::reconfirm(self::OWNER, self::PAGE, $elsewhere, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
         self::assertSame('0', (string) $wpdb->get_var($wpdb->prepare('SELECT reconfirmed FROM `' . ClaimRepository::table() . '` WHERE id = %d', $elsewhere)));
     }
+
+    // ── review of #950 ──────────────────────────────────────────────────
+
+    /** Unreadable settings are no answer: never judged, or audited, as the actor lacking the power. */
+    public function testUnreadableSettingsMakeAReconfirmUnavailableNeverAnAuditedRefusal(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::settings('not a grid');
+        self::seedMember(self::ADMIN, 'administrator');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+
+        self::assertSame(self::refusal('unavailable', 503), Team::reconfirm(self::ADMIN, self::PAGE, $membership, self::password(self::ADMIN, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame(0, self::audited('validator_team_escalation_refused'));
+        self::assertSame(self::refusal('unavailable', 503), Team::reconfirm(self::OWNER, self::PAGE, $membership, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
+
+    public function testAPermissionsStepUpIsSpentOnceAndCannotBeReplayed(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $password = self::password(self::OWNER, Team::ACTION_CHANGE_PERMISSIONS, 0, '');
+        $first    = PageClaimRolePolicy::DEFAULTS;
+        $first['representative']['post_feed'] = true;
+        $second   = PageClaimRolePolicy::DEFAULTS;
+        $second['administrator']['edit_links'] = false;
+
+        self::assertSame(['ok' => true, 'changed' => true], Team::changePermissions(self::OWNER, self::PAGE, $first, $password));
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::changePermissions(self::OWNER, self::PAGE, $second, $password));
+        self::assertSame($first, Team::permissionsView(self::OWNER, self::PAGE)['roles'] ?? null);
+    }
+
+    public function testAReconfirmStepUpIsSpentOnceAndCannotBeReplayed(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        $membership = self::seedMember(self::REP, 'representative', 'active', false);
+        $password   = self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative');
+
+        self::assertTrue(Team::reconfirm(self::OWNER, self::PAGE, $membership, $password)['ok']);
+        $wpdb->update(ClaimRepository::table(), ['reconfirmed' => 0], ['id' => $membership]); // not re-confirmed again, as if it had never happened
+
+        self::assertSame(self::refusal('step_up_invalid', 403), Team::reconfirm(self::OWNER, self::PAGE, $membership, $password));
+        self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
 }
