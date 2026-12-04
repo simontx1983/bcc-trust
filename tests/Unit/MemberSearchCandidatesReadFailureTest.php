@@ -79,6 +79,7 @@ final class MemberSearchCandidatesReadFailureTest extends TestCase
             'query_before_bail' => false,
             'requests' => [],
             'stale'    => [],
+            'placeholder_escapes' => false,
         ];
         if (!class_exists('BCC\\Core\\Log\\Logger', false)) {
             eval('namespace BCC\\Core\\Log; final class Logger { public static array $lines = []; public static function error(string $m, array $c = []): void { self::$lines[] = $m . " " . json_encode($c); } public static function warning(string $m, array $c = []): void {} public static function info(string $m, array $c = []): void {} }');
@@ -148,6 +149,9 @@ final class MemberSearchCandidatesReadFailureTest extends TestCase
                 // :843-847 always reaches get_col(), so from here a
                 // statement either runs or the read did not happen.
                 $query->request = 'SELECT ID FROM wp_users /* ' . $lookup . ' */';
+                if ($GLOBALS['__msc']['placeholder_escapes']) {
+                    $query->request .= " WHERE display_name LIKE '{wpdb-placeholder-escape}ali{wpdb-placeholder-escape}'";
+                }
                 // Recorded so a test can reuse the exact string rather than
                 // restating it and drifting from this shim.
                 $GLOBALS['__msc']['requests'][$lookup] = $query->request;
@@ -175,7 +179,7 @@ final class MemberSearchCandidatesReadFailureTest extends TestCase
                     return []; // what wpdb leaves after a failed query: no rows, and the error
                 }
                 $GLOBALS['wpdb']->num_queries++;
-                $GLOBALS['wpdb']->last_query = $query->request;
+                $GLOBALS['wpdb']->last_query = $GLOBALS['wpdb']->remove_placeholder_escape($query->request);
 
                 return msc_matches($args, $lookup);
             }
@@ -232,6 +236,15 @@ final class MemberSearchCandidatesReadFailureTest extends TestCase
     {
         self::assertSame([7, 8], self::sorted(MemberSearchCandidates::ids('ali')));
         self::assertSame([7, 8], self::sorted(MemberSearchCandidates::ids('ali', MemberSearchCandidates::MAX_CANDIDATES, true)));
+    }
+
+    public function testPreparedLikeLookupsAreVerifiedAfterWordPressRemovesPlaceholderEscapes(): void
+    {
+        $GLOBALS['__msc']['placeholder_escapes'] = true;
+
+        self::assertSame([7, 8], self::sorted(MemberSearchCandidates::ids('ali', MemberSearchCandidates::MAX_CANDIDATES, true)));
+        self::assertStringContainsString('{wpdb-placeholder-escape}', $GLOBALS['__msc']['requests']['name']);
+        self::assertStringContainsString("LIKE '%ali%'", $GLOBALS['wpdb']->last_query);
     }
 
     public function testFailClosedTurnsTheUserQueryCacheOffForBothLookups(): void
