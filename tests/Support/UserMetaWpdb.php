@@ -41,6 +41,12 @@ final class UserMetaWpdb
 
     public string $last_query = '';
 
+    /** Model wpdb's query-filter normalization of prepared LIKE wildcards. */
+    public function remove_placeholder_escape(string $query): string
+    {
+        return str_replace('{wpdb-placeholder-escape}', '%', $query);
+    }
+
     /** @var mixed wpdb::$last_result */
     public $last_result = [];
 
