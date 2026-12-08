@@ -29,6 +29,7 @@ use PHPUnit\Framework\TestCase;
  *  - R1: the owner key replaces another member's node-key ownership.
  *  - An owner key the endpoints cannot settle is a 503 that changes nothing.
  *  - R5: the identity key itself, linked as a wallet, proves nothing.
+ *  - A settled answer from the last minute is reused: no second read.
  *
  * Separate processes: the wire and the endpoint constant must not leak.
  */
@@ -253,6 +254,29 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
         self::assertSame(403, $response->get_status());
         self::assertNull($this->row(self::USER, 'validator', $this->validatorId));
         self::assertSame([], $GLOBALS['__s2_reads']);
+    }
+
+    /**
+     * A settled answer is reused on the claim path for a minute: after
+     * another member's attempt read it, the owner's claim completes with
+     * no second read.
+     */
+    public function testTheOwnersClaimReusesARecentSettledAnswer(): void
+    {
+        $this->linkWallet(self::OTHER, self::ELSE);
+        $this->linkWallet(self::USER, self::OWNER);
+        self::chainSays(self::OWNER);
+
+        $GLOBALS['__bcc_current_user'] = self::OTHER;
+        self::assertSame(403, $this->claim()->get_status(), 'not the withdraw authority');
+        self::assertCount(2, $GLOBALS['__s2_reads'], 'one read per endpoint');
+
+        $GLOBALS['__bcc_current_user'] = self::USER;
+        $response = $this->claim();
+
+        self::assertSame(200, $response->get_status(), (string) json_encode($response->get_data()));
+        self::assertSame(['status' => 'verified', 'method' => 'wallet', 'wallet' => self::OWNER], $this->row(self::USER, 'validator', $this->validatorId));
+        self::assertCount(2, $GLOBALS['__s2_reads'], 'no second read');
     }
 
     /**
