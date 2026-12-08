@@ -1883,6 +1883,66 @@ final class NotificationDispatcher
     }
 
     /**
+     * Register the listener for `bcc_validator_relationship_changed`.
+     *
+     * The registration lives here rather than in a boot-file closure so a
+     * test can RUN it, because the accepted-args count is behaviour and not
+     * configuration: at six, the actor kind is sliced off before the
+     * listener sees it, every member unlink rings every administrator
+     * again, and a test that only called the listener directly would still
+     * pass. Found in review of F-644.
+     *
+     * Priority 10 is WordPress's default and nothing on this hook depends
+     * on order: the only other listener (AccountSecurityMailer, three args)
+     * reads a different action.
+     */
+    public static function registerRelationshipListener(): void
+    {
+        add_action('bcc_validator_relationship_changed', [self::class, 'onRelationshipChangedHook'], 10, 7);
+    }
+
+    /**
+     * The hook's listener: normalise the actor kind, then hand the change
+     * to the live dispatcher.
+     *
+     * Deliberately those two steps and nothing else. It is the only part of
+     * this path a caller reaches through WordPress rather than by calling a
+     * method, so anything else put here would be reachable only through the
+     * hook.
+     *
+     * @param list<int> $replaced
+     */
+    public static function onRelationshipChangedHook(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
+    {
+        \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged(
+            $action,
+            $pageId,
+            $subjectUserId,
+            $actorId,
+            $linkId,
+            $replaced,
+            self::normaliseActorKind($actorKind)
+        );
+    }
+
+    /**
+     * The hook is PUBLIC, so the actor kind is NORMALISED rather than
+     * trusted: anything that is not one of the three documented kinds is
+     * treated as absent, which is the staff-path default, so an
+     * unrecognised value loses no notification.
+     *
+     * Narrowing at this boundary is what lets
+     * {@see self::onValidatorRelationshipChanged()} keep the precise union
+     * in its signature instead of accepting any string.
+     *
+     * @return 'member'|'staff'|'system'|null
+     */
+    public static function normaliseActorKind(?string $actorKind): ?string
+    {
+        return in_array($actorKind, ['member', 'staff', 'system'], true) ? $actorKind : null;
+    }
+
+    /**
      * A validator relationship change committed (ValidatorRelationshipService
      * fires bcc_validator_relationship_changed). Every administrator gets a
      * bell naming the page and the acting staff member; the member gets a
