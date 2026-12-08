@@ -49,8 +49,28 @@ final class SitemapEndpoint
     public const DEFAULT_LIMIT = 500;
     public const MAX_LIMIT     = PublicIndexRepository::PAGE_MAX;
 
-    /** Anonymous reads, keyed per caller by Throttle. Generous: a sitemap
-     *  rebuild walks a few pages; this only stops a flood. */
+    /**
+     * ⚠ ONE SHARED BUCKET. All three sections reach `respond()` below,
+     * which passes the same `'sitemap_index'` action with no `$key`, so
+     * members, pages and groups compete for this single 120/60. The routes
+     * are anonymous by design, so Throttle falls back to an IP subnet; and
+     * the sitemap client sends no token at all (bcc-frontend
+     * `src/lib/api/sitemap-endpoints.ts` passes `token: null`), so these
+     * reads are ALWAYS keyed by address, never per user, and every
+     * server-side rebuild shares the one bucket.
+     *
+     * ⛔ "A rebuild walks a few pages" was wrong too. The client asks for
+     * `limit=1000` and walks up to MAX_SCAN_PAGES = 200 pages per section
+     * before giving up (bcc-frontend `src/lib/seo/public-index.ts`), and
+     * the scan is all-or-nothing: one refused page fails the whole
+     * section, which this route reports as 503 and the crawler answers by
+     * keeping its last good copy. A large index can therefore need more
+     * pages in one rebuild than this window allows, and the cost of the
+     * refusal is a whole section rather than one page.
+     *
+     * The figure is unchanged here — raising it is a decision
+     * (F-624 part 2).
+     */
     private const RATE_LIMIT  = 120;
     private const RATE_WINDOW = 60;
 

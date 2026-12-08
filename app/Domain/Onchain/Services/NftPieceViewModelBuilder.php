@@ -108,20 +108,36 @@ final class NftPieceViewModelBuilder
      *
      * Charged ONLY immediately before an upstream fetch (cache hits stay
      * free), in two layers using the same Throttle primitive:
-     *   1. per caller (Throttle's default key: user id, or the /24 or /64
-     *      subnet when anonymous) → `bcc_rate_limited` (429);
+     *   1. Throttle's DEFAULT KEY — the user id when signed in, otherwise
+     *      the anonymous caller's IP subnet (/24 for IPv4, /48 for IPv6;
+     *      bcc-core's `normalizeIpToSubnet()`) → `bcc_rate_limited` (429);
      *   2. site-wide (one fixed key) → `bcc_upstream_unavailable` (503),
      *      §4.17's documented "retry with backoff" answer.
-     * The per-caller layer runs first, so one caller cannot drain the
-     * site-wide budget. When either layer refuses and a STALE cache row
-     * exists, the stale row is served instead (§4.17 SWR), exactly as for
-     * an upstream failure.
+     * Layer 1 runs first, so a SIGNED-IN caller cannot drain the site-wide
+     * budget. When either layer refuses and a STALE cache row exists, the
+     * stale row is served instead (§4.17 SWR), exactly as for an upstream
+     * failure.
+     *
+     * ⚠⚠ LAYER 1 DOES NOT SEPARATE SIGNED-OUT READERS, and this constant
+     * was called PER_CALLER_LIMIT until F-624, which read as though it
+     * did. The piece page renders server-side and forwards a viewer's
+     * bearer only when there is one, so every signed-out reader reaches
+     * this layer from the frontend's own address and they all share ONE
+     * bucket. For them layer 1 is not a per-reader budget: it is a cap on
+     * signed-out upstream traffic in aggregate, and at 20/60 it — not the
+     * 300/60 site-wide layer — is what binds.
+     *
+     * The forwarding is in bcc-frontend, page
+     * `src/app/(main)/(app)/c/[slug]/[tokenId]/page.tsx`.
+     *
+     * ⛔ The figures are UNCHANGED by this comment fix. What they ought to
+     * be is a decision (F-624 part 2).
      */
-    private const UPSTREAM_THROTTLE_ACTION  = 'nft_piece_upstream';
-    private const UPSTREAM_PER_CALLER_LIMIT = 20;
-    private const UPSTREAM_GLOBAL_LIMIT     = 300;
-    private const UPSTREAM_THROTTLE_WINDOW  = 60;
-    private const UPSTREAM_GLOBAL_KEY       = 'nft_piece_upstream:global';
+    private const UPSTREAM_THROTTLE_ACTION   = 'nft_piece_upstream';
+    private const UPSTREAM_DEFAULT_KEY_LIMIT = 20;
+    private const UPSTREAM_GLOBAL_LIMIT      = 300;
+    private const UPSTREAM_THROTTLE_WINDOW   = 60;
+    private const UPSTREAM_GLOBAL_KEY        = 'nft_piece_upstream:global';
 
     /** Error codes mapped 1:1 to §4.17 error codes. */
     public const ERROR_INVALID_CHAIN         = 'bcc_invalid_chain';
@@ -512,9 +528,14 @@ final class NftPieceViewModelBuilder
      * F-57 — charge one upstream call against both budgets.
      *
      * Returns null when the call may proceed, or the PieceBuilderException
-     * code to refuse with. The per-caller layer is checked first and, when
-     * it refuses, the site-wide counter is NOT charged, so one caller
-     * cannot spend the shared budget past their own limit.
+     * code to refuse with. The default-key layer is checked first and,
+     * when it refuses, the site-wide counter is NOT charged, so a caller
+     * cannot spend the shared budget past their own layer-1 limit.
+     *
+     * ⚠ "Their own" holds per SIGNED-IN caller. Signed-out readers share
+     * one layer-1 bucket ({@see self::UPSTREAM_DEFAULT_KEY_LIMIT}), so
+     * among them this ordering protects the site-wide budget from
+     * signed-out traffic as a whole, not one reader from another.
      *
      * @return self::ERROR_RATE_LIMITED|self::ERROR_UPSTREAM_UNAVAILABLE|null
      */
@@ -522,7 +543,7 @@ final class NftPieceViewModelBuilder
     {
         if (!\BCC\Core\Security\Throttle::allow(
             self::UPSTREAM_THROTTLE_ACTION,
-            self::UPSTREAM_PER_CALLER_LIMIT,
+            self::UPSTREAM_DEFAULT_KEY_LIMIT,
             self::UPSTREAM_THROTTLE_WINDOW
         )) {
             return self::ERROR_RATE_LIMITED;
