@@ -453,72 +453,14 @@ final class PagesEndpoint
         // Only a page-owning role (operator, creator) is a page claim. A
         // verified row in any other role goes through the wallet match
         // below, like a first claim. Rationale: F-604 (private tracker).
+        // A Solana node-key claim goes on to the match too: an owner-key
+        // proof upgrades it in place (rev 3.13 R4), and any other outcome
+        // comes back as ClaimService::ERROR_ALREADY_VERIFIED, answered here.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
-        if ($existing !== null && (string) $existing->status === 'verified') {
-            $role = (string) $existing->claim_role;
-
-            // ⚠⚠ SELF-REPAIR of an interrupted claim.
-            //
-            // The claim row and the ownership transfer are written by two
-            // different things: the row inside ClaimService::claim(), the
-            // transfer later on `bcc_page_claimed`. If the request died
-            // between them the claim is verified and the page is still
-            // unowned, and a retry used to return 200 `already_verified`
-            // without repairing anything — while
-            // `userHasVerifiedClaimOnPage()` kept passing, so it LOOKED
-            // healthy and the operator never owned their page.
-            //
-            // Re-firing is safe on two legs, and it needs both:
-            //
-            //   1. the dispatch is SERIALISED per page by
-            //      dispatchPageClaimed()'s advisory lock, so two overlapping
-            //      retries cannot interleave their check-then-insert
-            //      sequences; and
-            //   2. each subscriber is replay-safe by STRUCTURED IDENTITY,
-            //      not by title, so a SEQUENTIAL replay is a no-op.
-            //
-            // Leg 2 alone was not enough. Every guard below is a SELECT
-            // followed by an INSERT with no unique index behind it
-            // (`wp_postmeta` and `wp_peepso_activities` are both unique on
-            // their own primary key only), so without leg 1 two simultaneous
-            // retries both read "absent" and both insert.
-            //
-            // The subscribers:
-            //   • priority 10 ActivityStreamWriter — createBackingPost()
-            //     reuses the post matching (author, module, sidecar) and
-            //     insertActivityOnce() reuses the row matching
-            //     (act_external_id, act_module_id), so no duplicate wall
-            //     entry;
-            //   • priority 20 PeepSoIntegration — gated on post_author === 0
-            //     and self-disarms once set;
-            //   • priority 30 ValidatorMsgQueueWorker — idempotent by
-            //     construction (INSERT … ON DUPLICATE KEY UPDATE id = id).
-            //
-            // ⚠ Gated on post_author === 0 — "nobody owns this yet" — the
-            // same condition the transfer itself requires. So this finishes
-            // an INTERRUPTED transfer and can never move a page away from an
-            // existing owner, which is the agreed ownership rule.
-            //
-            // ⚠⚠ This read is a FAST PATH ONLY, and is not the gate. It runs
-            // outside the lock, so between here and the dispatch a concurrent
-            // request can complete the very transfer it is testing for.
-            // `onlyIfUnowned: true` makes dispatchPageClaimed() re-read it
-            // while holding the lock, and that read is the authoritative one.
-            $needsTransfer = (int) get_post_field('post_author', $pageId) === 0;
-
-            return self::successResponse(
-                claimId:    (int) $existing->id,
-                pageId:     $pageId,
-                entityType: $entityType,
-                entityId:   $entityId,
-                role:       $role,
-                isPrimary:  true,
-                status:     'already_verified',
-                message:    'You are already the verified ' . self::roleLabel($role) . '.',
-                userId:     $userId,
-                fireEvent:  $needsTransfer,
-                onlyIfUnowned: true
-            );
+        if ($existing !== null && (string) $existing->status === 'verified'
+            && !ClaimService::upgradableToOwnerKey($existing->verification_method)
+        ) {
+            return self::alreadyVerifiedResponse($existing, $pageId, $entityType, $entityId, $userId);
         }
 
         // Fail-loud: ClaimService is a hard in-plugin dependency.
@@ -529,6 +471,14 @@ final class PagesEndpoint
         $result = ClaimService::claim($userId, $entityType, $entityId, $pageId);
 
         if (!$result['success']) {
+            // A node-key owner who proved no owner key: the answer a verified
+            // owner always gets.
+            if (($result['error'] ?? '') === ClaimService::ERROR_ALREADY_VERIFIED) {
+                $held = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
+                if ($held !== null && (string) $held->status === 'verified') {
+                    return self::alreadyVerifiedResponse($held, $pageId, $entityType, $entityId, $userId);
+                }
+            }
             return self::mapClaimFailure($result);
         }
 
@@ -585,6 +535,80 @@ final class PagesEndpoint
             message:    'Verified as ' . self::roleLabel($role) . '.',
             userId:     $userId,
             fireEvent:  true
+        );
+    }
+
+    /**
+     * The answer to a member who already holds the verified claim:
+     * `already_verified`, finishing an interrupted ownership transfer.
+     *
+     * @param object{id: string, claim_role: string} $existing
+     */
+    private static function alreadyVerifiedResponse(object $existing, int $pageId, string $entityType, int $entityId, int $userId): WP_REST_Response
+    {
+        $role = (string) $existing->claim_role;
+
+        // ⚠⚠ SELF-REPAIR of an interrupted claim.
+        //
+        // The claim row and the ownership transfer are written by two
+        // different things: the row inside ClaimService::claim(), the
+        // transfer later on `bcc_page_claimed`. If the request died
+        // between them the claim is verified and the page is still
+        // unowned, and a retry used to return 200 `already_verified`
+        // without repairing anything — while
+        // `userHasVerifiedClaimOnPage()` kept passing, so it LOOKED
+        // healthy and the operator never owned their page.
+        //
+        // Re-firing is safe on two legs, and it needs both:
+        //
+        //   1. the dispatch is SERIALISED per page by
+        //      dispatchPageClaimed()'s advisory lock, so two overlapping
+        //      retries cannot interleave their check-then-insert
+        //      sequences; and
+        //   2. each subscriber is replay-safe by STRUCTURED IDENTITY,
+        //      not by title, so a SEQUENTIAL replay is a no-op.
+        //
+        // Leg 2 alone was not enough. Every guard below is a SELECT
+        // followed by an INSERT with no unique index behind it
+        // (`wp_postmeta` and `wp_peepso_activities` are both unique on
+        // their own primary key only), so without leg 1 two simultaneous
+        // retries both read "absent" and both insert.
+        //
+        // The subscribers:
+        //   • priority 10 ActivityStreamWriter — createBackingPost()
+        //     reuses the post matching (author, module, sidecar) and
+        //     insertActivityOnce() reuses the row matching
+        //     (act_external_id, act_module_id), so no duplicate wall
+        //     entry;
+        //   • priority 20 PeepSoIntegration — gated on post_author === 0
+        //     and self-disarms once set;
+        //   • priority 30 ValidatorMsgQueueWorker — idempotent by
+        //     construction (INSERT … ON DUPLICATE KEY UPDATE id = id).
+        //
+        // ⚠ Gated on post_author === 0 — "nobody owns this yet" — the
+        // same condition the transfer itself requires. So this finishes
+        // an INTERRUPTED transfer and can never move a page away from an
+        // existing owner, which is the agreed ownership rule.
+        //
+        // ⚠⚠ This read is a FAST PATH ONLY, and is not the gate. It runs
+        // outside the lock, so between here and the dispatch a concurrent
+        // request can complete the very transfer it is testing for.
+        // `onlyIfUnowned: true` makes dispatchPageClaimed() re-read it
+        // while holding the lock, and that read is the authoritative one.
+        $needsTransfer = (int) get_post_field('post_author', $pageId) === 0;
+
+        return self::successResponse(
+            claimId:    (int) $existing->id,
+            pageId:     $pageId,
+            entityType: $entityType,
+            entityId:   $entityId,
+            role:       $role,
+            isPrimary:  true,
+            status:     'already_verified',
+            message:    'You are already the verified ' . self::roleLabel($role) . '.',
+            userId:     $userId,
+            fireEvent:  $needsTransfer,
+            onlyIfUnowned: true
         );
     }
 
@@ -828,6 +852,23 @@ final class PagesEndpoint
                 503,
                 ['reason' => 'verification_unavailable']
             );
+        }
+
+        // The same 503 and reason when a Solana VALIDATOR's owner key could
+        // not be settled (rev 3.13 §3), in its own words.
+        if (($result['error'] ?? '') === ClaimService::ERROR_OWNER_KEY_UNAVAILABLE) {
+            return ApiResponse::error(
+                'bcc_unavailable',
+                "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
+                503,
+                ['reason' => 'verification_unavailable']
+            );
+        }
+
+        // The owner-key read's own per-member and per-validator limits
+        // (ClaimService), on top of this route's limit.
+        if (($result['error'] ?? '') === ClaimService::ERROR_RATE_LIMITED) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many claim attempts. Please wait.', 429);
         }
         if (($result['error'] ?? '') === 'creator_unverifiable') {
             return ApiResponse::error(

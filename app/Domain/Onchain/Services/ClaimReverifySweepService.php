@@ -25,7 +25,14 @@ declare(strict_types=1);
  * What counts as "gone":
  *   validator  — the validator row is gone, or the claim's wallet is no
  *                longer a VERIFIED link of the claimant on that chain, or that
- *                link no longer proves the operator address. A jailed,
+ *                link no longer proves the operator address. On SOLANA the
+ *                wallet is the vote account's withdraw authority (the owner
+ *                key, rev 3.13 §3), re-read from two endpoints: only an
+ *                answer both agree on that names a DIFFERENT withdrawer
+ *                revokes (`owner_key_changed`, also counted for the health page); any answer
+ *                they cannot settle is UNKNOWN. A Solana claim whose wallet IS
+ *                the identity key (linked before F-515) is UNKNOWN
+ *                `owner_key_legacy_identity_wallet`, never read for. A jailed,
  *                inactive or out-of-set validator is KEPT. When the link
  *                fails only because the stored Cosmos operator address does
  *                not decode, the ROW is bad, not the link: UNKNOWN
@@ -58,7 +65,7 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * @phpstan-type ReverifyRow object{id: numeric-string|int, user_id: numeric-string|int, entity_type: string, entity_id: numeric-string|int, wallet_address: string, chain_id: numeric-string|int, claim_role: string, verification_method?: string, entity_row_id: numeric-string|int|null, operator_address: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}
+ * @phpstan-type ReverifyRow object{id: numeric-string|int, user_id: numeric-string|int, entity_type: string, entity_id: numeric-string|int, wallet_address: string, chain_id: numeric-string|int, claim_role: string, verification_method?: string, entity_row_id: numeric-string|int|null, operator_address: string|null, vote_account?: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}
  * @phpstan-import-type WalletWithChain from WalletRepository
  */
 class ClaimReverifySweepService
@@ -174,7 +181,9 @@ class ClaimReverifySweepService
                 return self::decideNotWalletProven($method);
             }
             if ($row->entity_type === 'validator' && $row->claim_role === 'operator') {
-                return $this->decideValidator($row);
+                return in_array(strtolower((string) ($row->chain_type ?? '')), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true)
+                    ? $this->decideOwnerKey($row, $budget)
+                    : $this->decideValidator($row);
             }
             if ($row->entity_type === 'collection' && $row->claim_role === 'holder') {
                 return $this->decideHolder($row, $budget);
@@ -256,6 +265,74 @@ class ClaimReverifySweepService
         }
 
         return [self::KEEP, ''];
+    }
+
+    /**
+     * A Solana owner-key claim (rev 3.13 §3). The wallet link is read
+     * fail-closed, as for every validator; a link that is gone revokes. The
+     * withdraw authority is then re-read from the STORED vote account and
+     * identity, costing two units of the tick's budget (STOP when it cannot
+     * be paid):
+     *  - both endpoints agree the claim's wallet is the withdrawer: KEEP;
+     *  - both agree on a DIFFERENT withdrawer: REVOKE `owner_key_changed`,
+     *    with the alarm metric;
+     *  - anything else (unconfigured, unavailable, disagreement, not a vote
+     *    account, another identity, no vote account on record): UNKNOWN,
+     *    which never revokes.
+     *
+     * A claim whose wallet is the validator's IDENTITY key is UNKNOWN
+     * `owner_key_legacy_identity_wallet`, before any read. Until F-515 a
+     * Solana validator was matched by linking its identity key as a wallet,
+     * and that key is never the owner key (R5), so the read would end every
+     * such claim as `owner_key_changed`: a false reason and a false alarm.
+     * They are kept and counted; whether they end is a separate decision.
+     *
+     * @param ReverifyRow $row
+     * @return array{0: string, 1: string}
+     */
+    private function decideOwnerKey(object $row, ProviderRequestBudget $budget): array
+    {
+        if ($row->entity_row_id === null) {
+            return [self::REVOKE, 'validator_row_gone'];
+        }
+
+        $link = null;
+        // FAIL-CLOSED: a failed wallet read throws and becomes UNKNOWN.
+        foreach ($this->verifiedWallets((int) $row->user_id) as $wallet) {
+            if ((int) $wallet->chain_id === (int) $row->chain_id
+                && self::sameAddress((string) $wallet->wallet_address, (string) $row->wallet_address, 'solana')) {
+                $link = $wallet;
+                break;
+            }
+        }
+        if ($link === null) {
+            return [self::REVOKE, 'wallet_link_gone'];
+        }
+
+        $vote     = trim((string) ($row->vote_account ?? ''));
+        $identity = trim((string) ($row->operator_address ?? ''));
+        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana')) {
+            return [self::UNKNOWN, 'owner_key_legacy_identity_wallet'];
+        }
+        if ($vote === '' || $identity === '') {
+            return [self::UNKNOWN, 'owner_key_vote_account_missing'];
+        }
+
+        if (!$budget->canSpend(2)) {
+            return [self::STOP, EligibilityVerdict::REASON_BUDGET_EXHAUSTED];
+        }
+        $budget->spend(2);
+
+        $answer = $this->voteAuthority($vote, $identity);
+        if ($answer['ok'] !== true) {
+            return [self::UNKNOWN, 'owner_key_' . $answer['reason']];
+        }
+        if (hash_equals($answer['withdrawer'], trim((string) $row->wallet_address))) {
+            return [self::KEEP, ''];
+        }
+        \BCC\Core\Observability\DegradationMetrics::record('solana_vote_authority', 'owner_key_changed');
+
+        return [self::REVOKE, 'owner_key_changed'];
     }
 
     /**
@@ -492,6 +569,16 @@ class ClaimReverifySweepService
         }
 
         return (new SolanaCollectionAuthority(new SolanaFetcher($chain)))->isAuthority($wallet, $collectionMint);
+    }
+
+    /**
+     * The vote account's withdraw authority, as two endpoints agree on it.
+     *
+     * @return array{ok: true, withdrawer: string, node: string}|array{ok: false, reason: string}
+     */
+    protected function voteAuthority(string $voteAccount, string $identity): array
+    {
+        return SolanaVoteAuthorityFetcher::fetch($voteAccount, $identity);
     }
 
     protected function revoke(int $claimId, string $reason): bool

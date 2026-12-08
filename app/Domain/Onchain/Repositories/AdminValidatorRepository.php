@@ -20,15 +20,15 @@ final class AdminValidatorRepository
         $chains = ChainRepository::table();
         // Include both recognized binding legs. The canonical owner resolver
         // decides which claims apply; never attach a claim outside these legs.
-        $binding = "SELECT w.post_id AS page_id, v.id AS validator_id, v.chain_id, v.operator_address, 0 AS binding_order
+        $binding = "SELECT w.post_id AS page_id, v.id AS validator_id, v.chain_id, v.operator_address, v.vote_account, 0 AS binding_order
             FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id WHERE w.post_id > 0
             UNION
-            SELECT pm.post_id AS page_id, v.id AS validator_id, v.chain_id, v.operator_address, 1 AS binding_order
+            SELECT pm.post_id AS page_id, v.id AS validator_id, v.chain_id, v.operator_address, v.vote_account, 1 AS binding_order
             FROM {$wpdb->postmeta} pm JOIN {$validators} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
             WHERE pm.meta_key = '_bcc_onchain_validator_id'";
         $where = $pageId === null ? '' : $wpdb->prepare(' AND p.ID = %d', $pageId);
         $sql = "SELECT p.ID AS page_id, p.post_title AS title, p.post_name AS slug,
-            b.validator_id, b.operator_address, c.slug AS chain_slug, c.name AS chain_name, c.chain_type
+            b.validator_id, b.operator_address, b.vote_account, c.slug AS chain_slug, c.name AS chain_name, c.chain_type
             FROM ({$binding}) b JOIN {$wpdb->posts} p ON p.ID = b.page_id
             JOIN {$chains} c ON c.id = b.chain_id
             WHERE p.post_type = 'peepso-page' AND p.post_status <> 'trash' {$where}

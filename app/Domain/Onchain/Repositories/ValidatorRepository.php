@@ -94,7 +94,8 @@ if (!defined('ABSPATH')) {
  *     chain_id: int|numeric-string,
  *     chain_type: string,
  *     native_token: string|null,
- *     last_indexed_at: string|null
+ *     last_indexed_at: string|null,
+ *     vote_account: string|null
  * }
  *
  * @phpstan-type ValidatorCardPageRow object{
@@ -117,7 +118,8 @@ if (!defined('ABSPATH')) {
  *     chain_id: int|numeric-string,
  *     chain_type: string,
  *     native_token: string|null,
- *     last_indexed_at: string|null
+ *     last_indexed_at: string|null,
+ *     vote_account: string|null
  * }
  *
  * @phpstan-type ValidatorAggregateStats object{
@@ -143,7 +145,8 @@ if (!defined('ABSPATH')) {
  *     voting_power_rank: string|null,
  *     chain_slug: string,
  *     chain_type: string,
- *     chain_name: string
+ *     chain_name: string,
+ *     vote_account: string|null
  * }
  *
  * @phpstan-type ValidatorBulkExistingRow object{
@@ -276,7 +279,7 @@ final class ValidatorRepository
      * Validator pages typically map 1:1 to a single validator row; the
      * LIMIT 1 in each path is defensive against transitional re-indexing.
      *
-     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string}|null
+     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}|null
      */
     public static function findFirstByPageId(int $pageId): ?object
     {
@@ -288,7 +291,7 @@ final class ValidatorRepository
      * of reading as "no validator". For relationship changes, which must not
      * mistake "could not read" for "not a validator page".
      *
-     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string}|null
+     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}|null
      * @throws RepositoryReadFailure
      */
     public static function findFirstByPageIdStrict(int $pageId): ?object
@@ -301,7 +304,7 @@ final class ValidatorRepository
      * (a failed read, including wpdb's pre-flush bail, is never read as a
      * row): no row, or a throw when $failClosed.
      *
-     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string}|null
+     * @return object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}|null
      * @throws RepositoryReadFailure when $failClosed and a read fails
      */
     private static function firstByPageId(int $pageId, bool $failClosed): ?object
@@ -315,10 +318,10 @@ final class ValidatorRepository
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
 
-        /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string}> $rows */
+        /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
             "SELECT v.id AS validator_id, c.slug AS chain_slug,
-                    c.chain_type, c.name AS chain_name, v.operator_address
+                    c.chain_type, c.name AS chain_name, v.operator_address, v.vote_account
                FROM {$table} v
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains} c ON c.id = v.chain_id
@@ -334,10 +337,10 @@ final class ValidatorRepository
         // Fallback: placeholder pages minted by ValidatorPageMinter have
         // no wallet_link yet — the page<->validator binding lives in
         // post_meta until a real claim creates a wallet_link.
-        /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string}> $rows */
+        /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
             "SELECT v.id AS validator_id, c.slug AS chain_slug,
-                    c.chain_type, c.name AS chain_name, v.operator_address
+                    c.chain_type, c.name AS chain_name, v.operator_address, v.vote_account
                FROM {$wpdb->postmeta} pm
                JOIN {$table} v  ON v.id = CAST(pm.meta_value AS UNSIGNED)
                JOIN {$chains} c ON c.id = v.chain_id
@@ -504,7 +507,8 @@ final class ValidatorRepository
              v.operator_address, v.status, v.uptime_30d, v.commission_rate,
              v.voting_power_rank, v.total_stake, v.self_stake,
              v.delegator_count, v.jailed_count, v.fetched_at, v.logo_url,
-             v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at";
+             v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at,
+             v.vote_account";
 
         $ph = implode(',', array_fill(0, count($idList), '%d'));
 
@@ -1194,7 +1198,7 @@ final class ValidatorRepository
             "SELECT v.id, v.wallet_link_id, v.operator_address, v.chain_id, v.moniker,
                     v.status, v.commission_rate, v.total_stake, v.self_stake,
                     v.delegator_count, v.uptime_30d, v.jailed_count, v.voting_power_rank,
-                    c.slug AS chain_slug, c.chain_type, c.name AS chain_name
+                    c.slug AS chain_slug, c.chain_type, c.name AS chain_name, v.vote_account
              FROM {$table} v
              INNER JOIN {$chains} c ON c.id = v.chain_id
              WHERE v.id = %d",
