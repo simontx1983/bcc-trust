@@ -51,18 +51,20 @@ final class AdminHallsService
     public const AUDIT_UPDATED = 'admin_hall_updated';
 
     /**
-     * Every published Hall, filtered as GET /halls is (kind, chain, name),
-     * through the same reads, so the page and its total agree.
+     * Every published Hall, filtered and paged as GET /halls is (kind,
+     * chain, name, the page clamp) through HallsService::hallRows(), so the
+     * page and its total agree. Only the rows are shared: the public cards,
+     * chain content counts and membership fields are never built here.
      *
      * @param 'chain'|'topic'|null $kind
      * @return array{items: list<AdminHall>, pagination: array{page: int, page_size: int, total: int, total_pages: int}}
      */
     public function list(int $page, int $pageSize, ?string $kind, ?string $chain, string $query): array
     {
-        $payload = Plugin::instance()->hallsService()->getHalls(0, $page, $pageSize, $chain, $query, $kind);
-        $ids     = array_map(static fn (array $item): int => (int) $item['id'], $payload['items']);
+        $found = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        $ids   = array_map(static fn (object $row): int => (int) $row->id, $found['rows']);
 
-        return ['items' => $this->adminHalls($ids), 'pagination' => $payload['pagination']];
+        return ['items' => $this->adminHalls($ids), 'pagination' => $found['pagination']];
     }
 
     /**

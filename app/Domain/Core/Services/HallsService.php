@@ -100,25 +100,11 @@ final class HallsService
      */
     public function getHalls(int $viewerId, int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): array
     {
-        $page     = max(1, $page);
-        $pageSize = max(1, min(self::MAX_PAGE_SIZE, $pageSize));
-        $offset   = ($page - 1) * $pageSize;
-
-        // Resolve the optional chain-slug filter to a numeric chain id.
-        // A requested-but-unknown chain yields an empty page rather than
-        // silently ignoring the filter and listing every Hall.
-        $chainId = null;
-        if ($chain !== null) {
-            $chainId = ChainRepository::resolveIdAnyState($chain);
-            if ($chainId === null) {
-                return $this->emptyPage($page, $pageSize);
-            }
+        $found = $this->hallRows($page, $pageSize, $chain, $query, $hallKind);
+        $rows  = $found['rows'];
+        if ($rows === []) {
+            return ['items' => [], 'pagination' => $found['pagination']];
         }
-
-        // The optional name and Hall-kind filters go to both reads, so the
-        // page and its total always agree.
-        $rows  = PeepSoGroupRepository::listHalls($chainId, $offset, $pageSize, $query, $hallKind);
-        $total = PeepSoGroupRepository::countHalls($chainId, $query, $hallKind);
 
         $groupIds       = array_map(static fn($r) => (int) $r->id, $rows);
         $myMemberships  = $this->loadViewerMemberships($viewerId, $groupIds);
@@ -152,16 +138,57 @@ final class HallsService
             ];
         }
 
-        $totalPages = $total === 0 ? 0 : (int) ceil($total / $pageSize);
+        return ['items' => $items, 'pagination' => $found['pagination']];
+    }
 
+    /**
+     * One page of published Halls and its pagination, rendered as nothing:
+     * GET /halls' filters (chain slug, name, Hall kind), page clamp and
+     * order. getHalls() builds the public view of these rows (cards, counts,
+     * the viewer's membership); the admin Halls list
+     * (AdminHallsService::list) builds its own from the ids, so it reads
+     * none of the public extras.
+     *
+     * A chain slug that names no chain is an empty page, never every Hall.
+     * The name and kind filters go to both reads, so a page and its total
+     * always agree.
+     *
+     * @param PeepSoGroupRepository::HALL_KIND_*|null $hallKind
+     * @return array{
+     *   rows: list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>,
+     *   pagination: array{page: int, page_size: int, total: int, total_pages: int}
+     * }
+     */
+    public function hallRows(int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): array
+    {
+        $page     = max(1, $page);
+        $pageSize = max(1, min(self::MAX_PAGE_SIZE, $pageSize));
+
+        $chainId = null;
+        if ($chain !== null) {
+            $chainId = ChainRepository::resolveIdAnyState($chain);
+            if ($chainId === null) {
+                return ['rows' => [], 'pagination' => self::pagination($page, $pageSize, 0)];
+            }
+        }
+
+        $offset = ($page - 1) * $pageSize;
+        $rows   = PeepSoGroupRepository::listHalls($chainId, $offset, $pageSize, $query, $hallKind);
+        $total  = PeepSoGroupRepository::countHalls($chainId, $query, $hallKind);
+
+        return ['rows' => $rows, 'pagination' => self::pagination($page, $pageSize, $total)];
+    }
+
+    /**
+     * @return array{page: int, page_size: int, total: int, total_pages: int}
+     */
+    private static function pagination(int $page, int $pageSize, int $total): array
+    {
         return [
-            'items'      => $items,
-            'pagination' => [
-                'page'        => $page,
-                'page_size'   => $pageSize,
-                'total'       => $total,
-                'total_pages' => $totalPages,
-            ],
+            'page'        => $page,
+            'page_size'   => $pageSize,
+            'total'       => $total,
+            'total_pages' => $total === 0 ? 0 : (int) ceil($total / $pageSize),
         ];
     }
 
@@ -209,38 +236,6 @@ final class HallsService
             ];
         }
         return $out;
-    }
-
-    /**
-     * @return array{
-     *   items: list<array{
-     *     id: int,
-     *     slug: string,
-     *     name: string,
-     *     chain: string|null,
-     *     hall_kind: 'chain'|'topic'|null,
-     *     topic: array{slug: string, label: string}|null,
-     *     member_count: int,
-     *     validator_count: int,
-     *     collection_count: int,
-     *     viewer_membership: array{is_member: bool, is_primary: bool, joined_at: string|null}|null,
-     *     links: array{self: string},
-     *     card: array<string, mixed>|null
-     *   }>,
-     *   pagination: array{page: int, page_size: int, total: int, total_pages: int}
-     * }
-     */
-    private function emptyPage(int $page, int $pageSize): array
-    {
-        return [
-            'items'      => [],
-            'pagination' => [
-                'page'        => $page,
-                'page_size'   => $pageSize,
-                'total'       => 0,
-                'total_pages' => 0,
-            ],
-        ];
     }
 
     /**
