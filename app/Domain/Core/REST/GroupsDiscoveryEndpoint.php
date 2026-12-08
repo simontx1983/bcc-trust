@@ -2,7 +2,8 @@
 /**
  * GroupsDiscoveryEndpoint — handles GET /bcc/v1/groups.
  *
- * Cross-kind discovery list, ordered by activity (Phillip, 2026-12-08):
+ * Cross-kind discovery list, ordered by activity (the project owner's
+ * decision, 2026-12-08):
  *   posts in the last 7 days DESC, member_count DESC, group id DESC
  * See activityOrder(). Being on-chain verified is NOT a sort key any
  * more: it put every auto-managed holder and delegator group first,
@@ -140,7 +141,8 @@ final class GroupsDiscoveryEndpoint
     }
 
     /**
-     * The discovery list's order (Phillip, 2026-12-08): the most posts in
+     * The discovery list's order (the project owner's decision,
+     * 2026-12-08): the most posts in
      * the last 7 days first, then the most members, then the newest group
      * (the higher id). Both counts are reads getList() already makes for
      * every candidate: posts from GroupActivityHeatService (one batched

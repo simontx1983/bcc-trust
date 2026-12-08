@@ -11,7 +11,8 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Communities "All" ranks by activity (Phillip, 2026-12-08): the most
+ * Communities "All" ranks by activity (the project owner's decision,
+ * 2026-12-08): the most
  * posts in the last 7 days first, then the most members, then the newest
  * group. Being on-chain verified no longer puts a group first, so an
  * auto-managed holder or delegator group with one member and no posts
