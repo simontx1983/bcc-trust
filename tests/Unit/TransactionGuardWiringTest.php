@@ -62,7 +62,7 @@ final class TransactionGuardWiringTest extends TestCase
         'app/Domain/Core/Repositories/ScoreRepository.php'                  => ['save', 'applyVelocityCap'],
         'app/Domain/Core/Repositories/VoteRepository.php'                   => ['lockActiveForDispute', 'upsertRaw', 'deleteByDispute', 'deleteOneByDispute'],
         'app/Domain/Disputes/Repositories/DisputeRepository.php'            => ['createDisputeInTransaction'],
-        'app/Domain/Onchain/Repositories/ClaimRepository.php'               => ['revokeInTransaction', 'writeRelationshipClaim', 'teamRoleOnPageForUpdate'],
+        'app/Domain/Onchain/Repositories/ClaimRepository.php'               => ['revokeInTransaction', 'writeRelationshipClaim', 'teamRoleOnPageForUpdate', 'assertInRunTransaction'],
         'app/Domain/Onchain/Repositories/GateIdentityRepairRepository.php'  => ['requireTransaction'],
         'app/Domain/Onchain/Repositories/HallOwnershipRepairRepository.php' => ['assertInTransaction'],
     ];

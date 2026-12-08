@@ -2221,10 +2221,17 @@ class ClaimRepository {
         ];
     }
 
-    /** @throws \LogicException when called outside a TransactionManager run */
+    /**
+     * The team-membership writes and FOR UPDATE reads run inside a
+     * transaction: asked of the connection (TransactionGuard::inside(), F-599),
+     * not TransactionManager's counter, so a transaction opened anywhere
+     * counts and a stale counter does not. The refusal is unchanged.
+     *
+     * @throws \LogicException when no transaction is open, or the connection cannot say
+     */
     private static function assertInRunTransaction(string $method): void
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside('ClaimRepository::' . $method)) {
             throw new \LogicException('ClaimRepository::' . $method . '() must run inside a TransactionManager transaction');
         }
     }
