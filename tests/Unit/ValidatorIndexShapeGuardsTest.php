@@ -145,6 +145,131 @@ final class ValidatorIndexShapeGuardsTest extends TestCase
         self::assertSame([], self::thor()->fetch_all_validators());
     }
 
+    /** @return array<string, mixed> An empty placeholder record: every field at its zero value. */
+    private static function placeholder(): array
+    {
+        return [
+            'node_address'          => '',
+            'status'                => 'Unknown',
+            'total_bond'            => '0',
+            'node_operator_address' => '',
+            'bond_providers'        => ['providers' => []],
+            'version'               => '0.0.0',
+        ];
+    }
+
+    public function testThorchainEmptyPlaceholderRecordsAreSkippedAndTheRestIndexed(): void
+    {
+        self::queueBody([
+            self::node('thor1aaaa', '300000000'),
+            self::placeholder(),
+            self::node('thor1bbbb', '900000000'),
+            self::placeholder(),
+        ]);
+
+        $rows = self::thor()->fetch_all_validators();
+
+        self::assertSame(['thor1bbbb' => 1, 'thor1aaaa' => 2], self::ranks($rows));
+        self::assertSame(
+            [['level' => 'info', 'message' => '[THORChain Fetcher] skipped 2 empty placeholder record(s) in /thorchain/nodes', 'context' => []]],
+            \BCC\Core\Log\Logger::$lines,
+            'one INFO with the count, and no warning'
+        );
+    }
+
+    public function testThorchainAListWithNoPlaceholderLogsNothing(): void
+    {
+        self::queueBody([self::node('thor1aaaa', '300000000')]);
+
+        self::thor()->fetch_all_validators();
+
+        self::assertSame([], \BCC\Core\Log\Logger::$lines);
+    }
+
+    /**
+     * Records that LOOK like a placeholder but are not one. Each still makes
+     * the whole list unreadable (complete-or-empty, F-66).
+     *
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public static function notQuitePlaceholders(): array
+    {
+        $p = self::placeholder();
+
+        return [
+            'empty address but bonded'         => [['total_bond' => '5'] + $p],
+            'empty address but a live status'  => [['status' => 'Active'] + $p],
+            'empty address, no status'         => [array_diff_key($p, ['status' => true])],
+            'empty address, no bond'           => [array_diff_key($p, ['total_bond' => true])],
+            'empty address, non-numeric bond'  => [['total_bond' => 'none'] + $p],
+            'empty address, a bond of 0.0'     => [['total_bond' => '0.0'] + $p],
+            'no address at all'                => [array_diff_key($p, ['node_address' => true])],
+            'a null address'                   => [['node_address' => null] + $p],
+        ];
+    }
+
+    /** @param array<string, mixed> $record */
+    #[DataProvider('notQuitePlaceholders')]
+    public function testThorchainARecordThatIsNotExactlyAPlaceholderStillVoidsTheList(array $record): void
+    {
+        self::queueBody([self::node('thor1aaaa', '300000000'), $record]);
+
+        self::assertSame([], self::thor()->fetch_all_validators());
+        self::assertCount(1, self::warnings());
+    }
+
+    public function testThorchainTheUnreadableWarningNamesIndexStatusAndKeyCountOnly(): void
+    {
+        self::queueBody([
+            self::node('thor1aaaa', '300000000'),
+            ['node_address' => '', 'status' => 'Active', 'total_bond' => '700000000', 'ip_address' => '192.0.2.7'],
+        ]);
+
+        self::thor()->fetch_all_validators();
+
+        self::assertSame(
+            ['[THORChain Fetcher] unreadable node in /thorchain/nodes at index 1 (status Active, 4 keys); index treated as incomplete'],
+            array_column(self::warnings(), 'message')
+        );
+    }
+
+    /** @return array<string, array{0: mixed, 1: string}> */
+    public static function unreadableItemDescriptions(): array
+    {
+        return [
+            'a string item'             => ['garbage', 'not an object: string'],
+            'an int item'               => [7, 'not an object: integer'],
+            'no status'                 => [['node_address' => ''], 'no status, 1 keys'],
+            'a non-string status'       => [['node_address' => '', 'status' => ['Active']], 'non-string status, 2 keys'],
+            'a status that is not a word' => [['node_address' => '', 'status' => 'Active <b>x</b>'], 'unrecognised status, 2 keys'],
+        ];
+    }
+
+    #[DataProvider('unreadableItemDescriptions')]
+    public function testThorchainTheUnreadableWarningNeverCarriesAValue(mixed $item, string $described): void
+    {
+        self::queueBody([self::node('thor1aaaa', '300000000'), $item]);
+
+        self::thor()->fetch_all_validators();
+
+        self::assertSame(
+            ['[THORChain Fetcher] unreadable node in /thorchain/nodes at index 1 (' . $described . '); index treated as incomplete'],
+            array_column(self::warnings(), 'message')
+        );
+    }
+
+    public function testThorchainASingleNodeReadCarriesNoRank(): void
+    {
+        self::queueBody(self::node('thor1aaaa', '300000000'));
+
+        $row = self::thor()->fetch_validator('thor1aaaa');
+
+        self::assertArrayNotHasKey('voting_power_rank', $row, 'a rank is a position in the whole list');
+        self::assertSame('thor1aaaa', $row['operator_address']);
+        self::assertSame('active', $row['status']);
+        self::assertSame(3.0, $row['total_stake']);
+    }
+
     // ── Solana ──────────────────────────────────────────────────────────
 
     private static function sol(): SolanaFetcher
