@@ -346,7 +346,8 @@ class WalletController
                 'chain_id_hex'  => $chain->chain_id_hex ?? null,
                 'explorer_url'  => $chain->explorer_url ?? null,
                 'native_token'  => $chain->native_token ?? null,
-                'icon_url'      => $chain->icon_url ?? null,
+                // Sibling-host Media Library icon → this site (LocalUploadUrl).
+                'icon_url'      => \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase($chain->icon_url ?? null),
             ];
         }, $chains);
         return rest_ensure_response($safe);

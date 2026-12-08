@@ -209,4 +209,57 @@ final class LocalUploadUrlTest extends TestCase
 
         self::assertMatchesRegularExpression('/return \(string\) \\\\BCC\\\\Trust\\\\Onchain\\\\Support\\\\LocalUploadUrl::rebase\(\$logo\);/', $body);
     }
+
+    // ── chain icons (Chains ▸ Identity Media Library picker) ─────────────
+
+    /**
+     * A chain icon picked from the Media Library is stored with its host
+     * baked in, like a validator logo. The Hall's chain_profile serves a
+     * sibling-host copy from this site; anything else is served as stored.
+     */
+    public function testTheHallChainProfileServesARebasedIcon(): void
+    {
+        $uploads = $this->uploads();
+        if (!function_exists('wp_upload_dir')) {
+            $GLOBALS['__bcc_upload_dir'] = $uploads;
+            eval('function wp_upload_dir($time = null, $create = true) { return $GLOBALS["__bcc_upload_dir"]; }');
+        }
+
+        $row = static fn (?string $icon): object => (object) [
+            'slug' => 'cosmoshub', 'name' => 'Cosmos Hub', 'chain_type' => 'cosmos', 'icon_url' => $icon,
+        ];
+
+        $moved = HallsService::chainProfileFromRow($row('https://stage.bluecollarcrypto.io/wp-content/uploads/2026/12/chain-icon-atom.png'));
+        self::assertNotNull($moved);
+        self::assertSame(self::CMS . '/2026/12/chain-icon-atom.png', $moved['icon_url']);
+
+        $pasted = HallsService::chainProfileFromRow($row('https://cdn.example/atom.png'));
+        self::assertNotNull($pasted);
+        self::assertSame('https://cdn.example/atom.png', $pasted['icon_url'], 'a pasted icon on another domain is served as stored');
+
+        $none = HallsService::chainProfileFromRow($row(''));
+        self::assertNotNull($none);
+        self::assertNull($none['icon_url'], 'an empty icon is still absence');
+    }
+
+    /**
+     * The other public chain-icon readers reach the chain registry (and,
+     * for /chains, a throttle) before projecting, with no seam; pin that
+     * each one projects icon_url through rebase().
+     */
+    public function testEveryOtherChainIconReaderRebases(): void
+    {
+        foreach ([
+            [\BCC\Trust\Core\Services\BlogService::class, 'loadBodyFromPost'],
+            [\BCC\Trust\Core\REST\BlogChainOptionsEndpoint::class, 'list'],
+            [\BCC\Trust\Onchain\Controllers\WalletController::class, 'rest_list_chains'],
+        ] as [$class, $method]) {
+            $m     = new \ReflectionMethod($class, $method);
+            $lines = file((string) $m->getFileName());
+            self::assertIsArray($lines);
+            $body  = implode('', array_slice($lines, $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
+
+            self::assertStringContainsString('\BCC\Trust\Onchain\Support\LocalUploadUrl::rebase($chain->icon_url', $body, $class . '::' . $method);
+        }
+    }
 }
