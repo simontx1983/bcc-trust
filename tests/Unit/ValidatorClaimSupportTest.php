@@ -18,27 +18,35 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(ValidatorClaimSupport::class)]
 final class ValidatorClaimSupportTest extends TestCase
 {
-    /** @return array<string, array{string, string, string, string, bool, string|null}> */
+    private const VOTE = 'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
+    private const NODE = 'NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN';
+
+    /** @return array<string, array{string, string, string, string, string, bool, string|null}> */
     public static function chains(): array
     {
         return [
-            'a cosmos chain'             => ['cosmos', 'cosmoshub', 'Cosmos Hub', 'cosmosvaloper1abc', true, null],
-            'a polkadot chain'           => ['polkadot', 'polkadot', 'Polkadot', '15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5', true, null],
-            'type case is ignored'       => ['Cosmos', 'osmosis', 'Osmosis', 'osmovaloper1abc', true, null],
-            'THORChain'                  => ['cosmos', 'thorchain', 'THORChain', 'thor1node', false, 'operator_unprovable'],
-            'Solana'                     => ['solana', 'solana', 'Solana', 'Vote111', false, 'solana_unsupported'],
-            'an EVM chain'               => ['evm', 'ethereum', 'Ethereum', '0xabc', false, 'evm_no_validator_pages'],
-            'an unknown family'          => ['near', 'near', 'NEAR Protocol', 'pool.near', false, 'operator_unprovable'],
-            'an empty chain type'        => ['', 'mystery', 'Mystery', 'x1', false, 'operator_unprovable'],
-            'no operator address'        => ['cosmos', 'cosmoshub', 'Cosmos Hub', '', false, 'operator_address_missing'],
-            'a blank operator address'   => ['polkadot', 'polkadot', 'Polkadot', '   ', false, 'operator_address_missing'],
+            'a cosmos chain'             => ['cosmos', 'cosmoshub', 'Cosmos Hub', 'cosmosvaloper1abc', '', true, null],
+            'a polkadot chain'           => ['polkadot', 'polkadot', 'Polkadot', '15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5', '', true, null],
+            'type case is ignored'       => ['Cosmos', 'osmosis', 'Osmosis', 'osmovaloper1abc', '', true, null],
+            'THORChain'                  => ['cosmos', 'thorchain', 'THORChain', 'thor1node', '', false, 'operator_unprovable'],
+            'Solana with a vote account' => ['solana', 'solana', 'Solana', self::NODE, self::VOTE, true, null],
+            'Solana type case'           => ['Solana', 'solana', 'Solana', self::NODE, self::VOTE, true, null],
+            'Solana, no vote account'    => ['solana', 'solana', 'Solana', self::NODE, '', false, 'vote_account_missing'],
+            'Solana, blank vote account' => ['solana', 'solana', 'Solana', self::NODE, '  ', false, 'vote_account_missing'],
+            'Solana, no identity'        => ['solana', 'solana', 'Solana', '', self::VOTE, false, 'operator_address_missing'],
+            'an EVM chain'               => ['evm', 'ethereum', 'Ethereum', '0xabc', '', false, 'evm_no_validator_pages'],
+            'an unknown family'          => ['near', 'near', 'NEAR Protocol', 'pool.near', '', false, 'operator_unprovable'],
+            'an empty chain type'        => ['', 'mystery', 'Mystery', 'x1', '', false, 'operator_unprovable'],
+            'no operator address'        => ['cosmos', 'cosmoshub', 'Cosmos Hub', '', '', false, 'operator_address_missing'],
+            'a blank operator address'   => ['polkadot', 'polkadot', 'Polkadot', '   ', '', false, 'operator_address_missing'],
+            'a vote account elsewhere'   => ['cosmos', 'thorchain', 'THORChain', 'thor1node', self::VOTE, false, 'operator_unprovable'],
         ];
     }
 
     #[DataProvider('chains')]
-    public function testTheRule(string $type, string $slug, string $name, string $operator, bool $claimable, ?string $code): void
+    public function testTheRule(string $type, string $slug, string $name, string $operator, string $vote, bool $claimable, ?string $code): void
     {
-        $out = ValidatorClaimSupport::assess($type, $slug, $name, $operator);
+        $out = ValidatorClaimSupport::assess($type, $slug, $name, $operator, $vote);
 
         self::assertSame($claimable, $out['claimable']);
         self::assertSame($code, $out['reason_code']);
@@ -53,18 +61,18 @@ final class ValidatorClaimSupportTest extends TestCase
     /** The family is decided before the address: an unclaimable chain says why, even with no operator on record. */
     public function testTheChainFamilyWinsOverAMissingAddress(): void
     {
-        self::assertSame('solana_unsupported', ValidatorClaimSupport::assess('solana', 'solana', 'Solana', '')['reason_code']);
-        self::assertSame('operator_unprovable', ValidatorClaimSupport::assess('cosmos', 'thorchain', 'THORChain', '')['reason_code']);
+        self::assertSame('operator_unprovable', ValidatorClaimSupport::assess('cosmos', 'thorchain', 'THORChain', '', '')['reason_code']);
+        self::assertSame('evm_no_validator_pages', ValidatorClaimSupport::assess('evm', 'ethereum', 'Ethereum', '', '')['reason_code']);
     }
 
     /** The hint names the chain by its display name, never by its slug. */
     public function testTheHintNamesTheChainNotItsSlug(): void
     {
-        $hint = (string) ValidatorClaimSupport::assess('cosmos', 'thorchain', 'THORChain', 'thor1node')['hint'];
+        $hint = (string) ValidatorClaimSupport::assess('cosmos', 'thorchain', 'THORChain', 'thor1node', '')['hint'];
         self::assertStringContainsString('THORChain', $hint);
         self::assertStringNotContainsString('thorchain', $hint);
 
-        $evm = (string) ValidatorClaimSupport::assess('evm', 'base-mainnet', 'Base', '0xabc')['hint'];
+        $evm = (string) ValidatorClaimSupport::assess('evm', 'base-mainnet', 'Base', '0xabc', '')['hint'];
         self::assertStringStartsWith('Base ', $evm);
         self::assertStringNotContainsString('base-mainnet', $evm);
     }
@@ -77,7 +85,6 @@ final class ValidatorClaimSupportTest extends TestCase
     public function testTheUnprovableHintsSayWhatToDoNext(): void
     {
         foreach ([
-            ['solana', 'solana', 'Solana', 'Vote111'],
             ['cosmos', 'thorchain', 'THORChain', 'thor1node'],
             ['near', 'near', 'NEAR Protocol', 'pool.near'],
             ['near', 'near', '', 'pool.near'],
@@ -85,7 +92,7 @@ final class ValidatorClaimSupportTest extends TestCase
             $chain = $name !== '' ? $name : 'this chain';
             self::assertSame(
                 "Wallet claiming isn't available on {$chain} yet. Email phillip@bluecollarcrypto.io and we'll verify you as this validator's operator.",
-                ValidatorClaimSupport::assess($type, $slug, $name, $operator)['hint']
+                ValidatorClaimSupport::assess($type, $slug, $name, $operator, '')['hint']
             );
         }
     }
@@ -101,8 +108,8 @@ final class ValidatorClaimSupportTest extends TestCase
 
     public function testAMissingChainNameFallsBackToGenericWords(): void
     {
-        self::assertStringContainsString('this chain', (string) ValidatorClaimSupport::assess('near', 'near', '', 'x')['hint']);
-        self::assertStringStartsWith('This chain ', (string) ValidatorClaimSupport::assess('evm', 'ethereum', '', '0x1')['hint']);
+        self::assertStringContainsString('this chain', (string) ValidatorClaimSupport::assess('near', 'near', '', 'x', '')['hint']);
+        self::assertStringStartsWith('This chain ', (string) ValidatorClaimSupport::assess('evm', 'ethereum', '', '0x1', '')['hint']);
     }
 
     // ── LOCKSTEP with ClaimService::matchValidator() ───────────────────
@@ -160,8 +167,24 @@ final class ValidatorClaimSupportTest extends TestCase
                 "control: another '{$type}' wallet must not prove it"
             );
             self::assertTrue(
-                ValidatorClaimSupport::assess($type, 'some-chain', 'Some Chain', $operator)['claimable'],
+                ValidatorClaimSupport::assess($type, 'some-chain', 'Some Chain', $operator, '')['claimable'],
                 "'{$type}' with an operator on record is claimable"
+            );
+        }
+    }
+
+    /**
+     * An owner-key chain is never proven by matchValidator(): a linked wallet
+     * equal to the stored identity proves nothing there (rev 3.13 R5). Its
+     * proof is the owner-key match, covered by ClaimService's integration tests.
+     */
+    public function testAnOwnerKeyChainIsNeverProvenByTheIdentityItself(): void
+    {
+        self::assertSame([], array_intersect(ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, ValidatorClaimSupport::CLAIMABLE_CHAIN_TYPES));
+        foreach (ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES as $type) {
+            self::assertFalse(
+                ClaimService::walletProvesOperator((object) ['wallet_address' => self::NODE, 'chain_id' => 1], self::NODE, $type),
+                "a '{$type}' wallet equal to the identity key must not prove the operator"
             );
         }
     }

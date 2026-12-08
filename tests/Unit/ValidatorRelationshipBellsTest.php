@@ -109,6 +109,25 @@ final class ValidatorRelationshipBellsTest extends TestCase
         }
     }
 
+    /** Rev 3.13 §3: the owner key replacing a node-key owner rings like a supersede, and says so. */
+    public function testAnOwnerKeySupersedeTellsAdminsAndTheReplacedOwnerWithoutNamingTheClaimer(): void
+    {
+        $newOwner = 4242;
+        self::dispatcher()->onValidatorRelationshipChanged('owner_superseded_by_owner_key', self::PAGE, self::MEMBER, $newOwner, 77);
+
+        $bells = $GLOBALS['__bcc_mna']['bells'];
+        self::assertSame(
+            [[self::STAFF, NotificationType::VALIDATOR_OWNER_REVOKED], [self::ADMIN2, NotificationType::VALIDATOR_OWNER_REVOKED], [self::MEMBER, NotificationType::VALIDATOR_OWNERSHIP_REMOVED]],
+            array_map(static fn (array $b): array => [$b['to'], $b['type']], $bells)
+        );
+        self::assertStringStartsWith("The validator's owner key replaced the node-key owner of ", (string) $bells[0]['message']);
+        self::assertStringStartsWith('You are no longer the verified owner of ', (string) $bells[2]['message']);
+        foreach ($bells as $bell) {
+            self::assertNotSame($newOwner, $bell['from'], 'the claimer is never the sender');
+            self::assertNotSame($newOwner, $bell['to'], 'and gets no bell from this');
+        }
+    }
+
     /** The slugs the frontend (FE #400) types: a one-character drift would hide its toggles. */
     public function testTheBellSlugsAreExactlyTheOnesTheFrontendTypes(): void
     {

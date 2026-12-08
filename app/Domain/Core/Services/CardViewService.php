@@ -1709,7 +1709,8 @@ final class CardViewService
             (string) $row->chain_type,
             (string) $row->chain_slug,
             (string) $row->chain_name,
-            (string) $row->operator_address
+            (string) $row->operator_address,
+            (string) ($row->vote_account ?? '')
         );
         return [
             'entity_type'             => 'validator',

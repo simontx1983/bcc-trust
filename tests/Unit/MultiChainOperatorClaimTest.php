@@ -142,17 +142,29 @@ final class MultiChainOperatorClaimTest extends TestCase
         );
     }
 
-    /** Solana is base58 too, so the same rule applies. */
-    public function testSolanaDoesNotFoldCase(): void
+    /**
+     * Solana is never matched here (rev 3.13 R5): the stored operator address
+     * is the validator's identity (node) key, and a linked wallet equal to it
+     * proves nothing through the wallet path, exact or case-folded. A Solana
+     * validator is claimed by its owner key instead (ClaimService::matchOwnerKey).
+     */
+    public function testSolanaIsNeverMatchedByTheIdentityKey(): void
     {
         $node = '7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2';
         $folded = strtolower($node);
         self::assertNotSame($node, $folded);
 
-        self::assertNotNull(self::match([['address' => $node, 'chain_id' => 19]], $node, 'solana'));
+        self::assertNull(
+            self::match([['address' => $node, 'chain_id' => 19]], $node, 'solana'),
+            'a wallet equal to the identity key must not prove the operator'
+        );
         self::assertNull(
             self::match([['address' => $folded, 'chain_id' => 19]], $node, 'solana'),
-            'a case-folded base58 address must be refused'
+            'nor a case-folded one'
+        );
+        self::assertNull(
+            self::match([['address' => $node, 'chain_id' => 19]], $node, 'Solana'),
+            'the chain type is compared case-insensitively'
         );
     }
 

@@ -1336,6 +1336,13 @@ add_action(\BCC\Trust\Onchain\Services\PageOwnershipAligner::SWEEP_HOOK, [\BCC\T
 add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = []): void {
     \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged($action, $pageId, $subjectUserId, $actorId, $linkId, $replaced);
 }, 10, 6);
+// A Solana node-key owner replaced by the owner key is also told by email
+// (rev 3.13 §3). The mailer never throws.
+add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId): void {
+    if ($action === 'owner_superseded_by_owner_key') {
+        \BCC\Trust\Core\Services\AccountSecurityMailer::validatorOwnerReplaced($subjectUserId, $pageId);
+    }
+}, 20, 3);
 add_action(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, static function (): void {
     try {
         \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();

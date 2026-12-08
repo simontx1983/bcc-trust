@@ -312,7 +312,7 @@ final class AdminValidatorReadService
     /** @param array<string,mixed> $binding */
     private static function claimable(array $binding): bool
     {
-        return ValidatorClaimSupport::assess((string) $binding['chain_type'], (string) $binding['chain_slug'], (string) $binding['chain_name'], (string) $binding['operator_address'])['claimable'];
+        return ValidatorClaimSupport::assess((string) $binding['chain_type'], (string) $binding['chain_slug'], (string) $binding['chain_name'], (string) $binding['operator_address'], (string) ($binding['vote_account'] ?? ''))['claimable'];
     }
 
     /** @return array<string,mixed> */

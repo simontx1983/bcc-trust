@@ -61,6 +61,24 @@ final class ValidatorRelationshipService
         return $method !== 'staff';
     }
 
+    /** A Solana node-key owner replaced by the validator's owner key (rev 3.13 §3). */
+    public const SUPERSEDED_BY_OWNER_KEY = 'superseded_by_owner_key';
+
+    /**
+     * Why a wallet proof may supersede an incumbent owner proven by $method,
+     * or null when it may not (`already_claimed`): a staff approval always
+     * (`superseded_by_proof`, D3); a Solana node-key owner only to an
+     * owner-key proof.
+     */
+    private static function supersedeReason(?string $method, bool $ownerKey): ?string
+    {
+        if (!self::lockedForStaff($method)) {
+            return 'superseded_by_proof';
+        }
+
+        return $ownerKey && ClaimService::upgradableToOwnerKey($method) ? self::SUPERSEDED_BY_OWNER_KEY : null;
+    }
+
     /**
      * A staff member links $userId as the owner of $pageId.
      *
@@ -203,6 +221,15 @@ final class ValidatorRelationshipService
      * aligner. An incumbent proven by a wallet or key, or whose method is
      * unknown, is never superseded: `already_claimed`, as before.
      *
+     * A Solana OWNER-KEY proof ($ownerKey, rev 3.13 §3) also outranks the node
+     * key: every incumbent owner proven by the validator's node key
+     * (`solana_identity`) is superseded the same way, reason
+     * `superseded_by_owner_key`, and is told in-app and by email. A member
+     * who already owns the validator by its node key is UPGRADED in place
+     * (R4): their claim becomes a wallet claim, `owner_linked` names the
+     * previous method, and their team stays. An owner-key or wallet owner
+     * stays `already_claimed` (R3, until co-owners land).
+     *
      * The same user re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
      * end is logged (team_member_removed, became_owner). Every page bound
@@ -212,13 +239,16 @@ final class ValidatorRelationshipService
      * the proven owner starts with no team they did not choose. A page that
      * stays its owner's, ends up contested, or still carries another user's
      * owner row keeps its team. A staff owner proving their own page keeps
-     * it. The page mirror is a
+     * it. A page that was CONTESTED before the proof, with the claimer one of
+     * its owners, is settled by the proof: it passes to the claimer and its
+     * team is cleared. Every page the proof passes to the claimer has its
+     * PeepSo ownership aligned, not only $pageId. The page mirror is a
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
      *
      * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
      */
-    public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId): array
+    public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId, bool $ownerKey = false): array
     {
         if ($userId <= 0 || $validatorId <= 0 || trim($walletAddress) === '' || $chainId <= 0) {
             return ['success' => false, 'error' => 'invalid_request', 'message' => 'Invalid claim.'];
@@ -236,7 +266,7 @@ final class ValidatorRelationshipService
         }
         sort($lockedPages);
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey): array {
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
             $bound = ClaimRepository::boundPagesFor('validator', $validatorId);
@@ -253,11 +283,15 @@ final class ValidatorRelationshipService
                     $others[] = $row;
                 }
             }
-            if ($mine !== null) {
+            // R4: an owner-key proof upgrades the member's own node-key claim.
+            $upgradeFrom = ($mine !== null && $ownerKey && ClaimService::upgradableToOwnerKey($mine['verification_method']))
+                ? $mine['verification_method']
+                : null;
+            if ($mine !== null && $upgradeFrom === null) {
                 return ['claim_id' => $mine['claim_id'], 'idempotent' => true, 'page' => $page];
             }
             foreach ($others as $other) {
-                if (self::lockedForStaff($other['verification_method'])) {
+                if (self::supersedeReason($other['verification_method'], $ownerKey) === null) {
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
             }
@@ -270,13 +304,17 @@ final class ValidatorRelationshipService
             }
 
             $superseded = [];
-            $prev       = null;
+            $prev       = $upgradeFrom !== null ? ['user_id' => $userId, 'method' => $upgradeFrom] : null;
             foreach ($others as $other) {
+                $reason  = (string) self::supersedeReason($other['verification_method'], $ownerKey);
                 $revoked = ClaimRepository::revokeInTransaction($other['claim_id']);
                 if (!$revoked['revoked']) {
                     throw new RelationshipRefusal('transient', 503); // changed under us: retry
                 }
-                $prev = ['user_id' => $other['user_id'], 'method' => $other['verification_method']];
+                $replaced = ['user_id' => $other['user_id'], 'method' => $other['verification_method']];
+                if ($upgradeFrom === null) {
+                    $prev = $replaced;
+                }
                 Log::append([
                     'action'          => 'owner_superseded',
                     'page_id'         => $page,
@@ -284,13 +322,13 @@ final class ValidatorRelationshipService
                     'actor_kind'      => 'member',
                     'actor_user_id'   => $userId,
                     'payload'         => [
-                        'prev'         => $prev,
+                        'prev'         => $replaced,
                         'new'          => ['user_id' => $userId, 'method' => 'wallet'],
                         'validator_id' => $validatorId,
-                        'reason'       => 'superseded_by_proof',
+                        'reason'       => $reason,
                     ],
                 ]);
-                $superseded[] = ['claim_id' => $other['claim_id'], 'user_id' => $other['user_id'], 'result' => $revoked];
+                $superseded[] = ['claim_id' => $other['claim_id'], 'user_id' => $other['user_id'], 'reason' => $reason, 'result' => $revoked];
             }
 
             $claim = ClaimRepository::upsert($userId, 'validator', $validatorId, $walletAddress, $chainId, 'operator');
@@ -316,15 +354,19 @@ final class ValidatorRelationshipService
             // A page is taken when it now resolves to the claimer, did not
             // before, and no other user still holds an owner row on it (the
             // mirror-skip case). Each taken page's team is cleared.
+            // Every page taken is aligned after commit, not only $page.
             $clearedTeams = [];
+            $takenPages   = [];
             foreach ($teamPages as $teamPage) {
                 $before = $ownersBefore[$teamPage];
                 $after  = ClaimRepository::resolveVerifiedOperatorForPageStrict($teamPage);
                 if ($after['state'] === ClaimRepository::OPERATOR_RESOLVED && $after['user_id'] === $userId
                     && !($before['state'] === ClaimRepository::OPERATOR_RESOLVED && $before['user_id'] === $userId)
-                    && !self::otherOwnerRowOnPage($teamPage, $userId)
                 ) {
-                    $clearedTeams[$teamPage] = self::clearTeamForNewOwner($teamPage, $userId);
+                    $takenPages[] = $teamPage;
+                    if (!self::otherOwnerRowOnPage($teamPage, $userId)) {
+                        $clearedTeams[$teamPage] = self::clearTeamForNewOwner($teamPage, $userId);
+                    }
                 }
             }
 
@@ -349,16 +391,28 @@ final class ValidatorRelationshipService
                 'mirror'       => $mirror,
                 'page'         => $page,
                 'cleared_team' => $clearedTeams,
+                'taken_pages'  => $takenPages,
             ];
         }, static function (array $done) use ($userId, $validatorId): array {
             $pageId = (int) ($done['page'] ?? 0);
-            /** @var list<array{claim_id: int, user_id: int, result: array{revoked: bool, user_id: int, entity_type: string, entity_id: int, claim_role: string, mirror_page_ids: list<int>, bound_page_ids: list<int>}}> $superseded */
+            /** @var list<array{claim_id: int, user_id: int, reason: string, result: array{revoked: bool, user_id: int, entity_type: string, entity_id: int, claim_role: string, mirror_page_ids: list<int>, bound_page_ids: list<int>}}> $superseded */
             $superseded = $done['superseded'] ?? [];
-            $pages      = $pageId > 0 ? [$pageId] : [];
+            /** @var list<int> $takenPages */
+            $takenPages = $done['taken_pages'] ?? [];
+            $pages      = array_merge($pageId > 0 ? [$pageId] : [], $takenPages);
             foreach ($superseded as $old) {
-                self::safely('revoke_followups', static fn () => ClaimService::afterRevokeCommitted($old['claim_id'], $old['result'], 'superseded_by_proof', false));
-                $pages = array_merge($pages, $old['result']['mirror_page_ids'], $old['result']['bound_page_ids']);
-                self::changed('owner_superseded', $pageId > 0 ? $pageId : (int) ($old['result']['mirror_page_ids'][0] ?? 0), $old['user_id'], $userId, $old['claim_id']);
+                self::safely('revoke_followups', static fn () => ClaimService::afterRevokeCommitted($old['claim_id'], $old['result'], $old['reason'], false));
+                $pages     = array_merge($pages, $old['result']['mirror_page_ids'], $old['result']['bound_page_ids']);
+                $namedPage = $pageId > 0 ? $pageId : (int) ($old['result']['mirror_page_ids'][0] ?? 0);
+                // The owner-key case is its own action: its listeners tell the
+                // replaced owner in-app AND by email (bcc-trust.php).
+                self::changed(
+                    $old['reason'] === self::SUPERSEDED_BY_OWNER_KEY ? 'owner_superseded_by_owner_key' : 'owner_superseded',
+                    $namedPage,
+                    $old['user_id'],
+                    $userId,
+                    $old['claim_id']
+                );
             }
             if (!($done['idempotent'] ?? false)) {
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
@@ -372,11 +426,15 @@ final class ValidatorRelationshipService
                     self::safely('team_cleared', static fn () => ValidatorTeamService::announceSystemEnds((int) $clearedPage, $clearedTeam, 'owner_changed'));
                 }
             }
-            if ($superseded !== []) {
+            $byReason = [];
+            foreach ($superseded as $old) {
+                $byReason[$old['reason']][] = $old['user_id'];
+            }
+            foreach ($byReason as $reason => $userIds) {
                 self::safely('audit', static fn () => AuditLogger::log('validator_owner_superseded', $pageId, [
                     'validator_id' => $validatorId,
-                    'superseded'   => array_map(static fn (array $o): int => $o['user_id'], $superseded),
-                    'reason'       => 'superseded_by_proof',
+                    'superseded'   => $userIds,
+                    'reason'       => (string) $reason,
                 ], 'page', $userId));
             }
             if ($pageId > 0 && !($done['idempotent'] ?? false) && !($done['mirror'] ?? false)) {

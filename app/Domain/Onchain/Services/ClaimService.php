@@ -23,6 +23,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
 if (!defined('ABSPATH')) {
@@ -47,6 +48,7 @@ if (!defined('ABSPATH')) {
  *     chain_type: string,
  *     chain_name?: string,
  *     operator_address?: string,
+ *     vote_account?: string|null,
  *     moniker?: string|null,
  *     contract_address?: string,
  *     collection_name?: string|null
@@ -77,16 +79,28 @@ class ClaimService {
     public const ROLE_VERIFICATION_UNAVAILABLE = 'verification_unavailable';
 
     /**
+     * claim()'s refusals for a Solana validator's owner key (rev 3.13 §3):
+     * the read could not settle the withdraw authority ("not now"), or the
+     * member or the validator used up its reads. The endpoint words each.
+     */
+    public const ERROR_OWNER_KEY_UNAVAILABLE = 'owner_key_unavailable';
+    public const ERROR_RATE_LIMITED          = 'rate_limited';
+
+    /**
      * F-14: why a claim was revoked. A closed list — it is written to the
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
     public const REVOKE_REASONS = [
         'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted',
         // Validator relationship changes (ValidatorRelationshipService):
-        // a staff revoke's reasons, a staff link cancelled, and a staff or
-        // node-key owner replaced by a wallet proof.
+        // a staff revoke's reasons, a staff link cancelled, a staff owner
+        // replaced by a wallet proof, and a Solana node-key owner replaced by
+        // the owner key.
         'linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed',
-        'link_cancelled', 'superseded_by_proof',
+        'link_cancelled', 'superseded_by_proof', 'superseded_by_owner_key',
+        // The weekly re-verify: a Solana owner-key claim whose vote account
+        // both endpoints agree now names another withdraw authority.
+        'owner_key_changed',
     ];
 
     /**
@@ -97,6 +111,17 @@ class ClaimService {
      * to one chain.
      */
     private const MAX_WALLETS_PER_CLAIM_MATCH = 25;
+
+    /**
+     * The Solana owner-key match reads the chain (two endpoints, up to
+     * {@see SolanaVoteAuthorityFetcher::DEADLINE} seconds), so it is limited
+     * per member AND per validator before any read. The route's own
+     * claim_entity limit runs first and counts every attempt.
+     */
+    private const OWNER_KEY_BUCKET          = 'solana_owner_key_claim';
+    private const OWNER_KEY_MEMBER_LIMIT    = 5;
+    private const OWNER_KEY_VALIDATOR_LIMIT = 20;
+    private const OWNER_KEY_WINDOW          = 600;
 
     /**
      * F-303: the much tighter cap for COLLECTION matching, which the fix makes
@@ -144,8 +169,12 @@ class ClaimService {
         // records count; a row in another role goes through the match, so a
         // holder gets `holder_not_owner` and a creator can still claim.
         // Rationale: F-604 (private tracker).
+        //
+        // A member who owns a Solana validator by its NODE key may still prove
+        // its OWNER key: that upgrades the claim in place (rev 3.13 R4), so a
+        // node-key claim does not stop here.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
-        if ($existing && $existing->status === 'verified') {
+        if ($existing && $existing->status === 'verified' && !self::upgradableToOwnerKey($existing->verification_method)) {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
 
@@ -166,7 +195,8 @@ class ClaimService {
                 (string) ($entity->chain_type ?? ''),
                 (string) $entityChainSlug,
                 (string) ($entity->chain_name ?? ''),
-                (string) ($entity->operator_address ?? '')
+                (string) ($entity->operator_address ?? ''),
+                (string) ($entity->vote_account ?? '')
             );
             if (!$support['claimable']) {
                 return [
@@ -190,8 +220,18 @@ class ClaimService {
             ];
         }
 
-        // Try to match a wallet to the entity.
-        $match = self::matchWalletToEntity($wallets, $entity, $entityType);
+        // Try to match a wallet to the entity. A Solana validator is proven by
+        // its owner key, read from the chain; anything that read cannot settle
+        // is "not now", never "your wallet does not match".
+        if ($entityType === 'validator' && self::isOwnerKeyChain($entity)) {
+            $ownerKey = self::matchOwnerKey($userId, $wallets, $entity);
+            if (array_key_exists('error', $ownerKey)) {
+                return ['success' => false, 'error' => $ownerKey['error'], 'message' => $ownerKey['message']];
+            }
+            $match = $ownerKey['match'];
+        } else {
+            $match = self::matchWalletToEntity($wallets, $entity, $entityType);
+        }
         if (!$match) {
             // Check whether the user has ANY wallet on the entity's chain.
             $entityChainId    = (int) $entity->chain_id;
@@ -214,7 +254,7 @@ class ClaimService {
         // ── Exclusivity gate: only one operator/creator per entity ────────
         if (in_array($match['role'], self::EXCLUSIVE_ROLES, true)) {
             $result = ($entityType === 'validator' && $match['role'] === 'operator')
-                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId)
+                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId, $match['owner_key'] ?? false)
                 : ClaimRepository::createExclusiveClaim(
                     $userId,
                     $entityType,
@@ -334,6 +374,88 @@ class ClaimService {
     }
 
     /**
+     * May a verified owner claim proven by $method be upgraded by an
+     * owner-key proof? Only a Solana node-key claim (rev 3.13 R4).
+     */
+    public static function upgradableToOwnerKey(?string $method): bool
+    {
+        return $method === 'solana_identity';
+    }
+
+    /** @param EntityForClaim $entity */
+    private static function isOwnerKeyChain(object $entity): bool
+    {
+        return in_array(strtolower(trim((string) $entity->chain_type)), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true);
+    }
+
+    /**
+     * A Solana validator's OWNER key: is one of the member's linked wallets on
+     * the validator's chain the withdraw authority of its stored vote account
+     * (rev 3.13 §3)?
+     *
+     *  - Only the STORED vote account and identity are read, never a request
+     *    value.
+     *  - A linked wallet equal to the identity (node) key is never a
+     *    candidate (R5): the node key is proven only through its own
+     *    challenge, so this path can never record it as a wallet proof.
+     *  - No candidate wallet: no match, and nothing is read.
+     *  - Otherwise the member AND the validator are rate limited BEFORE the
+     *    read, and the read happens before any lock or transaction.
+     *  - Any answer that is not a settled withdraw authority (unconfigured,
+     *    unavailable, disagreement, not a vote account, another identity)
+     *    is `owner_key_unavailable`: "not now", nothing decided.
+     *
+     * @param list<WalletWithChain> $wallets
+     * @param EntityForClaim $entity
+     * @return array{match: array{wallet_address: string, chain_id: int, role: string, owner_key: true}|null}|array{error: self::ERROR_*, message: string}
+     */
+    private static function matchOwnerKey(int $userId, array $wallets, object $entity): array
+    {
+        $identity = trim((string) ($entity->operator_address ?? ''));
+        $vote     = trim((string) ($entity->vote_account ?? ''));
+        $chainId  = (int) $entity->chain_id;
+
+        $candidates = [];
+        foreach ($wallets as $wallet) {
+            $address = trim((string) $wallet->wallet_address);
+            if ((int) $wallet->chain_id !== $chainId || $address === '' || hash_equals($identity, $address)) {
+                continue;
+            }
+            $candidates[] = $wallet;
+        }
+        if ($candidates === []) {
+            return ['match' => null];
+        }
+        $candidates = array_slice($candidates, 0, self::MAX_WALLETS_PER_CLAIM_MATCH);
+
+        if (!Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_MEMBER_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_user_' . $userId)
+            || !Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_VALIDATOR_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_validator_' . (int) $entity->id)
+        ) {
+            return ['error' => self::ERROR_RATE_LIMITED, 'message' => 'Too many claim attempts. Please wait.'];
+        }
+
+        $answer = SolanaVoteAuthorityFetcher::fetch($vote, $identity);
+        if ($answer['ok'] !== true) {
+            return [
+                'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
+                'message' => "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
+            ];
+        }
+        foreach ($candidates as $wallet) {
+            if (hash_equals($answer['withdrawer'], trim((string) $wallet->wallet_address))) {
+                return ['match' => [
+                    'wallet_address' => (string) $wallet->wallet_address,
+                    'chain_id'       => (int) $wallet->chain_id,
+                    'role'           => 'operator',
+                    'owner_key'      => true,
+                ]];
+            }
+        }
+
+        return ['match' => null];
+    }
+
+    /**
      * Match a user's wallets against an on-chain entity's ownership.
      *
      * For validators: wallet's derived operator address matches validator's operator_address.
@@ -421,15 +543,14 @@ class ClaimService {
      *              here; refusing is the correct behaviour until it is.
      *   evm      — case-insensitive hex. Retained exactly as before, so no
      *              existing EVM match changes behaviour.
-     *   solana   — `operator_address` is the vote account's `nodePubkey`,
-     *              the validator IDENTITY key, and the authority that
-     *              actually controls a vote account — `authorizedWithdrawer`
-     *              — is not stored anywhere. A base58 exact compare is kept
-     *              deliberately: it cannot be satisfied by an ordinary
-     *              Phantom wallet, which is the honest outcome. ⛔ Do NOT
-     *              relax this to make Solana claims "work"; it would mean
-     *              asking operators to load a hot signing key into a
-     *              browser wallet. See the Solana note in ClaimFlow.
+     *   solana   — NEVER matched here. `operator_address` is the vote
+     *              account's `nodePubkey`, the validator IDENTITY key, which
+     *              lives on the validator host. A linked wallet equal to it
+     *              proves nothing through this path (rev 3.13 R5): the node
+     *              key is proven only through its own signed challenge. A
+     *              Solana validator is claimed by its OWNER key instead, the
+     *              vote account's withdraw authority, read live
+     *              ({@see matchOwnerKey()}).
      *
      * @param list<WalletWithChain> $wallets
      * @param EntityForClaim $entity
@@ -442,6 +563,9 @@ class ClaimService {
         }
 
         $chainType = (string) ($entity->chain_type ?? '');
+        if (in_array(strtolower($chainType), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true)) {
+            return null; // R5: see the solana note above
+        }
         // EVM is the ONLY family whose addresses may be case-folded.
         $foldCase = ($chainType === 'evm');
 

@@ -453,8 +453,12 @@ final class PagesEndpoint
         // Only a page-owning role (operator, creator) is a page claim. A
         // verified row in any other role goes through the wallet match
         // below, like a first claim. Rationale: F-604 (private tracker).
+        // A Solana node-key claim goes on to the match too: an owner-key
+        // proof upgrades it in place (rev 3.13 R4).
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
-        if ($existing !== null && (string) $existing->status === 'verified') {
+        if ($existing !== null && (string) $existing->status === 'verified'
+            && !ClaimService::upgradableToOwnerKey($existing->verification_method)
+        ) {
             $role = (string) $existing->claim_role;
 
             // ⚠⚠ SELF-REPAIR of an interrupted claim.
@@ -828,6 +832,23 @@ final class PagesEndpoint
                 503,
                 ['reason' => 'verification_unavailable']
             );
+        }
+
+        // The same 503 and reason when a Solana VALIDATOR's owner key could
+        // not be settled (rev 3.13 §3), in its own words.
+        if (($result['error'] ?? '') === ClaimService::ERROR_OWNER_KEY_UNAVAILABLE) {
+            return ApiResponse::error(
+                'bcc_unavailable',
+                "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
+                503,
+                ['reason' => 'verification_unavailable']
+            );
+        }
+
+        // The owner-key read's own per-member and per-validator limits
+        // (ClaimService), on top of this route's limit.
+        if (($result['error'] ?? '') === ClaimService::ERROR_RATE_LIMITED) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many claim attempts. Please wait.', 429);
         }
         if (($result['error'] ?? '') === 'creator_unverifiable') {
             return ApiResponse::error(

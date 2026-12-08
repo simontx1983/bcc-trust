@@ -970,6 +970,71 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame([], array_values(array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_member_removed')));
     }
 
+    /**
+     * The stated rule for a contested page: a page that was AMBIGUOUS before
+     * the proof and resolves to the claimer after it is TAKEN, so its team is
+     * cleared, even when the claimer was one of the contesting owners. While
+     * contested nobody could run the team, so it is staff's or a previous
+     * owner's, never one the settling owner built.
+     */
+    public function testAProofThatSettlesAContestedPageForTheClaimerClearsItsTeam(): void
+    {
+        global $wpdb;
+        if (!function_exists('get_current_user_id')) {
+            // The resolver audits the page reading as contested; this process only.
+            eval('function get_current_user_id(): int { return 0; }');
+        }
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', [
+            'wallet_link_id' => null, 'operator_address' => 'cosmosvaloper1team' . uniqid(), 'chain_id' => $chainId,
+            'moniker' => 'Team Fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+        $second = (int) $wpdb->insert_id;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $second]);
+        foreach ([[self::OWNER, $second], [self::OTHER, $this->validatorId]] as [$holder, $validator]) {
+            $wpdb->insert(ClaimRepository::table(), [
+                'user_id' => $holder, 'entity_type' => 'validator', 'entity_id' => $validator, 'wallet_address' => '', 'chain_id' => 0,
+                'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+            ]);
+        }
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::STAFF, true);
+        self::assertSame('AMBIGUOUS', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+
+        $result = $this->walletClaim(self::OWNER);
+
+        self::assertSame([true, [self::OTHER]], [$result['success'], $result['superseded_user_ids']]);
+        self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OWNER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+        self::assertSame('revoked', self::row(self::ADMIN)['status'] ?? null);
+        $ends = array_values(array_filter(self::log(), static fn (array $r): bool => $r['action'] === 'team_member_removed'));
+        self::assertSame([[self::ADMIN, 'owner_changed', self::OWNER]], array_map(static fn (array $r): array => [$r['subject'], $r['payload']['reason'] ?? null, $r['payload']['new_owner_user_id'] ?? null], $ends));
+    }
+
+    /** R4: a node-key owner upgraded by their own owner key keeps the team they built. */
+    public function testAnOwnerKeyUpgradeKeepsTheTeam(): void
+    {
+        $this->seedOwner(self::OWNER, 'solana_identity');
+        self::seedMember(self::ADMIN, 'administrator');
+
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+
+        self::assertSame([true, []], [$result['success'], $result['superseded_user_ids']]);
+        self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame(['owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    /** R1: the owner key replacing a node-key owner clears the team that owner built. */
+    public function testAnOwnerKeySupersedeClearsTheNodeKeyOwnersTeam(): void
+    {
+        $this->seedOwner(self::OTHER, 'solana_identity');
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::OTHER);
+
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+
+        self::assertSame([true, [self::OTHER]], [$result['success'], $result['superseded_user_ids']]);
+        self::assertSame('revoked', self::row(self::ADMIN)['status'] ?? null);
+        self::assertSame(['owner_superseded', 'team_member_removed', 'owner_linked'], array_column(self::log(), 'action'));
+    }
+
     /** More live invites from one member than one read holds (seeded past the cap): every batch is cancelled. */
     public function testEveryBatchOfAnEndingMembersInvitesIsCancelled(): void
     {

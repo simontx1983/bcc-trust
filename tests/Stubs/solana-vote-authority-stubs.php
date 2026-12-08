@@ -10,7 +10,24 @@ declare(strict_types=1);
  * by URL ({@see \BccWire::$routes}); this file adds wp_remote_post on the
  * same wire, recording each body. Log messages land in the shared
  * \BccBreakerStore::$log, so a test can prove no endpoint URL or key is logged.
+ * A recording DegradationMetrics stands in for bcc-core's (not loaded in the
+ * unit context).
  */
+
+namespace BCC\Core\Observability {
+    if (!class_exists(__NAMESPACE__ . '\\DegradationMetrics', false)) {
+        final class DegradationMetrics
+        {
+            /** @var list<array{0: string, 1: string}> */
+            public static array $records = [];
+
+            public static function record(string $subsystem, string $event): void
+            {
+                self::$records[] = [$subsystem, $event];
+            }
+        }
+    }
+}
 
 namespace {
     require_once __DIR__ . '/enumeration-real-transport-stubs.php';

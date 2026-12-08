@@ -37,9 +37,16 @@ if (!defined('ABSPATH')) {
  * disagreement, or an endpoint answering something else is `unavailable`
  * or `disagreement`, which a claim treats as "not now".
  *
- * ── NOTHING SECRET LEAVES THIS CLASS ────────────────────────────────────
- * The Helius URL carries the API key. No URL is logged, returned, or put in
- * an error: the endpoints are named `helius` and `public` instead.
+ * ── BOUNDED, AND OFF THE CHAIN-WIDE BREAKER ─────────────────────────────
+ * Both reads share ONE deadline ({@see DEADLINE} seconds from the call), so
+ * the whole answer is bounded, not each read. A caller fetches before it
+ * takes any lock or opens a transaction. The reads charge no breaker
+ * (`chain_id` 0): they are already bounded, and a failing endpoint here must
+ * never open the Solana breaker that every other Solana read shares.
+ *
+ * ── NO URL OR KEY LEAVES THIS CLASS ─────────────────────────────────────
+ * The Helius URL carries the API key. No URL or key is logged, returned, or
+ * put in an error: the endpoints are named `helius` and `public` instead.
  */
 final class SolanaVoteAuthorityFetcher
 {
@@ -55,30 +62,35 @@ final class SolanaVoteAuthorityFetcher
     /** One retry per endpoint: a member waits on the claim. */
     private const MAX_RETRIES = 1;
 
+    /** Seconds for BOTH reads together, retries included. */
+    public const DEADLINE = 20;
+
     /**
      * The vote account's withdraw authority and node key, when both
-     * endpoints agree and the node key is $identity.
+     * endpoints agree and the node key is $identity. Pass the STORED vote
+     * account and identity, never a request value.
      *
      * @return array{ok: true, withdrawer: string, node: string}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
      */
-    public static function fetch(string $voteAccount, string $identity, int $chainId): array
+    public static function fetch(string $voteAccount, string $identity): array
     {
         $endpoints = self::endpoints();
         if ($endpoints === null) {
             return ['ok' => false, 'reason' => 'unconfigured'];
         }
 
-        return self::fetchFrom($endpoints, $voteAccount, $identity, $chainId);
+        return self::fetchFrom($endpoints, $voteAccount, $identity, time() + self::DEADLINE);
     }
 
     /**
-     * The same read against the given endpoints (named => URL). Public for
-     * the tests; production code calls fetch().
+     * The same read against the given endpoints (named => URL), with both
+     * reads bounded by the one instant $deadlineAt. Public for the tests;
+     * production code calls fetch().
      *
      * @param array<string, string> $endpoints exactly two, on different hosts
      * @return array{ok: true, withdrawer: string, node: string}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
      */
-    public static function fetchFrom(array $endpoints, string $voteAccount, string $identity, int $chainId): array
+    public static function fetchFrom(array $endpoints, string $voteAccount, string $identity, int $deadlineAt): array
     {
         if (preg_match(self::PUBKEY, $voteAccount) !== 1 || preg_match(self::PUBKEY, $identity) !== 1) {
             return ['ok' => false, 'reason' => 'invalid_input'];
@@ -89,7 +101,7 @@ final class SolanaVoteAuthorityFetcher
 
         $answers = [];
         foreach ($endpoints as $name => $url) {
-            $answer = self::read($name, $url, $voteAccount, $chainId);
+            $answer = self::read($name, $url, $voteAccount, $deadlineAt);
             if ($answer === null) {
                 return ['ok' => false, 'reason' => 'unavailable'];
             }
@@ -99,6 +111,7 @@ final class SolanaVoteAuthorityFetcher
         [$first, $second] = array_values($answers);
         if ($first !== $second) {
             self::warn('the endpoints disagree', array_keys($answers));
+            \BCC\Core\Observability\DegradationMetrics::record('solana_vote_authority', 'disagreement');
 
             return ['ok' => false, 'reason' => 'disagreement'];
         }
@@ -156,7 +169,7 @@ final class SolanaVoteAuthorityFetcher
      *
      * @return array{withdrawer: string, node: string}|'absent'|null
      */
-    private static function read(string $name, string $url, string $voteAccount, int $chainId): array|string|null
+    private static function read(string $name, string $url, string $voteAccount, int $deadlineAt): array|string|null
     {
         $body = wp_json_encode([
             'jsonrpc' => '2.0',
@@ -172,8 +185,9 @@ final class SolanaVoteAuthorityFetcher
             'sslverify'   => true,
         ], [
             'label'       => 'Solana vote authority (' . $name . ')',
-            'chain_id'    => $chainId,
+            'chain_id'    => 0, // no breaker: see the class docblock
             'max_retries' => self::MAX_RETRIES,
+            'deadline_at' => $deadlineAt,
         ]);
         if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200) {
             self::warn('an endpoint did not answer', [$name]);

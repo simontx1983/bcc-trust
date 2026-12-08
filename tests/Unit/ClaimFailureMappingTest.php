@@ -89,6 +89,32 @@ final class ClaimFailureMappingTest extends TestCase
      * ⚠ The ordering that makes it work: both new branches must sit BEFORE
      * the 403 default, or they are unreachable and the bug is unchanged.
      */
+    /**
+     * The Solana owner-key match (rev 3.13 §3): its own rate limits are a 429,
+     * and an owner key the chain could not settle is the same retryable 503
+     * and reason as a collection creator's, in its own words. Neither is
+     * ever "your wallet does not match".
+     */
+    public function testTheOwnerKeyRefusalsMapBeforeTheMismatchDefault(): void
+    {
+        $body    = self::mapperBody(self::source(self::SRC));
+        $limited = strpos($body, '=== ClaimService::ERROR_RATE_LIMITED');
+        $ownerKey = strpos($body, '=== ClaimService::ERROR_OWNER_KEY_UNAVAILABLE');
+        $default = strpos($body, 'does not match the operator');
+
+        self::assertNotFalse($limited, 'the owner-key rate limit has no branch');
+        self::assertNotFalse($default);
+        self::assertLessThan($default, $limited, 'the rate-limit branch is unreachable');
+        self::assertNotFalse($ownerKey, 'the owner-key outage has no branch');
+        self::assertLessThan($default, $ownerKey, 'the owner-key outage branch is unreachable');
+        self::assertStringContainsString("'bcc_rate_limited'", $body);
+        self::assertStringContainsString('429', $body);
+        self::assertStringContainsString("We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.", $body, 'the endpoint words the owner-key 503 itself');
+
+        $service = self::source('app/Domain/Onchain/Services/ClaimService.php');
+        self::assertStringContainsString("We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.", $service);
+    }
+
     public function testTheNewBranchesPrecedeTheMismatchDefault(): void
     {
         $body = self::mapperBody(self::source(self::SRC));

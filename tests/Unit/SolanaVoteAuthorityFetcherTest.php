@@ -27,7 +27,6 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
     private const NODE   = 'NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN';
     private const OWNER  = 'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW';
     private const OTHER  = 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
-    private const CHAIN  = 5;
 
     protected function setUp(): void
     {
@@ -35,6 +34,7 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
         require_once __DIR__ . '/../Stubs/solana-vote-authority-stubs.php';
         \BccSolanaWire::reset();
         \BccBreakerStore::reset();
+        \BCC\Core\Observability\DegradationMetrics::$records = [];
     }
 
     /** @return array<string, string> */
@@ -46,7 +46,7 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
     /** @return array<string, mixed> */
     private static function fetch(?array $endpoints = null, string $vote = self::VOTE, string $identity = self::NODE): array
     {
-        return Fetcher::fetchFrom($endpoints ?? self::pair(), $vote, $identity, self::CHAIN);
+        return Fetcher::fetchFrom($endpoints ?? self::pair(), $vote, $identity, time() + Fetcher::DEADLINE);
     }
 
     public function testBothEndpointsAgreeingOnTheStoredIdentityGiveTheWithdrawAuthority(): void
@@ -70,6 +70,46 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
         \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OTHER, self::NODE));
 
         self::assertSame(['ok' => false, 'reason' => 'disagreement'], self::fetch());
+        self::assertSame([['solana_vote_authority', 'disagreement']], \BCC\Core\Observability\DegradationMetrics::$records);
+    }
+
+    public function testAgreementAndAFailedReadRecordNoDisagreement(): void
+    {
+        \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+        self::fetch();
+        \BccSolanaWire::reset();
+        \BccSolanaWire::route('helius-rpc.test', ['code' => 500, 'body' => 'fail']);
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+        self::fetch();
+
+        self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$records);
+    }
+
+    public function testBothReadsShareOneDeadlineAndASpentOneAsksNothing(): void
+    {
+        \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+
+        self::assertSame(
+            ['ok' => false, 'reason' => 'unavailable'],
+            Fetcher::fetchFrom(self::pair(), self::VOTE, self::NODE, time())
+        );
+        self::assertSame([], \BccSolanaWire::$bodies, 'no attempt starts past the shared deadline');
+        self::assertLessThanOrEqual(20, Fetcher::DEADLINE, 'both reads together stay well inside a 30 s PHP limit');
+    }
+
+    public function testFailingReadsNeverChargeTheChainBreaker(): void
+    {
+        \BccSolanaWire::route('helius-rpc.test', ['code' => 500, 'body' => 'fail']);
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
+
+        for ($i = 0; $i < 6; $i++) {
+            self::assertSame(['ok' => false, 'reason' => 'unavailable'], self::fetch());
+        }
+
+        self::assertSame([], \BccBreakerStore::$options, 'no breaker counter, open state or success stamp');
+        self::assertSame([], \BccBreakerStore::$transients);
     }
 
     public function testEndpointsThatDisagreeOnTheNodeKeyRefuse(): void
@@ -177,7 +217,7 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
     public function testTheEndpointsAreHeliusAndThePublicDefaultOnlyWhenHeliusIsConfiguredElsewhere(): void
     {
         self::assertNull(Fetcher::endpoints(), 'no Helius configuration: no second source');
-        self::assertSame(['ok' => false, 'reason' => 'unconfigured'], Fetcher::fetch(self::VOTE, self::NODE, self::CHAIN));
+        self::assertSame(['ok' => false, 'reason' => 'unconfigured'], Fetcher::fetch(self::VOTE, self::NODE));
 
         define('BCC_HELIUS_API_KEY', 'SECRETKEY123');
         self::assertSame(
