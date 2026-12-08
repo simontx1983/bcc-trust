@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Core\PeepSo\OrphanedPostRepair;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Services\BlogService;
@@ -587,7 +588,292 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertSame(1, $this->countAction('peepso_groups_new_post'), 'still exactly one group notification');
     }
 
+    // ── An attach that could not write the group keys ────────────────
+
+    /**
+     * bcc-core's attachToGroup() answers false when a group key could not be
+     * written, and that key may be `peepso_group_id` itself. A group blog is
+     * published only together with its group keys, so the publish takes the
+     * refusal path, exactly as a refused gate does: back to draft, sidecar
+     * kept, no publish event.
+     *
+     * The write fails where wpdb fails, when replaceWithOneRow's INSERT runs,
+     * against the REAL attachToGroup and the REAL transition handler.
+     *
+     * ⚠ The notification for the FAILED attempt is not asserted, because it
+     * depends on bcc-core. Before bcc-core #203, attachToGroup() fired
+     * `peepso_groups_new_post` even after a failed key write; from #203 it
+     * does not, and removes the marker it wrote. Only the republish's single
+     * notification is asserted, which holds on both.
+     */
+    public function testAPublishWhoseGroupMarkerCannotBeWrittenRevertsToDraft(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['__bcc_transitions'] = [];
+        $GLOBALS['__bcc_actions'] = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withGroupKeyInsertFailing('peepso_group_id', static function () use ($postId): void {
+            wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+        });
+
+        $after = get_post($postId);
+        self::assertInstanceOf(\WP_Post::class, $after);
+        self::assertSame('draft', $after->post_status, 'a publish that could not be attached must go back to draft');
+        self::assertSame('', (string) get_post_meta($postId, 'peepso_group_id', true), 'control: the marker write did fail');
+        self::assertSame(
+            (string) self::SECRET_GROUP,
+            (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
+            'the parked target survives, so the next publish attaches'
+        );
+        self::assertSame(0, $this->countAction('bcc_blog_post_created'), 'no publish event for a post that is not published');
+        self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
+        self::assertNotContains($postId, $this->blogIdsFor(0));
+        self::assertCount(2, $GLOBALS['__bcc_transitions'], 'exactly publish-then-revert');
+
+        // Recovery: the next publish, with the database healthy, attaches,
+        // publishes and fires the publish event once. Exactly ONE group
+        // notification comes from this publish.
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+        $notifiedBefore = $this->countAction('peepso_groups_new_post');
+
+        wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+
+        self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true));
+        self::assertSame('', (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true), 'the sidecar is cleared');
+        self::assertSame(1, $this->countAction('bcc_blog_post_created'), 'the publish event fires once, for the real publish');
+        self::assertSame(1, $this->countAction('peepso_groups_new_post') - $notifiedBefore, 'the republish notifies once');
+    }
+
+    /**
+     * Any group key counts, not only the marker: here the privacy-at-post
+     * record fails. The post still goes back to draft, and across the failed
+     * attempt and the republish the group is notified exactly once.
+     */
+    public function testAPublishWhosePrivacyRecordCannotBeWrittenRevertsToDraft(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['__bcc_transitions'] = [];
+        $GLOBALS['__bcc_actions'] = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withGroupKeyInsertFailing(
+            \BCC\Core\Feed\GroupSyndicationGate::META_PRIVACY_AT_POST,
+            static function () use ($postId): void {
+                wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+            }
+        );
+
+        self::assertSame('draft', get_post($postId)->post_status, 'any group key that could not be written reverts the publish');
+        self::assertSame(
+            '',
+            (string) get_post_meta($postId, \BCC\Core\Feed\GroupSyndicationGate::META_PRIVACY_AT_POST, true),
+            'control: the privacy-at-post write did fail'
+        );
+        self::assertSame(
+            (string) self::SECRET_GROUP,
+            (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
+            'the parked target survives'
+        );
+        self::assertSame(0, $this->countAction('bcc_blog_post_created'));
+        self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
+
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+
+        self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true), 'published in its group');
+        self::assertSame('', (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true));
+        self::assertSame(1, $this->countAction('bcc_blog_post_created'));
+
+        // EXACTLY ONCE across both publishes. Today bcc-core notifies on the
+        // failed attempt (the marker landed) and the republish takes the
+        // "already attached" path. A core that stops notifying after a failed
+        // write must also leave the republish to attach, or the group would
+        // never be notified at all.
+        self::assertSame(1, $this->countAction('peepso_groups_new_post'), 'the group is notified exactly once overall');
+    }
+
+    // ── F-615 follow-up: the attach AND the revert both fail ──────────
+
+    /**
+     * The marker cannot be written, and the post cannot be put back to
+     * draft either, so it is left published outside its group. It is handed
+     * to bcc-core's repair (core #205). The repair's own first draft write
+     * fails the same way, so it queues a draft-target retry; that retry, once
+     * the database answers, puts the post back to draft, with its parked
+     * target kept (owner decision 2026-12-02).
+     */
+    public function testAPublishWhoseAttachAndRevertBothFailIsPutBackToDraftByTheRepair(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['__bcc_actions']      = [];
+        $GLOBALS['bcc_scheduled']      = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withAttachAndDraftWritesFailing($postId, static function () use ($postId): void {
+            wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+        });
+
+        self::assertSame('publish', get_post($postId)->post_status, 'precondition: both writes failed, so it is still published');
+        self::assertSame('', (string) get_post_meta($postId, 'peepso_group_id', true), 'precondition: with no group marker');
+
+        $job = $this->queuedRepair($postId);
+        self::assertSame([$postId, 1, OrphanedPostRepair::TARGET_DRAFT], $job, 'a draft-target repair is queued');
+
+        OrphanedPostRepair::retry(...$job);
+
+        self::assertSame('draft', get_post($postId)->post_status, 'the repair put it back to draft');
+        self::assertSame(
+            (string) self::SECRET_GROUP,
+            (string) get_post_meta($postId, PostsService::BLOG_PENDING_GROUP_META, true),
+            'its parked target survives, so the next publish attaches'
+        );
+        self::assertNotContains($postId, $this->blogIdsFor(self::NON_MEMBER));
+        self::assertNotContains($postId, $this->blogIdsFor(0));
+        self::assertSame(0, $this->countAction('bcc_blog_post_created'), 'no publish event at any point');
+    }
+
+    /**
+     * ⚠ The hazard the draft target adds: the author's work lands before the
+     * queued retry fires, and the post is now published IN its group. The
+     * retry reads the real marker through bcc-core's trusted read and leaves
+     * it published.
+     */
+    public function testAQueuedRepairLeavesAPostPublishedIntoItsGroupSince(): void
+    {
+        $postId = $this->insertParkedDraft(self::SECRET_GROUP, 'members_only');
+
+        $GLOBALS['bcc_scheduled']      = [];
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+
+        $this->withAttachAndDraftWritesFailing($postId, static function () use ($postId): void {
+            wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+        });
+        $job = $this->queuedRepair($postId);
+
+        // With the database healthy: back to draft, then published properly.
+        wp_update_post(['ID' => $postId, 'post_status' => 'draft']);
+        wp_update_post(['ID' => $postId, 'post_status' => 'publish']);
+        self::assertSame('publish', get_post($postId)->post_status);
+        self::assertSame((string) self::SECRET_GROUP, (string) get_post_meta($postId, 'peepso_group_id', true), 'control: published in its group');
+
+        OrphanedPostRepair::retry(...$job);
+
+        self::assertSame('publish', get_post($postId)->post_status, 'the repair stands down for a post in its group');
+    }
+
     // ── helpers ──────────────────────────────────────────────────────
+
+    /**
+     * Run $publish with the INSERT of one group key failing where wpdb fails,
+     * when the statement runs (PostMetaRepository::replaceWithOneRow's
+     * INSERT). Every other statement reaches the real database.
+     */
+    private function withGroupKeyInsertFailing(string $metaKey, callable $publish): void
+    {
+        $this->withQueriesFailing(
+            static fn (string $sql): bool => self::isGroupKeyInsert($sql, $metaKey),
+            $publish
+        );
+    }
+
+    /**
+     * Run $publish with the group marker's INSERT failing AND every write of
+     * this post back to draft failing. The second is the revert, and the
+     * repair's own first draft write, which is the same statement: the
+     * failures share a connection.
+     */
+    private function withAttachAndDraftWritesFailing(int $postId, callable $publish): void
+    {
+        $this->withQueriesFailing(
+            static fn (string $sql): bool => self::isGroupKeyInsert($sql, 'peepso_group_id')
+                || (str_starts_with(ltrim($sql), 'UPDATE')
+                    && str_contains($sql, "post_status = 'draft'")
+                    && str_contains($sql, 'WHERE ID = ' . $postId)),
+            $publish
+        );
+    }
+
+    private static function isGroupKeyInsert(string $sql, string $metaKey): bool
+    {
+        return str_starts_with(ltrim($sql), 'INSERT INTO') && str_contains($sql, "'" . $metaKey . "'");
+    }
+
+    /**
+     * Run $publish with every `query()` that $fails accepts failing where
+     * wpdb fails, when the statement runs. Every other statement reaches the
+     * real database.
+     *
+     * @param callable(string): bool $fails
+     */
+    private function withQueriesFailing(callable $fails, callable $publish): void
+    {
+        global $wpdb;
+
+        $real = $wpdb;
+        $GLOBALS['wpdb'] = new class ($real, $fails) {
+            public string $last_error = '';
+
+            /** @var callable(string): bool */
+            private $fails;
+
+            public function __construct(private object $inner, callable $fails)
+            {
+                $this->fails = $fails;
+            }
+
+            public function __get(string $name): mixed
+            {
+                return $this->inner->$name;
+            }
+
+            /** @param mixed ...$args */
+            public function __call(string $name, array $args): mixed
+            {
+                $sql = $args[0] ?? '';
+
+                if ($name === 'query' && is_string($sql) && ($this->fails)($sql)) {
+                    $this->last_error = 'WordPress database error: simulated failure';
+
+                    return false;
+                }
+
+                $out = $this->inner->$name(...$args);
+                $this->last_error = (string) ($this->inner->last_error ?? '');
+
+                return $out;
+            }
+        };
+
+        try {
+            $publish();
+        } finally {
+            $GLOBALS['wpdb'] = $real;
+        }
+    }
+
+    /**
+     * The one repair job queued for $postId, as its positional args.
+     *
+     * @return list<mixed>
+     */
+    private function queuedRepair(int $postId): array
+    {
+        $jobs = array_values(array_filter(
+            $GLOBALS['bcc_scheduled'] ?? [],
+            static fn (array $job): bool => ($job['hook'] ?? '') === OrphanedPostRepair::RETRY_HOOK
+                && ($job['args'][0] ?? null) === $postId
+        ));
+        self::assertCount(1, $jobs, 'exactly one repair job for this post');
+
+        return array_values($jobs[0]['args']);
+    }
 
     /**
      * The wp_post ids the Blog tab returns for a given session viewer.

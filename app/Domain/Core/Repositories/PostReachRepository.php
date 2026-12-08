@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) {
  * F-324 post analytics — REACH persistence.
  *
  * Owns the two post-reach tables: the additive per-(post, UTC day, source)
- * counters, and the 48-hour dedupe guard that makes `unique_viewers`
+ * counters, and the per-day dedupe guard that makes `unique_viewers`
  * meaningful.
  *
  * ── TWO OPPOSITE FAILURE POLICIES, ON PURPOSE ────────────────────────
@@ -50,15 +50,39 @@ final class PostReachRepository
      */
     public const SOURCES = ['feed', 'hot', 'tag', 'profile', 'group', 'direct'];
 
-    /** 48 hours — the retention the user-facing privacy copy promises. */
-    public const DEDUPE_MAX_AGE_SECONDS = 172800;
+    /**
+     * 36 hours, the age at which a dedupe row is swept.
+     *
+     * The user-facing privacy copy promises deletion "within 48 hours", and
+     * this cutoff has to leave room for the sweep's own cadence: a row
+     * inserted just after one sweep is not examined until the next, so the
+     * real worst case is this value PLUS the cron interval PLUS whatever
+     * WP-cron drift the site has. At 48h that arithmetic came to 48h + 1h +
+     * drift, i.e. over the promise. 36h leaves about 11h for both.
+     *
+     * ⭐ SHORTENING IT COSTS NOTHING, because a row is useful only while
+     * its own UTC `day` is current: the claim is keyed
+     * (post_id, day, viewer_hash) and the PK collision IS the "already seen"
+     * answer, so the longest a row can still be consulted is 00:00:00Z to
+     * 23:59:59Z — 24 hours. 36h is still a clear 12h above that.
+     *
+     * ⚠ The 30-minute repeat window is NOT in this table: it lives in
+     * the object cache, keyed per 30-minute bucket
+     * ({@see \BCC\Trust\Core\Services\PostViewRecorder}), so it places no
+     * demand at all on this retention.
+     *
+     * ⛔ BOTH ENDS are pinned by `PostViewDedupeRetentionTest`: raising
+     * this until the promise could break fails, and dropping it below a full
+     * UTC day fails too.
+     */
+    public const DEDUPE_MAX_AGE_SECONDS = 129600;
 
     /**
      * Hard row cap for the dedupe table, trimmed oldest-first.
      *
      * ⚠ This is a safety valve against runaway growth, NOT a retention
      * policy — the age TTL is the policy. Trimming a row that is still
-     * inside its 48-hour window makes that reader countable again, so the
+     * inside its retention window makes that reader countable again, so the
      * only consequence is a slightly OVER-counted `unique_viewers`. It can
      * never leak anything: the rows hold a salted one-way hash.
      *
@@ -77,6 +101,13 @@ final class PostReachRepository
      * threshold maintained here.
      */
     public const DEDUPE_MAX_ROWS = 200000;
+
+    /**
+     * Cap on one batched views read. A feed page is tens of items; this is
+     * a guard against an unbounded `IN (...)`, and past it the read answers
+     * null rather than truncating. {@see viewsForPosts()}.
+     */
+    public const MAX_BATCH_POSTS = 200;
 
     /** Bounded age-delete: rows per batch, and max batches per sweep. */
     private const CLEANUP_BATCH_SIZE     = 5000;
@@ -236,7 +267,8 @@ final class PostReachRepository
      *
      * Called when a post is deleted: these rows are post-keyed, so without
      * this they would outlive their subject. The dedupe rows are left to the
-     * 48-hour TTL — they are at most two days from deletion anyway, and
+     * age TTL ({@see self::DEDUPE_MAX_AGE_SECONDS}) — they are at most a day
+     * and a half from deletion anyway, and
      * deleting by post_id there would be an extra index scan on every post
      * deletion for no privacy gain.
      *
@@ -356,6 +388,95 @@ final class PostReachRepository
         }
 
         return $totals + ['by_source' => $bySource];
+    }
+
+    /**
+     * TOTAL views for many posts in ONE query — the public per-post figure.
+     *
+     * ⭐ `views` ONLY, and no per-source breakdown. The breakdown that
+     * {@see reachForPost()} returns is for the post's AUTHOR: it says
+     * whether a reader arrived from a profile, a group or a direct link,
+     * which is a fact about the audience rather than about the post, and it
+     * has no business on a public surface. Nor is `daily_unique_viewers`
+     * published: the contract already records that a SIGNED-OUT reader can
+     * nudge that one by varying IP or user-agent, so putting it on every
+     * card would be an invitation. `views` is de-duplicated per reader per
+     * post per 30 minutes, which is the honest version of "how many times
+     * was this read".
+     *
+     * ⚠ FAILS CLOSED, exactly as `reachForPost()` does: `null` on a read
+     * failure or an uninstalled table, NEVER a zero-filled map. A post
+     * nobody has read and a post whose query broke must not look the same.
+     * {@see \BCC\Trust\Core\Support\PostReachDisclosure} turns null into an
+     * absent key rather than into a zero.
+     *
+     * ⚠ A post with no rows is simply ABSENT from the result, so a caller
+     * reading `$map[$id] ?? null` gets null for it. That is correct and
+     * matches the disclosure floor: a post with no views has none to show.
+     *
+     * ⚠ BOUNDED, and the bound does not truncate. More than
+     * {@see self::MAX_BATCH_POSTS} ids answers `null` — the same as a
+     * failure — because a silently truncated map would publish counts for
+     * the first N posts on a page and withhold them from the rest, which
+     * reads as "those posts have no views". No caller comes near the cap: a
+     * feed page is tens of items.
+     *
+     * @param  list<int> $actIds peepso `act_id`s — NOT wp_posts.IDs. The two
+     *                           sit side by side in PostsService::deletePost.
+     * @return array<int, int>|null act_id => total views, or null = could
+     *                              not answer. An absent key means "no rows".
+     */
+    public static function viewsForPosts(array $actIds): ?array
+    {
+        $ids = [];
+        foreach ($actIds as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $ids[$id] = true;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+        if (count($ids) > self::MAX_BATCH_POSTS) {
+            return null;
+        }
+        if (!self::installed()) {
+            // Not installed is "cannot answer", not "zero views".
+            return null;
+        }
+
+        global $wpdb;
+        $table        = self::reachTable();
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        self::clearLastError();
+        $ok = $wpdb->query($wpdb->prepare(
+            "SELECT post_id, SUM(views) AS v
+               FROM {$table}
+              WHERE post_id IN ({$placeholders})
+              GROUP BY post_id",
+            ...array_keys($ids)
+        ));
+
+        if ($ok === false || self::readFailed()) {
+            return null;
+        }
+
+        $rows = $wpdb->last_result;
+        if (!is_array($rows)) {
+            $rows = [];
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $postId = (int) ($row->post_id ?? 0);
+            if ($postId > 0) {
+                $out[$postId] = (int) ($row->v ?? 0);
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -512,8 +633,10 @@ final class PostReachRepository
      * Modelled on `HeliusSeenSignaturesRepository::sweep()`, which solves the
      * same problem and whose docblock names the footgun — a dedupe table
      * silently becoming an infinite append-only junk drawer. Here an unkept
-     * TTL is worse than untidy: the 48-hour deletion IS the privacy
-     * guarantee the user-facing copy makes, so this must not quietly stall.
+     * TTL is worse than untidy: this deletion IS the privacy guarantee the
+     * user-facing copy makes ("within 48 hours"), and the cutoff is held
+     * below that promise precisely so one late run cannot break it — so
+     * this must not quietly stall.
      *
      * @return array{deleted_age: int, deleted_overflow: int, remaining: int|null}
      *         `remaining` is null when the count could not be read.

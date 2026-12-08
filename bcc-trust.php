@@ -664,12 +664,12 @@ add_action('bcc_trust_daily_cleanup', function () {
 add_action('bcc_trust_hourly_recalc', function () {
     \BCC\Trust\Core\Plugin::instance()->cronService()->hourlyRecalc();
 });
-// F-324: enforce the 48-hour TTL (and the row cap) on post-view dedupe rows.
+// F-324: enforce the age TTL (and the row cap) on post-view dedupe rows.
 //
 // ⚠ Deliberately NOT added to the inert-mode $hooks_to_clear list above. This
 // sweep only DELETES; it needs no encryption key, and if a site goes inert
 // while dedupe rows exist, those rows must still age out on schedule — the
-// 48-hour deletion is a promise made in the user-facing privacy copy, not a
+// deletion backs a promise made in the user-facing privacy copy, not a
 // feature that should pause with the rest of trust.
 add_action('bcc_trust_post_reach_dedupe_sweep', function () {
     \BCC\Trust\Core\Repositories\PostReachRepository::sweepDedupe();
@@ -710,6 +710,23 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// F-618: the background run the admin "Run now" button queues. A one-shot
+// hook of its own, because DigestScheduler::apply()/realign() both call
+// wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending
+// manual run.
+add_action(
+    \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
+    [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
+);
+// F-618: age out the digest send ledger (14-day TTL + row cap).
+//
+// Hung on the existing daily-cleanup hook rather than a new recurring one:
+// a new hook would need registering in the drift detector and the cron
+// registry for a job that only DELETEs. Its own callback, not a line inside
+// dailyCleanup(), so the sweep is independent of that method's internals.
+add_action('bcc_trust_daily_cleanup', function () {
+    \BCC\Trust\Core\Repositories\DigestSendLedgerRepository::sweep();
+});
 add_action('bcc_trust_weekly_digest', function () {
     \BCC\Trust\Core\Plugin::instance()->digestService()->sendWeeklyDigest(
         \BCC\Trust\Core\Services\DigestService::TRIGGER_CRON
@@ -1319,6 +1336,13 @@ add_action(\BCC\Trust\Onchain\Services\PageOwnershipAligner::SWEEP_HOOK, [\BCC\T
 add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = []): void {
     \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged($action, $pageId, $subjectUserId, $actorId, $linkId, $replaced);
 }, 10, 6);
+// A Solana node-key owner replaced by the owner key is also told by email
+// (rev 3.13 §3). The mailer never throws.
+add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId): void {
+    if ($action === 'owner_superseded_by_owner_key') {
+        \BCC\Trust\Core\Services\AccountSecurityMailer::validatorOwnerReplaced($subjectUserId, $pageId);
+    }
+}, 20, 3);
 add_action(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, static function (): void {
     try {
         \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
@@ -2820,4 +2844,9 @@ if (is_admin()) {
     \BCC\Trust\Core\Admin\EmailDigestPage::register();
     // One-off cleanup of removed add-ons' data (hidden page, dry run first).
     \BCC\Trust\Core\Admin\PeepSoLeftoversPage::register();
+
+    // The per-account "keep off public surfaces" flag, on the wp-admin user
+    // screen. Staff-only and never on your own account — the class docblock
+    // carries the three gates.
+    \BCC\Trust\Core\Admin\PublicExclusionUserField::register();
 }

@@ -29,21 +29,23 @@
  * Fixture ($GLOBALS['__bcc_psv']):
  *   is_admin        => bool                  Permissions::is_admin()
  *   admin_ids       => list<int>             users holding manage_options
+ *   request_user    => int                   get_current_user_id(), default 0
  *   meta[<uid>][<meta_key>] => mixed         stored value (absent = unset)
  */
 
 declare(strict_types=1);
 
 namespace {
-    /** @return array{is_admin: bool, admin_ids: list<int>, meta: array<int, array<string, mixed>>} */
+    /** @return array{is_admin: bool, admin_ids: list<int>, meta: array<int, array<string, mixed>>, request_user: int} */
     function bcc_psv_fixture(): array
     {
         $f = $GLOBALS['__bcc_psv'] ?? [];
 
         return [
-            'is_admin'  => (bool) ($f['is_admin'] ?? false),
-            'admin_ids' => is_array($f['admin_ids'] ?? null) ? $f['admin_ids'] : [],
-            'meta'      => is_array($f['meta'] ?? null) ? $f['meta'] : [],
+            'is_admin'     => (bool) ($f['is_admin'] ?? false),
+            'admin_ids'    => is_array($f['admin_ids'] ?? null) ? $f['admin_ids'] : [],
+            'meta'         => is_array($f['meta'] ?? null) ? $f['meta'] : [],
+            'request_user' => (int) ($f['request_user'] ?? 0),
         ];
     }
 }
@@ -67,10 +69,17 @@ namespace BCC\Trust\Core\Support {
     //
     // Modelled on feed-f02-wiring-stubs.php, which already carries this
     // pair for the same reason.
+    // ⚠⚠ CONFIGURABLE, and it has to be. Hardwired to 0 this made viewer 0
+    // always EQUAL the request user, so the one shape that matters for a
+    // viewer-scoped exemption -- an anonymous viewer composed during a
+    // signed-in admin's request -- could not be expressed: it took the
+    // request-user branch and read is_admin, making viewer 0 look exempt.
+    // Production does the opposite. Defaults to 0, so worlds that never set
+    // it behave exactly as before.
     if (!\function_exists('BCC\Trust\Core\Support\get_current_user_id')) {
         function get_current_user_id(): int
         {
-            return 0;
+            return (int) (\bcc_psv_fixture()['request_user'] ?? 0);
         }
     }
 

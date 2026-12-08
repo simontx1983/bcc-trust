@@ -936,7 +936,7 @@ final class UsersEndpoint
         $response->header('Cache-Control', 'private, max-age=15');
         $response->header('Vary', 'Authorization, Cookie');
         // The header above only governs browsers — the anon LiteSpeed
-        // edge tier caches this response under LSCWP's cache-ttl_rest.
+        // edge tier would cache this response under LSCWP's cache-ttl_rest.
         // Pin the edge TTL to the same 15s and tag the entry so user
         // delete / suspend can purge it (see EdgeCache).
         //
@@ -952,6 +952,12 @@ final class UsersEndpoint
         // TTL. `Vary: Authorization` does not save us: the REST tier is
         // governed by cache-ttl_rest, not the response header.
         // See docs/wallet-privacy-policy.md (cache boundary).
+        //
+        // ⚠ INERT TODAY. EdgeCache::init() keeps every /bcc/v1 response out
+        // of the edge (policy 2026-08-06), so this response is never stored
+        // there and the tag and TTL below do nothing. They stay so the
+        // purges work again if that exclusion is lifted; see
+        // EdgeCache::TAG_MEMBERS.
         if (get_current_user_id() === 0) {
             EdgeCache::tag(EdgeCache::TAG_MEMBERS);
         }
@@ -986,6 +992,7 @@ final class UsersEndpoint
         // is just as cacheable and must expire/purge on the same events,
         // and is likewise tagged for ANONYMOUS requests only (the
         // populated branch explains why).
+        // ⚠ Inert today, like the populated branch's tag (see there).
         if (get_current_user_id() === 0) {
             EdgeCache::tag(EdgeCache::TAG_MEMBERS);
         }

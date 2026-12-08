@@ -59,6 +59,9 @@ require_once __DIR__ . '/schema-post-shortcodes.php';
 // plus the 48-hour dedupe guard that makes `unique_viewers` meaningful.
 require_once __DIR__ . '/schema-post-reach-daily.php';
 require_once __DIR__ . '/schema-post-view-dedupe.php';
+// F-618 digest send ledger -- one row per (member, weekly digest window),
+// so a retried or overlapping run cannot mail the same member twice.
+require_once __DIR__ . '/schema-digest-sends.php';
 // Rank redesign Phase 1 data planes — explicit-login day buckets +
 // daily trust-tier qualification history (approved plan 2026-07-31).
 require_once __DIR__ . '/schema-login-days.php';
@@ -242,6 +245,10 @@ function bcc_trust_create_tables() {
         bcc_trust_create_post_view_dedupe_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Post view dedupe table created', []);
     }
+    if (function_exists('bcc_trust_create_digest_sends_table')) {
+        bcc_trust_create_digest_sends_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Digest sends table created', []);
+    }
     if (function_exists('bcc_trust_create_rank_events_table')) {
         bcc_trust_create_rank_events_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Rank events table created', []);
@@ -397,6 +404,8 @@ function bcc_trust_verify_all_tables() {
         // F-324 post analytics (REACH)
         'bcc_trust_post_reach_daily',
         'bcc_trust_post_view_dedupe',
+        // F-618 weekly digest send ledger
+        'bcc_trust_digest_sends',
         // Rank redesign Phase 4 evidence ledger (shadow)
         'bcc_trust_rank_events',
         'bcc_trust_cluster_findings',

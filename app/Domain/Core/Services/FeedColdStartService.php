@@ -87,7 +87,6 @@ final class FeedColdStartService
         'dispute'    => 'SIGNED a dispute',
         'signal'     => 'WATCHED a card',
         'watch_batch' => 'WATCHED cards',
-        'page_claim' => 'VOUCHED for a page',
         'project'    => 'DROPPED a release',
         'nft'        => 'RELEASED a piece',
         'blog'       => 'POSTED a blog excerpt',
@@ -472,6 +471,17 @@ final class FeedColdStartService
             : (new \BCC\Trust\Core\Repositories\PeepSoReactionRepository())
                 ->countReceivedByUsers($userIds, $solidId);
         $contentCounts = \BCC\Trust\Core\Support\MemberSummaryPrefetcher::contentCountsFor($userIds, $viewerId);
+
+        // ⚠⚠ Primes the per-Hall hide list for these rows (F-610). It adds
+        // no key to the array below: `getSummary()` reads the list itself,
+        // through bcc-core's guarded reader, whose memo `update_meta_cache()`
+        // does not fill. Without this it is one guarded read PER MEMBER.
+        //
+        // This block is bounded at about four rows, so the cost is small --
+        // but the other list reader primes, and two list readers of the same
+        // key wired differently is how one of them quietly regresses. The
+        // wiring test requires the call in both.
+        \BCC\Trust\Core\Support\ProfileAccess::primeHiddenHallIds($userIds);
 
         return [
             'follower_counts'              => \BCC\Core\Repositories\PeepSoFollowerRepository::getFollowersCountForUsers($userIds),

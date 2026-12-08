@@ -98,6 +98,12 @@ class TrustRestController {
      * `page_id`, `vote` (always null), `endorsement`, `score`,
      * `votes_up`, `votes_down`, `endorsement_count`.
      *
+     * NOTE: that method NO LONGER EXISTS — Slice E removed it, and
+     * EndorsementService declares no `endorsePage` today. The reference
+     * is deliberate and historical: the field list above is the contract,
+     * and it is what the FE still consumes. Do not go looking for the
+     * method to compare shapes; compare against the list.
+     *
      * @return WP_REST_Response|WP_Error
      */
     public static function endorse(WP_REST_Request $request) {
@@ -245,7 +251,8 @@ class TrustRestController {
      * post-mutation entity state. Byte-compatible with the retired
      * EndorsementService::endorsePage / revokePageEndorsement result so
      * the FE (endorse-endpoints.ts EndorseResponse) consumes it without
-     * translation:
+     * translation (neither method is declared any more — the shape
+     * below is the contract, not those methods):
      *   { action, page_id, vote:null, endorsement, score,
      *     votes_up, votes_down, endorsement_count }
      *

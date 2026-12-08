@@ -34,6 +34,10 @@ if (!defined('ABSPATH')) {
  *  - Just before releasing, the departing author is re-checked: if they
  *    still hold the page through any verified claim (or the read fails), the
  *    page is left alone.
+ *  - A RELEASE (no verified owner left) is made only when the author has
+ *    DEPARTED, by the same rule as a swap: their account is gone, or their
+ *    own owner row on the page is now revoked. A living author the claims
+ *    never named is left alone and reported, like any manual reassignment.
  *  - A SWAP (the author is not the desired owner) is made only when the
  *    author has DEPARTED: they hold no verified claim on the page (re-read)
  *    AND either they once owned it through a claim that is now revoked (a
@@ -121,13 +125,24 @@ final class PageOwnershipAligner
         return $outcome;
     }
 
-    /** Cron: discover departed owners' pages, then retry a bounded batch of pages still to align. */
+    /**
+     * Cron: discover departed owners' pages, then retry a bounded batch of
+     * pages still to align. A page the batch could not align goes to the
+     * BACK of the list, so pages stuck for good (a banned owner, ambiguous
+     * claims, an author the claims never named) cannot hold the front and
+     * starve every page behind them: each sweep reaches the next batch.
+     */
     public static function sweep(): void
     {
         self::discover();
+        $notAligned = [];
         foreach (array_slice(self::pending(), 0, self::SWEEP_BATCH) as $pageId) {
-            self::align($pageId);
+            $outcome = self::align($pageId);
+            if ($outcome !== self::OUTCOME_ALIGNED && $outcome !== self::OUTCOME_NOOP) {
+                $notAligned[] = $pageId;
+            }
         }
+        self::moveToBack($notAligned);
     }
 
     /**
@@ -150,7 +165,8 @@ final class PageOwnershipAligner
     }
 
     /**
-     * Pages still waiting to be aligned (oldest first), for the health view.
+     * Pages still waiting to be aligned, in retry order (the next sweep
+     * takes the front), for the health view.
      *
      * @return list<int>
      */
@@ -191,8 +207,12 @@ final class PageOwnershipAligner
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
                 return self::OUTCOME_NOOP; // the author still holds the page through another claim
             }
+            $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
             return self::OUTCOME_UNKNOWN;
+        }
+        if (!$departed) {
+            return self::OUTCOME_MISALIGNED; // never release an author the claims never named
         }
         $peepso->releaseClaimedPage($pageId, $author);
         if (self::author($pageId) !== 0) {
@@ -216,7 +236,7 @@ final class PageOwnershipAligner
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
                 return self::OUTCOME_MISALIGNED; // the author still holds the page through a claim
             }
-            $departed = !ClaimRepository::accountExistsStrict($author) || ClaimRepository::userHadRevokedOwnerRowOnPage($author, $pageId);
+            $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
             return self::OUTCOME_UNKNOWN;
         }
@@ -226,6 +246,18 @@ final class PageOwnershipAligner
         $peepso->swapClaimedPageOwner($pageId, $author, $desiredId);
 
         return self::author($pageId) === $desiredId ? self::OUTCOME_ALIGNED : self::OUTCOME_MISALIGNED;
+    }
+
+    /**
+     * Has the author DEPARTED the page: their account is gone, or their own
+     * owner row on it is now revoked (their claim ended)? The one rule for a
+     * release, a swap and the discovery read. Fail-closed.
+     *
+     * @throws RepositoryReadFailure
+     */
+    private static function authorDeparted(int $author, int $pageId): bool
+    {
+        return !ClaimRepository::accountExistsStrict($author) || ClaimRepository::userHadRevokedOwnerRowOnPage($author, $pageId);
     }
 
     /**
@@ -277,6 +309,34 @@ final class PageOwnershipAligner
             $kept    = array_values(array_filter($pending, static fn (int $id): bool => $id !== $pageId));
             if ($kept !== $pending) {
                 update_option(self::PENDING, $kept, false);
+            }
+        });
+    }
+
+    /**
+     * Move $pageIds behind every other pending page, in the order given, in
+     * one write. Only pages still listed move: a page another process forgot
+     * (aligned) in the meantime is never put back.
+     *
+     * @param list<int> $pageIds
+     */
+    private static function moveToBack(array $pageIds): void
+    {
+        if ($pageIds === []) {
+            return;
+        }
+        self::withPendingLock(static function () use ($pageIds): void {
+            $pending = self::freshPending();
+            $back    = array_values(array_filter($pageIds, static fn (int $id): bool => in_array($id, $pending, true)));
+            if ($back === []) {
+                return;
+            }
+            $rotated = array_merge(
+                array_values(array_filter($pending, static fn (int $id): bool => !in_array($id, $back, true))),
+                $back
+            );
+            if ($rotated !== $pending) {
+                update_option(self::PENDING, $rotated, false);
             }
         });
     }

@@ -164,10 +164,17 @@ class PageDiscoveryService {
             ))
             : [];
 
+        // …and, for `status=active` only, only validators the chain's clean
+        // index runs still list (an unlisted `active` row reads `unknown`).
+        // No other stored status is judged, so jailed/inactive get no cutoff.
+        $statusCutoffs = $statusChainIds !== []
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($status, $statusChainIds)
+            : [];
+
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds
+            $statusChainIds, $statusCutoffs
         );
 
         $rows = $result['rows'];
@@ -505,9 +512,16 @@ class PageDiscoveryService {
      */
     private function resolvePageCoverUrl(int $postId): string
     {
-        $cover = get_post_meta($postId, 'page_cover_photo', true);
-
-        return is_string($cover) ? $cover : '';
+        // ⚠ THROUGH THE SHARED READER, which also REBASES the origin.
+        // This used to return the stored value as-is, and the stored
+        // value is a full URL built from `content_url()` at upload time
+        // — so a row written before the headless cutover carries a host
+        // that may not serve `/wp-content`. {@see PageCoverUrl} has the
+        // rule and the reasoning.
+        //
+        // '' rather than null here, because this card's `cover_url` is a
+        // string on the wire; the §3.2 Card field is nullable.
+        return \BCC\Trust\Core\Support\PageCoverUrl::forPage($postId) ?? '';
     }
     /**
      * Build a deterministic cache key from query parameters.

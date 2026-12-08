@@ -40,6 +40,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\ProfileAccess;
 use WP_REST_Request;
@@ -275,7 +276,11 @@ final class WatchingEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        $payload = Plugin::instance()->watchingSummaryService()->compose($userId);
+        try {
+            $payload = Plugin::instance()->watchingSummaryService()->compose($userId);
+        } catch (RepositoryReadFailure) {
+            return ApiResponse::error('bcc_unavailable', 'Your watchlist summary is temporarily unavailable.', 503);
+        }
 
         $response = ApiResponse::ok($payload);
         // Per-viewer; no shared cache. Same posture as the list:

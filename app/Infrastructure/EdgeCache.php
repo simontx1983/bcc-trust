@@ -49,7 +49,17 @@ if (!defined('ABSPATH')) {
 
 final class EdgeCache
 {
-    /** Tag attached to every member-directory (`/members`) response. */
+    /**
+     * Tag attached to every member-directory (`/members`) response.
+     *
+     * ⚠ INERT while the blanket REST exclusion above is active.
+     * `/members` is a /bcc/v1 route, so it is never stored at the edge:
+     * no entry carries this tag, and every purge of it clears nothing.
+     * The tag() and purge() calls stay so they work again if the
+     * exclusion is lifted, and even then an entry lives at most
+     * TTL_SECONDS. Before building anything on purging this tag, check
+     * that the exclusion really has been lifted.
+     */
     public const TAG_MEMBERS = 'bcc_members';
 
     /**
@@ -173,7 +183,13 @@ final class EdgeCache
         do_action('litespeed_tag_add', $tag);
     }
 
-    /** Purge every edge entry carrying the tag. */
+    /**
+     * Purge every edge entry carrying the tag.
+     *
+     * ⚠ A no-op for a tag set on a BCC REST response while the blanket
+     * exclusion is active (see the class docblock and TAG_MEMBERS). The
+     * same holds for purgeUrl() on a BCC REST URL.
+     */
     public static function purge(string $tag): void
     {
         do_action('litespeed_purge', $tag);

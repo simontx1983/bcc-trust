@@ -270,7 +270,16 @@ if (!function_exists('bcc_trust_retire_stargaze_chain')) {
         // All-or-nothing: a failure part-way used to leave collections whose
         // chain row was already gone (unreachable through the admin, which
         // INNER JOINs chains), with the retired flag stamped regardless.
-        if ($wpdb->query('START TRANSACTION') === false) {
+        try {
+            $started = \BCC\Trust\Core\Security\TransactionGuard::begin('bcc_trust_retire_stargaze_chain');
+        } catch (\LogicException $e) {
+            // A transaction is already open (refused, logged and counted by
+            // the guard). This runs on init, so retry later rather than fail
+            // the request.
+            bcc_trust_stargaze_retire_failed('transaction already open');
+            return;
+        }
+        if (!$started) {
             bcc_trust_stargaze_retire_failed('start transaction');
             return;
         }

@@ -291,7 +291,11 @@ trait GuardsReadFailures
     {
         global $wpdb;
 
-        return $sql !== '' && (string) ($wpdb->last_query ?? '') === $sql;
+        // WP_User_Query retains prepare()'s escaped percent placeholders in
+        // request; wpdb removes those through its query filter before execution.
+        // Apply only that same normalization, then require the exact statement.
+        return $sql !== ''
+            && (string) ($wpdb->last_query ?? '') === $wpdb->remove_placeholder_escape($sql);
     }
 
     /** The error string left behind by the most recent query, if any. */

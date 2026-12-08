@@ -8,6 +8,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
     use BCC\Trust\Onchain\Support\ProviderRequestBudget;
     use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\Attributes\PreserveGlobalState;
     use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
     use PHPUnit\Framework\TestCase;
@@ -18,7 +19,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
      * KEEP / REVOKE / UNKNOWN per claim; UNKNOWN (or any throw) NEVER revokes.
      * Report mode (the default) only audits what it would revoke; enforce mode
      * revokes and rings the claimant's bell. Validator: a gone row or a wallet
-     * that no longer proves the operator revokes; a jailed validator is kept.
+     * that no longer proves the operator revokes; a jailed validator is kept;
+     * a STORED Cosmos operator that does not decode is unknown, never a revoke.
      * Holder: INELIGIBLE revokes, an exhausted budget stops the tick on that
      * claim. Creator (PR C): owner() names the wallet = keep, another non-zero
      * address = revoke, anything else (renounced, unreadable, non-EVM) = unknown.
@@ -33,13 +35,21 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         private const ACCOUNT = 'cosmos1qy352euf40x77qfrg4ncn27dauqjx3t8fxgrh7';
         /** A valid account address with DIFFERENT bytes from the operator. */
         private const OTHER_ACCOUNT = 'cosmos1lmwt4xrk2sepplkuh2v8v4pjzrldew5c9hfvs5';
+        /** A valid valoper that decodes to 32 bytes (Bech32::encode of 32 × 0x01), not 20. */
+        private const VALOPER_32_BYTES = 'cosmosvaloper1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqsvjay5m';
+
+        private const VOTE_ACCOUNT = 'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
+        private const NODE_KEY     = 'NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN';
+        private const OWNER_KEY    = 'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW';
+        private const NEW_OWNER    = 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
 
         protected function setUp(): void
         {
             parent::setUp();
             if (!class_exists('\\BCC\\Core\\Log\\Logger', false)) {
-                eval('namespace BCC\\Core\\Log; final class Logger { public static function info(string $m, array $c = []): void {} public static function warning(string $m, array $c = []): void {} public static function error(string $m, array $c = []): void {} }');
+                eval('namespace BCC\\Core\\Log; final class Logger { public static function info(string $m, array $c = []): void {} public static function warning(string $m, array $c = []): void { $GLOBALS["__warnings"][] = [$m, $c]; } public static function error(string $m, array $c = []): void {} }');
             }
+            $GLOBALS['__warnings'] = [];
             TestSweep::reset();
         }
 
@@ -138,6 +148,127 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             self::assertSame([], TestSweep::$wouldRevoke);
             self::assertSame(['error' => 1], $stats['skipped_reasons']);
+        }
+
+        // ── a stored operator address that does not decode ──────────────────
+
+        /** @return iterable<string, array{string}> */
+        public static function undecodableOperators(): iterable
+        {
+            yield 'bad checksum'          => [substr(self::VALOPER, 0, -1) . 'q'];
+            yield 'not bech32 at all'     => ['not-an-operator'];
+            yield 'empty'                 => [''];
+            yield 'decodes, not 20 bytes' => [self::VALOPER_32_BYTES];
+        }
+
+        /**
+         * No wallet can ever match a stored Cosmos operator that does not
+         * decode to 20 bytes: the ROW is bad, not the link. Unknown, counted,
+         * and logged with ids only (never an address).
+         */
+        #[DataProvider('undecodableOperators')]
+        public function testAStoredCosmosOperatorThatDoesNotDecodeIsUnknownNeverARevoke(string $operator): void
+        {
+            $claim                   = self::validatorClaim(1);
+            $claim->operator_address = $operator;
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet()]];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([], TestSweep::$wouldRevoke);
+            self::assertSame(['operator_address_undecodable' => 1], $stats['skipped_reasons']);
+            self::assertSame([[
+                '[bcc-trust] claim re-verify: stored operator address does not decode, treated as unknown',
+                ['claim_id' => 1, 'entity_row_id' => 9, 'chain_id' => 3],
+            ]], $GLOBALS['__warnings']);
+        }
+
+        public function testTheThirtyTwoByteFixtureReallyDecodes(): void
+        {
+            $decoded = \BCC\Core\Crypto\Bech32::decode(self::VALOPER_32_BYTES);
+
+            self::assertNotNull($decoded, 'the case must be "decodes, wrong length", not "does not decode"');
+            self::assertSame(32, strlen($decoded['bytes']));
+        }
+
+        public function testAnUndecodableStoredOperatorIsNeverRevokedInEnforceMode(): void
+        {
+            $claim                   = self::validatorClaim(1);
+            $claim->operator_address = 'not-an-operator';
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet()]];
+            TestSweep::$enforce = true;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(0, $stats['revoked']);
+            self::assertSame([], TestSweep::$revoked);
+            self::assertSame([], TestSweep::$bells);
+        }
+
+        /** The wallet side is the claimant's: a linked wallet that does not decode still revokes. */
+        public function testALinkedWalletThatDoesNotDecodeStillRevokes(): void
+        {
+            TestSweep::$rows    = [self::validatorClaim(1, 9, 'cosmos1notdecodable')];
+            TestSweep::$wallets = [5 => [self::wallet('cosmos1notdecodable')]];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([], $GLOBALS['__warnings']);
+        }
+
+        /** The wallet check runs first: a direct match keeps even an undecodable operator. */
+        public function testADirectMatchStillKeepsAnUndecodableOperator(): void
+        {
+            $claim                   = self::validatorClaim(1, 9, 'not-an-operator');
+            $claim->operator_address = 'not-an-operator';
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet('not-an-operator')]];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['kept']);
+            self::assertSame([], $GLOBALS['__warnings']);
+        }
+
+        /** Only Cosmos has a decode step: another family's mismatch still revokes. */
+        public function testANonCosmosOperatorMismatchStillRevokes(): void
+        {
+            $claim                   = self::validatorClaim(1, 9, '0xabc');
+            $claim->operator_address = 'not-an-operator';
+            $claim->chain_type       = 'evm';
+            $claim->chain_slug       = 'ethereum';
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet('0xabc')]];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([], $GLOBALS['__warnings']);
+        }
+
+        /**
+         * The decode rule is matchValidator's own: a padded, mixed-case stored
+         * operator decodes (trimmed and folded), so it keeps the claimant's
+         * validator and revokes another's. Neither reads as undecodable.
+         */
+        public function testThePaddedMixedCaseOperatorFollowsTheClaimTimeRule(): void
+        {
+            $operator = ' ' . ucfirst(self::VALOPER) . ' ';
+            $mine     = self::validatorClaim(1);
+            $mine->operator_address = $operator;
+            $theirs   = self::validatorClaim(2, 9, self::OTHER_ACCOUNT);
+            $theirs->operator_address = $operator;
+            TestSweep::$rows    = [$mine, $theirs];
+            TestSweep::$wallets = [5 => [self::wallet(), self::wallet(self::OTHER_ACCOUNT)]];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['kept']);
+            self::assertSame([[2, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([], $GLOBALS['__warnings']);
         }
 
         // ── claims no linked wallet proved ──────────────────────────────────
@@ -317,6 +448,150 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertCount(1, TestSweep::$solanaCalls, 'the second read is never made');
             self::assertTrue($stats['stopped_on_budget']);
             self::assertSame([], TestSweep::$wouldRevoke);
+        }
+
+        // ── Solana owner-key claims (rev 3.13 §3) ───────────────────────────
+
+        private static function ownerKeyClaim(int $id, string $vote = self::VOTE_ACCOUNT, string $wallet = self::OWNER_KEY): object
+        {
+            return (object) [
+                'id' => (string) $id, 'user_id' => '5', 'entity_type' => 'validator', 'entity_id' => '9',
+                'wallet_address' => $wallet, 'chain_id' => '19', 'claim_role' => 'operator',
+                'verification_method' => 'wallet', 'entity_row_id' => '9',
+                'operator_address' => self::NODE_KEY, 'vote_account' => $vote, 'contract_address' => null,
+                'entity_name' => 'Example Validator', 'chain_slug' => 'solana', 'chain_type' => 'solana',
+            ];
+        }
+
+        /** @return array{ok: true, withdrawer: string, node: string} */
+        private static function agreed(string $withdrawer): array
+        {
+            return ['ok' => true, 'withdrawer' => $withdrawer, 'node' => self::NODE_KEY];
+        }
+
+        private static function recordingMetrics(): void
+        {
+            $GLOBALS['__metrics'] = [];
+            if (!class_exists('\\BCC\\Core\\Observability\\DegradationMetrics', false)) {
+                eval('namespace BCC\\Core\\Observability; final class DegradationMetrics { public static function record(string $s, string $e = "activation"): void { $GLOBALS["__metrics"][] = [$s, $e]; } }');
+            }
+        }
+
+        public function testAnOwnerKeyClaimFollowsOnlyAnAgreedWithdrawer(): void
+        {
+            self::recordingMetrics();
+            TestSweep::$rows = [self::ownerKeyClaim(1), self::ownerKeyClaim(2), self::ownerKeyClaim(3)];
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY), self::agreed(self::NEW_OWNER), ['ok' => false, 'reason' => 'disagreement']];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['kept']);
+            self::assertSame([[2, 'owner_key_changed']], TestSweep::$wouldRevoke);
+            self::assertSame(['owner_key_disagreement' => 1], $stats['skipped_reasons']);
+            self::assertSame(array_fill(0, 3, [self::VOTE_ACCOUNT, self::NODE_KEY]), TestSweep::$voteCalls, 'only the STORED vote account and identity are read');
+            self::assertSame([['solana_vote_authority', 'owner_key_changed']], $GLOBALS['__metrics'], 'the alarm, once, for the changed authority only');
+        }
+
+        public function testEveryAnswerTheEndpointsCannotSettleIsUnknownNeverARevoke(): void
+        {
+            self::recordingMetrics();
+            $reasons = ['unconfigured', 'unavailable', 'disagreement', 'not_a_vote_account', 'identity_mismatch', 'invalid_input'];
+            TestSweep::$enforce = true;
+            TestSweep::$rows = array_map(static fn (int $i): object => self::ownerKeyClaim($i), range(1, count($reasons)));
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$voteAnswers = array_map(static fn (string $r): array => ['ok' => false, 'reason' => $r], $reasons);
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([], TestSweep::$revoked);
+            self::assertSame([], TestSweep::$bells);
+            self::assertSame(count($reasons), $stats['skipped_unknown']);
+            self::assertSame([], $GLOBALS['__metrics']);
+        }
+
+        public function testAnOwnerKeyClaimWithoutAVoteAccountIsUnknownWithoutARead(): void
+        {
+            TestSweep::$rows = [self::ownerKeyClaim(1, '')];
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([], TestSweep::$wouldRevoke);
+            self::assertSame(['owner_key_vote_account_missing' => 1], $stats['skipped_reasons']);
+            self::assertSame([], TestSweep::$voteCalls);
+        }
+
+        /**
+         * Before F-515 a Solana validator was claimed by linking its identity
+         * key as a wallet. Such a claim is kept and counted, never read for
+         * and never an alarm, with or without a vote account on record.
+         */
+        public function testALegacyIdentityWalletClaimIsKeptAndCountedWithoutARead(): void
+        {
+            self::recordingMetrics();
+            TestSweep::$enforce = true;
+            TestSweep::$rows = [self::ownerKeyClaim(1, self::VOTE_ACCOUNT, self::NODE_KEY), self::ownerKeyClaim(2, '', self::NODE_KEY)];
+            TestSweep::$wallets[5] = [self::wallet(self::NODE_KEY, 19)];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY), self::agreed(self::OWNER_KEY)];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([], TestSweep::$revoked);
+            self::assertSame([], TestSweep::$bells);
+            self::assertSame(['owner_key_legacy_identity_wallet' => 2], $stats['skipped_reasons']);
+            self::assertSame([], TestSweep::$voteCalls);
+            self::assertSame([], $GLOBALS['__metrics']);
+        }
+
+        public function testAGoneLinkOnAnOwnerKeyClaimRevokesWithoutARead(): void
+        {
+            TestSweep::$rows = [self::ownerKeyClaim(1)];
+            TestSweep::$wallets[5] = [self::wallet(self::NEW_OWNER, 19), self::wallet(self::OWNER_KEY, 3)];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([], TestSweep::$voteCalls);
+        }
+
+        public function testTheOwnerKeyReadCostsTwoAndStopsTheTick(): void
+        {
+            TestSweep::$rows = [self::ownerKeyClaim(1), self::ownerKeyClaim(2)];
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY), self::agreed(self::OWNER_KEY)];
+            TestSweep::$budgetRequests = 3;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertCount(1, TestSweep::$voteCalls, 'the second read is never made');
+            self::assertTrue($stats['stopped_on_budget']);
+            self::assertSame(1, $stats['kept']);
+        }
+
+        public function testEnforceModeRevokesAChangedOwnerKeyAndRingsTheBell(): void
+        {
+            self::recordingMetrics();
+            TestSweep::$enforce = true;
+            TestSweep::$rows = [self::ownerKeyClaim(1)];
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$voteAnswers = [self::agreed(self::NEW_OWNER)];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'owner_key_changed']], TestSweep::$revoked);
+            self::assertSame([[5, 1, 'Example Validator', 'owner_key_changed']], TestSweep::$bells);
+        }
+
+        public function testACosmosValidatorClaimNeverReadsAVoteAccount(): void
+        {
+            TestSweep::$rows = [self::validatorClaim(1)];
+            TestSweep::$wallets[5] = [self::wallet()];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['kept']);
+            self::assertSame([], TestSweep::$voteCalls);
         }
 
         public function testACreatorClaimOnAVanishedCollectionIsUnknown(): void
@@ -540,6 +815,10 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         /** @var list<array{string, string, string}> */
         public static array $ownerCalls = [];
         public static int $budgetRequests = 300;
+        /** @var list<array<string, mixed>> */
+        public static array $voteAnswers = [];
+        /** @var list<array{0: string, 1: string}> */
+        public static array $voteCalls = [];
 
         public static function reset(): void
         {
@@ -550,6 +829,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::$clock = 0; self::$secondsPerClaim = 0;
             self::$ownerVerdicts = []; self::$ownerCalls = []; self::$budgetRequests = 300;
             self::$solanaVerdicts = []; self::$solanaCalls = [];
+            self::$voteAnswers = []; self::$voteCalls = [];
         }
 
         public function enforcing(): bool { return self::$enforce; }
@@ -597,6 +877,13 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $v = array_key_exists(count(self::$solanaCalls), self::$solanaVerdicts) ? self::$solanaVerdicts[count(self::$solanaCalls)] : null;
             self::$solanaCalls[] = [$chainSlug, $wallet, $collectionMint];
             return $v;
+        }
+
+        protected function voteAuthority(string $voteAccount, string $identity): array
+        {
+            $answer = self::$voteAnswers[count(self::$voteCalls)] ?? ['ok' => false, 'reason' => 'unavailable'];
+            self::$voteCalls[] = [$voteAccount, $identity];
+            return $answer;
         }
 
         protected function ownerVerdict(string $chainSlug, string $wallet, string $contract): string

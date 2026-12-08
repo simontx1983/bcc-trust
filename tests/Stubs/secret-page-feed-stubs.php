@@ -287,6 +287,26 @@ namespace BCC\Trust\Core\Repositories {
             }
         }
     }
+
+    if (!class_exists(__NAMESPACE__ . '\PublicExclusionRepository', false)) {
+        /**
+         * Staff have flagged nobody — the right default here, because this
+         * suite is about SECRET PAGES and the hot feed must build normally
+         * for it. `[]` is "nobody is flagged"; null would mean the read did
+         * not run, which the feed answers 503 for.
+         */
+        final class PublicExclusionRepository
+        {
+            public const META_KEY = '_bcc_excluded_from_public';
+            public const META_ON  = '1';
+
+            /** @return list<int>|null */
+            public static function excludedAuthorIds(): ?array
+            {
+                return [];
+            }
+        }
+    }
 }
 
 namespace BCC\Trust\Core\Services {

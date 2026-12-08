@@ -265,6 +265,123 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame([], self::logActions());
     }
 
+    // ── the Solana owner key (rev 3.13 §3, R1–R5) ───────────────────────
+
+    /** @return array<string, mixed> */
+    private function ownerKeyClaim(int $userId): array
+    {
+        return Service::claimByWallet($userId, $this->validatorId, 'OwnerKeyWallet' . $userId, 7, self::PAGE, true);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function changedHooks(): array
+    {
+        return array_values(array_filter($GLOBALS['__actions'], static fn (array $a): bool => $a[0] === 'bcc_validator_relationship_changed'));
+    }
+
+    /** @return array<string, mixed> */
+    private static function payload(int $index): array
+    {
+        return (array) json_decode((string) Log::rowsAfter(0, 10)[$index]->payload, true);
+    }
+
+    /** R1: the owner key supersedes a node-key owner, on the record, with its own action and reason. */
+    public function testAnOwnerKeyProofSupersedesANodeKeyOwner(): void
+    {
+        $this->seedOwner(self::OTHER, 'solana_identity');
+
+        $result = $this->ownerKeyClaim(self::OWNER);
+
+        self::assertSame([true, [self::OTHER], true], [$result['success'], $result['superseded_user_ids'], $result['mirror_written']]);
+        self::assertSame('revoked', $this->row(self::OTHER, 'validator', $this->validatorId)['status'] ?? null);
+        self::assertSame('revoked', $this->row(self::OTHER, 'page', self::PAGE)['status'] ?? null, 'the node-key owner\'s page mirror too');
+        self::assertSame(['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'], $this->row(self::OWNER, 'validator', $this->validatorId));
+        self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OWNER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+        self::assertSame(['owner_superseded', 'owner_linked'], self::logActions());
+        self::assertSame('superseded_by_owner_key', self::payload(0)['reason'] ?? null);
+        self::assertEquals(['user_id' => self::OTHER, 'method' => 'solana_identity'], self::payload(0)['prev'] ?? null);
+        self::assertEquals(['user_id' => self::OTHER, 'method' => 'solana_identity'], self::payload(1)['prev'] ?? null);
+        $changed = self::changedHooks();
+        self::assertSame(['owner_superseded_by_owner_key', self::PAGE, self::OTHER, self::OWNER], array_slice($changed[0] ?? [], 1, 4), 'the action the in-app notice and the email listen for');
+        self::assertContains(['hook' => PageOwnershipAligner::HOOK, 'args' => [self::PAGE]], array_map(static fn (array $s): array => ['hook' => $s['hook'], 'args' => $s['args']], $GLOBALS['bcc_scheduled']));
+    }
+
+    /** A staff owner is still superseded as a staff owner, whatever the proof. */
+    public function testAnOwnerKeyProofSupersedesAStaffOwnerAsAnyProofDoes(): void
+    {
+        $this->seedOwner(self::OTHER, 'staff');
+
+        self::assertSame([self::OTHER], $this->ownerKeyClaim(self::OWNER)['superseded_user_ids'] ?? null);
+        self::assertSame('superseded_by_proof', self::payload(0)['reason'] ?? null);
+        self::assertSame('owner_superseded', self::changedHooks()[0][1] ?? null);
+    }
+
+    /** R4: the node-key owner proving the owner key is upgraded in place, superseding nobody. */
+    public function testANodeKeyOwnerIsUpgradedInPlaceByTheirOwnerKey(): void
+    {
+        $claimId = $this->seedOwner(self::OWNER, 'solana_identity');
+
+        $result = $this->ownerKeyClaim(self::OWNER);
+
+        self::assertSame([true, $claimId, []], [$result['success'], $result['claim_id'], $result['superseded_user_ids']]);
+        self::assertSame(['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'], $this->row(self::OWNER, 'validator', $this->validatorId));
+        self::assertSame(['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'], $this->row(self::OWNER, 'page', self::PAGE));
+        self::assertSame(['owner_linked'], self::logActions());
+        self::assertEquals(['user_id' => self::OWNER, 'method' => 'solana_identity'], self::payload(0)['prev'] ?? null);
+        self::assertContains(['hook' => PageOwnershipAligner::HOOK, 'args' => [self::PAGE]], array_map(static fn (array $s): array => ['hook' => $s['hook'], 'args' => $s['args']], $GLOBALS['bcc_scheduled']));
+    }
+
+    /** ...and only by the owner key: any other proof of theirs stays the idempotent no-op. */
+    public function testANodeKeyOwnersOtherProofChangesNothing(): void
+    {
+        $claimId = $this->seedOwner(self::OWNER, 'solana_identity');
+
+        self::assertSame($claimId, $this->walletClaim(self::OWNER)['claim_id'] ?? null);
+        self::assertSame('solana_identity', $this->row(self::OWNER, 'validator', $this->validatorId)['method'] ?? null);
+        self::assertSame([], self::logActions());
+    }
+
+    /** R3: two wallet proofs of the same kind never replace each other (until A4). */
+    public function testAnOwnerKeyProofNeverSupersedesAWalletOwner(): void
+    {
+        $this->seedOwner(self::OTHER, 'wallet');
+
+        self::assertSame('already_claimed', $this->ownerKeyClaim(self::OWNER)['error'] ?? null);
+        self::assertSame('verified', $this->row(self::OTHER, 'validator', $this->validatorId)['status'] ?? null);
+        self::assertNull($this->row(self::OWNER, 'validator', $this->validatorId));
+        self::assertSame([], self::logActions());
+    }
+
+    /** Only the owner key outranks the node key: any other wallet proof is refused. */
+    public function testANodeKeyOwnerIsNeverSupersededByAnyOtherProof(): void
+    {
+        $this->seedOwner(self::OTHER, 'solana_identity');
+
+        self::assertSame('already_claimed', $this->walletClaim(self::OWNER)['error'] ?? null);
+        self::assertSame('verified', $this->row(self::OTHER, 'validator', $this->validatorId)['status'] ?? null);
+        self::assertSame([], self::logActions());
+    }
+
+    /** Every bound page the proof takes is aligned, not only the page claimed through (a pre-existing gap). */
+    public function testEveryBoundPageTheProofTakesIsAligned(): void
+    {
+        global $wpdb;
+        $other = self::PAGE + 2;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => $other, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        try {
+            self::assertTrue($this->walletClaim(self::OWNER)['success']);
+
+            self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OWNER], ClaimRepository::resolveVerifiedOperatorForPageStrict($other));
+            $aligned = array_map(
+                static fn (array $s): int => (int) ($s['args'][0] ?? 0),
+                array_values(array_filter($GLOBALS['bcc_scheduled'], static fn (array $s): bool => $s['hook'] === PageOwnershipAligner::HOOK))
+            );
+            self::assertEqualsCanonicalizing([self::PAGE, $other], array_values(array_unique($aligned)));
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", $other));
+        }
+    }
+
     public function testAFirstWalletClaimIsLinkedAndMirrored(): void
     {
         $result = $this->walletClaim(self::OWNER);
@@ -385,6 +502,21 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame(['wallet_link_gone', 'wallet'], [$payload['reason'] ?? null, $payload['prev']['method'] ?? null]);
         self::assertSame(['seq' => (int) $rows[0]->seq, 'row_hash' => $rows[0]->row_hash], RelationshipLogAnchor::get(), 'anchored after the commit');
         self::assertContains(['hook' => PageOwnershipAligner::HOOK, 'args' => [self::PAGE]], array_map(static fn (array $s): array => ['hook' => $s['hook'], 'args' => $s['args']], $GLOBALS['bcc_scheduled']), 'the aligner retries the page release');
+    }
+
+    /** The re-verify ending an owner-key claim whose withdraw authority changed: on the record, with that reason. */
+    public function testTheWeeklySweepEndsAChangedOwnerKeyClaimOnTheRecord(): void
+    {
+        $claimId = $this->seedOwner(self::OWNER, 'wallet');
+
+        self::assertTrue(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, 'owner_key_changed', 'system', null));
+
+        self::assertSame('revoked', $this->row(self::OWNER, 'validator', $this->validatorId)['status'] ?? null);
+        self::assertSame('revoked', $this->row(self::OWNER, 'page', self::PAGE)['status'] ?? null);
+        $rows = self::revokedRows();
+        self::assertCount(1, $rows);
+        self::assertSame(['system', (string) self::OWNER], [$rows[0]->actor_kind, (string) $rows[0]->subject_user_id]);
+        self::assertSame('owner_key_changed', json_decode((string) $rows[0]->payload, true)['reason'] ?? null);
     }
 
     public function testAWalletUnlinkAndADeletionNameTheirInitiator(): void

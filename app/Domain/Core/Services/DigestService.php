@@ -10,10 +10,29 @@
  *   - **Plain text only.** No HTML template. Emails get to the inbox
  *     more reliably + easier to debug. V2 may bring HTML once we have
  *     the volume to justify a template pipeline.
- *   - **Cursor by timestamp, not by "last digest at".** Each run looks
- *     at the trailing 7 days of unread rows. A user who logs in and
- *     reads everything between digests gets nothing the next week —
- *     which is the right outcome.
+ *   - **Cursor by timestamp for CONTENT; a ledger for DELIVERY.** Each
+ *     run looks at the trailing 7 days of unread rows, so a user who
+ *     logs in and reads everything between digests gets nothing the
+ *     next week — which is the right outcome. What that cursor cannot
+ *     answer is "has this member already been mailed for this window",
+ *     and the unread rows are still unread after a send, so a retried
+ *     or overlapping run would compose the very same email again.
+ *     F-618 added {@see \BCC\Trust\Core\Repositories\DigestSendLedgerRepository}
+ *     — one row per (member, weekly slot), claimed before the send —
+ *     so delivery is at most once per member per window. One digest per
+ *     member per week however it was sent: a manual run counts as that
+ *     week's for the members it reached (owner decision, 2026-12-02).
+ *     ⚠ That rule needs TWO guards, not one. The window key alone
+ *     only holds when the manual run comes AFTER the slot; a manual
+ *     run before it claims the previous bucket, and the scheduled run
+ *     opens a new one and mails the member again. So the run also
+ *     skips anyone mailed within
+ *     {@see DigestSendLedgerRepository::MIN_RESEND_INTERVAL_SECONDS},
+ *     which holds in both orders, and the per-window PK stays as the
+ *     backstop that survives a crash mid-run.
+ *   - **One run at a time.** The cron tick and both admin doors take the
+ *     same advisory lock, so an overlapping run sends nothing instead of
+ *     a second copy of everything.
  *   - **One-click unsubscribe.** Every email carries a signed URL
  *     that flips `email_digest = false` without a login. Token =
  *     HMAC-SHA256(uid|exp, wp_salt('auth')); 90-day expiry.
@@ -43,7 +62,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\DB\AdvisoryLock;
 use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Repositories\DigestSendLedgerRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Support\DigestSettings;
 use BCC\Trust\Core\Support\FrontendRedirect;
@@ -64,11 +85,28 @@ final class DigestService
     /** Hard stop on pages per run — 500 × 400 = 200k members. */
     private const MAX_PAGES = 400;
 
-    public const RESULT_SENT      = 'sent';
-    public const RESULT_NO_UNREAD = 'no_unread';
-    public const RESULT_NO_EMAIL  = 'no_email';
-    public const RESULT_FAILED    = 'failed';
+    public const RESULT_SENT         = 'sent';
+    public const RESULT_NO_UNREAD    = 'no_unread';
+    public const RESULT_NO_EMAIL     = 'no_email';
+    public const RESULT_FAILED       = 'failed';
+    /** F-618: this member was already mailed for this digest window. */
+    public const RESULT_ALREADY_SENT = 'already_sent';
+    /**
+     * Not mailed by rule: suspended or banned when the page was read, or
+     * no longer opted in when this member's turn came. One counter, the
+     * "Skipped" column on the admin page.
+     */
     private const RESULT_EXCLUDED = 'excluded';
+
+    /**
+     * F-618 run lock, shared by the cron tick and both admin doors.
+     *
+     * Session-scoped (`GET_LOCK`) on purpose: a worker killed mid-run
+     * frees it when its connection drops, and the send ledger is what
+     * makes the next run safe to resume. A lock that outlived the request
+     * would need a TTL and would strand the job on a crash.
+     */
+    public const RUN_LOCK = 'bcc_trust_weekly_digest';
 
     public const TRIGGER_CRON   = 'cron';
     public const TRIGGER_MANUAL = 'manual';
@@ -84,7 +122,13 @@ final class DigestService
      *
      * Returns the count of emails sent so callers (e.g. an admin
      * manual-trigger button) can display "Sent N emails." Every run that
-     * gets past the on/off check is recorded in {@see DigestSettings::runs()}.
+     * gets past the on/off check AND wins the run lock is recorded in
+     * {@see DigestSettings::runs()}.
+     *
+     * F-618: returns 0 without sending or recording anything when another
+     * run already holds {@see self::RUN_LOCK}. That is not an error — the
+     * run in progress is doing the work — so callers should report it as
+     * "already running", never as a failure.
      */
     public function sendWeeklyDigest(string $trigger = self::TRIGGER_CRON): int
     {
@@ -95,18 +139,58 @@ final class DigestService
             return 0;
         }
 
+        // F-618: one run at a time, across the cron tick and both admin
+        // doors. Non-blocking deliberately — once the run in progress has
+        // claimed each member's window a queued second run would mail
+        // nobody, so waiting would only hold a worker open for nothing.
+        if (!AdvisoryLock::acquire(self::RUN_LOCK, 0)) {
+            Logger::warning('[DigestService] a run is already in progress; this one sent nothing', [
+                'trigger' => $trigger,
+            ]);
+            return 0;
+        }
+
+        try {
+            return $this->runDigest($trigger);
+        } finally {
+            // EXACTLY ONE RELEASE PER ACQUIRE: GET_LOCK is reentrant per DB
+            // session, so an unmatched pair leaks the lock for the rest of
+            // the request.
+            AdvisoryLock::release(self::RUN_LOCK);
+        }
+    }
+
+    /**
+     * The run itself, always under the lock {@see sendWeeklyDigest()} holds.
+     */
+    private function runDigest(string $trigger): int
+    {
         $settings = DigestSettings::get();
         $started  = time();
         $since    = gmdate('Y-m-d H:i:s', $started - ($settings['window_days'] * DAY_IN_SECONDS));
+        // The weekly slot this run belongs to — resolved ONCE, so every
+        // member in the run is judged against the same window even if the
+        // run straddles the next slot.
+        $windowStart = DigestSettings::currentWindowStart($started);
 
         $counts = [
-            'opted_in'             => 0,
-            self::RESULT_EXCLUDED  => 0,
-            self::RESULT_SENT      => 0,
-            self::RESULT_NO_UNREAD => 0,
-            self::RESULT_NO_EMAIL  => 0,
-            self::RESULT_FAILED    => 0,
+            'opted_in'                => 0,
+            self::RESULT_EXCLUDED     => 0,
+            self::RESULT_SENT         => 0,
+            self::RESULT_NO_UNREAD    => 0,
+            self::RESULT_NO_EMAIL     => 0,
+            self::RESULT_FAILED       => 0,
+            self::RESULT_ALREADY_SENT => 0,
         ];
+
+        // F-618 item 5: nobody gets a second digest inside this many
+        // seconds, whichever door sent the first one. Resolved once, from
+        // the run's own start, so every page of the run judges members
+        // against the same floor.
+        $resendFloor = gmdate(
+            'Y-m-d H:i:s',
+            $started - DigestSendLedgerRepository::MIN_RESEND_INTERVAL_SECONDS
+        );
 
         $after = 0;
         for ($page = 0; $page < self::MAX_PAGES; $page++) {
@@ -114,16 +198,52 @@ final class DigestService
             if ($ids === []) {
                 break;
             }
+
+            // ONE read per page, not one per member.
+            $mailed = DigestSendLedgerRepository::mailedSince($ids, $resendFloor);
+            if ($mailed === null) {
+                // Undecidable: skip the whole page rather than risk a
+                // second email each. Logged once per page, not per member.
+                Logger::warning('[DigestService] send ledger could not report recent sends; skipping this page', [
+                    'trigger'      => $trigger,
+                    'page'         => $page,
+                    'members'      => count($ids),
+                    'resend_floor' => $resendFloor,
+                ]);
+            }
+
             foreach ($ids as $userId) {
                 $after = max($after, $userId);
                 $counts['opted_in']++;
+
+                // Before the standing checks: this costs nothing (the page
+                // is already read) and a member who had this week's digest
+                // needs no further lookups.
+                //
+                // ⚠⚠ THE TWO OUTCOMES ARE NOT THE SAME, AND BOTH SEND
+                // NOTHING. "Already had it" is the feature working; an
+                // undecidable ledger is a fault that needs an operator, and
+                // Failed is the column they look at — the same rule the
+                // per-member claim below states. Counting an unreadable page
+                // as "already had it" made a broken ledger (a missing table
+                // reaches THIS call first, since it is the run's first ledger
+                // read) report Sent 0 / Already had it N / Failed 0, which is
+                // indistinguishable from a quiet week with nothing to send.
+                if ($mailed === null) {
+                    $counts[self::RESULT_FAILED]++;
+                    continue;
+                }
+                if (isset($mailed[$userId])) {
+                    $counts[self::RESULT_ALREADY_SENT]++;
+                    continue;
+                }
 
                 if (self::isExcluded($userId)) {
                     $counts[self::RESULT_EXCLUDED]++;
                     continue;
                 }
                 try {
-                    $result = $this->dispatchToUser($userId, $since, $settings['max_items']);
+                    $result = $this->dispatchToUser($userId, $since, $settings['max_items'], false, $windowStart);
                 } catch (\Throwable $e) {
                     Logger::warning('[DigestService] dispatch failed', [
                         'user_id' => $userId,
@@ -147,7 +267,8 @@ final class DigestService
             'sent'        => $counts[self::RESULT_SENT],
             'no_unread'   => $counts[self::RESULT_NO_UNREAD],
             'no_email'    => $counts[self::RESULT_NO_EMAIL],
-            'failed'      => $counts[self::RESULT_FAILED],
+            'failed'       => $counts[self::RESULT_FAILED],
+            'already_sent' => $counts[self::RESULT_ALREADY_SENT],
         ]);
 
         return $counts[self::RESULT_SENT];
@@ -220,10 +341,21 @@ final class DigestService
     /**
      * Build + send the digest for a single user.
      *
+     * @param string $windowStart F-618 digest window (UTC) this send belongs
+     *                            to. Required for a real send; a test send
+     *                            ignores it. An empty value on a real send
+     *                            fails the claim and therefore sends
+     *                            nothing, which is the safe direction for a
+     *                            caller that forgot to pass it.
      * @return self::RESULT_* constant
      */
-    private function dispatchToUser(int $userId, string $sinceMysql, int $maxItems, bool $test = false): string
-    {
+    private function dispatchToUser(
+        int $userId,
+        string $sinceMysql,
+        int $maxItems,
+        bool $test = false,
+        string $windowStart = ''
+    ): string {
         $user = get_userdata($userId);
         if (!$user instanceof \WP_User) {
             return self::RESULT_NO_EMAIL;
@@ -248,13 +380,46 @@ final class DigestService
             ];
         }
 
+        // The opt-in is read again here, per member, because the page of
+        // ids was read once and a run can take a long time to reach this
+        // member. It comes BEFORE the window claim below on purpose: a
+        // member who is no longer opted in must not spend their window, or
+        // opting back in the same week would find it already used.
         if (!$test && !NotificationPrefs::isEmailDigestEnabled($userId)) {
             return self::RESULT_EXCLUDED;
+        }
+
+        // F-618: claim this member's window AFTER composing, never before.
+        // A member with nothing unread must stay eligible for the rest of
+        // the window — claiming up front would mark them as sent and skip
+        // them when notifications do arrive. A TEST send claims nothing: it
+        // must always deliver, and must not spend the admin's own window.
+        if (!$test) {
+            $claim = DigestSendLedgerRepository::claimOrUnknown($userId, $windowStart);
+            if ($claim === false) {
+                return self::RESULT_ALREADY_SENT;
+            }
+            if ($claim === null) {
+                // Undecidable, so do not send. Counted as FAILED rather
+                // than hidden: a ledger that cannot answer needs an
+                // operator, and Failed is the column they look at.
+                Logger::warning('[DigestService] send ledger could not decide; skipping member', [
+                    'user_id'      => $userId,
+                    'window_start' => $windowStart,
+                ]);
+                return self::RESULT_FAILED;
+            }
         }
 
         $subject = $test ? '[TEST] ' . $message['subject'] : $message['subject'];
         $sent    = wp_mail($email, $subject, $message['body'], self::headers($message['unsub']));
         if (!$sent) {
+            // Hand the claim back, or this failure would silently become a
+            // permanent drop for the rest of the window instead of the
+            // fail-soft retry this class documents.
+            if (!$test) {
+                DigestSendLedgerRepository::release($userId, $windowStart);
+            }
             Logger::warning('[DigestService] wp_mail returned false', [
                 'user_id' => $userId,
             ]);

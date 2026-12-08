@@ -50,6 +50,10 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
     private static function members(): array
     {
         $hide   = 'peepso_is_hide_profile_from_user_listing';
+        // The staff-set exclusion, read from the repository that writes it
+        // rather than retyped, so a key change cannot leave this fixture
+        // asserting a key nothing uses.
+        $staffHide = \BCC\Trust\Core\Repositories\PublicExclusionRepository::META_KEY;
         $member = ['member', 10];
 
         return [
@@ -82,6 +86,19 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             951829 => ['f518-hide-off-legacy-on', $member, null, [[$hide, '0'], ['bcc_privacy_discovery_optout', '1']], false, "hide '0' but legacy '1', fold not done"],
             951830 => ['f518-hide-on', $member, null, [[$hide, 'on']], false, 'hide stored as "on"'],
             951831 => ['f518-hide-true', $member, null, [[$hide, 'true']], false, 'hide stored as "true"'],
+            // The staff-set "keep off public surfaces" flag. One row here
+            // proves BOTH properties on a real engine, because
+            // testEachMemberIsListedExactlyWhenEveryRuleAllowsIt() and
+            // testIsIndexableAgreesWithTheListForEveryMember() both walk
+            // this table — so the sitemap and the profile's robots tag
+            // cannot disagree about a flagged account.
+            951832 => ['f518-staff-hidden', $member, null, [[$staffHide, '1']], false, 'staff marked the account off public surfaces'],
+            // ⚠ Anti-vacuity, and the difference from the member's own
+            // opt-out above: ONLY the exact '1' counts. The opt-out folds
+            // several legacy spellings ('yes', 'true', 'on'); this key has
+            // one writer and no history, so anything else is not a flag.
+            951833 => ['f518-staff-flag-off', $member, null, [[$staffHide, '0']], true, "the staff flag reading '0' does not hide"],
+            951834 => ['f518-staff-flag-yes', $member, null, [[$staffHide, 'yes']], true, '"yes" is not an on-value for this flag, unlike the member opt-out'],
         ];
     }
 
@@ -265,14 +282,24 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
         self::assertSame([], array_column($second['items'], 'path'));
         self::assertSame(951823, $second['next_after']);
 
-        // The last page is SHORT AND NON-EMPTY: one survivor, 828, scanned
-        // out of a limit of 5, so the walk ends here. Asserted so the pair
-        // above cannot be satisfied by a reader that simply stops returning
-        // members after the first page — something has to come back after
-        // the empty one.
+        // The last page is SHORT AND NON-EMPTY: three survivors — 828, 833
+        // and 834 — scanned out of a limit of 5, so the walk ends here.
+        // Asserted so the pair above cannot be satisfied by a reader that
+        // simply stops returning members after the first page — something
+        // has to come back after the empty one.
+        //
+        // ℹ 832 sits in this window and does NOT survive: it is the account
+        // staff marked as not-for-public-surfaces, removed by the staff
+        // clause in SQL. 833 and 834 carry that key with values the clause
+        // does NOT treat as set ('0' and 'yes'), so they survive — which is
+        // the engine-level proof that only the exact '1' hides, and is why
+        // those fixtures are listed members rather than excluded ones.
         $third = $index->membersAfter(951823, 5);
         self::assertNotNull($third);
-        self::assertSame(['/u/f518-legacy-off'], array_column($third['items'], 'path'));
+        self::assertSame(
+            ['/u/f518-legacy-off', '/u/f518-staff-flag-off', '/u/f518-staff-flag-yes'],
+            array_column($third['items'], 'path')
+        );
         self::assertNull($third['next_after'], 'fewer ids scanned than the limit = the end');
 
         // Walking to the end collects exactly the listed set, once each.

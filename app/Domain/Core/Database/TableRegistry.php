@@ -322,6 +322,14 @@ final class TableRegistry
         global $wpdb;
         return $wpdb->prefix . 'bcc_trust_post_view_dedupe';
     }
+    /**
+     * F-618 weekly-digest send ledger: one row per (member, digest window).
+     */
+    public static function digestSends(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_trust_digest_sends';
+    }
 
     public static function rankEvents(): string
     {

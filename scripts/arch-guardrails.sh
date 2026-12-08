@@ -139,6 +139,7 @@ warning() {
 #   app/Repositories/        (the whole point)
 #   app/Database/            (TableRegistry — table name helper)
 #   app/Security/TransactionManager.php  (BEGIN/COMMIT/ROLLBACK)
+#   app/Security/TransactionGuard.php    (START TRANSACTION, after asking the connection)
 #   includes/database/       (schema files, dbDelta)
 #   uninstall.php            (cleanup on plugin delete)
 #   src/                     (bcc-core internals: Throttle, ChallengeRepository)
@@ -200,6 +201,7 @@ check_wpdb_leaks() {
             */Repositories/*)                  continue ;;  # the allowed home for $wpdb
             */Infrastructure/*)                continue ;;  # allowed per §1
             */Security/TransactionManager.php) continue ;;  # BEGIN/COMMIT/ROLLBACK
+            */Security/TransactionGuard.php)   continue ;;  # START TRANSACTION, after asking the connection
             */Database/TableRegistry.php)      continue ;;  # table name helper
             */uninstall.php)                   continue ;;  # cleanup on plugin delete
             */phpstan-bootstrap.php)           continue ;;  # PHPStan stubs

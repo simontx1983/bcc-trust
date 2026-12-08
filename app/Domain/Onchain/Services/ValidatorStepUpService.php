@@ -46,7 +46,7 @@ final class ValidatorStepUpService
     public const ACTIONS_WITH_CODE = StepUps::CODE_REQUIRED_ACTIONS;
 
     /** Actions confirmed with the password alone. */
-    public const ACTIONS_PASSWORD_ONLY = ['add_team_member', 'remove_team_member'];
+    public const ACTIONS_PASSWORD_ONLY = ['add_team_member', 'remove_team_member', 'reconfirm_team_member', 'change_team_permissions'];
 
     public const TTL_SECONDS    = 600;
     public const RESEND_SECONDS = 60;
