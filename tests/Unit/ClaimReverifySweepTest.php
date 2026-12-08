@@ -452,11 +452,11 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
         // ── Solana owner-key claims (rev 3.13 §3) ───────────────────────────
 
-        private static function ownerKeyClaim(int $id, string $vote = self::VOTE_ACCOUNT): object
+        private static function ownerKeyClaim(int $id, string $vote = self::VOTE_ACCOUNT, string $wallet = self::OWNER_KEY): object
         {
             return (object) [
                 'id' => (string) $id, 'user_id' => '5', 'entity_type' => 'validator', 'entity_id' => '9',
-                'wallet_address' => self::OWNER_KEY, 'chain_id' => '19', 'claim_role' => 'operator',
+                'wallet_address' => $wallet, 'chain_id' => '19', 'claim_role' => 'operator',
                 'verification_method' => 'wallet', 'entity_row_id' => '9',
                 'operator_address' => self::NODE_KEY, 'vote_account' => $vote, 'contract_address' => null,
                 'entity_name' => 'Example Validator', 'chain_slug' => 'solana', 'chain_type' => 'solana',
@@ -520,6 +520,28 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], TestSweep::$wouldRevoke);
             self::assertSame(['owner_key_vote_account_missing' => 1], $stats['skipped_reasons']);
             self::assertSame([], TestSweep::$voteCalls);
+        }
+
+        /**
+         * Before F-515 a Solana validator was claimed by linking its identity
+         * key as a wallet. Such a claim is kept and counted, never read for
+         * and never an alarm, with or without a vote account on record.
+         */
+        public function testALegacyIdentityWalletClaimIsKeptAndCountedWithoutARead(): void
+        {
+            self::recordingMetrics();
+            TestSweep::$enforce = true;
+            TestSweep::$rows = [self::ownerKeyClaim(1, self::VOTE_ACCOUNT, self::NODE_KEY), self::ownerKeyClaim(2, '', self::NODE_KEY)];
+            TestSweep::$wallets[5] = [self::wallet(self::NODE_KEY, 19)];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY), self::agreed(self::OWNER_KEY)];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([], TestSweep::$revoked);
+            self::assertSame([], TestSweep::$bells);
+            self::assertSame(['owner_key_legacy_identity_wallet' => 2], $stats['skipped_reasons']);
+            self::assertSame([], TestSweep::$voteCalls);
+            self::assertSame([], $GLOBALS['__metrics']);
         }
 
         public function testAGoneLinkOnAnOwnerKeyClaimRevokesWithoutARead(): void

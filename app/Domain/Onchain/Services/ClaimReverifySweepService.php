@@ -30,7 +30,9 @@ declare(strict_types=1);
  *                key, rev 3.13 §3), re-read from two endpoints: only an
  *                answer both agree on that names a DIFFERENT withdrawer
  *                revokes (`owner_key_changed`, also counted for the health page); any answer
- *                they cannot settle is UNKNOWN. A jailed,
+ *                they cannot settle is UNKNOWN. A Solana claim whose wallet IS
+ *                the identity key (linked before F-515) is UNKNOWN
+ *                `owner_key_legacy_identity_wallet`, never read for. A jailed,
  *                inactive or out-of-set validator is KEPT. When the link
  *                fails only because the stored Cosmos operator address does
  *                not decode, the ROW is bad, not the link: UNKNOWN
@@ -278,6 +280,13 @@ class ClaimReverifySweepService
      *    account, another identity, no vote account on record): UNKNOWN,
      *    which never revokes.
      *
+     * A claim whose wallet is the validator's IDENTITY key is UNKNOWN
+     * `owner_key_legacy_identity_wallet`, before any read. Until F-515 a
+     * Solana validator was matched by linking its identity key as a wallet,
+     * and that key is never the owner key (R5), so the read would end every
+     * such claim as `owner_key_changed`: a false reason and a false alarm.
+     * They are kept and counted; whether they end is a separate decision.
+     *
      * @param ReverifyRow $row
      * @return array{0: string, 1: string}
      */
@@ -302,6 +311,9 @@ class ClaimReverifySweepService
 
         $vote     = trim((string) ($row->vote_account ?? ''));
         $identity = trim((string) ($row->operator_address ?? ''));
+        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana')) {
+            return [self::UNKNOWN, 'owner_key_legacy_identity_wallet'];
+        }
         if ($vote === '' || $identity === '') {
             return [self::UNKNOWN, 'owner_key_vote_account_missing'];
         }
