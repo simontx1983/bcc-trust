@@ -98,7 +98,17 @@ class ThorchainFetcher implements FetcherInterface
             return [];
         }
 
-        return $this->mapNode($node, 0);
+        // ⚠ NO RANK FROM A SINGLE NODE. A rank is a node's position in the
+        // whole bonded list, and one node's answer cannot know it: mapped
+        // like a list row at position 0 it read as rank 1. Both writers of
+        // this answer write only the fields present (enrichment's
+        // enrichByOperator() and the wallet seed's upsert()), so leaving it
+        // out keeps the rank the list walk stored. Same rule as
+        // PolkadotFetcher::mapSingleValidator().
+        $mapped = $this->mapNode($node, 0);
+        unset($mapped['voting_power_rank']);
+
+        return $mapped;
     }
 
     /** @return array<int, array{validator_address: string, shares?: string|null, amount?: float|null}> */
@@ -144,13 +154,32 @@ class ThorchainFetcher implements FetcherInterface
         if (!array_is_list($nodes)) {
             return [];
         }
-        $valid = [];
-        foreach ($nodes as $node) {
+        $valid   = [];
+        $skipped = 0;
+        foreach ($nodes as $index => $node) {
+            // An empty placeholder record is not a node, so it is left out
+            // rather than voiding the list. Only that exact shape is: see
+            // isEmptyPlaceholder(). Anything else unreadable still makes the
+            // whole list unreadable.
+            if (self::isEmptyPlaceholder($node)) {
+                $skipped++;
+                continue;
+            }
             if (!is_array($node) || !is_string($node['node_address'] ?? null) || $node['node_address'] === '') {
-                \BCC\Core\Log\Logger::warning('[THORChain Fetcher] unreadable node in /thorchain/nodes; index treated as incomplete');
+                \BCC\Core\Log\Logger::warning(sprintf(
+                    '[THORChain Fetcher] unreadable node in /thorchain/nodes at index %d (%s); index treated as incomplete',
+                    $index,
+                    self::describeUnreadable($node)
+                ));
                 return [];
             }
             $valid[] = $node;
+        }
+        if ($skipped > 0) {
+            \BCC\Core\Log\Logger::info(sprintf(
+                '[THORChain Fetcher] skipped %d empty placeholder record(s) in /thorchain/nodes',
+                $skipped
+            ));
         }
 
         // Sort by total_bond descending for rank assignment. Never a raw
@@ -201,6 +230,54 @@ class ThorchainFetcher implements FetcherInterface
     }
 
     // ── Internal ────────────────────────────────────────────────────
+
+    /**
+     * Is this list item an empty placeholder record rather than a node?
+     *
+     * The node list can carry records with every field at its zero value: an
+     * empty `node_address`, status `Unknown`, and a zero `total_bond`. There
+     * is no node behind one. It has no address to store, so it can never
+     * become a row, and its bond is zero, so leaving it out cannot hide stake.
+     *
+     * ⚠ ALL THREE MUST HOLD, and the bond must be a literal zero. A missing or
+     * non-numeric bond is NOT zero here (StakeAmount::sortable() reads it as
+     * 0 for sorting, which is the wrong question for this one). A record with
+     * an empty address and any other status, or any bond, is still an
+     * unreadable node, and the list stays complete-or-empty (F-66).
+     */
+    private static function isEmptyPlaceholder(mixed $node): bool
+    {
+        if (!is_array($node)) {
+            return false;
+        }
+        $bond = $node['total_bond'] ?? null;
+
+        return ($node['node_address'] ?? null) === ''
+            && ($node['status'] ?? null) === 'Unknown'
+            && ($bond === '0' || $bond === 0);
+    }
+
+    /**
+     * What made a list item unreadable, for the log: its type, or its
+     * status and key count. Never a value from the item: the status is
+     * logged only when it is a short plain word.
+     */
+    private static function describeUnreadable(mixed $node): string
+    {
+        if (!is_array($node)) {
+            return 'not an object: ' . gettype($node);
+        }
+        $status = $node['status'] ?? null;
+        if (!is_string($status)) {
+            $status = $status === null ? 'no status' : 'non-string status';
+        } elseif (preg_match('/^[A-Za-z]{1,20}$/', $status) !== 1) {
+            $status = 'unrecognised status';
+        } else {
+            $status = 'status ' . $status;
+        }
+
+        return sprintf('%s, %d keys', $status, count($node));
+    }
 
     /**
      * Map a THORChain node response to the standard validator schema.
