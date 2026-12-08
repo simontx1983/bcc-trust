@@ -8,6 +8,7 @@ use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
 use BCC\Trust\Core\Repositories\PostEngagementRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Core\Support\PostReachDisclosure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -178,6 +179,12 @@ final class PostAnalyticsService
      * REACH. `available: false` when the read failed — never zeros, because
      * "nobody read it" and "the query broke" must not look the same.
      *
+     * The totals are exact. Each source row goes through the author's
+     * per-source floor (PostReachDisclosure::ownerBySource, owner decision
+     * 2026-12-08): a figure under 5 is `null` and named in the row's
+     * `below_floor`, and the rows come in display order. The engagement
+     * rate reads the exact total, never a floored row.
+     *
      * @phpstan-param ReachTotals|null $reach
      * @return array<string, mixed>
      */
@@ -192,7 +199,7 @@ final class PostAnalyticsService
             'views'                => $reach['views'],
             'daily_unique_viewers' => $reach['daily_unique_viewers'],
             'profile_visits'       => $reach['profile_visits'],
-            'by_source'            => $reach['by_source'],
+            'by_source'            => PostReachDisclosure::ownerBySource($reach['by_source']),
         ];
     }
 

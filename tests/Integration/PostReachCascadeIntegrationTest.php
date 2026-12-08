@@ -427,6 +427,12 @@ final class PostReachCascadeIntegrationTest extends TestCase
         self::assertTrue($result['reach']['available']);
         self::assertSame(2, $result['reach']['views'], 'seedReach writes one feed + one tag view');
 
+        // F-324 owner floor (2026-12-08): the total above stays exact, and
+        // each source figure under 5 is null and named in `below_floor`.
+        $floored = ['views' => null, 'daily_unique_viewers' => null, 'profile_visits' => null,
+            'below_floor' => ['views', 'daily_unique_viewers', 'profile_visits']];
+        self::assertSame(['feed' => $floored, 'tag' => $floored], $result['reach']['by_source']);
+
         // Trust is permanently unavailable per post — a decision, not a gap.
         self::assertFalse($result['trust']['available']);
         self::assertSame('trust_is_profile_scoped', $result['trust']['reason']);
