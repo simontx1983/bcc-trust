@@ -91,10 +91,15 @@ namespace BCC\Core\Security {
                 return (string) ($GLOBALS['__bcc_ph']['client_ip'] ?? '203.0.113.7');
             }
 
-            /** @return null */
-            public static function lastDenial()
+            /**
+             * F-289: the last refusal's {limit, window, at, retry_after} when a
+             * test sets throttle_last_denial; null otherwise, as before.
+             *
+             * @return array{limit: int, window: int, at: int, retry_after: int}|null
+             */
+            public static function lastDenial(): ?array
             {
-                return null;
+                return $GLOBALS['__bcc_ph']['throttle_last_denial'] ?? null;
             }
         }
     }
@@ -198,18 +203,37 @@ namespace {
             /** @var array<string, string> */
             private array $headers = [];
             private string $body;
+            /**
+             * The query string, kept apart from the body: `$params` is the
+             * JSON body, as WordPress reads it first.
+             *
+             * @var array<string, mixed>
+             */
+            public array $query = [];
 
-            /** @param array<string, mixed> $params */
+            /** @param array<string, mixed> $params the JSON body */
             public function __construct(array $params = [], ?string $body = null)
             {
                 $this->params = $params;
                 $this->body   = $body ?? (string) json_encode($params);
             }
 
-            /** @return mixed */
+            /** @return mixed the body's value, else the query's, as WordPress merges them */
             public function get_param(string $key)
             {
-                return $this->params[$key] ?? null;
+                return $this->params[$key] ?? $this->query[$key] ?? null;
+            }
+
+            /** @return array<string, mixed> */
+            public function get_json_params(): array
+            {
+                return $this->params;
+            }
+
+            /** @return array<string, mixed> no form body: the body is JSON */
+            public function get_body_params(): array
+            {
+                return [];
             }
 
             public function set_header(string $key, string $value): void
@@ -315,6 +339,8 @@ namespace {
     if (!function_exists('wp_check_password')) {
         function wp_check_password(string $password, string $hash, int $userId = 0): bool
         {
+            // Recorded, so a test can tell a refused attempt was never compared.
+            $GLOBALS['__bcc_ph']['password_checks'][] = $userId;
             return ($GLOBALS['__bcc_ph']['passwords'][$userId] ?? null) === $password;
         }
     }

@@ -55,10 +55,6 @@ final class ValidatorStepUpService
     public const MAIL_LIMIT  = 5;
     public const MAIL_WINDOW = 900;
 
-    /** Password checks per user per window, right or wrong. */
-    public const PASSWORD_LIMIT  = 10;
-    public const PASSWORD_WINDOW = 900;
-
     private const CODE_KEY_INFO = 'bcc-validator-step-up-code-v1';
 
     private const ACTION_LABELS = [
@@ -84,13 +80,17 @@ final class ValidatorStepUpService
 
         // An OAuth-only account has no password to re-enter: refuse rather
         // than fall back to a weaker proof.
-        if (AccountRecoveryService::hasPassword($actorId) !== true || (string) $request->get_param('current_password') === '') {
+        if (AccountRecoveryService::hasPassword($actorId) !== true || (string) AccountCredentialCheck::bodyPassword($request) === '') {
             return self::fail('password_required', 403);
         }
-        if (!RateLimiter::allowByKey('validator_step_up_password:' . $actorId, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW)) {
-            return self::rateLimited('validator_step_up_password:' . $actorId, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW);
-        }
+        // The account's shared password limit is applied inside confirm()
+        // (AccountCredentialCheck::PASSWORD_LIMIT per PASSWORD_WINDOW), so a
+        // refusal there is a 429, not a wrong password, and records no
+        // failure.
         $checked = AccountCredentialCheck::confirm($request, $actorId, 'verify');
+        if ($checked instanceof \WP_REST_Response && $checked->get_status() === 429) {
+            return ['ok' => false, 'error' => 'rate_limited', 'status' => 429, 'retry_after' => AccountCredentialCheck::passwordRetryAfter()];
+        }
         if ($checked !== 'password') {
             self::recordFailure($actorId, $action, $pageId, $targetUserId, 'credential_invalid');
             return self::fail('credential_invalid', 403);

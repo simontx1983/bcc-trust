@@ -27,7 +27,6 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\AccountCredentialCheck;
 use BCC\Trust\Core\Security\AuditLogger;
-use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Onchain\OnchainPlugin;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
@@ -64,10 +63,6 @@ final class AdminHallsService
 
     /** The list's `status` filter. */
     public const STATUSES = ['active', 'archived'];
-
-    /** Archive's password re-check: attempts per admin per window (the validator step-up's numbers). */
-    public const PASSWORD_LIMIT  = 10;
-    public const PASSWORD_WINDOW = 900;
 
     /** The one status a live Hall has. */
     private const PUBLISHED = 'publish';
@@ -300,10 +295,11 @@ final class AdminHallsService
      *      not published (a draft, trash): 409 `not_published`;
      *   3. a chain Hall's chain is retired (`is_active = 0`), read
      *      fail-closed: 409 `chain_active` / `chain_unknown`, 503;
-     *   4. the admin's current password (`current_password`), as the
-     *      validator step-up checks it: 403 `bcc_step_up_failed` (an account
-     *      with no password, none sent, or a wrong one), 429 past
-     *      PASSWORD_LIMIT attempts in PASSWORD_WINDOW;
+     *   4. the admin's current password (`current_password`, from the
+     *      request body), as the validator step-up checks it: 403
+     *      `bcc_step_up_failed` (an account with no password, none sent, or a
+     *      wrong one), 429 past the account's shared password limit
+     *      (AccountCredentialCheck::PASSWORD_LIMIT per PASSWORD_WINDOW);
      *   5. the write, read back before it is reported.
      *
      * @param \WP_REST_Request<array<string, mixed>> $request carries `current_password`
@@ -425,8 +421,9 @@ final class AdminHallsService
     /**
      * The admin's current password, re-asked before an archive. Same checks,
      * in the same order, as the validator step-up's password leg: an account
-     * known to have a password and a non-empty `current_password`, then the
-     * per-admin rate limit, then the password itself.
+     * known to have a password and a non-empty `current_password` in the
+     * request body, then the account's shared password limit and the
+     * password itself, both inside AccountCredentialCheck::confirm().
      *
      * @param \WP_REST_Request<array<string, mixed>> $request
      * @return AdminError|null
@@ -439,23 +436,22 @@ final class AdminHallsService
             'data'    => ['reason' => 'password'],
         ];
 
-        $password = $request->get_param('current_password');
-        if (AccountRecoveryService::hasPassword($adminId) !== true || !is_string($password) || $password === '') {
+        $password = AccountCredentialCheck::bodyPassword($request);
+        if (AccountRecoveryService::hasPassword($adminId) !== true || $password === null || $password === '') {
             return $refused;
-        }
-
-        $key = 'hall_archive_password:' . $adminId;
-        if (!RateLimiter::allowByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW)) {
-            return [
-                'error'   => 'bcc_rate_limited',
-                'message' => 'Too many attempts. Try again later.',
-                'data'    => ['retry_after' => max(1, RateLimiter::retryAfterByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW))],
-            ];
         }
 
         // 'verify' / 'password': AccountCredentialCheck::PURPOSE_VERIFY and
         // BY_PASSWORD, spelled as ValidatorStepUpService spells them.
-        if (AccountCredentialCheck::confirm($request, $adminId, 'verify') !== 'password') {
+        $confirmed = AccountCredentialCheck::confirm($request, $adminId, 'verify');
+        if ($confirmed instanceof \WP_REST_Response && $confirmed->get_status() === 429) {
+            return [
+                'error'   => 'bcc_rate_limited',
+                'message' => 'Too many attempts. Try again later.',
+                'data'    => ['retry_after' => AccountCredentialCheck::passwordRetryAfter()],
+            ];
+        }
+        if ($confirmed !== 'password') {
             return $refused;
         }
 

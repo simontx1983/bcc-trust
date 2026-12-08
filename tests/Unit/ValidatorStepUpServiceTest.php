@@ -108,6 +108,16 @@ final class ValidatorStepUpServiceTest extends TestCase
         self::assertSame([], \StepUpWorld::$rows);
     }
 
+    public function testThePasswordIsReadFromTheBodyNeverTheQueryString(): void
+    {
+        $request = self::request(null);
+        $request->query = ['current_password' => 'pw'];
+
+        self::assertSame('password_required', S::start($request, self::STAFF, 'link_owner', 501, 900, 'owner')['error']);
+        self::assertSame([], \StepUpWorld::$confirms, 'nothing is confirmed from a query string');
+        self::assertSame([], \StepUpWorld::$rows);
+    }
+
     public function testAWrongPasswordIsRefusedAndLogged(): void
     {
         \StepUpWorld::$credential = 'wallet'; // anything but a password confirmation
@@ -122,10 +132,15 @@ final class ValidatorStepUpServiceTest extends TestCase
 
     public function testPasswordChecksAndMailsAreCapped(): void
     {
-        \StepUpWorld::$limits = ['validator_step_up_password:' => false];
+        // The password limit is the account's shared one: confirm() answers
+        // 429 (AccountCredentialCheck), and the step-up keeps its own shape.
+        \StepUpWorld::$credential = 'limited';
         $r = S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner');
-        self::assertSame([429, 'rate_limited', 120], [$r['status'], $r['error'], $r['retry_after']]);
+        self::assertSame([429, 'rate_limited', 321], [$r['status'], $r['error'], $r['retry_after']]);
+        self::assertSame([], \StepUpWorld::$logRows, 'a limit is not a wrong password: no failure recorded');
+        self::assertSame([], \StepUpWorld::$rows);
 
+        \StepUpWorld::$credential = 'password';
         \StepUpWorld::$limits = ['validator_step_up_mail:' => false];
         $r = S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner');
         self::assertSame('rate_limited', $r['error']);

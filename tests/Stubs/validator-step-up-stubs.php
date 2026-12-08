@@ -29,6 +29,8 @@ namespace {
         public static string $credential = 'password';
         /** @var array<string, bool> limiter key prefix => allowed */
         public static array $limits = [];
+        /** @var list<int> every confirm() call, by user */
+        public static array $confirms = [];
         /** @var array<string, object> id => row */
         public static array $rows = [];
         /** @var list<array{string, string, string}> [to, code, label] */
@@ -46,6 +48,7 @@ namespace {
             self::$hasPassword = true;
             self::$credential  = 'password';
             self::$limits      = [];
+            self::$confirms    = [];
             self::$rows        = [];
             self::$mails       = [];
             self::$logRows     = [];
@@ -57,14 +60,44 @@ namespace {
     if (!class_exists('WP_REST_Request', false)) {
         class WP_REST_Request
         {
-            /** @param array<string, mixed> $params */
+            /** @var array<string, mixed> the query string, kept apart from the JSON body */
+            public array $query = [];
+
+            /** @param array<string, mixed> $params the JSON body */
             public function __construct(private array $params = [])
             {
             }
 
+            /** The body's value, else the query's, as WordPress merges them. */
             public function get_param(string $key): mixed
             {
-                return $this->params[$key] ?? null;
+                return $this->params[$key] ?? $this->query[$key] ?? null;
+            }
+
+            /** @return array<string, mixed> */
+            public function get_json_params(): array
+            {
+                return $this->params;
+            }
+
+            /** @return array<string, mixed> */
+            public function get_body_params(): array
+            {
+                return [];
+            }
+        }
+    }
+
+    if (!class_exists('WP_REST_Response', false)) {
+        class WP_REST_Response
+        {
+            public function __construct(public mixed $data = null, private int $status = 200)
+            {
+            }
+
+            public function get_status(): int
+            {
+                return $this->status;
             }
         }
     }
@@ -88,9 +121,30 @@ namespace BCC\Trust\Core\REST {
     if (!class_exists(__NAMESPACE__ . '\\AccountCredentialCheck', false)) {
         final class AccountCredentialCheck
         {
-            public static function confirm(\WP_REST_Request $request, int $userId, string $purpose): string
+            /**
+             * StepUpWorld::$credential: the method that confirmed ('password'),
+             * anything else for a refusal, or 'limited' for the account's
+             * shared password limit, which the real confirm() answers with 429.
+             */
+            public static function confirm(\WP_REST_Request $request, int $userId, string $purpose): \WP_REST_Response|string
             {
+                \StepUpWorld::$confirms[] = $userId;
+                if (\StepUpWorld::$credential === 'limited') {
+                    return new \WP_REST_Response(['code' => 'bcc_rate_limited'], 429);
+                }
                 return \StepUpWorld::$credential;
+            }
+
+            /** As the real one: the JSON body's string, never the query's. */
+            public static function bodyPassword(\WP_REST_Request $request): ?string
+            {
+                $value = $request->get_json_params()['current_password'] ?? null;
+                return is_string($value) ? $value : null;
+            }
+
+            public static function passwordRetryAfter(): int
+            {
+                return 321;
             }
         }
     }

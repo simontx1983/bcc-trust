@@ -32,6 +32,14 @@
  * Callers run their cheap validation BEFORE this check, so a typo doesn't
  * burn the member's signed challenge.
  *
+ * Every password confirmation shares ONE limit per account, wherever it is
+ * asked for: the account changes above, the validator step-up and archiving
+ * a Hall all confirm through confirm(), which applies PASSWORD_LIMIT checks
+ * per PASSWORD_WINDOW, right or wrong, before the password is compared. A
+ * new step-up that confirms here joins that limit rather than adding its
+ * own. `current_password` is read from the request body only
+ * (bodyPassword()).
+ *
  * @package BCC\Trust\Core\REST
  */
 
@@ -41,6 +49,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Crypto\WalletChallenge;
 use BCC\Core\Crypto\WalletVerifier;
+use BCC\Core\Security\Throttle;
 use BCC\Core\Wallet\WalletIdentityService;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Support\ApiResponse;
@@ -71,6 +80,13 @@ final class AccountCredentialCheck
     public const PURPOSE_PASSWORD_CHANGE = 'confirm_password_change';
     public const PURPOSE_ACCOUNT_DELETE  = 'confirm_account_delete';
 
+    /**
+     * The one limit on password confirmations: checks per account per
+     * window, right or wrong, across every caller of confirm().
+     */
+    public const PASSWORD_LIMIT  = 10;
+    public const PASSWORD_WINDOW = 900;
+
     /** A proving wallet must have been verified at least this long ago. */
     public const WALLET_MIN_AGE_SECONDS = 48 * 3600;
 
@@ -88,8 +104,14 @@ final class AccountCredentialCheck
      */
     public static function confirm(WP_REST_Request $request, int $userId, string $walletPurpose): WP_REST_Response|string
     {
-        $current = $request->get_param('current_password');
-        if (is_string($current) && $current !== '') {
+        $current = self::bodyPassword($request);
+        if ($current !== null && $current !== '') {
+            // The account's one password limit, before the comparison. A
+            // refusal is bcc_rate_limited; the Envelope adds its Retry-After
+            // from Throttle's record of it (F-289).
+            if (!Throttle::allow('password_confirm', self::PASSWORD_LIMIT, self::PASSWORD_WINDOW, self::passwordBucket($userId))) {
+                return ApiResponse::error('bcc_rate_limited', 'Too many attempts. Try again later.', 429);
+            }
             return self::checkPassword($current, $userId) ?? self::BY_PASSWORD;
         }
 
@@ -117,6 +139,40 @@ final class AccountCredentialCheck
                 : 'Confirm with your current password.',
             422
         );
+    }
+
+    /**
+     * `current_password` from the request BODY only: the JSON body, else a
+     * form-encoded one. Never the query string or the route. Null when the
+     * body carries no string there.
+     *
+     * @param WP_REST_Request<array<string, mixed>> $request
+     */
+    public static function bodyPassword(WP_REST_Request $request): ?string
+    {
+        foreach ([$request->get_json_params(), $request->get_body_params()] as $params) {
+            if (is_array($params) && array_key_exists('current_password', $params)) {
+                return is_string($params['current_password']) ? $params['current_password'] : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Seconds until the account may confirm a password again, after confirm()
+     * answered 429: what Throttle recorded for that refusal (F-289), else the
+     * window. For a caller that maps the 429 into its own error shape.
+     */
+    public static function passwordRetryAfter(): int
+    {
+        $denial = Throttle::lastDenial();
+        return max(1, $denial['retry_after'] ?? self::PASSWORD_WINDOW);
+    }
+
+    /** The one bucket all of an account's password confirmations count in. */
+    private static function passwordBucket(int $userId): string
+    {
+        return 'bcc_throttle_password_confirm_' . $userId;
     }
 
     /**

@@ -206,15 +206,28 @@ final class AdminHallArchiveTest extends TestCase
         self::assertRefused($result, 'bcc_step_up_failed', 'password');
     }
 
+    /** The account's shared password limit (inside confirm(), 429) keeps the archive's own error shape. */
     public function testTooManyPasswordAttemptsAreRateLimited(): void
     {
         $this->boot();
-        \StepUpWorld::$limits = ['hall_archive_password:' . self::ADMIN => false];
+        \StepUpWorld::$credential = 'limited';
 
         $result = self::archive(self::TOPIC);
 
         self::assertRefused($result, 'bcc_rate_limited');
-        self::assertSame(120, $result['data']['retry_after'] ?? null);
+        self::assertSame(321, $result['data']['retry_after'] ?? null);
+    }
+
+    public function testThePasswordIsReadFromTheBodyNeverTheQueryString(): void
+    {
+        $this->boot();
+        $request = new \WP_REST_Request([]);
+        $request->query = ['current_password' => 'the-right-one'];
+
+        $result = (new AdminHallsService())->archive(self::TOPIC, $request, self::ADMIN);
+
+        self::assertRefused($result, 'bcc_step_up_failed', 'password');
+        self::assertSame([], \StepUpWorld::$confirms, 'nothing is confirmed from a query string');
     }
 
     // ── state ───────────────────────────────────────────────────────────
