@@ -404,17 +404,39 @@ final class PageClaimEventDispatchTest extends TestCase
             'exactly one dispatch site, inside the lock'
         );
 
-        // Comments mention the argument too, so compare POSITIONS rather
-        // than counting a literal: the one call-site spelling of it must sit
-        // inside the idempotent-retry branch, after that branch's status
-        // string, and the fresh-claim call site further down must not carry
-        // one.
-        $retryAt = strpos($src, 'claimId:    (int) $existing->id');
-        $freshAt = strpos($src, "'Verified as '");
-        self::assertNotFalse($retryAt);
-        self::assertNotFalse($freshAt);
-        self::assertLessThan($freshAt, $retryAt, 'the retry branch comes first in this file');
+        // Each successResponse() call is identified by the status it
+        // answers, never by where it sits in the file: the idempotent retry
+        // (`already_verified`) must ask for the re-check and the fresh claim
+        // (`verified`) must not.
+        $calls = [];
+        $at    = 0;
+        while (($at = strpos($src, 'self::successResponse(', $at)) !== false) {
+            $open  = $at + strlen('self::successResponse');
+            $depth = 0;
+            $end   = $open;
+            for ($i = $open, $n = strlen($src); $i < $n; $i++) {
+                $depth += $src[$i] === '(' ? 1 : ($src[$i] === ')' ? -1 : 0);
+                if ($depth === 0) {
+                    $end = $i;
+                    break;
+                }
+            }
+            $args = substr($src, $open, $end - $open + 1);
+            if (preg_match("/status:\s*'([a-z_]+)'/", $args, $m) !== 1) {
+                self::fail('every call site names its status');
+            }
+            $calls[] = [$m[1], $args];
+            $at = $end;
+        }
+        $byStatus = array_column($calls, 1, 0);
+        ksort($byStatus);
+        self::assertCount(2, $calls, 'one fresh and one idempotent call site');
+        self::assertSame(['already_verified', 'verified'], array_keys($byStatus));
+        self::assertStringContainsString('onlyIfUnowned: true', $byStatus['already_verified'], 'the idempotent retry asks for the in-lock re-check');
+        self::assertStringNotContainsString('onlyIfUnowned', $byStatus['verified'], 'the fresh claim does not');
 
+        // Comments mention the argument too (backtick-quoted): outside them,
+        // the one spelling of it is that idempotent call site.
         $callSites = [];
         $at        = 0;
         while (($at = strpos($src, 'onlyIfUnowned: true', $at)) !== false) {
@@ -426,7 +448,5 @@ final class PageClaimEventDispatchTest extends TestCase
         }
 
         self::assertCount(1, $callSites, 'exactly one call site may ask for the re-check');
-        self::assertGreaterThan($retryAt, $callSites[0], 'it must be the idempotent-retry call site');
-        self::assertLessThan($freshAt, $callSites[0], 'and NOT the fresh-claim one');
     }
 }
