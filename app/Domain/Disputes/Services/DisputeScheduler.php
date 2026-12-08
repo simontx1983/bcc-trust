@@ -707,7 +707,7 @@ class DisputeScheduler
             return null;
         }
 
-        $link = admin_url('admin.php?page=bcc-trust-dashboard&tab=disputes&filter=orphaned');
+        $link = admin_url('admin.php?page=bcc-disputes');
 
         return [
             'id'      => 'disputes.permanent_orphans',

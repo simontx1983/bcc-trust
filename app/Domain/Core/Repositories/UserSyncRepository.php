@@ -180,6 +180,67 @@ final class UserSyncRepository
     }
 
     /**
+     * The staff-set "keep this account off public surfaces" flag
+     * ({@see \BCC\Trust\Core\Repositories\PublicExclusionRepository::META_KEY}),
+     * for test and demo accounts.
+     *
+     * ⚠⚠ A SEPARATE PREDICATE FROM {@see listingOptOutSql()}, DELIBERATELY,
+     * and the two must never be folded together. They are different settings
+     * with different owners and different lifecycles:
+     *
+     *   - the listing opt-out is the MEMBER's own privacy choice, which they
+     *     can turn off again;
+     *   - this one is a STAFF judgement about an account.
+     *
+     * One predicate for both would let either setting mask the other: a
+     * member turning their listing back on would un-hide a flagged test
+     * account, and staff clearing the flag would override a member's own
+     * opt-out. Two clauses, ANDed by the caller, keep each reversible on its
+     * own terms.
+     *
+     * ⚠ Only the exact value '1' counts, matching the repository that writes
+     * it. This is NOT {@see self::LISTING_OPTOUT_TRUTHY}'s looser set: that
+     * one is loose because it folds legacy rows written by several past
+     * versions, while this key has exactly one writer and no history.
+     *
+     * Pure SQL: no admin exemption and no option read here, as with its
+     * sibling. A caller that exempts admins does so around this. No `%` in
+     * the output, so it is safe inside prepare().
+     *
+     * @param string $userIdColumn a column reference such as `wp_users.ID`, never input
+     * @throws \InvalidArgumentException when `$userIdColumn` is not a column reference
+     */
+    public static function publicExclusionSql(string $userIdColumn): string
+    {
+        if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?\z/', $userIdColumn) !== 1) {
+            throw new \InvalidArgumentException('publicExclusionSql() takes a column reference such as wp_users.ID.');
+        }
+
+        global $wpdb;
+
+        // Constants of [a-z0-9_] only, so quoting them inline is safe.
+        $key   = PublicExclusionRepository::META_KEY;
+        $value = PublicExclusionRepository::META_ON;
+
+        return "NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} bcc_pubx"
+            . " WHERE bcc_pubx.user_id = {$userIdColumn}"
+            . " AND bcc_pubx.meta_key = '{$key}'"
+            . " AND bcc_pubx.meta_value = '{$value}')";
+    }
+
+    /**
+     * {@see publicExclusionSql()} for a WP_User_Query, whose FROM is the
+     * users table itself — the same pairing
+     * {@see listingOptOutSqlForUserQuery()} provides for its sibling.
+     */
+    public static function publicExclusionSqlForUserQuery(): string
+    {
+        global $wpdb;
+
+        return self::publicExclusionSql($wpdb->users . '.ID');
+    }
+
+    /**
      * Batch-fetch aggregate counts for a chunk of user IDs.
      *
      * Returns pages_owned, groups_owned, posts_created, comments_made,

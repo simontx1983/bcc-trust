@@ -503,15 +503,18 @@ final class CollectionRepository
         // mid-loop left the top-collections list partially updated
         // (first N rows current-cycle, remaining N from hours earlier).
         // Mirrors ValidatorRepository::bulkUpsert's atomicity guarantee.
-        // Asked BEFORE the try: its catch rolls back, so a refusal raised
-        // inside it would roll back a transaction that was already open.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
 
         // Fail closed if the transaction never opened (DB failover): a no-op
         // START leaves the batch in autocommit, defeating the mid-loop
         // rollback this wrapper provides.
-        if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 

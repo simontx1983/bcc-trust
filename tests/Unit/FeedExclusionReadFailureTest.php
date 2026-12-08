@@ -218,6 +218,94 @@ final class FeedExclusionReadFailureTest extends TestCase
         self::assertCount(1, $GLOBALS['__bcc_f02feed']['cache_writes'] ?? [], 'control: a good build is cached');
     }
 
+    /**
+     * The accounts staff marked as not-for-public-surfaces are the THIRD
+     * list this build reads, and it fails the same way as the other two.
+     *
+     * ⚠⚠ Why a 503 and not a page: `[]` from this read would mean "staff
+     * have flagged nobody", so carrying on would publish exactly the test
+     * content that was marked hidden — onto the shared, publicly cacheable
+     * page, which the warm cron would then keep writing back. The posture is
+     * deliberately identical to the caution list's above rather than milder,
+     * because two failure postures in one build path is how the two drift.
+     */
+    public function testTheAnonymousHotFeedThrowsAndCachesNothingWhenTheExcludedAccountListIsUnreadable(): void
+    {
+        $GLOBALS['__bcc_f02feed']['excluded_accounts_unreadable'] = true;
+
+        try {
+            $this->service()->getHotFeed(null, FeedRankingService::HOT_WARM_LIMIT, 0);
+            self::fail('the hot feed answered a page without the excluded-account list');
+        } catch (ActivityReadFailedException) {
+            // the route's 503
+        }
+        self::assertSame([], $GLOBALS['__bcc_f02feed']['cache_writes'] ?? [], 'nothing cached');
+        self::assertSame([], $GLOBALS['__bcc_f02feed']['calls'], 'no page was read');
+
+        unset($GLOBALS['__bcc_f02feed']['excluded_accounts_unreadable']);
+        $this->service()->getHotFeed(null, FeedRankingService::HOT_WARM_LIMIT, 0);
+        self::assertCount(1, $GLOBALS['__bcc_f02feed']['cache_writes'] ?? [], 'control: a good build is cached');
+    }
+
+    /**
+     * ⚠ And the same holds for the AUTHORED variant, which is the one the
+     * landing page actually reads. It is a different cache entry built by
+     * the same method, so a posture that held for one and not the other
+     * would be the worst of both.
+     */
+    public function testTheAuthoredPeekAlsoThrowsWhenTheExcludedAccountListIsUnreadable(): void
+    {
+        $GLOBALS['__bcc_f02feed']['excluded_accounts_unreadable'] = true;
+
+        $this->expectException(ActivityReadFailedException::class);
+        $this->service()->getHotFeed(null, 3, 0, true);
+    }
+
+    /**
+     * ⭐ The flagged accounts reach the CANDIDATE QUERY, merged with the
+     * caution list rather than replacing it.
+     *
+     * Both halves matter. A merge that dropped the caution list would undo
+     * F-454's shadow limit on a public page; one that dropped the flagged
+     * accounts would be this feature not working. Asserting the union is
+     * what catches either.
+     */
+    public function testFlaggedAccountsAndTheCautionListAreBothExcluded(): void
+    {
+        $GLOBALS['__bcc_f02feed']['caution']           = [self::AUTHOR];
+        $GLOBALS['__bcc_f02feed']['excluded_accounts'] = [self::OTHER];
+
+        $this->service()->getHotFeed(null, FeedRankingService::HOT_WARM_LIMIT, 0);
+
+        $excluded = $GLOBALS['__bcc_f02feed']['excluded']['getFeed:for_you'] ?? [];
+        sort($excluded);
+
+        // Sorted on both sides: the union's ORDER is not a property worth
+        // pinning (it depends on which list came first in the merge), only
+        // its membership.
+        $expected = [self::AUTHOR, self::OTHER];
+        sort($expected);
+        self::assertSame($expected, $excluded);
+    }
+
+    /**
+     * ⚠ Anti-vacuity for the test above: with nobody flagged, the excluded
+     * list is the caution list alone — so the assertion there is reading a
+     * real union and not a list that always holds both ids.
+     */
+    public function testNobodyFlaggedLeavesTheCautionListAlone(): void
+    {
+        $GLOBALS['__bcc_f02feed']['caution'] = [self::AUTHOR];
+
+        $this->service()->getHotFeed(null, FeedRankingService::HOT_WARM_LIMIT, 0);
+
+        self::assertSame(
+            [self::AUTHOR],
+            $GLOBALS['__bcc_f02feed']['excluded']['getFeed:for_you'] ?? [],
+            'an empty flag list must not change the exclusions'
+        );
+    }
+
     // ── 2. the check after the read ─────────────────────────────────────
 
     /**

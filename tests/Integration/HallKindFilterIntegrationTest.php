@@ -11,6 +11,8 @@ use BCC\Trust\Onchain\Repositories\HallRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -30,6 +32,10 @@ use PHPUnit\Framework\TestCase;
 #[Group('mariadb')]
 #[CoversClass(HallRepository::class)]
 #[CoversClass(FeedColdStartService::class)]
+// The real-row WP doubles this suite loads (get_post & co., for GET /halls'
+// card) must not outlive it: a later suite relies on its own get_post.
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class HallKindFilterIntegrationTest extends TestCase
 {
     private const CHAIN_A      = 997101;   // chain tag 7
@@ -60,6 +66,9 @@ final class HallKindFilterIntegrationTest extends TestCase
     protected function setUp(): void
     {
         global $wpdb;
+        // GET /halls builds each Hall's card through GroupContextResolver, which
+        // reads the post (get_post) and primes caches: the shared real-row doubles.
+        require_once __DIR__ . '/blog-tab-visibility-integration-stubs.php';
         self::assertNotFalse($wpdb->query(
             "CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_group_members` (
                 gm_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

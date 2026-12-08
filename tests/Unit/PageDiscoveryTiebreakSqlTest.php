@@ -224,6 +224,48 @@ namespace BCC\Trust\Core\Tests\Unit {
             }
         }
 
+        /**
+         * A chain with an unseen cutoff matches only the validators its clean
+         * index runs still list; the other current chains match as before.
+         * The placeholders bind in order (the IN list, then each pair).
+         */
+        public function testOnAChainWithACutoffOnlyListedValidatorsMatch(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'active', null, [3, 5, 8], [5 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString(
+                    "(v_chain.chain_id IN (3,8) OR (v_chain.chain_id = 5 AND v_chain.last_indexed_at >= '2026-11-24 08:00:00'))",
+                    $sql
+                );
+            }
+        }
+
+        /** Every current chain has a cutoff: pairs only, no IN list. */
+        public function testWhenEveryChainHasACutoffThereIsNoInList(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'jailed', null, [3, 5], [3 => '2026-11-24 04:00:00', 5 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString(
+                    "((v_chain.chain_id = 3 AND v_chain.last_indexed_at >= '2026-11-24 04:00:00') OR (v_chain.chain_id = 5 AND v_chain.last_indexed_at >= '2026-11-24 08:00:00'))",
+                    $sql
+                );
+                self::assertStringNotContainsString('v_chain.chain_id IN', $sql);
+            }
+        }
+
+        /** A cutoff for a chain that is not current never readmits it. */
+        public function testACutoffForANonCurrentChainIsIgnored(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'active', null, [3], [9 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString('v_chain.chain_id IN (3)', $sql);
+                self::assertStringNotContainsString('chain_id = 9', $sql);
+            }
+        }
+
         /** Without a status filter, no chain is excluded (the other axes are unchanged). */
         public function testWithoutAStatusFilterNoChainIsExcluded(): void
         {
@@ -272,6 +314,52 @@ namespace BCC\Trust\Core\Tests\Unit {
             $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, 'cosmos', '', null);
             foreach (self::discoveryStatements() as $sql) {
                 self::assertStringNotContainsString('v_chain.chain_id IN', $sql);
+            }
+        }
+
+        /**
+         * End to end: a current chain with two recorded clean runs filters on
+         * its unseen cutoff (the second most recent run); a chain with fewer
+         * runs is matched as before.
+         */
+        public function testTheServicePassesEachChainsUnseenCutoff(): void
+        {
+            require_once __DIR__ . '/../Stubs/breaker-real-stubs.php';
+            \BccBreakerStore::reset();
+            \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
+            \BccBreakerStore::$cache['bcc_chains:active_all'] = [
+                (object) ['id' => '3', 'slug' => 'cosmos', 'chain_type' => 'cosmos'],
+                (object) ['id' => '8', 'slug' => 'solana', 'chain_type' => 'solana'],
+            ];
+            update_option('bcc_onchain_last_success_3', time() - 60, false);
+            update_option('bcc_onchain_last_success_8', time() - 60, false);
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 08:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 12:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
+
+            $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
+            $query->setAccessible(true);
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'active', null);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString(
+                    "(v_chain.chain_id IN (8) OR (v_chain.chain_id = 3 AND v_chain.last_indexed_at >= '2026-11-24 08:00:00'))",
+                    $sql
+                );
+            }
+
+            // Only a stored `active` is judged: on chains whose index lists
+            // only the active set, every correct `inactive` row is one no run
+            // returns. `inactive` and `jailed` keep the plain allowlist.
+            foreach (['inactive', 'jailed'] as $status) {
+                $GLOBALS['wpdb']->results = [];
+                $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', $status, null);
+                foreach (self::discoveryStatements() as $sql) {
+                    self::assertStringContainsString("v_chain.status = '{$status}'", $sql);
+                    self::assertStringContainsString('v_chain.chain_id IN (3,8)', $sql, $status);
+                    self::assertStringNotContainsString('last_indexed_at', $sql, $status);
+                }
             }
         }
     }

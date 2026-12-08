@@ -37,6 +37,7 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
@@ -215,7 +216,17 @@ final class CommentService
             || !$this->visibility()->isLive($parent)
             // A SECRET page's announcement, for a viewer the page does not
             // admit: gone from their feeds and permalink, so its thread too.
-            || !AnnouncementPageAccess::mayViewerSeeRow($parent, $viewerId)) {
+            || !AnnouncementPageAccess::mayViewerSeeRow($parent, $viewerId)
+            // A `page_claim` post, for anyone but its own claimant: withheld
+            // from their feeds and permalink, so its thread too.
+            //
+            // ⚠⚠ IT BELONGS IN THIS BLOCK AND NOT BELOW. A thread whose
+            // post is withheld must answer exactly as an unknown id does,
+            // for every viewer, before any membership check — the access
+            // gate's own refusal below says more than this rule allows.
+            // That is what this block is for, and why the secret page's
+            // announcement sits in it too.
+            || PageClaimVisibility::hiddenFromRow($parent, $viewerId)) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId = (int) $parent->act_external_id;
@@ -427,7 +438,12 @@ final class CommentService
             || !$this->visibility()->isLive($parent)
             // A SECRET page's announcement, for an author the page does not
             // admit: the same 404 as the thread above.
-            || !AnnouncementPageAccess::mayViewerSeeRow($parent, $authorId)) {
+            || !AnnouncementPageAccess::mayViewerSeeRow($parent, $authorId)
+            // A `page_claim` post, for anyone but its own claimant: the same
+            // 404 as the thread above. Without it, the WRITE path would
+            // confirm the post exists (and would let a stranger comment on
+            // a claim they cannot read), while the read path answered 404.
+            || PageClaimVisibility::hiddenFromRow($parent, $authorId)) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId   = (int) $parent->act_external_id;

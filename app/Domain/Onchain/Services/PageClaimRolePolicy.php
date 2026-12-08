@@ -366,6 +366,22 @@ final class PageClaimRolePolicy
     }
 
     /**
+     * Does a member need re-confirming before they can use their role's
+     * delegator-reaching powers (the membership's `needs_reconfirm`)? Only
+     * a member added (or reinstated) without a password re-confirmation,
+     * whose role holds such a power under these settings: exactly when
+     * adding them today would need the adder's password. Unreadable
+     * settings count as needing it. Never under the defaults for a member
+     * added with a password, because the defaults need one to add.
+     *
+     * @param array<mixed>|null $settings
+     */
+    public static function needsReconfirm(string $role, bool $reconfirmed, ?array $settings): bool
+    {
+        return self::isTeamRole($role) && !$reconfirmed && self::requiresPasswordToInvite($role, $settings);
+    }
+
+    /**
      * The `can` object for this viewer: every delegable power plus the team
      * actions, so the client renders from this and never derives the matrix.
      *

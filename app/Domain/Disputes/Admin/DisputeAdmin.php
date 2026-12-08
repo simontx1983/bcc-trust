@@ -493,7 +493,7 @@ class DisputeAdmin
 
         $report_id      = absint($_POST['report_id'] ?? 0);
         $penalty_points = absint($_POST['penalty_points'] ?? 0);
-        $penalty_reason = sanitize_textarea_field($_POST['penalty_reason'] ?? '');
+        $penalty_reason = sanitize_textarea_field(wp_unslash((string) ($_POST['penalty_reason'] ?? '')));
 
         if (!$report_id) {
             return;

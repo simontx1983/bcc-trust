@@ -1889,7 +1889,9 @@ final class NotificationDispatcher
      * self-notification naming no staff member. A wallet proof that
      * superseded a staff-approved owner (owner_superseded) names no actor:
      * the admins are told the staff link was replaced, and the previous owner
-     * that they are no longer the owner. Never throws.
+     * that they are no longer the owner. A Solana owner-key proof that
+     * replaced a node-key owner (owner_superseded_by_owner_key) reads the
+     * same way, naming the owner key. Never throws.
      *
      * @param list<int> $replaced
      */
@@ -1897,7 +1899,7 @@ final class NotificationDispatcher
     {
         $adminType = match ($action) {
             'owner_linked'         => NotificationType::VALIDATOR_OWNER_LINKED,
-            'owner_revoked', 'owner_superseded' => NotificationType::VALIDATOR_OWNER_REVOKED,
+            'owner_revoked', 'owner_superseded', 'owner_superseded_by_owner_key' => NotificationType::VALIDATOR_OWNER_REVOKED,
             'owner_link_cancelled' => NotificationType::VALIDATOR_OWNER_LINK_CANCELLED,
             default                => null,
         };
@@ -1906,7 +1908,7 @@ final class NotificationDispatcher
         }
         $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
         $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
-        $superseded = $action === 'owner_superseded';
+        $superseded = $action === 'owner_superseded' || $action === 'owner_superseded_by_owner_key';
         $staff = !$superseded && $actorId !== null && $actorId > 0 ? (string) (get_userdata($actorId)->display_name ?? 'A staff member') : 'The system';
         $verb  = match ($action) {
             'owner_linked'  => 'linked an owner to',
@@ -1914,9 +1916,11 @@ final class NotificationDispatcher
             default         => 'cancelled the owner link on',
         };
         $from      = !$superseded && $actorId !== null && $actorId > 0 ? $actorId : self::resolveSystemSenderId();
-        $adminText = $superseded
-            ? "A wallet proof replaced the staff-approved owner of {$title}."
-            : "{$staff} {$verb} {$title}.";
+        $adminText = match (true) {
+            $action === 'owner_superseded_by_owner_key' => "The validator's owner key replaced the node-key owner of {$title}.",
+            $superseded => "A wallet proof replaced the staff-approved owner of {$title}.",
+            default     => "{$staff} {$verb} {$title}.",
+        };
 
         foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
             try {
@@ -1989,6 +1993,13 @@ final class NotificationDispatcher
         "A different wallet now owns the %s contract, so the creator badge was removed. Claim again from the wallet that owns it.";
 
     /**
+     * owner_key_changed — a Solana validator's vote account now names a
+     * different withdraw authority (its owner key) than the claim's wallet.
+     */
+    public const CLAIM_OWNER_KEY_BADGE_REMOVED_MESSAGE =
+        "A different wallet now holds the owner key of %s, so the verified badge was removed. Claim again from the wallet that holds it.";
+
+    /**
      * The bell text for a revoked claim. An empty entity name drops the
      * name from the sentence ("your claim") rather than producing
      * "your this claim" (#594 review).
@@ -2004,6 +2015,10 @@ final class NotificationDispatcher
             return $name !== ''
                 ? sprintf(self::CLAIM_CREATOR_BADGE_REMOVED_MESSAGE, $name)
                 : str_replace('the %s contract', "this collection's contract", self::CLAIM_CREATOR_BADGE_REMOVED_MESSAGE);
+        }
+
+        if ($reason === 'owner_key_changed') {
+            return sprintf(self::CLAIM_OWNER_KEY_BADGE_REMOVED_MESSAGE, $name !== '' ? $name : 'this validator');
         }
 
         $template = $reason === 'validator_row_gone'

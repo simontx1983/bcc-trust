@@ -1236,6 +1236,94 @@ class VoteRepository {
     }
 
     /**
+     * Hard row ceiling for {@see listRecentActiveReviews()}. The gates
+     * applied downstream drop rows, so the ledger over-reads to fill a
+     * page of 8 — but it over-reads by a BOUNDED amount. A week of
+     * reviews across every page is the only read in this class with no
+     * page and no voter to narrow it, so it gets an explicit fence.
+     */
+    public const RECENT_WINDOW_MAX_ROWS = 200;
+
+    /**
+     * ACTIVE, non-moderation-hidden reviews cast since $sinceMysqlUtc,
+     * newest first — the floor ledger's review events (A2, 2026-12-02).
+     *
+     * ⚠ NO `explanation` AND NO `reason`. The ledger carries a verb, a
+     * grade and two names; it never carries review text. Projecting a
+     * column the response cannot hold is how it would start to leak, so
+     * the projection is the narrowest that answers the question.
+     *
+     * ⚠ THIS READER APPLIES NO PRIVACY. It is deliberately the raw
+     * candidate set: every gate (suspension, F-02, shadow-limiting, the
+     * actor's F-341 Reviews switch, the target page) is composed in ONE
+     * place, {@see \BCC\Trust\Core\Services\FloorLedgerService::gate()},
+     * because a filter split between the SQL and the service is how half
+     * of it comes to be forgotten. The one exception is below, and it is
+     * an exception because the predicate already exists.
+     *
+     * ⚠ `hiddenReviewExclusion('v')` is REUSED, not restated: it is the
+     * same predicate the page's own Reviews tab applies, and it is public
+     * precisely so a second reader cannot grow a parallel one (§11). A
+     * moderation-hidden review is therefore absent here exactly where it
+     * is absent there — and the predicate keeps itself on an UNREADABLE
+     * existence probe, so an unknown never counts as "nothing hidden".
+     *
+     * ⚠ FAIL-CLOSED: runRead() THROWS when the read did not run, so an
+     * unreadable votes table cannot be mistaken for a quiet week. A
+     * prepare() that produced nothing becomes '' and throws the same way.
+     *
+     * @param string $sinceMysqlLocal SITE-LOCAL DATETIME, from
+     *        {@see SiteClock::secondsAgo()}. ⚠ NOT UTC: `created_at` on this
+     *        table is written with SiteClock::now() (F-87 L3), so a gmdate()
+     *        boundary would silently shift the window by the site offset.
+     * @return list<object{
+     *   id: int|numeric-string,
+     *   voter_user_id: int|numeric-string,
+     *   page_id: int|numeric-string,
+     *   vote_type: int|numeric-string,
+     *   created_at: string
+     * }>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function listRecentActiveReviews(string $sinceMysqlLocal, int $limit): array
+    {
+        if ($sinceMysqlLocal === '') {
+            return [];
+        }
+        $limit = max(1, min(self::RECENT_WINDOW_MAX_ROWS, $limit));
+
+        global $wpdb;
+
+        $sql = $wpdb->prepare(
+            "SELECT v.id,
+                    v.voter_user_id,
+                    v.page_id,
+                    v.vote_type,
+                    v.created_at
+               FROM {$this->table} v
+              WHERE v.status = 1
+                AND v.created_at >= %s
+                AND " . $this->hiddenReviewExclusion('v') . "
+              ORDER BY v.created_at DESC, v.id DESC
+              LIMIT %d",
+            $sinceMysqlLocal,
+            $limit
+        );
+
+        /** @var list<object{
+         *   id: int|numeric-string,
+         *   voter_user_id: int|numeric-string,
+         *   page_id: int|numeric-string,
+         *   vote_type: int|numeric-string,
+         *   created_at: string
+         * }> $rows
+         */
+        $rows = self::runRead((string) $sql, __FUNCTION__, true);
+
+        return $rows;
+    }
+
+    /**
      * Count total active votes whose subject is the given page. Pair
      * to {@see findByPageIdPaginated()} for `pagination.total`.
      */

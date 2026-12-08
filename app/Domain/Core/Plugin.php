@@ -1522,6 +1522,14 @@ final class Plugin
         // bcc-core's PeepSoHashtagRepository. Non-personalized; public cache.
         \BCC\Trust\Core\REST\HashtagsEndpoint::register();
 
+        // v1.NEXT: the landing page's reputation ledger
+        // (GET /floor/ledger) — recent review / vouch / stand_behind
+        // events, built for the ANONYMOUS viewer whoever asks so the
+        // payload is share-cacheable. No ids, timestamps or counts; the
+        // 2026-11-24 rule keeps verification, claim and join TIMING off
+        // this surface entirely. Every gate lives in FloorLedgerService.
+        \BCC\Trust\Core\REST\FloorLedgerEndpoint::register();
+
         // V1.25 contract: personalized who-to-follow recommender
         // (GET /suggestions/users). Auth-required; AFFINITY-only scoring
         // (reciprocity / mutual follows / shared Halls + communities /

@@ -59,8 +59,9 @@ final class DisputeRepositorySupport
      *
      * Refused (LogicException) when a transaction is already open
      * (TransactionGuard). ⚠ Not from inside a try whose catch rolls back:
-     * call TransactionGuard::mayStart() before such a try and
-     * TransactionGuard::start() inside it, as cleanupForDeletedUser does.
+     * call TransactionGuard::mayStart() before such a try (taking the
+     * failed path there when it returns null) and TransactionGuard::start()
+     * inside it, as cleanupForDeletedUser does.
      */
     public static function beginTx(): bool
     {

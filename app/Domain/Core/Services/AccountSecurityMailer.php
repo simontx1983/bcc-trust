@@ -49,7 +49,8 @@
  * $event is one of {email_changed_send_failed,
  * password_changed_send_failed, account_deleted_send_failed,
  * wallet_linked_send_failed, wallet_unlinked_send_failed,
- * sessions_revoked_all_send_failed}. The taxonomy is registered in
+ * sessions_revoked_all_send_failed, password_reset_requested_send_failed,
+ * validator_owner_replaced_send_failed}. The taxonomy is registered in
  * bcc-core/bcc-core.php so /system/health surfaces sustained failure
  * on a hot security surface.
  *
@@ -333,6 +334,47 @@ final class AccountSecurityMailer
         );
 
         self::send($user->user_email, $subject, $body, 'wallet_unlinked_send_failed', $userId);
+    }
+
+    /**
+     * A Solana validator page's NODE-KEY owner was replaced: another member
+     * proved the validator's OWNER key (its vote account's withdraw
+     * authority), which outranks the node key (rev 3.13 §3). Sent after the
+     * change committed, from the `bcc_validator_relationship_changed`
+     * listener.
+     *
+     * No IP and no member name: the request that caused this is the OTHER
+     * member's, so neither belongs in this mail.
+     */
+    public static function validatorOwnerReplaced(int $userId, int $pageId): void
+    {
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User || !$user->user_email) {
+            return;
+        }
+
+        $title = $pageId > 0 ? html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8') : '';
+        $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+
+        $siteName = get_bloginfo('name') ?: 'BCC';
+        $subject  = sprintf('[%s] You are no longer the verified owner of a validator page', $siteName);
+        $body     = sprintf(
+            "Hello %s,\n\n"
+            . "Another member proved they hold the owner key of %s on %s: the wallet "
+            . "that controls the validator's vote account. The owner key outranks the "
+            . "node key, so your node-key ownership of the page has ended.\n\n"
+            . "When:    %s\n\n"
+            . "If you hold the owner key, link that wallet and claim the page again.\n\n"
+            . "If you did not expect this, contact support.\n\n"
+            . "— The %s Team",
+            $user->display_name,
+            $title,
+            $siteName,
+            gmdate('Y-m-d H:i:s') . ' UTC',
+            $siteName
+        );
+
+        self::send($user->user_email, $subject, $body, 'validator_owner_replaced_send_failed', $userId);
     }
 
     /**

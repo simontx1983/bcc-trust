@@ -44,9 +44,11 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\GroupPostPolicyRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
+use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\Support\PublicAllPolicy;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\GroupType;
@@ -286,6 +288,10 @@ final class GroupsService
         $chainTag = $chainMap[$groupId] ?? null;
 
         $description  = self::truncateDescription((string) $row->post_content);
+        // Topic Halls (F-597): a Hall's kind, topic and validators.
+        $hallFacts    = $ctx->type === GroupType::Hall
+            ? (HallCardFacts::forHalls([$groupId], [$groupId => $chainTag])[$groupId] ?? null)
+            : null;
         $trustMinWire = $trustGateMin > 0 ? $trustGateMin : null;
 
         // §4.4 card convergence (additive): the full community Card,
@@ -302,6 +308,11 @@ final class GroupsService
                 'member_count'     => (int) $row->member_count,
                 'description'      => $description,
                 'image_url'        => $imageUrl,
+                // ⚠⚠ The group's own cover upload, rebased onto the
+                // current content origin. ONE batched read, and null both
+                // for no cover and for an untrusted read.
+                // {@see GroupCoverUrlRepository::forGroups()}
+                'cover_photo_url'  => GroupCoverUrlRepository::forGroups([$groupId])[$groupId] ?? null,
                 'verification'     => $ctx->verification?->toApiResponse(),
                 'collection_stats' => $collectionStats,
                 'chain_tag'        => $chainTag,
@@ -311,6 +322,9 @@ final class GroupsService
                 // then shows no posts or active stat (GroupActivityHeatService).
                 'posts_last_7d'    => $activity['posts_last_7d'],
                 'active_members_7d' => $activity['active_members_7d'] ?? null,
+                'hall_kind'        => $hallFacts['hall_kind'] ?? null,
+                'topic_label'      => $hallFacts['topic_label'] ?? null,
+                'validator_count'  => $hallFacts['validator_count'] ?? null,
                 // F-244: the page's own verdicts (real holder check here),
                 // so the hero card and the membership strip cannot disagree.
                 'can_join'                 => $permissions['can_join'],
@@ -877,6 +891,19 @@ final class GroupsService
             ];
         }
 
+        // Every join door refuses a suspended account (HallsEndpoint::join,
+        // MyGroupsEndpoint), so the button must not be offered. The doors'
+        // own setting: no admin bypass. An UNKNOWN suspension state is
+        // `unavailable`, never a guessed Join and never a false "suspended".
+        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($viewerId, false);
+        if ($suspended !== false) {
+            return [
+                'allowed'     => false,
+                'unlock_hint' => $suspended === true ? 'Your account is suspended.' : null,
+                'reason_code' => $suspended === true ? 'suspended' : 'unavailable',
+            ];
+        }
+
         if ($ctx->type === GroupType::Nft) {
             // F-244: list surfaces don't run the live wallet check (too
             // costly per item). The join itself verifies ownership, so the
@@ -1185,7 +1212,14 @@ final class GroupsService
         return $copy === '' ? self::NFT_UNLOCK_HINT_DEFAULT : $copy;
     }
 
-    private static function truncateDescription(string $raw): ?string
+    /**
+     * A group's `post_content` as a community card's description: tags
+     * stripped, whitespace collapsed, at most DESCRIPTION_LIMIT characters
+     * (then "…"), and null when nothing is left. Public so every community
+     * card producer (this detail read, GET /halls' cards) shows the same
+     * snippet.
+     */
+    public static function truncateDescription(string $raw): ?string
     {
         if ($raw === '') {
             return null;

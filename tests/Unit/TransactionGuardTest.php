@@ -56,11 +56,45 @@ final class TransactionGuardTest extends TestCase
 
     public function testMayStartThenStartIsTheSameStart(): void
     {
-        self::assertTrue(TransactionGuard::mayStart(self::SITE));
+        $token = TransactionGuard::mayStart(self::SITE);
+        self::assertNotNull($token, 'no transaction is open: a token');
         self::assertSame([], $this->db->sent, 'mayStart() only asks');
 
-        self::assertTrue(TransactionGuard::start());
+        self::assertTrue(TransactionGuard::start($token));
         self::assertSame(['START TRANSACTION'], $this->db->sent);
+    }
+
+    /** start() sends nothing without a token mayStart() handed out. */
+    public function testStartRefusesATokenMayStartDidNotHandOut(): void
+    {
+        try {
+            TransactionGuard::start(new \stdClass());
+            self::fail('started without asking the connection');
+        } catch (\LogicException $e) {
+            self::assertSame('TransactionGuard::start() takes the token mayStart() returned, once', $e->getMessage());
+        }
+
+        self::assertSame([], $this->db->sent, 'no START TRANSACTION');
+        self::assertCount(1, Logger::$lines, 'logged');
+    }
+
+    /** A token starts once: a second start() needs a fresh answer from the connection. */
+    public function testATokenStartsOnce(): void
+    {
+        $token = TransactionGuard::mayStart(self::SITE);
+        self::assertNotNull($token);
+        self::assertTrue(TransactionGuard::start($token));
+        $this->db->query('COMMIT');
+
+        try {
+            TransactionGuard::start($token);
+            self::fail('a token started twice');
+        } catch (\LogicException $e) {
+            self::assertSame('TransactionGuard::start() takes the token mayStart() returned, once', $e->getMessage());
+        }
+
+        self::assertSame(['START TRANSACTION', 'COMMIT'], $this->db->sent, 'one START TRANSACTION');
+        self::assertFalse($this->db->txOpen);
     }
 
     /** The open transaction is left exactly as it was: nothing at all is sent. */
@@ -98,7 +132,7 @@ final class TransactionGuardTest extends TestCase
     {
         $this->db->txProbeFails = true;
 
-        self::assertFalse(TransactionGuard::mayStart(self::SITE));
+        self::assertNull(TransactionGuard::mayStart(self::SITE), 'no token');
         self::assertFalse(TransactionGuard::begin(self::SITE));
 
         self::assertSame([], $this->db->sent, 'no START TRANSACTION');
@@ -175,14 +209,17 @@ final class TransactionGuardTest extends TestCase
         }
         self::assertFalse(class_exists(\BCC\Core\DB\TransactionState::class), 'fixture: no probe');
 
+        self::assertNull(TransactionGuard::mayStart(self::SITE), 'no token');
         self::assertFalse(TransactionGuard::begin(self::SITE));
         $this->db->txOpen = true;
         self::assertFalse(TransactionGuard::inside(self::SITE), 'nor can code that must run inside one');
 
         self::assertSame([], $this->db->sent);
-        self::assertSame([self::SITE, self::SITE], self::errorSites());
+        // mayStart(), begin() (through mayStart()) and inside() each say why.
+        self::assertSame([self::SITE, self::SITE, self::SITE], self::errorSites());
         self::assertStringContainsString('deploy bcc-core first', Logger::$lines[0]['message']);
         self::assertStringContainsString('deploy bcc-core first', Logger::$lines[1]['message']);
-        self::assertSame(['db_transaction.probe_unknown', 'db_transaction.probe_unknown'], DegradationMetrics::$recorded);
+        self::assertStringContainsString('deploy bcc-core first', Logger::$lines[2]['message']);
+        self::assertSame(['db_transaction.probe_unknown', 'db_transaction.probe_unknown', 'db_transaction.probe_unknown'], DegradationMetrics::$recorded);
     }
 }

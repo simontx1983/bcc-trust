@@ -68,6 +68,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'post_commit_task',
         'rank_scoring',
         'read_model_fallback',
+        'solana_vote_authority',
         'validator_index',
         'validator_messaging',
         'validator_relationships',

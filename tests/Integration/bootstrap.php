@@ -297,6 +297,26 @@ if (!function_exists('absint')) {
     }
 }
 
+// Guarded on its own name, as esc_url_raw() above is.
+if (!function_exists('content_url')) {
+    /**
+     * The content directory's URL, matching this harness's
+     * `https://example.test` origin.
+     *
+     * ⚠⚠ PageCoverUrl REBASES a stored cover URL onto this value and
+     * refuses anything whose path does not sit under its PATH, so the
+     * `/wp-content` segment is load-bearing: a bare origin here would
+     * make the rule refuse every cover (it fails closed when the content
+     * path is empty) and a cover test would pass for the wrong reason.
+     */
+    function content_url(string $path = ''): string
+    {
+        $base = 'https://example.test/wp-content';
+
+        return $path === '' ? $base : $base . '/' . ltrim($path, '/');
+    }
+}
+
 // ── Admin-view shims ────────────────────────────────────────────────────
 //
 // Enough of WP's escaping and admin-form helpers for an ADMIN VIEW to be
@@ -715,6 +735,13 @@ bcc_trust_create_rank_pending_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-rank-state.php';
 bcc_trust_create_rank_state_table();
 
+// F-618 digest send ledger — DigestDuplicateSendIntegrationTest. The unit
+// suite's $wpdb double implements the INSERT IGNORE and conditional-UPDATE
+// semantics ITSELF, so only a real MySQL can pin that the PK collision and
+// the claim condition are what refuse a second send.
+require_once dirname(__DIR__, 2) . '/includes/database/schema-digest-sends.php';
+bcc_trust_create_digest_sends_table();
+
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(
     "CREATE TABLE `wp_options` (
@@ -945,6 +972,35 @@ if (!function_exists('wp_generate_uuid4')) {
         return sprintf('%08x-0000-4000-8000-%012x', $n, $n);
     }
 }
+// WordPress's option-value (un)serialisers, which bcc-core's
+// ChallengeRepository writes and reads `wp_options` rows with. Arrays and
+// objects are serialised; a string that unserialises is unserialised.
+if (!function_exists('maybe_serialize')) {
+    /**
+     * @param mixed $data
+     * @return mixed
+     */
+    function maybe_serialize($data)
+    {
+        return is_array($data) || is_object($data) ? serialize($data) : $data;
+    }
+}
+if (!function_exists('maybe_unserialize')) {
+    /**
+     * @param mixed $data
+     * @return mixed
+     */
+    function maybe_unserialize($data)
+    {
+        if (!is_string($data)) {
+            return $data;
+        }
+        $value = @unserialize(trim($data), ['allowed_classes' => false]);
+
+        return $value === false && trim($data) !== 'b:0;' ? $data : $value;
+    }
+}
+
 // Transient stubs backing the worker's unsupported-context cooldown. Static
 // array with an expiry timestamp so cooldown behaviour is actually exercised.
 if (!function_exists('get_transient')) {

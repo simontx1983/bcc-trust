@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\REST\PagesEndpoint;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Services\ClaimService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -168,6 +169,66 @@ final class CollectionHolderCannotClaimPageIntegrationTest extends TestCase
         self::assertSame(self::HOLDER_WALLET, $GLOBALS['__bcc_bqs_calls'][0][1] ?? null);
     }
 
+    // ── an existing row is a page claim only in a page-owning role ──────
+
+    /**
+     * F-604 (private tracker): only an operator or creator row answers
+     * `already_verified`. A verified row in any other role is not a page
+     * claim, so the request goes through the wallet match like a first
+     * claim: a holder is refused, and nothing is mirrored, fired or handed
+     * over.
+     */
+    public function testAVerifiedHolderRowIsNeverAnsweredAsAPageClaim(): void
+    {
+        $collectionId = $this->boundCollection();
+        $this->insertWallet(self::USER_ID, self::HOLDER_WALLET);
+        $GLOBALS['__bcc_bqs_roles'][self::HOLDER_WALLET] = 'holder';
+        $this->verifiedHolderRow($collectionId);
+
+        $before   = $this->snapshot();
+        $response = $this->claim($collectionId);
+
+        self::assertSame(403, $response->get_status());
+        $error = $this->errorOf($response);
+        self::assertSame('bcc_forbidden', $error['code']);
+        self::assertSame('holder_not_owner', $error['data']['reason'] ?? null);
+        self::assertNotSame([], $GLOBALS['__bcc_bqs_calls'], 'the wallet match ran');
+
+        self::assertSame($before, $this->snapshot(), 'no claim row, collection or page is written');
+        self::assertSame([], $GLOBALS['__bcc_actions'], 'no claim_verified, no page_claimed');
+        self::assertSame(0, $GLOBALS['__bcc_posts'][self::PAGE]->post_author, 'the page stays unowned');
+        self::assertSame([['collection', $collectionId, 'holder']], $this->verifiedClaims(self::USER_ID));
+    }
+
+    /**
+     * F-604: a creator whose verified row on the collection still says
+     * `holder` claims the page like anyone else. The claim turns that row
+     * into the creator row (one row per user and entity) and is announced.
+     */
+    public function testACreatorWithAVerifiedHolderRowStillClaimsThePage(): void
+    {
+        $collectionId = $this->boundCollection();
+        $this->insertWallet(self::USER_ID, self::CREATOR_WALLET);
+        $GLOBALS['__bcc_bqs_roles'][self::CREATOR_WALLET] = 'creator';
+        $this->verifiedHolderRow($collectionId);
+
+        $response = $this->claim($collectionId);
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame('verified', $response->get_data()['data']['status']);
+        self::assertSame(
+            [['collection', $collectionId, 'creator'], ['page', self::PAGE, 'creator']],
+            $this->verifiedClaims(self::USER_ID)
+        );
+        self::assertSame(
+            [
+                ['bcc_onchain_claim_verified', self::USER_ID, 'collection', $collectionId, 'creator'],
+                ['bcc_page_claimed', self::USER_ID, self::PAGE, 'collection', $collectionId, 'creator'],
+            ],
+            $GLOBALS['__bcc_actions']
+        );
+    }
+
     /**
      * The fix makes collection matching LIVE: a synchronous RPC per wallet.
      * The per-attempt fan-out is capped at 3 wallets on the collection's
@@ -265,6 +326,33 @@ final class CollectionHolderCannotClaimPageIntegrationTest extends TestCase
             self::assertSame('bcc_forbidden', $error['code'], $reason);
             self::assertSame($message, $error['message'], $reason);
             self::assertSame($reason, $error['data']['reason'] ?? null, $reason);
+        }
+    }
+
+    /**
+     * Rev 3.13 §3: a Solana validator's owner key the chain could not settle
+     * is the same retryable 503 and reason as a collection's, in the
+     * endpoint's own words; the owner-key read's own limits are a 429.
+     * Whatever message the service carries never reaches the wire.
+     */
+    public function testTheOwnerKeyRefusalsMapToTheirOwnResponses(): void
+    {
+        $map = new \ReflectionMethod(PagesEndpoint::class, 'mapClaimFailure');
+        $map->setAccessible(true);
+
+        $cases = [
+            'owner_key_unavailable' => [503, 'bcc_unavailable', "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.", 'verification_unavailable'],
+            'rate_limited'          => [429, 'bcc_rate_limited', 'Too many claim attempts. Please wait.', null],
+        ];
+        foreach ($cases as $error => [$status, $code, $message, $reason]) {
+            /** @var \WP_REST_Response $response */
+            $response = $map->invoke(null, ['success' => false, 'error' => $error, 'message' => 'x']);
+            $body     = $this->errorOf($response);
+
+            self::assertSame($status, $response->get_status(), $error);
+            self::assertSame($code, $body['code'], $error);
+            self::assertSame($message, $body['message'], $error);
+            self::assertSame($reason, $body['data']['reason'] ?? null, $error);
         }
     }
 
@@ -405,5 +493,13 @@ final class CollectionHolderCannotClaimPageIntegrationTest extends TestCase
             static fn (object $r): array => [$r->entity_type, (int) $r->entity_id, $r->claim_role],
             $rows
         );
+    }
+
+    /** A verified holder row for USER_ID on the collection, through the real writer. */
+    private function verifiedHolderRow(int $collectionId): void
+    {
+        $row = ClaimRepository::upsert(self::USER_ID, 'collection', $collectionId, self::HOLDER_WALLET, $this->evmChain, 'holder', 'verified');
+        self::assertNotFalse($row, 'holder row fixture');
+        self::assertSame([['collection', $collectionId, 'holder']], $this->verifiedClaims(self::USER_ID));
     }
 }

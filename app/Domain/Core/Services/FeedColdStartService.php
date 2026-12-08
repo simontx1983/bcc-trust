@@ -87,7 +87,6 @@ final class FeedColdStartService
         'dispute'    => 'SIGNED a dispute',
         'signal'     => 'WATCHED a card',
         'watch_batch' => 'WATCHED cards',
-        'page_claim' => 'VOUCHED for a page',
         'project'    => 'DROPPED a release',
         'nft'        => 'RELEASED a piece',
         'blog'       => 'POSTED a blog excerpt',

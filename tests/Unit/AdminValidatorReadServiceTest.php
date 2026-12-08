@@ -187,4 +187,103 @@ final class AdminValidatorReadServiceTest extends TestCase
         $this->expectException(RepositoryReadFailure::class);
         Service::directory('', '', '', 0, 10);
     }
+
+    /**
+     * One page whose verified owner's account is gone must not take the
+     * whole staff directory down: that page shows no owner and is flagged,
+     * logged with its id and counted; every other page loads as before.
+     */
+    public function testOneOrphanedOwnerClaimIsIsolatedToItsPage(): void
+    {
+        Reads::$bindings[] = self::binding(20, 201, 'alpha');
+        self::owner(10, 1, 22, 101);
+        self::owner(20, 2, 23, 201, 'wallet');
+        unset(Reads::$users[22]); // page 10's owner account is gone
+
+        $result = Service::directory('', '', '', 0, 10);
+        $items  = array_column($result['items'], null, 'page_id');
+
+        self::assertNull($items[10]['owner']);
+        self::assertTrue($items[10]['owner_unreadable']);
+        self::assertSame('staff_verified', $items[10]['state'], 'the state still comes from the claims');
+        self::assertSame(0, $items[10]['uncovered_validator_count'], 'its claim still covers its validator');
+        self::assertSame('member-23', $items[20]['owner']['user']['display_name']);
+        self::assertFalse($items[20]['owner_unreadable']);
+        self::assertSame(['validator_relationships/directory_owner_unreadable'], \BCC\Core\Observability\DegradationMetrics::$recorded);
+        self::assertCount(1, \BCC\Core\Log\Logger::$errors);
+        self::assertSame(['page_id' => 10, 'reason' => 'owner_reference_missing'], \BCC\Core\Log\Logger::$errors[0][1], 'ids and the reason only');
+    }
+
+    public function testAClaimThatNoLongerMatchesItsBindingIsIsolatedToo(): void
+    {
+        Reads::$bindings[] = self::binding(20, 201, 'alpha');
+        self::owner(10, 1, 22, 999); // a claim on a validator the page is not bound to
+        self::owner(20, 2, 23, 201);
+
+        $items = array_column(Service::directory('', '', '', 0, 10)['items'], null, 'page_id');
+
+        self::assertTrue($items[10]['owner_unreadable']);
+        self::assertSame(1, $items[10]['uncovered_validator_count'], 'the mismatched claim covers none of its bindings');
+        self::assertSame('owner_binding_mismatch', \BCC\Core\Log\Logger::$errors[0][1]['reason']);
+        self::assertFalse($items[20]['owner_unreadable']);
+    }
+
+    public function testAMissingClaimRowCountsItsValidatorsAsUncovered(): void
+    {
+        self::owner(10, 1, 22, 101);
+        unset(Reads::$claims[1]);
+
+        $item = Service::directory('', '', '', 0, 10)['items'][0];
+
+        self::assertTrue($item['owner_unreadable']);
+        self::assertSame(1, $item['uncovered_validator_count']);
+    }
+
+    public function testEveryReadableItemSaysItsOwnerIsReadable(): void
+    {
+        Reads::$bindings[] = self::binding(20, 201, 'alpha');
+        self::owner(10, 1, 22, 101);
+
+        foreach (Service::directory('', '', '', 0, 10)['items'] as $item) {
+            self::assertFalse($item['owner_unreadable'], 'page ' . $item['page_id']);
+        }
+        self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$recorded);
+    }
+
+    /** A failed READ is still a failed directory, never an item flag. */
+    public function testAFailedAccountReadStillFailsTheWholeDirectory(): void
+    {
+        self::owner(10, 1, 22, 101);
+        Reads::$fail = 'users';
+        $this->expectException(RepositoryReadFailure::class);
+        Service::directory('', '', '', 0, 10);
+    }
+
+    /**
+     * Only the two consistency checks become a row flag. Any other failure
+     * raised inside them (a read added there one day) still fails the whole
+     * directory, and nothing is logged or counted as a flagged row.
+     */
+    public function testAnyOtherFailureInsideTheOwnerChecksStillFailsTheWholeDirectory(): void
+    {
+        self::owner(10, 1, 22, 101);
+        \BCC\Trust\Onchain\Services\ValidatorRelationshipService::$failInsideOwnership = 'some_read_failed';
+        try {
+            Service::directory('', '', '', 0, 10);
+            self::fail('a failure other than the two consistency checks must not become a row flag');
+        } catch (RepositoryReadFailure $e) {
+            self::assertSame('some_read_failed', $e->dbError());
+        }
+        self::assertSame([], \BCC\Core\Log\Logger::$errors);
+        self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$recorded);
+    }
+
+    /** The page's own reads and owner actions stay fail-closed. */
+    public function testTheOrphanedPagesRelationshipsReadStillFailsClosed(): void
+    {
+        self::owner(10, 1, 22, 101);
+        unset(Reads::$users[22]);
+        $this->expectException(RepositoryReadFailure::class);
+        Service::relationships(10);
+    }
 }

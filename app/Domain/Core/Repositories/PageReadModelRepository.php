@@ -101,9 +101,49 @@ class PageReadModelRepository
     /**
      * Get a single page's read model row.
      *
+     * ⚠ Answers null for BOTH "not projected" and "the read did not run"
+     * (F-101 chose that for this call). A caller that must tell the two
+     * apart uses {@see getByPageIdOrFail()}; this one is kept exactly as it
+     * was, so every existing caller's behaviour is byte-identical.
+     *
      * @phpstan-return PageReadModelRow|null
      */
     public function getByPageId(int $pageId): ?object
+    {
+        $row = $this->getByPageIdOrFail($pageId);
+
+        return $row === false ? null : $row;
+    }
+
+    /**
+     * The read model row, TRI-STATE:
+     *
+     *   - the row (object);
+     *   - null:  the read ran and this page is not projected;
+     *   - false: the read did NOT run.
+     *
+     * ⚠⚠ WHY THIS EXISTS. "Not projected" is the NORMAL state of an
+     * indexer-minted page — `ValidatorPageMinter` seeds no score row, and
+     * says so at length — so a card has to treat absence as a fact about
+     * the page. It can only do that safely if a FAILED read is a different
+     * answer: {@see \BCC\Trust\Core\Support\ScoreState} would otherwise
+     * label every card on the site "no signals yet" the moment this table
+     * or its query failed.
+     *
+     * ⚠ Callers compare with `=== false`. A loose falsy check would turn
+     * "not projected" into "unknown" — the same warning
+     * {@see \BCC\Trust\Core\Repositories\ReputationRepository::getByUserIdOrFail()}
+     * carries, whose tri-state convention this mirrors deliberately rather
+     * than inventing a second one.
+     *
+     * ⚠ A failure is NOT cached, as before: caching it would hold the
+     * unknown answer for CACHE_TTL after the database recovered. A cache
+     * HIT therefore always means the read ran at some point, which is why a
+     * hit can answer row-or-absent without ambiguity.
+     *
+     * @phpstan-return PageReadModelRow|null|false
+     */
+    public function getByPageIdOrFail(int $pageId): object|null|false
     {
         $cached = wp_cache_get('rm_' . $pageId, self::CACHE_GROUP);
         if ($cached !== false) {
@@ -111,15 +151,13 @@ class PageReadModelRepository
         }
 
         global $wpdb;
-        // F-101: a failed read used to be cached as "not projected" ('') for
-        // CACHE_TTL; it now reads as null for this call only.
         try {
             $rows = self::runRead((string) $wpdb->prepare(
                 "SELECT " . self::COLUMNS . " FROM {$this->table} WHERE page_id = %d",
                 $pageId
             ), __FUNCTION__, true);
         } catch (RepositoryReadFailure) {
-            return null;
+            return false;
         }
         /** @phpstan-var PageReadModelRow|null $row */
         $row = $rows[0] ?? null;
@@ -137,6 +175,28 @@ class PageReadModelRepository
      * @phpstan-return array<int, PageReadModelRow>
      */
     public function getByPageIds(array $pageIds): array
+    {
+        return $this->getByPageIdsOrFail($pageIds) ?? [];
+    }
+
+    /**
+     * {@see getByPageIds()}, but answering **null** when the read did not
+     * run instead of an empty map.
+     *
+     * ⚠⚠ The batch's version of the same hazard: a failed read gives `[]`,
+     * which is indistinguishable from "none of these pages is projected" —
+     * and on a card list that would mean every card claiming no signals at
+     * once. {@see \BCC\Trust\Core\Support\PageCardPrefetcher} takes the
+     * null and records it, so the cards say nothing rather than guessing.
+     *
+     * A partial map is NOT a failure: the read ran, and the pages missing
+     * from it are genuinely not projected.
+     *
+     * @param  int[] $pageIds
+     * @return array<int, object>|null null = the read did not run
+     * @phpstan-return array<int, PageReadModelRow>|null
+     */
+    public function getByPageIdsOrFail(array $pageIds): ?array
     {
         if (empty($pageIds)) {
             return [];
@@ -156,7 +216,7 @@ class PageReadModelRepository
                 $pageIds
             ), __FUNCTION__, true);
         } catch (RepositoryReadFailure) {
-            return [];
+            return null;
         }
 
         $indexed = [];

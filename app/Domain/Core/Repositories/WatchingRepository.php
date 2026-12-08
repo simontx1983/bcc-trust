@@ -503,6 +503,56 @@ final class WatchingRepository
     }
 
     /**
+     * Snapshot-tier counts across both sources of the viewer's watchlist.
+     * One grouped read keeps the total and buckets on the same snapshot.
+     * Unknown and retired values are classified by the summary service.
+     *
+     * @return array<string, int>
+     * @throws RepositoryReadFailure when the summary cannot be read
+     */
+    public function countSummaryByTierForUser(int $userId): array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $follows = $wpdb->prefix . 'peepso_user_followers';
+        $watchMeta = TableRegistry::watchMeta();
+        $pageFollows = TableRegistry::pageFollows();
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT COALESCE(watched.tier_at_watch, 'unknown') AS tier_at_watch,
+                    COUNT(*) AS n
+               FROM (
+                    SELECT pm.tier_at_watch
+                      FROM {$follows} uf
+                      LEFT JOIN {$watchMeta} pm ON pm.follow_id = uf.uf_id
+                     WHERE uf.uf_active_user_id = %d AND " . self::ACTIVE_FOLLOW . "
+                    UNION ALL
+                    SELECT pf.tier_at_watch
+                      FROM {$pageFollows} pf
+                     WHERE pf.user_id = %d
+               ) watched
+              GROUP BY watched.tier_at_watch",
+            $userId,
+            $userId
+        ), __FUNCTION__, true);
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $values = get_object_vars($row);
+            $tier = $values['tier_at_watch'] ?? null;
+            $count = $values['n'] ?? null;
+            if (!is_string($tier) || (!is_int($count) && !(is_string($count) && ctype_digit($count)))) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Invalid summary row');
+            }
+            $counts[$tier] = ($counts[$tier] ?? 0) + (int) $count;
+        }
+        return $counts;
+    }
+
+    /**
      * F-255: which of `$followeeIds` the viewer is watching (an ACTIVE
      * PeepSo follow, the same predicate as the watchlist), as
      * followee user id => follow id (uf_id, the id `DELETE /me/watching`

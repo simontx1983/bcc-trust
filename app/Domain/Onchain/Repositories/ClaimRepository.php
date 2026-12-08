@@ -27,7 +27,8 @@ if (!defined('ABSPATH')) {
  *     claim_role: string,
  *     status: string,
  *     verified_at: string|null,
- *     created_at: string
+ *     created_at: string,
+ *     verification_method: string
  * }
  *
  * @phpstan-type ClaimWithClaimer object{
@@ -63,6 +64,21 @@ if (!defined('ABSPATH')) {
  *     claimer_name: string,
  *     claim_role: string
  * }
+ *
+ * @phpstan-type TeamMembership array{
+ *     membership_id: int,
+ *     user_id: int,
+ *     page_id: int,
+ *     role: string,
+ *     status: string,
+ *     invited_by: int|null,
+ *     invite_expires_at: string|null,
+ *     accepted_at: string|null,
+ *     added_by_staff: bool,
+ *     reconfirmed: bool,
+ *     show_publicly: bool,
+ *     created_at: string
+ * }
  */
 class ClaimRepository {
 
@@ -70,7 +86,7 @@ class ClaimRepository {
 
     /** @var string Explicit column list — must match schema-claims.php. */
     private const COLUMNS = 'id, user_id, entity_type, entity_id, wallet_address,
-                 chain_id, claim_role, status, verified_at, created_at';
+                 chain_id, claim_role, status, verified_at, created_at, verification_method';
 
     /** Operator-resolution states (validator-messaging routing). */
     public const OPERATOR_UNCLAIMED = 'UNCLAIMED';
@@ -1299,14 +1315,17 @@ class ClaimRepository {
     ): int {
         global $wpdb;
 
-        // Asked BEFORE the try: its catch rolls back, so a refusal raised
-        // inside it would roll back a transaction that was already open.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        // Asked, and answered, BEFORE the try: its catch rolls back, which
+        // must never reach a transaction this method did not start.
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
         try {
             // Fail closed if the transaction never opened (DB failover): a
             // no-op START leaves the multi-table delete in autocommit with no
             // rollback if a later step fails.
-            if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+            if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
@@ -1514,13 +1533,16 @@ class ClaimRepository {
 
         // Refused first, whatever the claim id, when any transaction is
         // already open: the connection is asked, not a counter.
-        $mayStart = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
+        $startToken = \BCC\Trust\Core\Security\TransactionGuard::mayStart(__METHOD__);
 
         if ($claimId <= 0) {
             return self::NOT_REVOKED;
         }
 
-        if (!$mayStart || !\BCC\Trust\Core\Security\TransactionGuard::start()) {
+        if ($startToken === null) {
+            throw new \RuntimeException('START TRANSACTION failed');
+        }
+        if (!\BCC\Trust\Core\Security\TransactionGuard::start($startToken)) {
             throw new \RuntimeException('START TRANSACTION failed');
         }
 
@@ -1828,6 +1850,385 @@ class ClaimRepository {
         return null;
     }
 
+    // ── Validator page teams ─────────────────────────────────────────────
+    //
+    // A team membership is the member's ONE page row (the unique key allows
+    // one per user and page) in a team role, status 'invited' or 'active',
+    // never 'verified'. Ending it sets 'revoked'. The writes below never
+    // upsert() (C-a): they write a row only when it is absent or is already
+    // a team row that holds nothing, and every transition is a
+    // compare-and-set on the row's current role and status.
+
+    /** Days an invite stays open. */
+    public const TEAM_INVITE_TTL_DAYS = 7;
+
+    /** The method a team row carries: never a wallet, never a proof, never staff. */
+    public const TEAM_ROW_METHOD = 'team';
+
+    /** The most team rows one page read returns (the team cap is far below it). */
+    public const TEAM_READ_LIMIT = 200;
+
+    private const TEAM_COLUMNS = 'id, user_id, entity_id, claim_role, status, invited_by, invite_expires_at,
+                 accepted_at, added_by_staff, reconfirmed, show_publicly, created_at';
+
+    /** The only columns a membership transition may set. */
+    private const TEAM_TRANSITION_COLUMNS = ['status', 'accepted_at', 'show_publicly', 'reconfirmed'];
+
+    /**
+     * Has an invite that expires at $expiresAt (UTC DATETIME) expired at
+     * $now? A missing or unreadable expiry counts as expired: such an
+     * invite can never be accepted.
+     */
+    public static function teamInviteExpired(?string $expiresAt, int $now): bool
+    {
+        if ($expiresAt === null || $expiresAt === '') {
+            return true;
+        }
+        $at = strtotime($expiresAt . ' UTC');
+
+        return $at === false || $at <= $now;
+    }
+
+    /**
+     * C-a: invite $userId into team $role on $pageId, INSIDE the caller's
+     * TransactionManager run. The one row the unique key allows is locked
+     * and written only when it is absent, or is already a TEAM row holding
+     * nothing (revoked, or an invite past its expiry). Anything else is
+     * refused with the reason and nothing is written: a verified owner row
+     * is never demoted, and an owner row that ended is never turned into a
+     * team row (it stays the evidence that its holder left).
+     *
+     * @return array{ok: true, membership_id: int, prev: array{role: string, status: string}|null}|array{ok: false, reason: 'is_owner'|'already_member'|'invite_pending'|'invite_not_possible'}
+     * @throws RepositoryReadFailure on a failed read
+     * @throws \RuntimeException on a failed write
+     * @throws \InvalidArgumentException on an invalid target or role
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function inviteTeamMember(int $userId, int $pageId, string $role, ?int $invitedBy, bool $addedByStaff, bool $reconfirmed, int $now): array
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($userId <= 0 || $pageId <= 0 || !\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isTeamRole($role)) {
+            throw new \InvalidArgumentException('Invalid team invite target.');
+        }
+
+        $row  = self::lockedUserRow($userId, 'page', $pageId);
+        $prev = null;
+        if ($row !== null) {
+            $prev = ['role' => (string) $row->claim_role, 'status' => (string) $row->status];
+            if (\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isOwnerRole((string) $row->claim_role) && $row->status === ClaimStatus::VERIFIED) {
+                return ['ok' => false, 'reason' => 'is_owner'];
+            }
+            if (!\BCC\Trust\Onchain\Services\PageClaimRolePolicy::isTeamRole((string) $row->claim_role)) {
+                return ['ok' => false, 'reason' => 'invite_not_possible']; // an ended owner row too
+            }
+            if ($row->status === ClaimStatus::ACTIVE) {
+                return ['ok' => false, 'reason' => 'already_member'];
+            }
+            if ($row->status === ClaimStatus::INVITED && !self::teamInviteExpired($row->invite_expires_at, $now)) {
+                return ['ok' => false, 'reason' => 'invite_pending'];
+            }
+            if ($row->status !== ClaimStatus::INVITED && $row->status !== ClaimStatus::REVOKED) {
+                return ['ok' => false, 'reason' => 'invite_not_possible'];
+            }
+        }
+
+        $id = self::writeRow($row, [
+            'wallet_address'      => '',
+            'chain_id'            => 0,
+            'claim_role'          => $role,
+            'status'              => ClaimStatus::INVITED,
+            'verified_at'         => null,
+            'recovery_pending'    => 0,
+            'verification_method' => self::TEAM_ROW_METHOD,
+            'verified_by'         => null,
+            'invited_by'          => $invitedBy !== null && $invitedBy > 0 ? $invitedBy : null,
+            'invite_expires_at'   => gmdate('Y-m-d H:i:s', $now + self::TEAM_INVITE_TTL_DAYS * 86400),
+            'accepted_at'         => null,
+            'added_by_staff'      => $addedByStaff ? 1 : 0,
+            'reconfirmed'         => $reconfirmed ? 1 : 0,
+            'show_publicly'       => 0,
+            'user_id'             => $userId,
+            'entity_type'         => 'page',
+            'entity_id'           => $pageId,
+            'created_at'          => gmdate('Y-m-d H:i:s', $now),
+        ]);
+
+        return ['ok' => true, 'membership_id' => $id, 'prev' => $prev];
+    }
+
+    /**
+     * A team membership by id, locked FOR UPDATE inside the caller's run: a
+     * page row in a team role, any status. Null when there is none.
+     *
+     * @return TeamMembership|null
+     * @throws RepositoryReadFailure
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function teamMembershipForUpdate(int $membershipId): ?array
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($membershipId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE id = %d AND entity_type = 'page' AND {$roleSql}
+              FOR UPDATE",
+            $membershipId,
+            ...$roleArgs
+        ), __FUNCTION__, true);
+
+        return isset($rows[0]) ? self::teamMembership($rows[0]) : null;
+    }
+
+    /**
+     * A team membership by id, read FAIL-CLOSED without a lock: only to find
+     * which page's locks to take. The decision re-reads it with
+     * teamMembershipForUpdate() under those locks.
+     *
+     * @return TeamMembership|null
+     * @throws RepositoryReadFailure
+     */
+    public static function teamMembershipStrict(int $membershipId): ?array
+    {
+        if ($membershipId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE id = %d AND entity_type = 'page' AND {$roleSql}
+              LIMIT 1",
+            $membershipId,
+            ...$roleArgs
+        ), __FUNCTION__, true);
+
+        return isset($rows[0]) ? self::teamMembership($rows[0]) : null;
+    }
+
+    /**
+     * The user's own team membership on a page (any status), locked FOR
+     * UPDATE inside the caller's run. Null when their row is not a team row.
+     *
+     * @return TeamMembership|null
+     * @throws RepositoryReadFailure
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function teamMembershipOfUserForUpdate(int $userId, int $pageId): ?array
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($userId <= 0 || $pageId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE user_id = %d AND entity_type = 'page' AND entity_id = %d AND {$roleSql}
+              FOR UPDATE",
+            $userId,
+            $pageId,
+            ...$roleArgs
+        ), __FUNCTION__, true);
+
+        return isset($rows[0]) ? self::teamMembership($rows[0]) : null;
+    }
+
+    /**
+     * Move the membership read by teamMembershipForUpdate() (or its per-user
+     * twin) INSIDE the same run, setting only team columns. A compare-and-set
+     * on the row's id, role and status as read: exactly that row must change.
+     * Never call it with values the row already holds.
+     *
+     * @param TeamMembership $membership
+     * @param array<string, int|string|null> $set keys from status, accepted_at, show_publicly, reconfirmed
+     * @throws \InvalidArgumentException on a column or status a transition may not set
+     * @throws \RuntimeException unless exactly that row changed
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function updateTeamMembership(array $membership, array $set): void
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($set === [] || array_diff(array_keys($set), self::TEAM_TRANSITION_COLUMNS) !== []) {
+            throw new \InvalidArgumentException('A team transition sets only status, accepted_at, show_publicly and reconfirmed.');
+        }
+        if (array_key_exists('status', $set)
+            && !in_array($set['status'], [ClaimStatus::INVITED, ClaimStatus::ACTIVE, ClaimStatus::REVOKED], true)
+        ) {
+            throw new \InvalidArgumentException('A team row is invited, active or revoked.');
+        }
+        global $wpdb;
+        $wpdb->last_error = '';
+        $ok = $wpdb->update(self::table(), $set, [
+            'id'          => $membership['membership_id'],
+            'entity_type' => 'page',
+            'claim_role'  => $membership['role'],
+            'status'      => $membership['status'],
+        ]);
+        if ($ok !== 1 || self::lastReadError() !== '') {
+            throw new \RuntimeException('team membership update failed: ' . (string) $wpdb->last_error);
+        }
+    }
+
+    /**
+     * Every invited or active team row on a page, oldest first, read
+     * FAIL-CLOSED (the team cap and the team lists). Expired invites are
+     * included: callers filter them with teamInviteExpired().
+     *
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function teamMembershipsForPageStrict(int $pageId): array
+    {
+        if ($pageId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND entity_id = %d
+                AND status IN ('invited', 'active') AND {$roleSql}
+              ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$roleArgs, self::TEAM_READ_LIMIT]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
+     * The LIVE team rows on a page: active members, and invites that have
+     * not expired. Oldest first, at most TEAM_READ_LIMIT, read FAIL-CLOSED
+     * (the team cap and the owner-change clear). Expired invites can never
+     * be accepted, so leaving them out means however many pile up, they
+     * never push a live row out of the read.
+     *
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function liveTeamMembershipsForPageStrict(int $pageId, int $now): array
+    {
+        if ($pageId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND entity_id = %d AND {$roleSql}
+                AND (status = 'active' OR (status = 'invited' AND invite_expires_at > %s))
+              ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$roleArgs, gmdate('Y-m-d H:i:s', $now), self::TEAM_READ_LIMIT]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
+     * The invites $inviterId sent on a page that can still be accepted:
+     * status invited, not added by staff, not expired. Oldest first, at
+     * most TEAM_READ_LIMIT, read FAIL-CLOSED (an ending member's invites
+     * are cancelled with them, however many other rows the page holds).
+     *
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function liveInvitesSentByStrict(int $pageId, int $inviterId, int $now): array
+    {
+        if ($pageId <= 0 || $inviterId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND entity_id = %d AND {$roleSql}
+                AND status = 'invited' AND invited_by = %d AND added_by_staff = 0
+                AND invite_expires_at > %s
+              ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$roleArgs, $inviterId, gmdate('Y-m-d H:i:s', $now), self::TEAM_READ_LIMIT]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
+     * C-b: the user's ACTIVE team membership on a page, the live
+     * authorization read, FAIL-CLOSED (a failed read throws; it never reads
+     * as "no role" to a caller that would then try another path). An invite
+     * holds no role.
+     *
+     * @return TeamMembership|null
+     * @throws RepositoryReadFailure
+     */
+    public static function activeTeamMembershipStrict(int $userId, int $pageId): ?array
+    {
+        if ($userId <= 0 || $pageId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT " . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE user_id = %d AND entity_type = 'page' AND entity_id = %d
+                AND status = 'active' AND {$roleSql}
+              LIMIT 1",
+            $userId,
+            $pageId,
+            ...$roleArgs
+        ), __FUNCTION__, true);
+
+        return isset($rows[0]) ? self::teamMembership($rows[0]) : null;
+    }
+
+    /** @return TeamMembership */
+    private static function teamMembership(object $row): array
+    {
+        /** @var object{id: numeric-string, user_id: numeric-string, entity_id: numeric-string, claim_role: string, status: string, invited_by: numeric-string|null, invite_expires_at: string|null, accepted_at: string|null, added_by_staff: numeric-string, reconfirmed: numeric-string, show_publicly: numeric-string, created_at: string} $row */
+        return [
+            'membership_id'     => (int) $row->id,
+            'user_id'           => (int) $row->user_id,
+            'page_id'           => (int) $row->entity_id,
+            'role'              => (string) $row->claim_role,
+            'status'            => (string) $row->status,
+            'invited_by'        => $row->invited_by !== null && (int) $row->invited_by > 0 ? (int) $row->invited_by : null,
+            'invite_expires_at' => $row->invite_expires_at,
+            'accepted_at'       => $row->accepted_at,
+            'added_by_staff'    => (int) $row->added_by_staff === 1,
+            'reconfirmed'       => (int) $row->reconfirmed === 1,
+            'show_publicly'     => (int) $row->show_publicly === 1,
+            'created_at'        => (string) $row->created_at,
+        ];
+    }
+
+    /** @throws \LogicException when called outside a TransactionManager run */
+    private static function assertInRunTransaction(string $method): void
+    {
+        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+            throw new \LogicException('ClaimRepository::' . $method . '() must run inside a TransactionManager transaction');
+        }
+    }
+
     /**
      * Does the account exist (wp_users)? Read FAIL-CLOSED: a failed read
      * THROWS, so "could not read" is never mistaken for "the account is
@@ -1882,7 +2283,7 @@ class ClaimRepository {
     /**
      * The user's row for an entity, locked FOR UPDATE, or null.
      *
-     * @return object{id: numeric-string, status: string, claim_role: string}|null
+     * @return object{id: numeric-string, status: string, claim_role: string, invite_expires_at: string|null}|null
      * @throws RepositoryReadFailure
      */
     private static function lockedUserRow(int $userId, string $entityType, int $entityId): ?object
@@ -1890,9 +2291,9 @@ class ClaimRepository {
         global $wpdb;
         $table = self::table();
 
-        /** @var list<object{id: numeric-string, status: string, claim_role: string}> $rows */
+        /** @var list<object{id: numeric-string, status: string, claim_role: string, invite_expires_at: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
-            "SELECT id, status, claim_role FROM {$table}
+            "SELECT id, status, claim_role, invite_expires_at FROM {$table}
               WHERE user_id = %d AND entity_type = %s AND entity_id = %d FOR UPDATE",
             $userId,
             $entityType,
@@ -2071,7 +2472,7 @@ class ClaimRepository {
      * — unlike ValidatorRepository::getByIdWithChain(), which reads a DB
      * error as null too.
      *
-     * @return list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, entity_row_id: numeric-string|null, operator_address: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}>
+     * @return list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}>
      * @throws RepositoryReadFailure
      */
     public static function listVerifiedEntityClaimsAfter(int $afterId, int $limit): array
@@ -2082,12 +2483,13 @@ class ClaimRepository {
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
         $chains      = \BCC\Core\DB\DB::table('chains');
 
-        /** @var list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}> $rows */
+        /** @var list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
             "SELECT cl.id, cl.user_id, cl.entity_type, cl.entity_id, cl.wallet_address, cl.chain_id, cl.claim_role,
                     cl.verification_method,
                     COALESCE(v.id, c.id)                 AS entity_row_id,
                     v.operator_address                   AS operator_address,
+                    v.vote_account                       AS vote_account,
                     c.contract_address                   AS contract_address,
                     COALESCE(v.moniker, c.collection_name) AS entity_name,
                     ch.slug                              AS chain_slug,

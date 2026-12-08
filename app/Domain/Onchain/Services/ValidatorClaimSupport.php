@@ -16,7 +16,11 @@
  * only when that proof can be made from the data BCC stores:
  *   - `cosmos`: the operator's account and valoper share the same 20 bytes
  *     under different bech32 prefixes;
- *   - `polkadot`: the stored operator address IS the stash account.
+ *   - `polkadot`: the stored operator address IS the stash account;
+ *   - `solana` (OWNER_KEY_CHAIN_TYPES): the linked wallet is the withdraw
+ *     authority of the validator's STORED vote account, read live from two
+ *     endpoints ({@see SolanaVoteAuthorityFetcher}). So a Solana validator is
+ *     claimable only once its vote account is on record.
  *
  * ⛔ LOCKSTEP WITH ClaimService::matchValidator(). Add a chain type to
  * CLAIMABLE_CHAIN_TYPES only once matchValidator() can prove it;
@@ -45,6 +49,12 @@ final class ValidatorClaimSupport
     public const CLAIMABLE_CHAIN_TYPES = ['cosmos', 'polkadot'];
 
     /**
+     * Chain types proven by the validator's owner key instead: the withdraw
+     * authority of its stored vote account (ClaimService's owner-key match).
+     */
+    public const OWNER_KEY_CHAIN_TYPES = ['solana'];
+
+    /**
      * Chains of a claimable type whose STORED operator address is not one an
      * operator's wallet can match. THORChain stores the node address, not
      * the node operator's address.
@@ -54,8 +64,8 @@ final class ValidatorClaimSupport
     /** The validator has no operator address on record, so there is nothing to prove against. */
     public const REASON_OPERATOR_ADDRESS_MISSING = 'operator_address_missing';
 
-    /** Solana: proving a validator needs its vote account's withdraw authority, which BCC does not record. */
-    public const REASON_SOLANA_UNSUPPORTED = 'solana_unsupported';
+    /** Solana: the owner key is read from the validator's vote account, which is not on record yet. */
+    public const REASON_VOTE_ACCOUNT_MISSING = 'vote_account_missing';
 
     /** EVM chains have no validator pages. */
     public const REASON_EVM_NO_VALIDATOR_PAGES = 'evm_no_validator_pages';
@@ -72,16 +82,24 @@ final class ValidatorClaimSupport
     /**
      * @phpstan-return ClaimSupport
      */
-    public static function assess(string $chainType, string $chainSlug, string $chainName, string $operatorAddress): array
+    public static function assess(string $chainType, string $chainSlug, string $chainName, string $operatorAddress, string $voteAccount): array
     {
         $type = strtolower(trim($chainType));
         $name = trim($chainName);
 
-        if ($type === 'solana') {
-            return self::unclaimable(
-                self::REASON_SOLANA_UNSUPPORTED,
-                self::contactBcc($name !== '' ? $name : 'Solana')
-            );
+        if (in_array($type, self::OWNER_KEY_CHAIN_TYPES, true)) {
+            if (trim($operatorAddress) === '') {
+                return self::unclaimable(self::REASON_OPERATOR_ADDRESS_MISSING, self::noOperatorHint());
+            }
+            if (trim($voteAccount) === '') {
+                return self::unclaimable(
+                    self::REASON_VOTE_ACCOUNT_MISSING,
+                    "This validator's vote account isn't on record yet, so its owner key can't be checked. "
+                    . 'Check back after the next chain refresh.'
+                );
+            }
+
+            return ['claimable' => true, 'reason_code' => null, 'hint' => null];
         }
         if ($type === 'evm') {
             return self::unclaimable(
@@ -98,14 +116,16 @@ final class ValidatorClaimSupport
             );
         }
         if (trim($operatorAddress) === '') {
-            return self::unclaimable(
-                self::REASON_OPERATOR_ADDRESS_MISSING,
-                "This validator has no operator address on record yet, so there's nothing to prove "
-                . 'ownership against. Check back after the next chain refresh.'
-            );
+            return self::unclaimable(self::REASON_OPERATOR_ADDRESS_MISSING, self::noOperatorHint());
         }
 
         return ['claimable' => true, 'reason_code' => null, 'hint' => null];
+    }
+
+    private static function noOperatorHint(): string
+    {
+        return "This validator has no operator address on record yet, so there's nothing to prove "
+            . 'ownership against. Check back after the next chain refresh.';
     }
 
     /**

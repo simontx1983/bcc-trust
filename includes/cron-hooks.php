@@ -41,7 +41,7 @@ return [
         // by CronScheduleSelfHealTest.
         'bcc_trust_weekly_slow_ring_scan'       => ['interval' => 'bcc_weekly',                   'description' => 'slow endorsement-ring detection (scale hardening)'],
         'bcc_trust_deferred_rm_sync'            => ['interval' => 'bcc_thirty_seconds',           'description' => 'read-model deferred-rebuild for staleness recovery'],
-        'bcc_trust_post_reach_dedupe_sweep'     => ['interval' => 'hourly',                       'description' => 'post-view dedupe: 48h TTL + row-cap trim (F-324)'],
+        'bcc_trust_post_reach_dedupe_sweep'     => ['interval' => 'hourly',                       'description' => 'post-view dedupe: 36h age TTL + row-cap trim (F-324)'],
         'bcc_trust_divergence_state_sweep'      => ['interval' => 'daily',                        'description' => 'divergence-state classification + §J.7 notifications'],
         'bcc_trust_daily_attestation_decay'     => ['interval' => 'daily',                        'description' => 'attestation_bonus decay recompute sweep (Slice E)'],
         'bcc_attestor_reliability_sweep'        => ['interval' => 'daily',                        'description' => 'operator-reliability cache recompute (Slice 3)'],
@@ -98,6 +98,11 @@ return [
         // Fire-once bootstrap jobs.
         'bcc_trust_initial_user_sync',
         'bcc_trust_initial_read_model_sync',
+        // F-618: the admin "Run now" background digest run. FIRE-ONCE, so it
+        // belongs here and NOT in `recurring` — the drift detector would
+        // otherwise report a one-shot as permanently MISSING. Carries no
+        // args, so wp_clear_scheduled_hook() alone clears it.
+        'bcc_trust_digest_run_now',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.

@@ -113,6 +113,45 @@ final class DigestSettings
     }
 
     /**
+     * The digest WINDOW this moment belongs to, as a UTC 'Y-m-d H:i:s'
+     * string: the most recent weekly slot at or before $now.
+     *
+     * F-618. This is the bucket the send ledger is keyed on, so it must
+     * be STABLE: two runs ten minutes apart have to land in the same
+     * window or they would both mail the same member. That rules out the
+     * run's own start time and the lookback cutoff, both of which move.
+     *
+     * Derived from {@see self::nextRunTimestamp()} rather than repeating
+     * its weekday/hour maths: the first slot STRICTLY AFTER ($now - 7
+     * days) is by definition the most recent slot at or before $now,
+     * since the slots recur weekly.
+     *
+     * ⚠ The bucket follows the weekly SEND cadence, never
+     * `window_days` — that is the 1-30 day CONTENT lookback and has
+     * nothing to do with how often a member may be mailed.
+     *
+     * ⚠ Known tolerance: across a DST change the slot's wall-clock
+     * time is 7 days ± 1 hour away in absolute terms, so for up to an
+     * hour either side of the boundary two runs can disagree about the
+     * bucket. `DigestScheduler::realign()` documents the same drift for
+     * the schedule itself. What actually stops a second send in that
+     * hour is the run lock and the manual-run cooldown; the ledger is
+     * not the only guard, and this is the one gap it does not close.
+     */
+    public static function currentWindowStart(?int $now = null, ?\DateTimeZone $tz = null): string
+    {
+        $now      = $now ?? time();
+        $settings = self::get();
+
+        return gmdate('Y-m-d H:i:s', self::nextRunTimestamp(
+            $settings['weekday'],
+            $settings['hour'],
+            $now - (7 * DAY_IN_SECONDS),
+            $tz
+        ));
+    }
+
+    /**
      * Prepend one run, keeping the newest {@see self::MAX_RUNS}.
      *
      * @param array<string, int|string> $run

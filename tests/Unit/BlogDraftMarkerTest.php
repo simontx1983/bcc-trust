@@ -136,6 +136,8 @@ namespace BCC\Trust\Core\Services\Tests {
     use BCC\Trust\Core\Repositories\BlogChainTagRepository;
     use BCC\Trust\Core\Services\PostsService;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\PreserveGlobalState;
+    use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
     use PHPUnit\Framework\TestCase;
 
     /**
@@ -151,8 +153,21 @@ namespace BCC\Trust\Core\Services\Tests {
      *
      * PostsService is built without its constructor (its vote/feature deps are
      * untouched on the blog path); only the chain-tag repo is reflected in.
+     *
+     * ⚠ SEPARATE PROCESSES, and the object cache loaded in setUp(). createBlog
+     * replaces the post's chain tags, and BlogChainTagRepository::replace()
+     * bumps its cache generation (CacheGeneration::bump()). The
+     * `wp_cache_incr` shim above answers below CacheGeneration::SEED_FLOOR, so
+     * bump() goes on to `wp_cache_set`, which nothing in this file defines.
+     * The suite used to pass only when an earlier file had defined it, and
+     * errored when run alone. The cache shims come from
+     * tests/Stubs/object-cache-stubs.php, as in BlogChainTagPrefetchSqlTest,
+     * loaded only in the subprocess, so the main PHPUnit process never sees
+     * them and this file answers the same alone and in the suite.
      */
     #[CoversClass(PostsService::class)]
+    #[RunTestsInSeparateProcesses]
+    #[PreserveGlobalState(false)]
     final class BlogDraftMarkerTest extends TestCase
     {
         private const MODULE_META = '_bcc_activity_module';
@@ -164,6 +179,10 @@ namespace BCC\Trust\Core\Services\Tests {
 
         protected function setUp(): void
         {
+            // Subprocess only: see the class docblock.
+            require_once __DIR__ . '/../Stubs/object-cache-stubs.php';
+            \BccTestPersistentCache::reset();
+
             global $wpdb;
             // BlogChainTagRepository::replace([]) issues one $wpdb->delete; the
             // insert loop is empty for a no-chains post.

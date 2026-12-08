@@ -113,8 +113,7 @@ final class RelationshipLogHealthCheck
             if ($head['seq'] !== $verifiedHeadSeq) {
                 return;
             }
-            $failedBefore = did_action('wp_mail_failed');
-            $attempted    = self::mailAdmins(
+            $sent = self::mailAdmins(
                 'Validator relationship log: weekly record',
                 "The validator relationship history verified cleanly.\n\n"
                 . 'Entries: ' . $head['seq'] . "\n"
@@ -122,8 +121,11 @@ final class RelationshipLogHealthCheck
                 . 'Keep this email: it records the history as it stood today.'
             );
             // Stamped only when at least one send went out, so a day on
-            // which every send failed is retried the next day.
-            if ($attempted > did_action('wp_mail_failed') - $failedBefore) {
+            // which every send failed is retried the next day. "Went out" is
+            // BccMailer's own answer: a send refused before wp_mail() (an
+            // invalid address, a pre_wp_mail short-circuit, a throwable)
+            // fires no wp_mail_failed, so that action cannot tell.
+            if ($sent > 0) {
                 update_option(self::HEAD_EXPORTED_AT, time(), false);
             }
         } catch (\Throwable $e) {
@@ -159,25 +161,31 @@ final class RelationshipLogHealthCheck
         ];
     }
 
-    /** @return int how many sends were attempted */
+    /**
+     * @return int how many sends went out: BccMailer::send() answered true.
+     *             Anything else (false, or no answer from an older bcc-core)
+     *             counts as not sent, so the caller retries rather than skips.
+     */
     private static function mailAdmins(string $subject, string $body): int
     {
-        $site      = get_bloginfo('name') ?: 'BCC';
-        $attempted = 0;
+        $site = get_bloginfo('name') ?: 'BCC';
+        $sent = 0;
         foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
             $user = get_userdata($adminId);
             if (!$user instanceof \WP_User || (string) $user->user_email === '') {
                 continue;
             }
-            \BCC\Core\Mail\BccMailer::send(
+            $went = \BCC\Core\Mail\BccMailer::send(
                 (string) $user->user_email,
                 '[' . $site . '] ' . $subject,
                 nl2br(esc_html($body)),
                 'validator_log_mail_failed'
             );
-            ++$attempted;
+            if ($went === true) {
+                ++$sent;
+            }
         }
 
-        return $attempted;
+        return $sent;
     }
 }

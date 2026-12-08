@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
  * Produces 16 raw bytes for `wp_bcc_trust_post_view_dedupe.viewer_hash`.
  * It is NOT an identifier for a person and must never be treated as one: no
  * endpoint returns it, nothing joins on it, and nothing stores it for longer
- * than the 48-hour sweep leaves it alive.
+ * than the age sweep leaves it alive.
  *
  * ── CONSTRUCTION ─────────────────────────────────────────────────────
  *   viewer_hash = first 16 bytes of
@@ -77,6 +77,25 @@ final class ViewerFingerprint
     public const PURPOSE_PROFILE_VISIT = 'profile_visit';
 
     /**
+     * The short per-reader REPEAT window, as opposed to the daily-unique
+     * claim.
+     *
+     * ⭐ It exists so the two questions can be keyed differently. The
+     * daily-unique claim asks "is this a reader we have not counted today",
+     * and for a signed-out caller it uses everything available. The window
+     * asks only "is this the same reader refreshing", and
+     * {@see \BCC\Trust\Core\Services\PostViewRecorder} answers it from the
+     * coarsened network alone — no client-supplied input — so the answer
+     * cannot be changed by the caller (F-622, private tracker).
+     *
+     * ⚠ A SEPARATE PURPOSE, not the same code with a different subject.
+     * `forDay()` gives every purpose but {@see self::PURPOSE_VIEW} its own
+     * message segment, so the window's codes and the daily-unique codes
+     * occupy disjoint spaces and one can never be mistaken for the other.
+     */
+    public const PURPOSE_VIEW_WINDOW = 'view_window';
+
+    /**
      * Build the viewer code for a given UTC day.
      *
      * @param string $day       UTC day, 'Y-m-d' (callers use gmdate, the
@@ -98,14 +117,28 @@ final class ViewerFingerprint
             return null;
         }
 
+        // ⭐ THE WINDOW PURPOSE DROPS THE USER-AGENT, HERE AND NOT AT THE
+        // CALL SITE (F-622, private tracker). The repeat window decides
+        // whether a view is counted at all, so it must not depend on
+        // anything the caller supplies; putting that in the primitive means
+        // no present or future caller can pass a UA in by accident, rather
+        // than every caller having to remember to pass ''. The
+        // daily-unique subject is UNCHANGED, so no stored code's meaning
+        // moves. A signed-in subject never read either value.
+        $windowOnly = $purpose === self::PURPOSE_VIEW_WINDOW;
+        $uaPart     = $windowOnly ? '' : $userAgent;
+
         $subject = $viewerId > 0
             ? 'u:' . $viewerId
-            : 'a:' . RateLimiter::normalizeIpToSubnet($ip) . '|' . $userAgent;
+            : 'a:' . RateLimiter::normalizeIpToSubnet($ip) . '|' . $uaPart;
 
-        // A signed-out subject with neither an IP nor a UA carries no
-        // signal at all; every such viewer would collapse into one code and
-        // report as a single unique viewer. Refuse instead of inventing one.
-        if ($viewerId <= 0 && $ip === '' && $userAgent === '') {
+        // A signed-out subject with no signal at all carries nothing to
+        // de-duplicate on; every such viewer would collapse into one code
+        // and report as a single unique viewer. Refuse instead of inventing
+        // one. ⚠ For the window that means NO IP, since the UA is not part
+        // of its subject — a null there makes the caller count the view
+        // rather than silently share one window across a whole network.
+        if ($viewerId <= 0 && $ip === '' && ($windowOnly || $userAgent === '')) {
             return null;
         }
 

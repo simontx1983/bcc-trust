@@ -256,13 +256,13 @@ function bcc_trust_render_moderation(): void {
             $mod->undoScoreOverride( absint( $_POST['user_id'] ?? 0 ) );
         },
         'add_whitelist'      => static function () use ( $mod ) {
-            $type  = sanitize_text_field( $_POST['whitelist_type'] ?? '' );
-            $value = sanitize_text_field( $_POST['whitelist_value'] ?? '' );
+            $type  = sanitize_text_field( wp_unslash( $_POST['whitelist_type'] ?? '' ) );
+            $value = sanitize_text_field( wp_unslash( $_POST['whitelist_value'] ?? '' ) );
             $mod->addToWhitelist( $type, $value );
         },
         'remove_whitelist'   => static function () use ( $mod ) {
-            $type  = sanitize_text_field( $_POST['whitelist_type'] ?? '' );
-            $value = sanitize_text_field( $_POST['whitelist_value'] ?? '' );
+            $type  = sanitize_text_field( wp_unslash( $_POST['whitelist_type'] ?? '' ) );
+            $value = sanitize_text_field( wp_unslash( $_POST['whitelist_value'] ?? '' ) );
             $mod->removeFromWhitelist( $type, $value );
         },
     ];

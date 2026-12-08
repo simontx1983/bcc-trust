@@ -42,18 +42,22 @@ use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
 use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
+use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
+use BCC\Trust\Core\Support\ScoreState;
 use BCC\Trust\Core\ValueObjects\OwnerVerification;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
@@ -102,8 +106,9 @@ if (!defined('ABSPATH')) {
  * producers (GroupsDiscoveryEndpoint list rows, GroupsService::getGroup
  * detail composition) have every key in hand before calling — the
  * composer performs ZERO queries (pure composition), so adding a card
- * to a page of discovery items costs nothing beyond the one batched
- * membership lookup the endpoint already does.
+ * to a page of discovery items costs nothing beyond the two batched
+ * per-page reads the endpoint already does: viewer membership, and the
+ * group covers ({@see GroupCoverUrlRepository::forGroups()}).
  *
  * @phpstan-type CommunityGroupData array{
  *   group_id: int,
@@ -114,6 +119,7 @@ if (!defined('ABSPATH')) {
  *   member_count: int,
  *   description: string|null,
  *   image_url: string|null,
+ *   cover_photo_url?: string|null,
  *   verification: array{kind: string, label: string}|null,
  *   collection_stats: array<string, mixed>|null,
  *   chain_tag: string|null,
@@ -121,6 +127,9 @@ if (!defined('ABSPATH')) {
  *   viewer_is_member: bool,
  *   posts_last_7d: int|null,
  *   active_members_7d?: int|null,
+ *   hall_kind?: 'chain'|'topic'|null,
+ *   topic_label?: string|null,
+ *   validator_count?: int|null,
  *   can_join?: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
  *   can_request_join?: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
  *   viewer_membership_status?: string|null
@@ -241,10 +250,32 @@ final class CardViewService
         }
 
         $pageId = (int) $post->ID;
+
+        // ⚠⚠ THREE OUTCOMES, NOT TWO: the row, "not projected", and "the
+        // read did not run". `$rm === null` cannot tell the last two apart
+        // (F-101), and `$scoreState` is the field that must not guess —
+        // see {@see \BCC\Trust\Core\Support\ScoreState}. The SCORE itself is
+        // unchanged in every case, including a failed read, so nothing a
+        // client already renders moves.
         if ($prefetched !== null && isset($prefetched['read_models'])) {
-            $rm = $prefetched['read_models'][$pageId] ?? null;
+            $rm         = $prefetched['read_models'][$pageId] ?? null;
+            $rmReadable = empty($prefetched['read_models_unreadable']);
         } else {
-            $rm = $this->pageReadModelRepo->getByPageId($pageId);
+            $fetched    = $this->pageReadModelRepo->getByPageIdOrFail($pageId);
+            $rmReadable = $fetched !== false;
+            $rm         = $rmReadable ? $fetched : null;
+        }
+
+        // Not projected is a FACT about the page — `ValidatorPageMinter`
+        // seeds no score row, so it is the normal state of every minted
+        // validator page, which is the case the directory showed as
+        // `Trust 50` on every card. A read we could not trust says nothing.
+        if (!$rmReadable) {
+            $scoreState = null;
+        } else {
+            $scoreState = $rm !== null
+                ? ScoreState::forReadModel($rm)
+                : ScoreState::UNSCORED;
         }
 
         $tier        = $rm !== null ? (string) $rm->reputation_tier : 'neutral';
@@ -415,13 +446,21 @@ final class CardViewService
             'id'                  => $pageId,
             'name'                => $name,
             'handle'              => $handle,
+            // Was that handle CHOSEN by a person, or GENERATED at mint?
+            // ENTITY cards only; see handleIsMachineMade().
+            'handle_is_machine_made' => self::handleIsMachineMade($pageId),
             'card_kind'           => $kind,
             'bio'                 => self::resolvePageBio($post),
+            'cover_photo_url'     => self::resolvePageCoverUrl($post),
             // Validator community branding is separate from chain identity
             // and from the frozen post title/slug. Unclaimed and ambiguous
             // pages receive null rather than another operator's profile.
             'operator_profile'   => self::shapeOperatorProfile($operatorProfile, $operatorProfileLogo),
             'trust_score'         => $trustScore,
+            // Has anything ever moved that number? `unscored` / `scored`,
+            // or null when the read could not be trusted. The client prints
+            // the word; this is the fact. {@see \BCC\Trust\Core\Support\ScoreState}
+            'score_state'         => $scoreState,
             'reputation_tier'     => $tier,
             // v1.57: entity cards now carry the SAME trust vocabulary as
             // members. They used to emit rarity words here and a null
@@ -815,6 +854,20 @@ final class CardViewService
 
         $tier        = $this->reputationRepo->getTier($userId);
         $trustScore  = (int) round($this->reputationRepo->getScore($userId));
+
+        // ⭐ No new accessor needed here: ReputationRepository already
+        // answers tri-state (the row, null for "no row — a new member",
+        // false for "the read did not run"), and this reuses it rather than
+        // adding a second convention. `getScore()` above keeps collapsing
+        // all three into the neutral default, so the NUMBER is unchanged.
+        //
+        // ⚠ `=== false` on purpose: a loose falsy check would read "no row"
+        // as "unknown" and the card would say nothing where it should say
+        // `unscored` — that repository's own docblock carries the warning.
+        $repRow     = $this->reputationRepo->getByUserIdOrFail($userId);
+        $scoreState = $repRow === false
+            ? null
+            : ($repRow !== null ? ScoreState::forReputationRow($repRow) : ScoreState::UNSCORED);
         $resolvedHandle = self::resolveMemberHandle($user);
         // §J.6 viewer_attestation on member cards. Member card
         // target_kind is `user_profile` per §J.1. Anon viewers get
@@ -861,7 +914,12 @@ final class CardViewService
             'handle'              => $resolvedHandle,
             'card_kind'           => 'member',
             'bio'                 => self::resolveMemberBio($user, $viewerId),
+            'cover_photo_url'     => self::resolveMemberCoverUrl($userId),
             'trust_score'         => $trustScore,
+            // {@see \BCC\Trust\Core\Support\ScoreState} — same field, same
+            // vocabulary as the entity card above, so one client branch
+            // serves both.
+            'score_state'         => $scoreState,
             'reputation_tier'     => $tier,
             // The member trust chip (Risky…Elite) — the sole tier vocabulary
             // since v1.57.
@@ -1030,10 +1088,21 @@ final class CardViewService
      * that test nothing asserted these strings at all, which is how this
      * map and contract §3.2.4 were free to drift apart.
      */
+    /**
+     * A Hall's kicker by its kind (topic Halls, F-597): a chain Hall and a
+     * topic Hall say which they are. A Hall whose kind is unknown (or has
+     * neither) keeps the neutral COMMUNITY_KICKER_BY_TYPE['hall'], never a
+     * guessed kind. bcc-search's GroupSearchService::KIND_LABEL mirrors this.
+     */
+    private const HALL_KICKER_BY_KIND = [
+        'chain' => 'CHAIN HALL',
+        'topic' => 'TOPIC HALL',
+    ];
+
     private const COMMUNITY_KICKER_BY_TYPE = [
         'nft'       => 'HOLDER GROUP',
         'validator' => 'DELEGATOR GROUP',
-        'hall'      => 'CHAIN HALL',
+        'hall'      => 'HALL',
         'system'    => 'SYSTEM COMMUNITY',
         'user'      => 'COMMUNITY',
     ];
@@ -1082,6 +1151,12 @@ final class CardViewService
         // Active stat then, never a guessed number (GroupActivityHeatService).
         $posts7d     = $groupData['posts_last_7d'];
         $actives     = $groupData['active_members_7d'] ?? null;
+        // Hall-only facts (HallCardFacts); null on every other kind.
+        $hallKind       = $type === 'hall' ? ($groupData['hall_kind'] ?? null) : null;
+        $topicLabel     = $hallKind === 'topic' ? ($groupData['topic_label'] ?? null) : null;
+        // A chain Hall's Validators stat: its chain's count, left out when
+        // the count could not be read (or on a topic Hall), never a 0 guess.
+        $validatorCount = $hallKind === 'chain' ? ($groupData['validator_count'] ?? null) : null;
         // Defensive: membership is only meaningful for authed viewers.
         $viewerIsMember = $viewerId > 0 && $groupData['viewer_is_member'];
 
@@ -1117,6 +1192,18 @@ final class CardViewService
             // is strictly tighter, so nothing regresses. '' when
             // unset, matching the page/member convention.
             'bio'                 => self::truncateBio((string) ($groupData['description'] ?? '')),
+            // The group's cover, PRODUCER-SUPPLIED exactly as `image_url`
+            // above is, because this builder's contract is pure
+            // composition with zero queries: a meta read here would be
+            // one query per card in a bounded discovery loop. Both
+            // producers read it once per page
+            // ({@see GroupCoverUrlRepository::forGroups()}).
+            //
+            // ⚠ An ABSENT key stays `null`, and that is load-bearing: it
+            // is the designed empty state (the frontend draws its
+            // halftone pattern), so a producer not yet taught this field
+            // emits a valid envelope rather than a broken card.
+            'cover_photo_url'     => $groupData['cover_photo_url'] ?? null,
             'trust_score'         => 0,
             'reputation_tier'     => 'neutral',
             'reputation_tier_label' => null,
@@ -1126,7 +1213,7 @@ final class CardViewService
             // named two unrelated things depending on card_kind. Now its own
             // field, and `card_tier: 'common'` (a pure color key, never a
             // rarity claim) is gone with the rest of the rarity vocabulary.
-            'kicker'              => self::COMMUNITY_KICKER_BY_TYPE[$type] ?? 'COMMUNITY',
+            'kicker'              => self::communityKicker($type, $hallKind),
             'rank_label'          => null,
             'current_rank_label'  => null,
             'is_in_good_standing' => true,
@@ -1163,6 +1250,10 @@ final class CardViewService
                 'chain_tag'        => $chainTag !== '' ? $chainTag : null,
                 'trust_min'        => $groupData['trust_min'],
                 'collection_stats' => $groupData['collection_stats'],
+                // Topic Halls (F-597): what kind of Hall, and its topic's
+                // label. Null on every other kind.
+                'hall_kind'        => $hallKind,
+                'topic_label'      => $topicLabel,
                 'viewer_is_member' => $viewerIsMember,
                 // F-244: the server's join verdicts, computed by the caller
                 // through GroupsService (one source of truth with the group
@@ -1196,6 +1287,10 @@ final class CardViewService
                 ['key' => 'members',  'label' => 'Members',    'value' => (string) $memberCount, 'raw' => $memberCount, 'format' => 'count'],
                 $posts7d === null ? null
                     : ['key' => 'posts_7d', 'label' => 'Posts (7d)', 'value' => (string) $posts7d, 'raw' => $posts7d, 'format' => 'count'],
+                // A chain Hall's validators, right after Posts (Phillip:
+                // Members · Posts 7d · Validators).
+                $validatorCount === null ? null
+                    : ['key' => 'validators', 'label' => 'Validators', 'value' => (string) $validatorCount, 'raw' => $validatorCount, 'format' => 'count'],
                 $actives === null ? null
                     : ['key' => 'active',   'label' => 'Active',     'value' => (string) $actives, 'raw' => $actives, 'format' => 'count'],
                 // Access is a word, not a number — but it answers "can I
@@ -1221,6 +1316,16 @@ final class CardViewService
                 ],
             ],
         ];
+    }
+
+    /** The card's group-type word: a Hall's says which kind it is. */
+    private static function communityKicker(string $type, ?string $hallKind): string
+    {
+        if ($type === 'hall' && $hallKind !== null && isset(self::HALL_KICKER_BY_KIND[$hallKind])) {
+            return self::HALL_KICKER_BY_KIND[$hallKind];
+        }
+
+        return self::COMMUNITY_KICKER_BY_TYPE[$type] ?? 'COMMUNITY';
     }
 
     /**
@@ -1604,7 +1709,8 @@ final class CardViewService
             (string) $row->chain_type,
             (string) $row->chain_slug,
             (string) $row->chain_name,
-            (string) $row->operator_address
+            (string) $row->operator_address,
+            (string) ($row->vote_account ?? '')
         );
         return [
             'entity_type'             => 'validator',
@@ -1667,8 +1773,9 @@ final class CardViewService
         $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
 
         return [
-            // F-584: `unknown` while the chain has stopped answering.
-            'status'            => ValidatorStatusProjection::effective((string) $row->status, (int) $row->chain_id),
+            // F-584: `unknown` while the chain has stopped answering, or
+            // once its clean index runs no longer list this validator.
+            'status'            => ValidatorStatusProjection::effective((string) $row->status, (int) $row->chain_id, $row->last_indexed_at),
             'uptime_30d'        => $uptime,
             'commission_rate'   => $comm,
             'voting_power_rank' => $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
@@ -1819,12 +1926,46 @@ final class CardViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * Server-derived crest data (per §L5: monogram + background are
-     * server-computed). Initials = up to two leading letters from the
-     * first two whitespace-separated tokens, uppercased.
+     * §3.2 `cover_photo_url` for a page card.
      *
-     * @return array{initials: string, monogram_color: string, background: string}
+     * {@see PageCoverUrl} owns the rule, because page discovery emits
+     * the same cover and two copies would be two chances to get the
+     * origin rebase wrong. In short: the stored value is a full URL
+     * built from `content_url()` AT UPLOAD TIME, so a row written
+     * before the headless cutover carries a host that may not serve
+     * `/wp-content` at all — it is therefore rebased BY PATH onto the
+     * current content origin, and refused when its path does not sit
+     * under the content directory.
      */
+    private static function resolvePageCoverUrl(\WP_Post $post): ?string
+    {
+        return PageCoverUrl::forPage((int) $post->ID);
+    }
+
+    /**
+     * §3.2 `cover_photo_url` for a member card — the same seam the
+     * PROFILE uses, so a member's card and their profile cannot show
+     * different covers.
+     *
+     * `PeepSoMediaCache::coverPhotoUrl()` is bcc-core's cached read of
+     * PeepSo's stored cover hash (1h TTL, busted on the cover-hash meta
+     * write), and `UserViewService` resolves §3.1's `cover_photo_url`
+     * through it already. Resolving it uncached constructs a PeepSoUser,
+     * which is a per-user `peepso_users` SELECT — which is exactly why
+     * the cached seam exists and why a card list must use it.
+     *
+     * ⚠ NO VISIBILITY GATE HERE, and that is deliberate: it matches the
+     * profile, which emits `cover_photo_url` in its header block beside
+     * `avatar_url` with no §F-02 section gate. Adding one here would make
+     * the card contradict the profile. Whatever hides a member entirely
+     * (F-182 suspension) still removes the card upstream.
+     */
+    private static function resolveMemberCoverUrl(int $userId): ?string
+    {
+        $url = PeepSoMediaCache::coverPhotoUrl($userId);
+
+        return is_string($url) && $url !== '' ? $url : null;
+    }
     /**
      * Resolve a short editorial bio for a peepso-page card. The
      * post_excerpt is the WP-canonical short-description field — use
@@ -2377,9 +2518,17 @@ final class CardViewService
                     ? self::allow()
                     : self::deny(null, 'not_page_owner'),
                 // §V1.5 — endorse eligibility is precomputed by
-                // EndorsementService::getEndorseEligibility (mirrors the
-                // gates inside endorsePage but read-only). Pass-through the
-                // shape it already produces.
+                // EndorsementService::getEndorseEligibility, the READ-ONLY
+                // preflight for the vouch write path. It is vouch-aligned:
+                // it delegates to the same Neutral-standing tier gate vouch
+                // uses, AttestationService::getViewerActionPermissions()
+                // ['can_vouch']. Pass-through the shape it already produces.
+                //
+                // This used to say it mirrored "the gates inside
+                // endorsePage". That method is retired and so are the
+                // legacy quest / account-age / fraud gates it held, so the
+                // sentence pointed at a gate set that no longer decides
+                // anything. See getEndorseEligibility's own docblock.
                 'can_endorse'        => $endorseEligibility,
                 'can_post_as_entity' => $viewerIsClaimer ? self::allow() : self::deny(null, 'not_claimer'),
                 'can_edit_bio'       => $viewerIsClaimer ? self::allow() : self::deny(null, 'not_claimer'),
@@ -2932,5 +3081,57 @@ final class CardViewService
         $moniker = $moniker === null ? '' : trim($moniker);
 
         return $moniker !== '' ? $moniker : $fallback;
+    }
+
+    /**
+     * Was this page's HANDLE made by a machine?
+     *
+     * ⭐ The other half of {@see preferMoniker()}, and the reason both
+     * belong in this file. That one fixed the NAME, which resyncs; this one
+     * describes the HANDLE, which never does — so a card can say which of
+     * its two identifiers a person actually chose.
+     *
+     * `ValidatorPageMinter` mints a slug of
+     * `{moniker-slug}-{chain-slug}-{addr-tail-6}`, falling back to
+     * `{chain-slug}-validator-{addr-tail-6}` when a chain returns no moniker
+     * (jailed validators sometimes do not). Nobody picked that, and a client
+     * that renders it as a chosen name invents an identity for an operator
+     * who has not claimed the page.
+     *
+     * ⭐ PERMANENT, NOT A LIFECYCLE STATE, and that is a decision rather
+     * than an omission. Claiming cannot change it: `$handle` is `post_name`
+     * and there is no `wp_update_post` anywhere in `Domain/Onchain`, because
+     * freezing the slug is exactly what keeps a shared `/v/<slug>` link
+     * working across a rename (see the ⛔ block in the entity builder above,
+     * and `ValidatorProfileMonikerTest::testPageIdentityIsNotTouched()`
+     * which pins it). So a `true` here never has to become `false`.
+     *
+     * ## ⚠⚠ TWO STATES, where score_state has three
+     *
+     * {@see \BCC\Trust\Core\Support\ScoreState} needs a `null` because
+     * its inputs come from a SEPARATE table read that collapses a failed
+     * read into "absent" — so `unscored` would have been a fabricated fact.
+     * This flag's input arrives in the SAME post record the card's kind,
+     * title and slug come from: `PageCardPrefetcher` primes every postmeta
+     * row for the batch in one round trip, and the builder has already read
+     * `_bcc_page_type` off that cache to decide this card's KIND. If that
+     * read cannot be trusted there is no card to carry a flag. So `false`
+     * here means "no mint marker on a page we are otherwise rendering",
+     * which is a fact and not a guess.
+     *
+     * ⚠ COSTS NOTHING ON THE LIST PATH for the same reason — one primed
+     * cache hit per card, no query and no new prefetch map. A single-card
+     * request pays exactly what its `_bcc_page_type` read already pays.
+     *
+     * ⚠ Not kind-gated. A project or creator page has no mint marker, so it
+     * answers `false` from the same cache hit; gating would make `absent`
+     * mean two different things on an entity card. Member and community
+     * cards do not carry the key at all.
+     */
+    private static function handleIsMachineMade(int $pageId): bool
+    {
+        $marker = get_post_meta($pageId, ValidatorPageMinter::VALIDATOR_ID_META, true);
+
+        return is_scalar($marker) && trim((string) $marker) !== '';
     }
 }
