@@ -2,17 +2,17 @@
 /**
  * GroupsDiscoveryEndpoint — handles GET /bcc/v1/groups.
  *
- * Cross-kind discovery list. Sort key (per plan):
- *   verified DESC, heat_score DESC, member_count DESC
- *
- * Verified groups rank above non-verified — but active verified groups
- * beat sleepy ones, so a "verified but dead" community doesn't dominate
- * the discovery surface.
+ * Cross-kind discovery list, ordered by activity (Phillip, 2026-12-08):
+ *   posts in the last 7 days DESC, member_count DESC, group id DESC
+ * See activityOrder(). Being on-chain verified is NOT a sort key any
+ * more: it put every auto-managed holder and delegator group first,
+ * even with one member and no posts, so the busiest rooms sank below
+ * empty ones. Nothing is hidden; a quiet group just ranks lower.
  *
  * The verified set is `_bcc_group_kind IN ('holders','delegators')`:
  * both carry GroupVerification::onChain() from GroupContextResolver, so
- * the `verified=1` filter and the `sort_verified` key widened to
- * delegator communities automatically when that arm landed. Wire value
+ * the `verified=1` filter widened to delegator communities
+ * automatically when that arm landed. Wire value
  * of `verification.kind` stays `on_chain` for both — the badge is one
  * vocabulary, not one per gate.
  *
@@ -137,6 +137,26 @@ final class GroupsDiscoveryEndpoint
     public static function filterContextsByKind(array $contexts, GroupType $kind): array
     {
         return array_filter($contexts, static fn(GroupContext $c): bool => $c->type === $kind);
+    }
+
+    /**
+     * The discovery list's order (Phillip, 2026-12-08): the most posts in
+     * the last 7 days first, then the most members, then the newest group
+     * (the higher id). Both counts are reads getList() already makes for
+     * every candidate: posts from GroupActivityHeatService (one batched
+     * count, which yields null on a failed read, sorted here as 0) and
+     * members from PeepSoGroupRepository::findManyByIds (one batched
+     * count). The id makes ties deterministic, so paging is stable; it
+     * matches the candidate read's own `ORDER BY p.ID DESC`.
+     *
+     * Being on-chain verified is deliberately not an input.
+     *
+     * @param array{posts: int, members: int, id: int} $a
+     * @param array{posts: int, members: int, id: int} $b
+     */
+    public static function activityOrder(array $a, array $b): int
+    {
+        return [$b['posts'], $b['members'], $b['id']] <=> [$a['posts'], $a['members'], $a['id']];
     }
 
     /**
@@ -284,24 +304,16 @@ final class GroupsDiscoveryEndpoint
                 'description'       => $description,
                 'chain_tag'         => $chainSlugByGroup[$groupId] ?? null,
                 'trust_min'         => $trustMinByGroup[$groupId] ?? null,
-                'sort_verified'     => $ctx->isVerified() ? 1 : 0,
-                'sort_heat'         => (int) ($heat['posts_last_7d'] ?? 0),
-                'sort_member_cnt'   => $display !== null ? (int) $display->member_count : 0,
+                'sort'              => [
+                    'posts'   => (int) ($heat['posts_last_7d'] ?? 0),
+                    'members' => $display !== null ? (int) $display->member_count : 0,
+                    'id'      => (int) $groupId,
+                ],
             ];
         }
 
-        usort(
-            $rows,
-            static function (array $a, array $b): int {
-                if ($a['sort_verified'] !== $b['sort_verified']) {
-                    return $b['sort_verified'] <=> $a['sort_verified'];
-                }
-                if ($a['sort_heat'] !== $b['sort_heat']) {
-                    return $b['sort_heat'] <=> $a['sort_heat'];
-                }
-                return $b['sort_member_cnt'] <=> $a['sort_member_cnt'];
-            }
-        );
+        // Activity, then size, then the newest group: activityOrder().
+        usort($rows, static fn(array $a, array $b): int => self::activityOrder($a['sort'], $b['sort']));
 
         $total      = count($rows);
         $offset     = ($page - 1) * $pageSize;
