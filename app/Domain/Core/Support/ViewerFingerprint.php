@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
  * Produces 16 raw bytes for `wp_bcc_trust_post_view_dedupe.viewer_hash`.
  * It is NOT an identifier for a person and must never be treated as one: no
  * endpoint returns it, nothing joins on it, and nothing stores it for longer
- * than the 48-hour sweep leaves it alive.
+ * than the age sweep leaves it alive.
  *
  * ── CONSTRUCTION ─────────────────────────────────────────────────────
  *   viewer_hash = first 16 bytes of

@@ -229,7 +229,7 @@ final class PostViewRecorder
             // ⚠ CONSEQUENCE, stated because it changes the dedupe table's
             // sizing: a reader who views a post AND clicks through to the
             // author leaves TWO rows for that (post, day), not one. Both
-            // still expire within 48 hours and both are salted one-way
+            // still expire on the same age TTL and both are salted one-way
             // codes, so the privacy story is unchanged — but the row-cap
             // headroom is per claim, not per reader.
             $hash = ViewerFingerprint::forDay(
@@ -272,11 +272,13 @@ final class PostViewRecorder
      * window. True = count the view; false = a repeat inside the window.
      *
      * ── WHY THE OBJECT CACHE AND NOT A DEDUPE ROW ────────────────────
-     * A row per (post, reader, 30-minute bucket) would be up to 96× the
-     * daily-claim rows (48h ÷ 30min) and would blow `DEDUPE_MAX_ROWS`,
-     * which is deliberately set below `RetentionHealthSnapshot`'s alarm
-     * watermark — the fix would have broken the overgrown alarm. A cache
-     * key with a matching TTL costs no table growth.
+     * A row per (post, reader, 30-minute bucket) would mean one row per
+     * bucket — 72 of them across this table's retention window
+     * (36h ÷ 30min) rather than one per reader per day — and would blow
+     * `DEDUPE_MAX_ROWS`, which is deliberately set below
+     * `RetentionHealthSnapshot`'s alarm watermark — the fix would have
+     * broken the overgrown alarm. A cache key with a matching TTL costs no
+     * table growth.
      *
      * ── ⚠⚠ FAILING OPEN NEEDS A READ-BACK, NOT JUST A FALSE ──────────
      * `wp_cache_add()` returns false for TWO different things: "already
