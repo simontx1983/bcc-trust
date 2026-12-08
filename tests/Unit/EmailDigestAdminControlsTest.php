@@ -333,8 +333,15 @@ final class EmailDigestAdminControlsTest extends TestCase
         self::assertSame(['m1@example.test'], self::recipients());
         self::assertSame(1, DigestSettings::runs()[0]['excluded']);
         self::assertSame('0', get_user_meta(2, 'bcc_notif_pref_email_digest', true));
-        self::assertSame(1, self::service()->sendWeeklyDigest());
-        self::assertSame(['m1@example.test', 'm1@example.test'], self::recipients());
+
+        // A second run in the same window mails nobody: member 1 already
+        // had this week's digest, and member 2 is no longer listed at all.
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        self::assertSame(['m1@example.test'], self::recipients());
+        $second = DigestSettings::runs()[0];
+        self::assertSame(1, $second['opted_in'], 'the opt-out is saved, so member 2 is not listed again');
+        self::assertSame(1, $second['already_sent']);
+        self::assertSame(0, $second['excluded']);
     }
 
     public function testUnreadableOptInPreventsSending(): void
