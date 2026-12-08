@@ -12,6 +12,7 @@ use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -252,5 +253,70 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
         self::assertSame(403, $response->get_status());
         self::assertNull($this->row(self::USER, 'validator', $this->validatorId));
         self::assertSame([], $GLOBALS['__s2_reads']);
+    }
+
+    /**
+     * A node-key owner's re-submit that proves no owner key: the wallets it
+     * links, whether the validator has its vote account, and the reads made.
+     *
+     * @return array<string, array{list<string>, bool, int}>
+     */
+    public static function noOwnerKeyProof(): array
+    {
+        return [
+            'no wallet linked'                   => [[], true, 0],
+            'only the node key linked'           => [[self::NODE], true, 0],
+            'a wallet that is not the owner key' => [[self::ELSE], true, 2],
+            'no stored vote account'             => [[self::OWNER], false, 0],
+        ];
+    }
+
+    /**
+     * R4 takes nothing from a node-key owner: a re-submit that proves no
+     * owner key gets the answer it got before S2, `already_verified`
+     * (finishing an interrupted ownership transfer), and changes nothing.
+     *
+     * @param list<string> $wallets
+     */
+    #[DataProvider('noOwnerKeyProof')]
+    public function testANodeKeyOwnerWhoProvesNoOwnerKeyIsAlreadyVerified(array $wallets, bool $hasVoteAccount, int $reads): void
+    {
+        global $wpdb;
+        $this->nodeKeyOwner(self::USER);
+        foreach ($wallets as $address) {
+            $this->linkWallet(self::USER, $address);
+        }
+        if (!$hasVoteAccount) {
+            self::assertSame(1, $wpdb->update($wpdb->prefix . 'bcc_onchain_validators', ['vote_account' => ''], ['id' => $this->validatorId]));
+        }
+        self::chainSays(self::OWNER);
+
+        $response = $this->claim();
+
+        self::assertSame(200, $response->get_status(), (string) json_encode($response->get_data()));
+        self::assertSame('already_verified', $response->get_data()['data']['status'] ?? null);
+        $nodeKey = ['status' => 'verified', 'method' => 'solana_identity', 'wallet' => self::NODE];
+        self::assertSame($nodeKey, $this->row(self::USER, 'validator', $this->validatorId));
+        self::assertSame($nodeKey, $this->row(self::USER, 'page', self::PAGE));
+        self::assertSame([], self::logActions());
+        self::assertCount($reads, $GLOBALS['__s2_reads']);
+        self::assertSame(
+            [['bcc_page_claimed', self::USER, self::PAGE, 'validator', $this->validatorId, 'operator']],
+            $GLOBALS['__bcc_actions'],
+            'the unowned page is still handed over, as before'
+        );
+    }
+
+    /** An ended node-key claim is no ownership: the member is answered like anyone else. */
+    public function testAnEndedNodeKeyClaimIsNotAlreadyVerified(): void
+    {
+        global $wpdb;
+        $this->nodeKeyOwner(self::USER);
+        $wpdb->query($wpdb->prepare('UPDATE `' . ClaimRepository::table() . "` SET status = 'revoked' WHERE user_id = %d", self::USER));
+
+        $response = $this->claim();
+
+        self::assertSame(412, $response->get_status(), (string) json_encode($response->get_data()));
+        self::assertSame([], $GLOBALS['__bcc_actions']);
     }
 }

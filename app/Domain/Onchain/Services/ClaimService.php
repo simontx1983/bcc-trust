@@ -87,6 +87,13 @@ class ClaimService {
     public const ERROR_RATE_LIMITED          = 'rate_limited';
 
     /**
+     * claim()'s answer to a member who already holds the validator by its
+     * node key and proved no owner key this time (rev 3.13 R4): nothing
+     * changes, and the route answers as it always did for a verified owner.
+     */
+    public const ERROR_ALREADY_VERIFIED = 'already_verified';
+
+    /**
      * F-14: why a claim was revoked. A closed list — it is written to the
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
@@ -177,6 +184,11 @@ class ClaimService {
         if ($existing && $existing->status === 'verified' && !self::upgradableToOwnerKey($existing->verification_method)) {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
+        // From here a verified claim is a node-key one. Only an owner-key
+        // proof changes it; any other outcome leaves the member the verified
+        // owner they already are, never "not claimable" or "no match".
+        $heldByNodeKey = $existing !== null && $existing->status === 'verified';
+        $alreadyVerified = ['success' => false, 'error' => self::ERROR_ALREADY_VERIFIED, 'message' => 'You have already claimed this.'];
 
         // Load entity data.
         $entity = self::loadEntity($entityType, $entityId);
@@ -199,6 +211,9 @@ class ClaimService {
                 (string) ($entity->vote_account ?? '')
             );
             if (!$support['claimable']) {
+                if ($heldByNodeKey) {
+                    return $alreadyVerified;
+                }
                 return [
                     'success'     => false,
                     'error'       => 'not_claimable',
@@ -212,6 +227,9 @@ class ClaimService {
         // be eligible for claims (prevents address-squatting attacks).
         $wallets = WalletRepository::getForUser($userId, null, true);
         if (empty($wallets)) {
+            if ($heldByNodeKey) {
+                return $alreadyVerified;
+            }
             return [
                 'success'      => false,
                 'message'      => 'Connect a wallet first to claim this.',
@@ -233,6 +251,9 @@ class ClaimService {
             $match = self::matchWalletToEntity($wallets, $entity, $entityType);
         }
         if (!$match) {
+            if ($heldByNodeKey) {
+                return $alreadyVerified;
+            }
             // Check whether the user has ANY wallet on the entity's chain.
             $entityChainId    = (int) $entity->chain_id;
             $hasChainWallet   = false;
