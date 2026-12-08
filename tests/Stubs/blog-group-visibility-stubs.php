@@ -270,6 +270,32 @@ namespace BCC\Core\Log {
     }
 }
 
+// Topic Halls 3b: RestrictedGroups asks which of the viewer's denied groups
+// are unpublished (archived) Halls, which stay restricted for their members.
+namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists('BCC\Trust\Onchain\Repositories\HallRepository', false)) {
+        final class HallRepository
+        {
+            /** @var list<int> the archived (unpublished) Halls */
+            public static array $unpublished = [];
+
+            /**
+             * @param list<int> $groupIds
+             * @return list<int>
+             */
+            public static function unpublishedHallIdsAmong(array $groupIds): array
+            {
+                return array_values(array_intersect($groupIds, self::$unpublished));
+            }
+
+            public static function reset(): void
+            {
+                self::$unpublished = [];
+            }
+        }
+    }
+}
+
 namespace {
     // The session viewer. This is the value BlogService must trust, and
     // the tests move it independently of the argument it is passed.

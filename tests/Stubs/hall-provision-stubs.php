@@ -346,6 +346,22 @@ namespace BCC\Core\Repositories {
             {
                 return \FakePeepSoLedger::status($userId, $groupId);
             }
+
+            /** Topic Halls 3b (RestrictedGroups): the deny list; null models "cannot answer" */
+            public static ?array $nonOpen = [];
+
+            /** Topic Halls 3b (RestrictedGroups): userId => the groups they belong to */
+            public static array $memberGroups = [];
+
+            public static function getNonOpenGroupIdsStrict(int $limit = 500): ?array
+            {
+                return self::$nonOpen;
+            }
+
+            public static function getUserMemberGroupIds(int $userId, int $limit = 1000): array
+            {
+                return self::$memberGroups[$userId] ?? [];
+            }
         }
     }
 }
@@ -407,13 +423,19 @@ namespace BCC\Trust\Onchain\Repositories {
             /** chainId => row */
             public static array $chains = [];
 
-            public static function seed(int $id, string $slug, string $name): void
+            public static function seed(int $id, string $slug, string $name, string $isActive = '1'): void
             {
-                self::$chains[$id] = (object) ['id' => $id, 'slug' => $slug, 'name' => $name];
+                self::$chains[$id] = (object) ['id' => $id, 'slug' => $slug, 'name' => $name, 'is_active' => $isActive];
             }
 
             /** Admin Halls: groupId => chain slug */
             public static array $slugsByGroup = [];
+
+            /** Topic Halls 3b: make the fail-closed by-id read throw, as an untrusted read does */
+            public static bool $strictThrows = false;
+
+            /** @var list<int> every fail-closed by-id read, in order */
+            public static array $strictReads = [];
 
             public static function resolveSlugsForGroups(array $groupIds): array
             {
@@ -425,10 +447,28 @@ namespace BCC\Trust\Onchain\Repositories {
                 return self::$chains[$id] ?? null;
             }
 
+            public static function findByIdAnyStateStrict(int $id): ?object
+            {
+                self::$strictReads[] = $id;
+                if (self::$strictThrows) {
+                    throw new RepositoryReadFailure('ChainRepository', 'findByIdAnyStateStrict', 'read could not be verified');
+                }
+
+                return self::$chains[$id] ?? null;
+            }
+
+            /** The cached active chains (is_active = 1). */
+            public static function getActive(?string $chainType = null): array
+            {
+                return array_values(array_filter(self::$chains, static fn (object $c): bool => (string) ($c->is_active ?? '1') === '1'));
+            }
+
             public static function reset(): void
             {
-                self::$chains = [];
+                self::$chains       = [];
                 self::$slugsByGroup = [];
+                self::$strictThrows = false;
+                self::$strictReads  = [];
             }
         }
     }
@@ -442,6 +482,22 @@ namespace BCC\Trust\Onchain\Repositories {
             public const KIND_HALL              = 'hall';
             public const META_TOPIC             = '_bcc_hall_topic';
             public const META_TOPIC_LABEL       = '_bcc_hall_topic_label';
+            public const STATUS_ARCHIVED        = 'private';
+
+            /** Topic Halls 3b: groupId => post status; an id not set reads 'publish', a null value is no group */
+            public static array $statuses = [];
+
+            /** Topic Halls 3b: make postStatuses() throw, as an untrusted read does */
+            public static bool $statusesThrow = false;
+
+            /** Topic Halls 3b: groupId => chain id; null models an untrusted read */
+            public static ?array $chainIds = [];
+
+            /** Topic Halls 3b: the archived list (by name); null = too many to list */
+            public static ?array $archivedIds = [];
+
+            /** Topic Halls 3b: make archivedHallIds() throw */
+            public static bool $archivedThrows = false;
 
             /** chainId => groupId */
             public static array $halls = [];
@@ -567,6 +623,51 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$labelWrites[] = [$groupId, $topicLabel];
             }
 
+            public static function postStatuses(array $groupIds): array
+            {
+                if (self::$statusesThrow) {
+                    throw new RepositoryReadFailure('HallRepository', 'postStatuses', 'read could not be verified');
+                }
+                $out = [];
+                foreach ($groupIds as $id) {
+                    $status = array_key_exists($id, self::$statuses) ? self::$statuses[$id] : 'publish';
+                    if ($status !== null) {
+                        $out[$id] = $status;
+                    }
+                }
+                return $out;
+            }
+
+            public static function chainIdsForHalls(array $groupIds): ?array
+            {
+                return self::$chainIds === null ? null : array_intersect_key(self::$chainIds, array_flip($groupIds));
+            }
+
+            /** Topic Halls 3b (RestrictedGroups): the unpublished Halls */
+            public static array $unpublishedHalls = [];
+
+            /** @var list<list<int>> every unpublishedHallIdsAmong() ask */
+            public static array $unpublishedAsks = [];
+
+            public static bool $unpublishedThrows = false;
+
+            public static function unpublishedHallIdsAmong(array $groupIds): array
+            {
+                self::$unpublishedAsks[] = $groupIds;
+                if (self::$unpublishedThrows) {
+                    throw new RepositoryReadFailure('HallRepository', 'unpublishedHallIdsAmong', 'read could not be verified');
+                }
+                return array_values(array_intersect($groupIds, self::$unpublishedHalls));
+            }
+
+            public static function archivedHallIds(string $query, int $limit = 500): ?array
+            {
+                if (self::$archivedThrows) {
+                    throw new RepositoryReadFailure('HallRepository', 'archivedHallIds', 'read could not be verified');
+                }
+                return self::$archivedIds;
+            }
+
             public static function writeTopicHallMeta(int $groupId, string $topicSlug, string $topicLabel): void
             {
                 self::$metaWrites[] = [$groupId, $topicSlug, $topicLabel];
@@ -594,6 +695,14 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$writeMetaThrows = false;
                 self::$metaWrites     = [];
                 self::$existenceReads = [];
+                self::$statuses       = [];
+                self::$statusesThrow  = false;
+                self::$chainIds       = [];
+                self::$archivedIds    = [];
+                self::$archivedThrows = false;
+                self::$unpublishedHalls  = [];
+                self::$unpublishedAsks   = [];
+                self::$unpublishedThrows = false;
             }
         }
     }

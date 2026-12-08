@@ -206,6 +206,32 @@ final class ChainRepository
         );
     }
 
+    /**
+     * One chain by id, active or not, read past every cache and FAIL-CLOSED,
+     * as findBySlugAnyStateStrict() is by slug. Archiving a chain Hall asks
+     * it whether the chain is retired (topic Halls 3b), and must never take
+     * an outage for "no such chain" or a stale cached state for the answer.
+     *
+     * @return ChainRow|null
+     * @throws RepositoryReadFailure
+     */
+    public static function findByIdAnyStateStrict(int $chainId): ?object
+    {
+        if ($chainId <= 0) {
+            return null;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var ChainRow|null */
+        return self::runReadRow(
+            $wpdb->prepare("SELECT " . self::COLUMNS . " FROM {$table} WHERE id = %d LIMIT 1", $chainId),
+            __FUNCTION__,
+            true
+        );
+    }
+
     /** @return ChainRow|null */
     public static function getById(int $chainId): ?object
     {

@@ -40,6 +40,7 @@ if (!defined('ABSPATH')) {
 final class GroupContextResolver {
 
     private const POST_TYPE = 'peepso-group';
+    private const PUBLISHED = 'publish';
 
     private const META_KIND      = '_bcc_group_kind';
     private const META_WEIGHTING = '_bcc_trust_weighting_enabled';
@@ -89,6 +90,18 @@ final class GroupContextResolver {
             return $this->cache[$groupId] = null;
         }
         $type = $this->resolveType($meta['kind']);
+
+        // Topic Halls 3b (F-597): an archived Hall is unpublished, and an
+        // unpublished Hall has no context, exactly like a missing group. So
+        // every door that reaches a group by id answers 404 for it, with no
+        // way to tell it exists: its feed and members, join (the Hall join
+        // door, invites, join requests), leave, posting, commenting and
+        // reacting. Halls only (main agent, 2026-12-02); other groups keep
+        // today's behaviour. bcc-core's deny list keeps its posts out of
+        // every feed.
+        if ($type === GroupType::Hall && $post->post_status !== self::PUBLISHED) {
+            return $this->cache[$groupId] = null;
+        }
 
         [$sourceKind, $sourceId] = $this->resolveSource($groupId, $type);
         $verification = $this->resolveVerification($type);

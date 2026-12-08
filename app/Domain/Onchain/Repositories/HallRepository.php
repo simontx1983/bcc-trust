@@ -55,6 +55,9 @@ final class HallRepository {
 
     public const KIND_HALL = 'hall';
 
+    /** An archived Hall's post status (topic Halls 3b): unpublished, date and address kept. */
+    public const STATUS_ARCHIVED = 'private';
+
     /**
      * Reverse lookup: find the Hall for a chain. Returns the WP post ID
      * or null. Bounded LIMIT 1 — the provisioner's idempotency check.
@@ -464,5 +467,154 @@ final class HallRepository {
         $kinds = $meta[$groupId][self::META_KIND] ?? [];
 
         return $kinds !== [] && array_diff($kinds, [self::KIND_HALL]) === [];
+    }
+
+    // ── Topic Halls 3b: archive / unarchive (F-597) ─────────────────────
+
+    /**
+     * The `post_status` of each of these groups, read back from the database
+     * (an id that is not a `peepso-group` is left out). The archive and
+     * unarchive writes decide from it, and the admin view's `archived` comes
+     * from it. Bounded by the given list.
+     *
+     * @param list<int> $groupIds
+     * @return array<int, string>
+     * @throws RepositoryReadFailure when the read cannot be verified
+     */
+    public static function postStatuses(array $groupIds): array {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $groupIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        /** @var list<object{ID: numeric-string, post_status: string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT p.ID, p.post_status
+               FROM {$wpdb->posts} p
+              WHERE p.ID IN ({$placeholders})
+                AND p.post_type = %s
+              LIMIT %d",
+            ...[...$ids, 'peepso-group', count($ids)]
+        ), __FUNCTION__, true);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row->ID] = (string) $row->post_status;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Each Hall's chain id: its first `_bcc_chain_tag` value naming a chain
+     * (a positive id), by kindFactsForHalls()' rule. A Hall without one is
+     * left out. Null when the read cannot be trusted.
+     *
+     * @param list<int> $groupIds
+     * @return array<int, int>|null
+     */
+    public static function chainIdsForHalls(array $groupIds): ?array {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $groupIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        $meta = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown($ids, [self::META_CHAIN_TAG]);
+        if ($meta === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($ids as $id) {
+            foreach ($meta[$id][self::META_CHAIN_TAG] ?? [] as $value) {
+                if (preg_match('/^[1-9][0-9]*$/', $value) === 1) {
+                    $out[$id] = (int) $value;
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Of $groupIds, the Halls that are not published (an archived Hall is
+     * `private`), in any privacy. RestrictedGroups keeps these restricted
+     * for their own members too: an archived Hall's posts are hidden from
+     * everyone. Bounded by the given list.
+     *
+     * @param list<int> $groupIds
+     * @return list<int>
+     * @throws RepositoryReadFailure when the read cannot be verified
+     */
+    public static function unpublishedHallIdsAmong(array $groupIds): array {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $groupIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        /** @var list<object{ID: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT p.ID
+               FROM {$wpdb->posts} p
+              WHERE p.ID IN ({$placeholders})
+                AND p.post_type    = %s
+                AND p.post_status <> %s
+                AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} k
+                             WHERE k.post_id = p.ID AND k.meta_key = %s AND k.meta_value = %s)
+              LIMIT %d",
+            ...[...$ids, 'peepso-group', 'publish', self::META_KIND, self::KIND_HALL, count($ids)]
+        ), __FUNCTION__, true);
+
+        return array_values(array_map(static fn (object $r): int => (int) $r->ID, $rows));
+    }
+
+    /**
+     * Every archived Hall (`private`, a 'hall' kind row), by name, for the
+     * admin list's `status=archived`. `$query` narrows by name as GET /halls'
+     * `q` does. Bounded: null when more than `$limit` match, so a short list
+     * is never shown as the whole one.
+     *
+     * @return list<int>|null
+     * @throws RepositoryReadFailure when the read cannot be verified
+     */
+    public static function archivedHallIds(string $query, int $limit = 500): ?array {
+        if ($limit <= 0) {
+            return null;
+        }
+
+        global $wpdb;
+        $nameSql = '';
+        $params  = ['peepso-group', self::STATUS_ARCHIVED, self::META_KIND, self::KIND_HALL];
+        if ($query !== '') {
+            $nameSql  = ' AND p.post_title LIKE %s';
+            $params[] = '%' . $wpdb->esc_like($query) . '%';
+        }
+        $params[] = $limit + 1;
+
+        /** @var list<object{ID: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT p.ID
+               FROM {$wpdb->posts} p
+              WHERE p.post_type   = %s
+                AND p.post_status = %s
+                AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} k
+                             WHERE k.post_id = p.ID AND k.meta_key = %s AND k.meta_value = %s){$nameSql}
+              ORDER BY p.post_title ASC, p.ID ASC
+              LIMIT %d",
+            ...$params
+        ), __FUNCTION__, true);
+
+        if (count($rows) > $limit) {
+            return null;
+        }
+
+        return array_values(array_map(static fn (object $r): int => (int) $r->ID, $rows));
     }
 }
