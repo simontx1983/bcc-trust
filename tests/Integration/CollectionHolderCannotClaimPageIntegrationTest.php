@@ -330,6 +330,33 @@ final class CollectionHolderCannotClaimPageIntegrationTest extends TestCase
     }
 
     /**
+     * Rev 3.13 §3: a Solana validator's owner key the chain could not settle
+     * is the same retryable 503 and reason as a collection's, in the
+     * endpoint's own words; the owner-key read's own limits are a 429.
+     * Whatever message the service carries never reaches the wire.
+     */
+    public function testTheOwnerKeyRefusalsMapToTheirOwnResponses(): void
+    {
+        $map = new \ReflectionMethod(PagesEndpoint::class, 'mapClaimFailure');
+        $map->setAccessible(true);
+
+        $cases = [
+            'owner_key_unavailable' => [503, 'bcc_unavailable', "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.", 'verification_unavailable'],
+            'rate_limited'          => [429, 'bcc_rate_limited', 'Too many claim attempts. Please wait.', null],
+        ];
+        foreach ($cases as $error => [$status, $code, $message, $reason]) {
+            /** @var \WP_REST_Response $response */
+            $response = $map->invoke(null, ['success' => false, 'error' => $error, 'message' => 'x']);
+            $body     = $this->errorOf($response);
+
+            self::assertSame($status, $response->get_status(), $error);
+            self::assertSame($code, $body['code'], $error);
+            self::assertSame($message, $body['message'], $error);
+            self::assertSame($reason, $body['data']['reason'] ?? null, $error);
+        }
+    }
+
+    /**
      * F-339: the two Solana unknowns map to their own codes and reasons —
      * an outage is retryable (503), a creator the chain cannot prove is
      * final (403) — never the wallet-mismatch default.

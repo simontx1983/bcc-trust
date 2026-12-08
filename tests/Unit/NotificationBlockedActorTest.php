@@ -205,7 +205,16 @@ final class NotificationBlockedActorTest extends TestCase
         self::assertStringContainsString("ApiResponse::error('bcc_unavailable', 'Badges are temporarily unavailable.', 503)", $badge);
         // The digest's per-user catch: a throw counts the user as failed and
         // mails nothing; the next run retries.
-        self::assertStringContainsString('$result = $this->dispatchToUser($userId, $since, $settings[\'max_items\']); } catch (\Throwable $e) {', $mail);
+        // F-618 widened this call's signature (it now carries the digest
+        // window). Pin the PROPERTY this test exists for -- the per-user
+        // dispatch is the last statement in a try whose catch takes
+        // \Throwable -- rather than the argument list, which is what broke
+        // here and says nothing about the behaviour being protected.
+        self::assertMatchesRegularExpression(
+            '/\$result = \$this->dispatchToUser\([^;]*\); \} catch \(\\\\Throwable \$e\) \{/',
+            $mail,
+            'the per-user dispatch must stay inside the \Throwable catch'
+        );
         self::assertStringContainsString('$result = self::RESULT_FAILED;', $mail);
     }
 }

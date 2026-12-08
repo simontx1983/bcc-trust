@@ -39,16 +39,23 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // comments, reactions, stoke, helpful-mark) reads through that repository, so
 // dozens of suites load it. The third is Crypto\Bech32, the strict decoder
 // every Cosmos address caller (CosmosFetcher, ClaimService, the tx-inclusion
-// fetcher, NftCollectionIdentifier) now uses. Resolved through CoreSibling,
-// so a missing sibling FAILS the test in CI and SKIPS it locally, exactly like
-// a per-test require. Narrow on purpose: only these three (all
-// self-contained, and stubbed by no suite); every other bcc-core file is
-// still required explicitly.
+// fetcher, NftCollectionIdentifier) now uses. The fourth and fifth are
+// Wallet\ChallengeRepository, whose transactionState() TransactionManager::
+// run() asks before starting or nesting a transaction, and DB\
+// TransactionState, the connection probe it answers through. TransactionGuard
+// (F-599) asks the same probe before every direct START TRANSACTION; a suite
+// reaching a guarded start drives it through its $wpdb double
+// (tests/Support/TxProbeAnswers.php). Resolved through CoreSibling, so a
+// missing sibling FAILS the test in CI and SKIPS it locally, exactly like a
+// per-test require. Narrow on purpose: only these five (stubbed by no suite);
+// every other bcc-core file is still required explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
-        'BCC\\Core\\Repositories\\ProbesReads'  => 'src/Repositories/ProbesReads.php',
-        'BCC\\Core\\Feed\\GroupSyndicationGate' => 'src/Feed/GroupSyndicationGate.php',
-        'BCC\\Core\\Crypto\\Bech32'           => 'src/Crypto/Bech32.php',
+        'BCC\\Core\\Repositories\\ProbesReads'   => 'src/Repositories/ProbesReads.php',
+        'BCC\\Core\\Feed\\GroupSyndicationGate'  => 'src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Crypto\\Bech32'              => 'src/Crypto/Bech32.php',
+        'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
+        'BCC\\Core\\DB\\TransactionState'        => 'src/DB/TransactionState.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);
@@ -59,6 +66,10 @@ require_once __DIR__ . '/Support/PostGroupFactsWpdb.php';
 require_once __DIR__ . '/Support/GateOrder.php';
 require_once __DIR__ . '/Support/EngagementWriteRoutes.php';
 require_once __DIR__ . '/Support/BootFileScope.php';
+require_once __DIR__ . '/Support/TxProbeAnswers.php';
+// A trait a suite `use`s in its CLASS body, so it must exist before the
+// class is declared - a per-test require in setUp() runs too late.
+require_once __DIR__ . '/Support/PageListCardHarness.php';
 
 // F-460 / F-463: group privacy comes from bcc-core's PeepSoGroupPrivacy, and
 // a group's kind, trust weighting and trust minimum from its

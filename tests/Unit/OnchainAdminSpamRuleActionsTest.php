@@ -166,6 +166,25 @@ final class OnchainAdminSpamRuleActionsTest extends TestCase
         $this->assertSame(self::CONTRACT, $rows[0]['meta']['contract']);
     }
 
+    public function testAddUnslashesTheReasonBeforeStoringIt(): void
+    {
+        $this->seedAddPost();
+        // WordPress slashes request data: a typed "don't" arrives as "don\'t".
+        $_POST['reason'] = "don\\'t list";
+        \BccAdminTestState::$validNonceAction = 'bcc_nft_spam_add';
+
+        try {
+            NftSpamContractsView::handleAdd();
+            $this->fail('Expected PRG redirect.');
+        } catch (\BccAdminRedirect $r) {
+            $this->assertSame('add_ok', $r->args['bcc_spam_result']);
+        }
+
+        $added = \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::$added;
+        $this->assertCount(1, $added);
+        $this->assertSame("don't list", $added[0]['reason']);
+    }
+
     public function testAddExceptionIsSanitisedAndAudited(): void
     {
         $this->seedAddPost();

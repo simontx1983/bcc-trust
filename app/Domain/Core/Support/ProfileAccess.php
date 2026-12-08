@@ -154,6 +154,28 @@ final class ProfileAccess
     public const FILTER_VISIBLE_MAX = 500;
 
     /**
+     * The canonical PUBLIC profile rung, as {@see canonicalProfileLevel()}
+     * snaps it. Named here so a caller never compares a raw
+     * `usr_profile_acc` itself — the snapping is the whole point.
+     */
+    public const LEVEL_PUBLIC = 10; // PeepSo::ACCESS_PUBLIC
+
+    /**
+     * PeepSo `usr_role` values a LIST never shows: banned, registered but
+     * not activated, 'verified', and `''` — which is what PeepSo answers
+     * for a row it could not read, so it must count as unreadable rather
+     * than as a role that passes.
+     *
+     * ⚠ ONE list, two readers: {@see hiddenOnlyByProfileLevel()} and
+     * {@see publicProfileAmong()}. It was a literal inside the first
+     * until the second needed the same rule; a second copy is how the
+     * two would come to disagree about 'verified'.
+     *
+     * @var list<string>
+     */
+    public const ROLES_LISTS_NEVER_SHOW = ['', 'ban', 'register', 'verified'];
+
+    /**
      * Of $userIds, the subset the CURRENT viewer may see — one query.
      *
      * For list surfaces (the member directory's rows, follower and
@@ -395,13 +417,78 @@ final class ProfileAccess
             // (string): PeepSo answers '' for a row it cannot read, and a
             // non-string must count as unreadable too.
             $role = (string) \PeepSoUser::get_instance($id)->get_user_role();
-            if (in_array($role, ['', 'ban', 'register', 'verified'], true)) {
+            if (in_array($role, self::ROLES_LISTS_NEVER_SHOW, true)) {
                 continue;
             }
             if (self::profileLevelAdmitsOrUnknown($id) === false) {
                 $out[] = $id;
             }
         }
+        return $out;
+    }
+
+    /**
+     * Of $ownerIds, the members whose PROFILE LEVEL admits everyone and
+     * whose PeepSo role a list may show — judged WITHOUT consulting the
+     * request's user, so the answer is the same for every reader.
+     *
+     * ⚠⚠ THIS IS NOT "VISIBLE". It judges exactly two facts, and a caller
+     * composes the rest:
+     *   - the profile level is the PUBLIC rung (anything stricter is out,
+     *     including "members only": a logged-out reader is not a member);
+     *   - the role is not one of {@see ROLES_LISTS_NEVER_SHOW}.
+     * It does NOT judge SUSPENSION, SHADOW-LIMITING, per-section F-341
+     * switches or BLOCKS. A surface that needs those must read them too —
+     * see FloorLedgerService::gate(), which composes all of them in
+     * one place so no caller can apply half the policy.
+     *
+     * ⚠ WHY NOT {@see filterVisible()}: that one resolves the viewer as
+     * `get_current_user_id()` and documents that a `$viewerId` parameter
+     * would be silently ignored. It is therefore right for a per-request
+     * list and WRONG for a payload stored in a cache every reader shares:
+     * warmed by a signed-in member it would admit the friends-only and
+     * members-only profiles that member may see, and then serve them to
+     * logged-out readers. This reader cannot do that, because it cannot
+     * see a viewer at all.
+     *
+     * ⚠ FAIL-CLOSED PER MEMBER. A level that cannot be read is null, never
+     * a rung ({@see canonicalProfileLevelFor()}), and a null leaves the
+     * member OUT. So does PeepSo being absent, which drops everyone.
+     *
+     * @param list<int> $ownerIds
+     * @return list<int> in input order, each once
+     */
+    public static function publicProfileAmong(array $ownerIds): array
+    {
+        if (!class_exists('\\PeepSoUser')) {
+            return [];
+        }
+
+        $seen = [];
+        $out  = [];
+        foreach ($ownerIds as $raw) {
+            $id = (int) $raw;
+            if ($id <= 0 || isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+
+            // null (unreadable) and every stricter rung both leave the
+            // member out. `=== LEVEL_PUBLIC`, never `<=`: a rung is an
+            // enum here, and `<=` would admit a stray negative as public
+            // by accident rather than by rule.
+            if (self::canonicalProfileLevelFor($id) !== self::LEVEL_PUBLIC) {
+                continue;
+            }
+
+            $role = (string) \PeepSoUser::get_instance($id)->get_user_role();
+            if (in_array($role, self::ROLES_LISTS_NEVER_SHOW, true)) {
+                continue;
+            }
+
+            $out[] = $id;
+        }
+
         return $out;
     }
 

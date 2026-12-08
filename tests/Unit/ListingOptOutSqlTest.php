@@ -47,6 +47,8 @@ final class ListingOptOutSqlTest extends TestCase
         $this->priorWpdb = $GLOBALS['wpdb'] ?? null;
         $GLOBALS['wpdb'] = new class {
             public string $usermeta = 'wp_usermeta';
+            // The *ForUserQuery pairings read this one.
+            public string $users = 'wp_users';
         };
     }
 
@@ -88,8 +90,94 @@ final class ListingOptOutSqlTest extends TestCase
         );
     }
 
+    // ── the staff-set public exclusion, the opt-out's sibling ────────
+
+    /**
+     * ⚠⚠ A SEPARATE FRAGMENT, and the test is here to keep it that way. The
+     * two predicates are ANDed by their callers, never merged, because they
+     * are different settings with different owners: the opt-out above is the
+     * MEMBER's own choice, this one is a STAFF judgement about an account.
+     * One fragment for both would let either setting mask the other.
+     *
+     * Its own table alias (`bcc_pubx`) matters too: both clauses land in the
+     * same WHERE, and a shared alias would make MySQL reject the statement
+     * outright with "Not unique table/alias".
+     */
+    public function testTheExactPublicExclusionFragment(): void
+    {
+        self::assertSame(
+            'NOT EXISTS (SELECT 1 FROM wp_usermeta bcc_pubx'
+            . ' WHERE bcc_pubx.user_id = wp_users.ID'
+            . " AND bcc_pubx.meta_key = '_bcc_excluded_from_public'"
+            . " AND bcc_pubx.meta_value = '1')",
+            UserSyncRepository::publicExclusionSql('wp_users.ID')
+        );
+    }
+
+    /** The two fragments share no table alias, so they can be ANDed. */
+    public function testTheTwoFragmentsUseDifferentAliases(): void
+    {
+        $optOut = UserSyncRepository::listingOptOutSql('wp_users.ID', true);
+        $public = UserSyncRepository::publicExclusionSql('wp_users.ID');
+
+        self::assertStringContainsString('bcc_optout', $optOut);
+        self::assertStringNotContainsString('bcc_optout', $public);
+        self::assertStringContainsString('bcc_pubx', $public);
+        self::assertStringNotContainsString('bcc_pubx', $optOut);
+    }
+
+    /**
+     * ⚠ ONLY the exact value '1', NOT the opt-out's looser truthy set. That
+     * set is loose because it folds rows written by several past versions of
+     * the member setting; this key has one writer and no history, so a
+     * second accepted spelling could only come from something writing it
+     * that should not be.
+     */
+    public function testOnlyTheExactOnValueIsMatched(): void
+    {
+        $sql = UserSyncRepository::publicExclusionSql('wp_users.ID');
+
+        self::assertStringContainsString("meta_value = '1'", $sql);
+        foreach (['true', 'on', 'yes'] as $looser) {
+            self::assertStringNotContainsString($looser, $sql);
+        }
+    }
+
+    public function testThePublicExclusionCarriesNoPercentForPrepare(): void
+    {
+        self::assertStringNotContainsString('%', UserSyncRepository::publicExclusionSql('wp_users.ID'));
+    }
+
+    public function testThePublicExclusionAcceptsABareColumn(): void
+    {
+        self::assertStringContainsString(
+            'bcc_pubx.user_id = ID ',
+            UserSyncRepository::publicExclusionSql('ID')
+        );
+    }
+
+    #[DataProvider('refusedArguments')]
+    public function testThePublicExclusionRefusesAnythingThatIsNotAColumnReference(string $argument): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('publicExclusionSql() takes a column reference');
+        UserSyncRepository::publicExclusionSql($argument);
+    }
+
+    /** The WP_User_Query pairing, as the opt-out has one. */
+    public function testThePublicExclusionForAUserQueryKeysOnTheUsersTable(): void
+    {
+        $GLOBALS['wpdb']->users = 'wp_users';
+
+        self::assertSame(
+            UserSyncRepository::publicExclusionSql('wp_users.ID'),
+            UserSyncRepository::publicExclusionSqlForUserQuery()
+        );
+    }
+
     #[DataProvider('bothModes')]
     public function testItCarriesNoPercentForPrepare(bool $withLegacy): void
+
     {
         self::assertStringNotContainsString('%', UserSyncRepository::listingOptOutSql('wp_users.ID', $withLegacy));
     }

@@ -37,6 +37,10 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
                 "A different wallet now owns the Bad Kids contract, so the creator badge was removed. Claim again from the wallet that owns it."],
             'creator, unnamed' => [' ', 'no_longer_owner',
                 "A different wallet now owns this collection's contract, so the creator badge was removed. Claim again from the wallet that owns it."],
+            'owner key, named' => ['Example Validator', 'owner_key_changed',
+                "A different wallet now holds the owner key of Example Validator, so the verified badge was removed. Claim again from the wallet that holds it."],
+            'owner key, unnamed' => ['', 'owner_key_changed',
+                "A different wallet now holds the owner key of this validator, so the verified badge was removed. Claim again from the wallet that holds it."],
         ];
     }
 
@@ -48,7 +52,7 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
 
     public function testNoMessageEverReadsYourThisClaimOrCarriesANudge(): void
     {
-        foreach (['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner'] as $reason) {
+        foreach (['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'owner_key_changed'] as $reason) {
             $text = NotificationDispatcher::claimBadgeRemovedMessage('', $reason);
             self::assertStringNotContainsString('your this', $text);
             self::assertStringNotContainsString('%s', $text);

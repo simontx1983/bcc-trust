@@ -11,10 +11,13 @@
  * that twice: a competing `WP_Post` stub, and an `add_action()` no-op that
  * silently emptied another suite's recorded subscriber list.
  *
- * So this file is loaded ONLY by `HotFeedCacheIsolationTest`, which runs
- * `#[RunTestsInSeparateProcesses]` + `#[PreserveGlobalState(false)]`. That is
- * the one thing which makes a process-global declaration safe, and the test
- * PROVES the isolation is in force rather than assuming it.
+ * So this file is loaded only by tests that run
+ * `#[RunTestsInSeparateProcesses]` + `#[PreserveGlobalState(false)]`, which
+ * is the one thing that makes a process-global declaration safe:
+ * `HotFeedCacheIsolationTest` (which also PROVES the isolation is in force
+ * rather than assuming it) and `HotFeedAuthoredVariantTest`. ⚠ Keep that
+ * condition, not the count: a third caller is fine, a caller without both
+ * attributes is not.
  *
  * The store is deliberately dumb: a flat array keyed by "group\0key", so a
  * test can read back exactly what the production code wrote and nothing is
@@ -89,6 +92,31 @@ namespace {
             $had = array_key_exists($id, \BccHotFeedCacheStore::$store);
             unset(\BccHotFeedCacheStore::$store[$id]);
             return $had;
+        }
+    }
+    if (!function_exists('wp_cache_incr')) {
+        /**
+         * CacheGeneration::bump() increments a generation counter with this.
+         *
+         * ⚠ Answers FALSE for a missing key, exactly as WordPress's own
+         * fallback cache does — that is the branch bump() has a fallback for
+         * (it re-seeds from the clock), so a stub that helpfully created the
+         * key would hide it.
+         *
+         * @param  string $key
+         * @return int|false
+         */
+        function wp_cache_incr($key, int $offset = 1, string $group = '')
+        {
+            $id = \BccHotFeedCacheStore::id((string) $key, $group);
+            if (!array_key_exists($id, \BccHotFeedCacheStore::$store)) {
+                return false;
+            }
+
+            $next = (int) \BccHotFeedCacheStore::$store[$id] + $offset;
+            \BccHotFeedCacheStore::$store[$id] = $next;
+
+            return $next;
         }
     }
     if (!function_exists('wp_cache_add')) {

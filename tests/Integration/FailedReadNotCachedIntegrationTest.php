@@ -234,6 +234,66 @@ final class FailedReadNotCachedIntegrationTest extends TestCase
         self::assertNotNull($repo->getByPageId(self::PAGE), 'the batch failure must not prime "not projected"');
     }
 
+    /**
+     * ⭐ The TRI-STATE read tells a failed read from an absent row, which
+     * `getByPageId()` above deliberately cannot: F-101 chose null for both
+     * on that call, and every existing caller still gets exactly that.
+     *
+     * ⚠⚠ WHY THE DISTINCTION HAD TO EXIST. "Not projected" is the normal
+     * state of an indexer-minted page — the minter seeds no score row on
+     * purpose — so a card treats absence as a FACT about the page and says
+     * "no signals yet". If a FAILED read looked the same, every card on the
+     * page would make that claim the moment this table broke.
+     * {@see \BCC\Trust\Core\Support\ScoreState}.
+     *
+     * ⚠ This also pins the DELEGATION: the two old methods now call the
+     * tri-state ones, so their F-101 answers are asserted here while the
+     * table is broken, beside the new ones.
+     */
+    public function testTheTriStateReadTellsAFailedReadFromAnAbsentRow(): void
+    {
+        $this->insert(TableRegistry::pageReadModel(), ['page_id' => self::PAGE]);
+        $repo   = new PageReadModelRepository();
+        $absent = self::PAGE + 7777;
+
+        $this->break(TableRegistry::pageReadModel());
+        self::assertFalse($repo->getByPageIdOrFail(self::PAGE), 'a failed read is false, not null');
+        self::assertNull($repo->getByPageIdsOrFail([self::PAGE]), 'and the batch answers null, not []');
+        // The old contract, unchanged by the delegation.
+        self::assertNull($repo->getByPageId(self::PAGE), 'getByPageId still answers null');
+        self::assertSame([], $repo->getByPageIds([self::PAGE]), 'getByPageIds still answers []');
+        $this->restore(TableRegistry::pageReadModel());
+
+        $row = $repo->getByPageIdOrFail(self::PAGE);
+        self::assertIsObject($row, 'a projected page answers the row');
+
+        // ⚠ The case the whole distinction exists for: no row is NULL, and
+        // null !== false. A caller using a loose falsy check would read this
+        // as "unknown" and the card would say nothing where it must say
+        // "no signals yet".
+        self::assertNull($repo->getByPageIdOrFail($absent), 'an absent page is null');
+        self::assertNotFalse($repo->getByPageIdOrFail($absent), 'and absent is NOT false');
+    }
+
+    /**
+     * ⚠ A PARTIAL batch map is not a failure: the read ran, and the ids
+     * missing from it are genuinely not projected. Without this, the
+     * prefetcher could treat any incomplete page as unreadable and blank
+     * every card's state.
+     */
+    public function testAPartialBatchMapIsNotAFailure(): void
+    {
+        $this->insert(TableRegistry::pageReadModel(), ['page_id' => self::PAGE]);
+        $repo   = new PageReadModelRepository();
+        $absent = self::PAGE + 7778;
+
+        $map = $repo->getByPageIdsOrFail([self::PAGE, $absent]);
+
+        self::assertIsArray($map, 'the read ran, so this is a map and not null');
+        self::assertArrayHasKey(self::PAGE, $map);
+        self::assertArrayNotHasKey($absent, $map, 'an unprojected page is simply absent from it');
+    }
+
     // ── Core: attestor reliability, blog chain tags ──────────────────────
 
     public function testAFailedReliabilityReadIsNotCached(): void

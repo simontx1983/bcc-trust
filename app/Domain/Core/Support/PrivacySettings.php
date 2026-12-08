@@ -220,6 +220,47 @@ final class PrivacySettings
     }
 
     /**
+     * {@see prime()}, plus the legacy key that `discovery_optout` needs.
+     *
+     * ⚠⚠ WHY THIS EXISTS AND `prime()` IS NOT ENOUGH. `prime()` batches
+     * `metaKeys()`. A read of `discovery_optout` asks for `metaKeys()` PLUS
+     * {@see LEGACY_DISCOVERY_OPTOUT_META} — see {@see flagOrUnknown()} and
+     * {@see flagsOrClosed()} — and the memo is per (member, key), so a set
+     * primed WITHOUT the legacy key leaves every later call short of one
+     * key and it reads again. A list that primes with `prime()` and then
+     * asks each member for the search opt-out is therefore still N+1, and
+     * silently so: it works, it is just one query per member.
+     *
+     * So a list surface that reads the search opt-out primes with THIS.
+     * The legacy key is added unconditionally, exactly as the two readers
+     * above add it — whether it still counts is decided inside
+     * {@see searchOptOut()} by {@see legacyOptOutStillRead()}, not by which
+     * keys were fetched, and a prime that guessed differently from the
+     * reader would be the N+1 again.
+     *
+     * A prime, not a cache of its own: the return value is deliberately
+     * nothing, and an unprimed member is still read on first use.
+     *
+     * @param list<int> $userIds
+     */
+    public static function primeWithSearchOptOut(array $userIds): void
+    {
+        $ids = [];
+        foreach ($userIds as $id) {
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        $keys   = self::metaKeys();
+        $keys[] = self::LEGACY_DISCOVERY_OPTOUT_META;
+
+        foreach (array_chunk(array_values($ids), UserMetaRepository::BATCH_MAX) as $chunk) {
+            UserMetaRepository::valuesOrUnknown($chunk, $keys);
+        }
+    }
+
+    /**
      * Write a partial set of flags. Only keys in ALL_KEYS are written;
      * unknown keys are silently dropped (validation is the endpoint's
      * job — by the time we get here the input is already filtered).
@@ -231,6 +272,14 @@ final class PrivacySettings
         if ($userId <= 0) {
             return;
         }
+
+        // ⚠ BEFORE anything is written: the action below fires only for
+        // keys whose value actually MOVED, which cannot be decided after
+        // the write. `update_user_meta()` is no help — it answers false
+        // both for an unchanged value and for a failure, so the codebase
+        // deliberately ignores its return.
+        [$before, $beforeKnown] = self::readBefore($userId, $partial);
+
         foreach ($partial as $key => $value) {
             if (!in_array($key, self::ALL_KEYS, true)) {
                 continue;
@@ -247,13 +296,97 @@ final class PrivacySettings
         // covers a runtime where those hooks are not wired.
         UserMetaRepository::forget($userId);
 
-        // F-294: let caches that embed a member's name or listing react to a
-        // privacy change (the anon hot feed, on real_name_hidden). Only the
-        // keys this call actually wrote are passed.
-        $written = array_values(array_intersect(array_keys($partial), self::ALL_KEYS));
-        if ($written !== []) {
-            do_action('bcc_privacy_settings_changed', $userId, $written);
+        // F-294: let caches that embed a member's name or listing react to
+        // a privacy change. ONE listener today: `FeedRankingService`, which
+        // forgets the anon hot feed's entry on `real_name_hidden`.
+        //
+        // ⚠⚠ ONLY THE KEYS WHOSE VALUE ACTUALLY MOVED, which is not what
+        // this used to pass: it passed every key the call TOUCHED. A
+        // settings form resends all of them, so the action fired on every
+        // save and the listener dropped its entry for nothing each time.
+        //
+        // ⚠ The point is not the work saved — one cache entry is cheap.
+        // It is that the comment now describes what the code does. The
+        // previous wording ("only the keys this call actually wrote") was
+        // a guarantee the code did not give, and the next listener would
+        // have been written against it.
+        $changed = self::changedAmong($partial, $before, $beforeKnown);
+        if ($changed !== []) {
+            do_action('bcc_privacy_settings_changed', $userId, $changed);
         }
+    }
+
+    /**
+     * The stored value of each key this call will touch, read ONCE.
+     *
+     * ⭐ One read, not one per key: the first call primes
+     * `UserMetaRepository`'s memo for every public key (plus the legacy
+     * opt-out row, which `discovery_optout` is resolved from), and the
+     * per-key {@see flagOrUnknown()} calls below are then memo hits. That
+     * also means each key keeps its own storage convention instead of
+     * this method re-deciding it.
+     *
+     * The boolean is whether the before-state is TRUSTED. A read that
+     * could not be trusted — or a single key that answers unknown — makes
+     * the whole comparison untrustworthy, and {@see changedAmong()} then
+     * treats every touched key as changed.
+     *
+     * @param  array<string, bool> $partial
+     * @return array{0: array<string, bool>, 1: bool}
+     */
+    private static function readBefore(int $userId, array $partial): array
+    {
+        $touched = array_values(array_intersect(array_keys($partial), self::ALL_KEYS));
+        if ($touched === []) {
+            return [[], true];
+        }
+
+        $keys   = self::metaKeys();
+        $keys[] = self::LEGACY_DISCOVERY_OPTOUT_META;
+        if (UserMetaRepository::valuesOrUnknown([$userId], $keys) === null) {
+            return [[], false];
+        }
+
+        $before = [];
+        foreach ($touched as $key) {
+            $value = self::flagOrUnknown($userId, $key);
+            if ($value === null) {
+                return [[], false];
+            }
+            $before[$key] = $value;
+        }
+
+        return [$before, true];
+    }
+
+    /**
+     * Which of the touched keys actually moved.
+     *
+     * ⚠ With an untrusted before-state, EVERY touched key counts as
+     * changed. Over-firing drops a cache entry that did not need
+     * dropping; under-firing leaves a stale member listing being served
+     * to everyone for the rest of its TTL. Only one of those is a
+     * correctness problem.
+     *
+     * @param  array<string, bool> $partial
+     * @param  array<string, bool> $before
+     * @return list<string>
+     */
+    private static function changedAmong(array $partial, array $before, bool $beforeKnown): array
+    {
+        $touched = array_values(array_intersect(array_keys($partial), self::ALL_KEYS));
+        if (!$beforeKnown) {
+            return $touched;
+        }
+
+        $changed = [];
+        foreach ($touched as $key) {
+            if (($before[$key] ?? null) !== (bool) $partial[$key]) {
+                $changed[] = $key;
+            }
+        }
+
+        return $changed;
     }
 
     /**
@@ -600,6 +733,10 @@ final class PrivacySettings
         // carry the flag: filterPeepSoSearchArgs() decides that.
         self::excludeSearchOptOuts($query);
 
+        // Accounts staff marked as not-for-public-surfaces, on the same
+        // query var and therefore the same surfaces.
+        self::excludePublicExclusions($query);
+
         // peepso-friends present ⇒ its own clause owns level 30.
         if (class_exists('\\PeepSoFriendsPlugin')) {
             return;
@@ -660,6 +797,55 @@ final class PrivacySettings
         $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::listingOptOutSqlForUserQuery(
             self::legacyOptOutStillRead()
         );
+        if (str_contains($query->query_where, $clause)) {
+            return;
+        }
+        $query->query_where .= ' AND ' . $clause;
+    }
+
+    /**
+     * Leave out every account staff marked as not-for-public-surfaces, in
+     * SQL.
+     *
+     * ⭐ ONE CHANGE COVERS THREE SURFACES, because they already share this
+     * path. `pre_user_query` fires for every PeepSo-flagged `WP_User_Query`,
+     * and both the member directory (`GET /users/members`, including its `q`
+     * search) and bcc-search's member search construct their query through
+     * `PeepSoUserSearch` — bcc-search references no bcc-trust class at all,
+     * so it inherits this clause rather than needing its own copy. The
+     * sitemap and the profile's `indexable` flag are the one surface NOT on
+     * this path; they take the same predicate directly, in
+     * {@see \BCC\Trust\Core\Repositories\PublicIndexRepository}.
+     *
+     * ⚠ ON THE SAME QUERY VAR as the search opt-out above, deliberately. It
+     * gives both rules identical gating — the admin exemption and the
+     * group-roster carve-out that {@see filterPeepSoSearchArgs()} decides —
+     * so the two can never drift about WHICH surfaces they cover, only about
+     * who they hide. A second var would be a second thing to keep in step
+     * for no behavioural gain.
+     *
+     * ⚠ Admins are exempt, through that gating: staff have to be able to
+     * find the accounts they flagged, which is the same reason the opt-out
+     * exempts them.
+     *
+     * ⚠ Group rosters are NOT covered, matching `hide_from_search` (user
+     * decision 2026-11-12: rosters follow profile privacy instead). A
+     * flagged account is still listed to the members of a group it belongs
+     * to; this rule is about public surfaces.
+     *
+     * ⚠ SQL, not a `meta_query`, and not a filter over the returned page —
+     * for the reason the directory's own comment gives: a post-filter
+     * under-fills the page (ask for 20, get 14) and leaves `total` counting
+     * rows the viewer may not see. In the query, both stay exact.
+     *
+     * Once only: `pre_user_query` can fire again on the same object.
+     */
+    private static function excludePublicExclusions(\WP_User_Query $query): void
+    {
+        if (empty($query->query_vars[self::QV_EXCLUDE_SEARCH_OPTOUT])) {
+            return;
+        }
+        $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::publicExclusionSqlForUserQuery();
         if (str_contains($query->query_where, $clause)) {
             return;
         }

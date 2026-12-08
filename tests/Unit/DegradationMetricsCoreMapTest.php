@@ -57,6 +57,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'contribution_recovery',
         'cosmos_tx_proof',
         'cron_dispatch',
+        'db_transaction',
         'elite_eligibility',
         'gated_group_provision',
         'helius_dedup',
@@ -67,6 +68,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'post_commit_task',
         'rank_scoring',
         'read_model_fallback',
+        'solana_vote_authority',
         'validator_index',
         'validator_messaging',
         'validator_relationships',
@@ -87,6 +89,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
      * @var array<string, array{0: string, 1: string}>
      */
     private const NOT_EMITTED = [
+        'db_transaction.required_missing'       => ['2026-11-25', 'registered by bcc-core #195 ahead of its writer, TransactionGuard::requireInside() (F-599 P4)'],
         'collection_persist.watermark_withheld' => ['2026-11-24', 'declared by #221 with no writer (the only withholding is the incomplete walk in HoldingsService); CollectionPersistMetricsTest pins the absence'],
     ];
 

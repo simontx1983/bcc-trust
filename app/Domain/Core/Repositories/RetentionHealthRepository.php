@@ -45,6 +45,9 @@ final class RetentionHealthRepository
             'content_reports' => $this->countTable(TableRegistry::contentReports()),
             'post_reach'      => $this->countTable(TableRegistry::postReachDaily()),
             'post_dedupe'     => $this->countTable(TableRegistry::postViewDedupe()),
+            // F-618 weekly digest send ledger: TTL-pruned by the daily
+            // cleanup, so a climbing count here means the sweep stalled.
+            'digest_sends'    => $this->countTable(TableRegistry::digestSends()),
         ];
     }
 

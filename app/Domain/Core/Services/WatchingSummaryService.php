@@ -8,13 +8,14 @@
  *
  *   {
  *     total: int,                           // collection size
- *     tier_distribution: {                  // reputation_tier rollup
+ *     tier_distribution: {                  // legacy rarity-key shape
  *       legendary: { count: int, percent: int },
  *       rare:      { count: int, percent: int },
  *       uncommon:  { count: int, percent: int },
  *       common:    { count: int, percent: int },
  *       unknown:   { count: int, percent: int }   // legacy follows, no sidecar
  *     },
+ *     reputation_distribution: {total, buckets}, // both watch sources
  *     monthly_activity: {                   // rolling 30 days
  *       reviews: int,
  *       solids_received: int,
@@ -44,6 +45,7 @@ use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Core\Support\ReactionTypeRegistry;
+use BCC\Trust\Core\Support\ReputationTierMap;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -76,11 +78,15 @@ final class WatchingSummaryService
      * @return array{
      *   total: int,
      *   tier_distribution: array<string, array{count: int, percent: int}>,
+     *   reputation_distribution: array{total: int, buckets: list<array{tier: string|null, label: string, count: int, percent: int}>},
      *   monthly_activity: array{reviews: int, solids_received: int, disputes_signed: int}
      * }
      */
     public function compose(int $userId): array
     {
+        $reputationDistribution = self::projectReputationDistribution(
+            $this->watchingRepo->countSummaryByTierForUser($userId)
+        );
         $total            = $this->watchingRepo->countItemsForUser($userId);
         $tierCounts       = $this->watchingRepo->countByTierForUser($userId);
         $tierDistribution = self::projectDistribution($tierCounts, $total);
@@ -88,6 +94,7 @@ final class WatchingSummaryService
         return [
             'total'             => $total,
             'tier_distribution' => $tierDistribution,
+            'reputation_distribution' => $reputationDistribution,
             'monthly_activity'  => $this->monthlyActivity($userId),
         ];
     }
@@ -119,6 +126,46 @@ final class WatchingSummaryService
             ];
         }
         return $out;
+    }
+
+    /**
+     * Keep historical rarity values unknown: they do not establish a
+     * reputation tier. Labels and ordering come from the canonical map.
+     *
+     * @param array<string, int> $counts
+     * @return array{total: int, buckets: list<array{tier: string|null, label: string, count: int, percent: int}>}
+     */
+    private static function projectReputationDistribution(array $counts): array
+    {
+        $total = array_sum($counts);
+        $known = array_fill_keys(ReputationTierMap::TIER_ORDER, 0);
+        $unknown = 0;
+        foreach ($counts as $tier => $count) {
+            if (array_key_exists($tier, $known)) {
+                $known[$tier] += $count;
+            } else {
+                $unknown += $count;
+            }
+        }
+
+        $buckets = [];
+        foreach (array_reverse(ReputationTierMap::TIER_ORDER) as $tier) {
+            $count = $known[$tier];
+            $buckets[] = [
+                'tier' => $tier,
+                'label' => ReputationTierMap::toReputationTierLabel($tier),
+                'count' => $count,
+                'percent' => $total > 0 ? (int) round($count / $total * 100) : 0,
+            ];
+        }
+        $buckets[] = [
+            'tier' => null,
+            'label' => 'Tier not recorded',
+            'count' => $unknown,
+            'percent' => $total > 0 ? (int) round($unknown / $total * 100) : 0,
+        ];
+
+        return ['total' => $total, 'buckets' => $buckets];
     }
 
     /**

@@ -128,10 +128,30 @@ final class PostViewRecorder
                 ViewerFingerprint::PURPOSE_VIEW
             );
 
+            // ⭐ THE WINDOW IS KEYED ON THE NETWORK ALONE WHEN SIGNED OUT
+            // (F-622, private tracker). The daily-unique code above keeps
+            // every signal it has; this one deliberately takes less, because
+            // the repeat window is the check that decides whether a view is
+            // counted at all, and it must not depend on anything the caller
+            // supplies. A signed-IN reader is unchanged: both codes resolve
+            // from the user id.
+            //
+            // ⚠ Its own purpose, so the two code spaces stay disjoint — see
+            // {@see ViewerFingerprint::PURPOSE_VIEW_WINDOW}.
+            $windowHash = $viewerId > 0
+                ? $hash
+                : ViewerFingerprint::forDay(
+                    $day,
+                    $viewerId,
+                    IpResolver::getClientIp(),
+                    '',
+                    ViewerFingerprint::PURPOSE_VIEW_WINDOW
+                );
+
             // 30-minute window: a refresh does not make a second view.
             // Checked BEFORE the daily claim so a repeat inside the window
             // costs no DB work at all.
-            if (!self::claimViewWindow($actId, $hash)) {
+            if (!self::claimViewWindow($actId, $windowHash)) {
                 return 'ignored_repeat_window';
             }
 
@@ -209,7 +229,7 @@ final class PostViewRecorder
             // ⚠ CONSEQUENCE, stated because it changes the dedupe table's
             // sizing: a reader who views a post AND clicks through to the
             // author leaves TWO rows for that (post, day), not one. Both
-            // still expire within 48 hours and both are salted one-way
+            // still expire on the same age TTL and both are salted one-way
             // codes, so the privacy story is unchanged — but the row-cap
             // headroom is per claim, not per reader.
             $hash = ViewerFingerprint::forDay(
@@ -252,11 +272,13 @@ final class PostViewRecorder
      * window. True = count the view; false = a repeat inside the window.
      *
      * ── WHY THE OBJECT CACHE AND NOT A DEDUPE ROW ────────────────────
-     * A row per (post, reader, 30-minute bucket) would be up to 96× the
-     * daily-claim rows (48h ÷ 30min) and would blow `DEDUPE_MAX_ROWS`,
-     * which is deliberately set below `RetentionHealthSnapshot`'s alarm
-     * watermark — the fix would have broken the overgrown alarm. A cache
-     * key with a matching TTL costs no table growth.
+     * A row per (post, reader, 30-minute bucket) would mean one row per
+     * bucket — 72 of them across this table's retention window
+     * (36h ÷ 30min) rather than one per reader per day — and would blow
+     * `DEDUPE_MAX_ROWS`, which is deliberately set below
+     * `RetentionHealthSnapshot`'s alarm watermark — the fix would have
+     * broken the overgrown alarm. A cache key with a matching TTL costs no
+     * table growth.
      *
      * ── ⚠⚠ FAILING OPEN NEEDS A READ-BACK, NOT JUST A FALSE ──────────
      * `wp_cache_add()` returns false for TWO different things: "already

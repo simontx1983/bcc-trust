@@ -32,6 +32,7 @@ use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
+use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Services\AttestationService;
@@ -41,11 +42,15 @@ use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\CommentService;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
+use BCC\Trust\Core\Services\PostAnalyticsService;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\PostReachDisclosure;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -131,6 +136,33 @@ final class FeedHydrationPipeline
      */
     public function hydrate(array $items, int $viewerId): array
     {
+        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
+        //
+        // A `page_claim` post is a DATED record of a page being claimed —
+        // the activity row is written when `bcc_page_claimed` fires, so its
+        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
+        // claim dates off every surface but the claimant's own.
+        // {@see PageClaimVisibility} for the rule, and for why the predicate
+        // is SHARED with the permalink's gate rather than copied.
+        //
+        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
+        // live. Two reasons, and the first is decisive: hydrateBodies() has
+        // no `$viewerId` — it takes only `$items` — so the rule simply
+        // cannot be expressed there. And it should not be: those two drops
+        // are BODY outcomes ("the row behind this post is no longer active"),
+        // while this one is a question about the READER. Keeping it at the
+        // top also means a withheld post costs none of the ten stages below.
+        //
+        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
+        // claim post enters it — and a signed-in claimant does not see their
+        // own there either. That is the cache's already-documented cost
+        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
+        // buildHotFeed(): "a signed-in reader's own non-public posts are
+        // ABSENT from /feed/hot, because the shared payload knows no
+        // viewer"), not a new rule. Their own /feed and their own activity
+        // tab are read for them and still show it.
+        $items = self::withholdClaimPosts($items, $viewerId);
+
         $items = $this->hydrateBodies($items);
         $items = $this->hydrateReactions($items, $viewerId);
         $items = $this->hydrateAuthorBadges($items);
@@ -144,10 +176,36 @@ final class FeedHydrationPipeline
         $items = $this->gateReactionSignals($items, $viewerId);
         $items = self::hydratePageContexts($items, $viewerId);
         $items = $this->hydrateCommentCounts($items, $viewerId);
+        // After the group contexts and the comment counts, because it
+        // reuses the same membership gate they do.
+        $items = $this->hydrateViewCounts($items, $viewerId);
         // Links stage runs LAST — after hydrateAuthorBadges/Ranks, so
         // author.handle is final when the permalink is composed.
         $items = $this->hydrateLinks($items);
         return $items;
+    }
+
+    /**
+     * Drop every `page_claim` post this viewer may not see, re-indexed.
+     *
+     * One decision, taken by {@see PageClaimVisibility::hiddenFrom()}, which
+     * the permalink's gate asks the same question of
+     * ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}::visibleActivity())
+     * — so a list and a permalink can never disagree about one post.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function withholdClaimPosts(array $items, int $viewerId): array
+    {
+        $kept = [];
+        foreach ($items as $item) {
+            if (!PageClaimVisibility::hiddenFrom($item, $viewerId)) {
+                $kept[] = $item;
+            }
+        }
+
+        return $kept;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -180,22 +238,8 @@ final class FeedHydrationPipeline
             return [];
         }
 
-        // Extract act_ids from the normalized 'feed_<actId>' id — same
-        // parse as hydrateReactions / hydrateSocialProofReactors.
-        $actIds    = [];
-        $actByItem = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]        = $actId;
-            $actByItem[$idx] = $actId;
-        }
+        $actByItem = self::actIdsByItemIndex($items);
+        $actIds    = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -415,6 +459,15 @@ final class FeedHydrationPipeline
                 $allGroupIds[$gid]     = true;
             }
         }
+
+        // ⭐ RECORDED HERE, BEFORE THE LOOKUP AND BEFORE THE EARLY RETURNS.
+        // Every later stage's leak gate reads this rather than the `group`
+        // block, because the block is absent in precisely the cases that
+        // need gating most — an unresolvable context, or a context read
+        // that answered nothing at all.
+        // {@see $groupIdsByItemIndex}, {@see unreadableGroupExternalIds()}.
+        $this->groupIdsByItemIndex = $groupIdsByItem;
+
         if ($allGroupIds === []) {
             return $items;
         }
@@ -1071,20 +1124,8 @@ final class FeedHydrationPipeline
 
         // Extract act_ids the same way hydrateReactions does — from
         // the normalized 'feed_<actId>' id field.
-        $actIds  = [];
-        $actByItem = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]            = $actId;
-            $actByItem[$idx]     = $actId;
-        }
+        $actByItem = self::actIdsByItemIndex($items);
+        $actIds    = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -1335,20 +1376,8 @@ final class FeedHydrationPipeline
 
         // Extract act_ids from each item's normalized 'feed_<actId>' id.
         // (act_id, not external_id — external_id is module-specific.)
-        $actIds  = [];
-        $actById = [];
-        foreach ($items as $idx => $item) {
-            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
-            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
-                continue;
-            }
-            $actId = (int) substr($rawId, 5);
-            if ($actId <= 0) {
-                continue;
-            }
-            $actIds[]         = $actId;
-            $actById[$idx]    = $actId;
-        }
+        $actById = self::actIdsByItemIndex($items);
+        $actIds  = array_values($actById);
 
         if ($actIds === []) {
             return $items;
@@ -1458,6 +1487,20 @@ final class FeedHydrationPipeline
      * PostsService::deletePost re-checks ownership/admin server-side on
      * the call itself regardless of what this says.
      *
+     * Also sets `permissions.can_view_analytics.allowed` (F-324) — true
+     * for the post's own author ONLY, by the same predicate
+     * `GET /me/posts/:id/analytics` enforces
+     * ({@see PostAnalyticsService::isOwner()}). No administrator bypass,
+     * and no unlock hint. The client shows the stats panel on it, and must
+     * never learn the answer by firing the request and reading a 404.
+     * ⚠ On the shared, anonymously hydrated /feed/hot payload this is
+     * `false` for every reader, exactly as can_report and can_delete are
+     * there; the panel lives on the post's own page, which is per viewer.
+     *
+     * Every entry keeps the post-local 2-key shape `{allowed, unlock_hint}`
+     * (contract §3.3, decided 2026-11-24): no `reason_code`, so the map
+     * stays homogeneous.
+     *
      * Server-side validation in ContentReportService/PostsService is
      * the source of truth — this just drives frontend affordance
      * visibility per §A2.
@@ -1477,6 +1520,8 @@ final class FeedHydrationPipeline
             $authorId   = is_int($author['id'] ?? null) ? $author['id'] : 0;
             $canReport  = $viewerId > 0 && $authorId > 0 && $authorId !== $viewerId;
             $canDelete  = $viewerId > 0 && $authorId > 0 && ($authorId === $viewerId || $isAdmin);
+            // F-324: the analytics route's own owner rule, not a copy of it.
+            $canViewAnalytics = PostAnalyticsService::isOwner($authorId, $viewerId);
 
             $perms = is_array($item['permissions'] ?? null) ? $item['permissions'] : [];
             $perms['can_report'] = [
@@ -1485,6 +1530,12 @@ final class FeedHydrationPipeline
             ];
             $perms['can_delete'] = [
                 'allowed'     => $canDelete,
+                'unlock_hint' => null,
+            ];
+            // No hint for anyone, anonymous included: signing in would not
+            // unlock another member's stats.
+            $perms['can_view_analytics'] = [
+                'allowed'     => $canViewAnalytics,
                 'unlock_hint' => null,
             ];
             $item['permissions'] = $perms;
@@ -1496,6 +1547,148 @@ final class FeedHydrationPipeline
     // ──────────────────────────────────────────────────────────────────
     // Comment-count hydration (v1.5)
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Attach `view_count: int` to every authored post that has reached the
+     * public floor, via ONE batched read for the whole page.
+     *
+     * ⭐ ABSENT, NEVER ZERO. The key is omitted — not set to 0 or null —
+     * whenever the figure may not be shown, and four different situations
+     * produce that one answer: the post is below
+     * {@see \BCC\Trust\Core\Support\PostReachDisclosure::MIN_PUBLIC_VIEWS},
+     * the reach read did not run, the viewer may not see engagement signal
+     * on that post, or the post is not an authored kind. The conflation is
+     * deliberate and that class's docblock explains why: telling those
+     * cases apart would publish the very number the floor withholds.
+     *
+     * ⚠ THE GROUP GATE IS THE COMMENT-COUNT GATE, not a copy of it. A view
+     * count is engagement signal, so a non-member of a holder or delegator
+     * group must not read it off a post in that group — the same leak
+     * {@see hydrateCommentCounts()} guards, through the same
+     * {@see unreadableGroupExternalIds()} predicate, so the two cannot
+     * drift apart.
+     *
+     * ⚠ One difference from comment counts, and it is intentional: a gated
+     * comment count is set to 0, a safe figure that keeps the count chip
+     * rendered. A gated VIEW count is REMOVED, because "0 views" on a post
+     * someone is reading is visibly false, and because the owner's rule is
+     * that a count below the floor is never shown as a number.
+     *
+     * ⚠ AUTHORED KINDS ONLY, reusing {@see AuthoredPostKinds} — the same
+     * allowlist the landing peek filters on. A `watch_batch` or a
+     * `page_claim` carrying "12 views" would read as a metric about a
+     * system event rather than about something a person wrote.
+     *
+     * ## N+1 and cache
+     *
+     * ⚠ ONE query per page, never per item: the act_ids come from
+     * {@see actIdsByItemIndex()} and go to the repository in a single
+     * `GROUP BY` read. A page whose items are all gated or unauthored makes
+     * NO query at all.
+     *
+     * ⚠ On the shared `/feed/hot` payload this figure is baked into a
+     * build cached for 300s, behind a CDN `s-maxage=300` and the frontend's
+     * own 300s revalidate — so a hot-feed count can lag by up to about
+     * fifteen minutes. Accepted (owner, 2026-12-03) rather than overlooked:
+     * the alternative is a second per-request read on the hottest path for
+     * a number the contract already calls indicative, and the figure
+     * converges on its own.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private function hydrateViewCounts(array $items, int $viewerId): array
+    {
+        if ($items === []) {
+            return [];
+        }
+
+        $gatedSkip = $this->unreadableGroupExternalIds($items, $viewerId);
+        $actByItem = self::actIdsByItemIndex($items);
+
+        $wanted = [];
+        foreach ($actByItem as $idx => $actId) {
+            $item     = $items[$idx];
+            $postKind = is_string($item['post_kind'] ?? null) ? $item['post_kind'] : '';
+            if (!AuthoredPostKinds::isAuthored($postKind)) {
+                continue;
+            }
+            $eid = (int) ($item['external_id'] ?? 0);
+            if ($eid > 0 && isset($gatedSkip[$eid])) {
+                continue;
+            }
+            $wanted[$idx] = $actId;
+        }
+
+        if ($wanted === []) {
+            return $items;
+        }
+
+        $views = PostReachRepository::viewsForPosts(array_values(array_unique($wanted)));
+        if ($views === null) {
+            // The read did not run. Publish no counts at all rather than a
+            // page where some posts look unread.
+            return $items;
+        }
+
+        // Rebuilt in order rather than written by index: these items are a
+        // LIST all the way through the pipeline, and every other stage
+        // returns a freshly appended one for the same reason.
+        $hydrated = [];
+        foreach ($items as $idx => $item) {
+            $actId = $wanted[$idx] ?? 0;
+            if ($actId > 0) {
+                $public = PostReachDisclosure::publicCount($views[$actId] ?? null);
+                if ($public !== null) {
+                    $item['view_count'] = $public;
+                }
+            }
+            $hydrated[] = $item;
+        }
+
+        return $hydrated;
+    }
+
+    /**
+     * `item index => act_id`, parsed from each item's normalized
+     * `feed_<act_id>` id. Items without a usable id are simply absent.
+     *
+     * ⭐ ONE PARSE, because there were FOUR. This exact loop stood in
+     * hydrateLinks, hydrateReactions and hydrateSocialProofReactors, each
+     * carrying a comment pointing at the others as "the same parse", and
+     * the view-count stage would have made a fourth copy of a rule that is
+     * really about the wire format of one field. The maps differed only in
+     * their variable name.
+     *
+     * ⚠ The `feed_` prefix is REQUIRED, not optional: a bare numeric id is
+     * rejected rather than coerced, so a future id shape cannot be read as
+     * an act_id by accident. And a non-positive id is dropped rather than
+     * returned as 0, so no caller can send 0 to a repository.
+     *
+     * ⚠ Keys are ITEM INDEXES, so a caller can write back to `$items[$idx]`;
+     * values may repeat if two items ever carry one act_id (they do not
+     * today). `array_values()` on the result is what the batched readers
+     * want as their id list, which is how each call site uses it.
+     *
+     * @param  list<array<string, mixed>> $items
+     * @return array<int, int>
+     */
+    private static function actIdsByItemIndex(array $items): array
+    {
+        $out = [];
+        foreach ($items as $idx => $item) {
+            $rawId = is_string($item['id'] ?? null) ? $item['id'] : '';
+            if ($rawId === '' || strncmp($rawId, 'feed_', 5) !== 0) {
+                continue;
+            }
+            $actId = (int) substr($rawId, 5);
+            if ($actId > 0) {
+                $out[$idx] = $actId;
+            }
+        }
+
+        return $out;
+    }
 
     /**
      * external_ids of the page's GROUP items whose group the viewer cannot
@@ -1524,10 +1717,15 @@ final class FeedHydrationPipeline
     private function unreadableGroupExternalIds(array $items, int $viewerId): array
     {
         $gated = [];
-        foreach ($items as $item) {
-            $groupId = isset($item['group']) && is_array($item['group'])
-                ? (int) ($item['group']['id'] ?? 0)
-                : 0;
+        foreach ($items as $idx => $item) {
+            // The recorded meta first; the block only when no group stage
+            // has run for these items. {@see $groupIdsByItemIndex}.
+            $groupId = (int) ($this->groupIdsByItemIndex[$idx] ?? 0);
+            if ($groupId <= 0 && $this->groupIdsByItemIndex === []) {
+                $groupId = isset($item['group']) && is_array($item['group'])
+                    ? (int) ($item['group']['id'] ?? 0)
+                    : 0;
+            }
             if ($groupId <= 0) {
                 continue;
             }
@@ -1558,6 +1756,33 @@ final class FeedHydrationPipeline
 
     /** @var array<string, string|null> "viewerId:groupId" => gm_user_status (null = no row) */
     private array $groupStatusMemo = [];
+
+    /**
+     * `item index => peepso_group_id`, recorded by
+     * {@see hydrateGroupContexts()} from the post meta it reads anyway.
+     *
+     * ⭐ WHY THE GATE CANNOT READ THE `group` BLOCK INSTEAD. That block is
+     * only attached once a group CONTEXT resolves, and
+     * `hydrateGroupContexts()` skips an item whose context is missing and
+     * returns early when the whole context read answers nothing. A post in
+     * a group would then carry no block, and a predicate keyed on the
+     * block's presence would read it as "not in a group" and show its
+     * engagement signal — comment count, reaction signals and now the view
+     * count — to a non-member. Keyed here, on the meta, the membership
+     * check still runs and its unknown answer gates the row. Fail closed.
+     *
+     * ⚠ Filled BEFORE the context lookup and before every early return in
+     * that method, which is the whole point: the cases this protects are
+     * exactly the ones where the lookup produced nothing.
+     *
+     * ⚠ Empty when a caller invokes a later stage DIRECTLY without running
+     * the group stage (three unit suites do). The gate then falls back to
+     * the block, which is the behaviour those suites assert. In production
+     * the stage order guarantees this map is populated first.
+     *
+     * @var array<int, int>
+     */
+    private array $groupIdsByItemIndex = [];
 
     /**
      * ⚠ F-90: reaction signals on a group item the viewer cannot read are

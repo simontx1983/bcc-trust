@@ -42,6 +42,48 @@ namespace BCC\Core\Repositories {
     }
 }
 
+namespace BCC\Core\DB {
+    // F-618 run lock. $GLOBALS['__dg_lock_held'] is the set of keys a
+    // DIFFERENT session holds, so acquire() refuses them; __dg_lock_calls
+    // records the acquire/release pairing, which the reentrancy of
+    // GET_LOCK makes worth pinning.
+    if (!class_exists(AdvisoryLock::class, false)) {
+        class AdvisoryLock
+        {
+            public static function acquire(string $key, int $timeout = 0): bool
+            {
+                $GLOBALS['__dg_lock_calls'][] = ['acquire', $key];
+                return !in_array($key, $GLOBALS['__dg_lock_held'] ?? [], true);
+            }
+
+            public static function release(string $key): void
+            {
+                $GLOBALS['__dg_lock_calls'][] = ['release', $key];
+            }
+        }
+    }
+}
+
+namespace BCC\Core\Cron {
+    // F-618 background dispatch. __dg_enqueue_ok drives the soft-failure
+    // path AsyncDispatcher documents.
+    if (!class_exists(AsyncDispatcher::class, false)) {
+        class AsyncDispatcher
+        {
+            /** @param list<mixed> $args */
+            public static function enqueueAsync(string $hook, array $args = [], string $group = ''): bool
+            {
+                $GLOBALS['__dg_enqueued'][] = ['hook' => $hook, 'args' => $args, 'group' => $group];
+                if (!($GLOBALS['__dg_enqueue_ok'] ?? true)) {
+                    return false;
+                }
+                $GLOBALS['__dg_cron'][$hook] = time();
+                return true;
+            }
+        }
+    }
+}
+
 namespace BCC\Core\Log {
     if (!class_exists(Logger::class, false)) {
         final class Logger

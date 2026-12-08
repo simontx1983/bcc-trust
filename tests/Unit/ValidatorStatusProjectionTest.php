@@ -63,7 +63,7 @@ final class ValidatorStatusProjectionTest extends TestCase
         self::heardFrom(self::CHAIN, ValidatorStatusProjection::STALE_AFTER - 1);
 
         self::assertFalse(ValidatorStatusProjection::isStale(self::CHAIN));
-        self::assertSame($stored, ValidatorStatusProjection::effective($stored, self::CHAIN));
+        self::assertSame($stored, ValidatorStatusProjection::effective($stored, self::CHAIN, null));
     }
 
     /** N + 1 s: every stored status reads `unknown`. */
@@ -73,21 +73,21 @@ final class ValidatorStatusProjectionTest extends TestCase
         self::heardFrom(self::CHAIN, ValidatorStatusProjection::STALE_AFTER + 1);
 
         self::assertTrue(ValidatorStatusProjection::isStale(self::CHAIN));
-        self::assertSame('unknown', ValidatorStatusProjection::effective($stored, self::CHAIN));
+        self::assertSame('unknown', ValidatorStatusProjection::effective($stored, self::CHAIN, null));
     }
 
     public function testAChainNeverHeardFromReadsUnknown(): void
     {
         self::assertTrue(ValidatorStatusProjection::isStale(self::CHAIN));
-        self::assertSame('unknown', ValidatorStatusProjection::effective('active', self::CHAIN));
+        self::assertSame('unknown', ValidatorStatusProjection::effective('active', self::CHAIN, null));
     }
 
     public function testARowWithNoChainReadsUnknown(): void
     {
         self::heardFrom(0, 10);
 
-        self::assertSame('unknown', ValidatorStatusProjection::effective('active', 0));
-        self::assertSame('unknown', ValidatorStatusProjection::effective('active', -3));
+        self::assertSame('unknown', ValidatorStatusProjection::effective('active', 0, null));
+        self::assertSame('unknown', ValidatorStatusProjection::effective('active', -3, null));
     }
 
     /** The same answer the admin notice gets, at every age around the window. */
@@ -185,6 +185,7 @@ final class ValidatorStatusProjectionTest extends TestCase
             'jailed_count'      => '0',
             'fetched_at'        => '2026-08-01 00:00:00',
             'chain_id'          => (string) $chainId,
+            'last_indexed_at'   => null,
         ];
 
         self::assertSame('active', $signals->invoke(null, 'validator', 9, [$row(1)])['status'] ?? 'missing');
