@@ -1353,22 +1353,38 @@ final class ValidatorRepository
     // ── Admin queries (ChainsPage) ──────────────────────────────────────────
 
     /**
-     * Get active validators for a chain. Admin enrichment use.
+     * A chain's validators that are not stored as inactive, largest stake
+     * first. Read by the Hall chain preview (HallsService).
+     *
+     * $listedSince, when given, keeps only rows a clean index run of the
+     * chain returned at or after that instant (`last_indexed_at >= it`). The
+     * Hall preview passes ValidatorStatusProjection::unseenCutoff(), so a
+     * validator the chain no longer lists - stored `active` with the rank and
+     * stake of its last run - cannot fill a preview slot. NULL (no cutoff
+     * yet) filters nothing, the same rule the projection applies.
      *
      * @return list<ValidatorRow>
      */
-    public static function getActiveForChain(int $chainId, int $limit = 500): array
+    public static function getActiveForChain(int $chainId, int $limit = 500, ?string $listedSince = null): array
     {
         global $wpdb;
         $table = self::table();
 
+        $listedSql = '';
+        $params    = [$chainId];
+        if ($listedSince !== null) {
+            $listedSql = ' AND last_indexed_at >= %s';
+            $params[]  = $listedSince;
+        }
+        $params[] = $limit;
+
         /** @var list<ValidatorRow>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE chain_id = %d AND status != 'inactive'
+             WHERE chain_id = %d AND status != 'inactive'{$listedSql}
              ORDER BY total_stake DESC
              LIMIT %d",
-            $chainId, $limit
+            ...$params
         ));
 
         return $rows ?: [];

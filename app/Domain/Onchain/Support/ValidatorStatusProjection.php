@@ -129,6 +129,29 @@ final class ValidatorStatusProjection
     }
 
     /**
+     * Does the projection hide this stored row? True on a stale chain, or for
+     * an `active` row its chain no longer lists: exactly when effective()
+     * replaces the stored status with `unknown`.
+     *
+     * A hidden row's figures are as old as its status. The index writes rank
+     * and stake only on rows it returns, so a row it stopped returning keeps
+     * the rank and stake of its last run, which a listed validator may now
+     * hold. A reader that shows those figures beside the status serves them
+     * as null when this is true, so the status and the figures always come
+     * from the same decision.
+     *
+     * ⚠ It is NOT "the status reads unknown". A stored `unknown` on a current
+     * chain is not hidden: it is what a fetch saw (or a new row), and its
+     * figures are as current as its status.
+     *
+     * ⚠ $lastIndexedAt IS REQUIRED, as for effective().
+     */
+    public static function hidesStoredRow(string $status, int $chainId, ?string $lastIndexedAt): bool
+    {
+        return self::isStale($chainId) || self::readsUnseen($status, $chainId, $lastIndexedAt);
+    }
+
+    /**
      * The status a member sees: the stored one, or `unknown` on a stale chain
      * or for an `active` row its chain no longer lists.
      *
@@ -137,7 +160,7 @@ final class ValidatorStatusProjection
      */
     public static function effective(string $status, int $chainId, ?string $lastIndexedAt): string
     {
-        return self::isStale($chainId) || self::readsUnseen($status, $chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
+        return self::hidesStoredRow($status, $chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
     }
 
     /**

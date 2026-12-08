@@ -38,6 +38,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -433,8 +434,39 @@ final class HallsService
         // Ordered by total_stake DESC in the repository — the "who secures
         // this chain" question a newcomer actually has.
         return self::previewFromRows(
-            ValidatorRepository::getActiveForChain($chainId, self::PREVIEW_LIMIT),
+            self::previewValidatorRows($chainId),
             CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT)
+        );
+    }
+
+    /**
+     * The validator rows a Hall previews: only validators the chain still
+     * lists, by the same rules as the status members see
+     * (ValidatorStatusProjection).
+     *
+     * - A stale chain previews none: nothing it stores is current.
+     * - A chain with an unseen cutoff previews only rows its recent clean
+     *   index runs returned. A validator that left the set keeps its last
+     *   rank and stake, so without this it could take a "who secures this
+     *   chain" slot it no longer holds.
+     * - A chain without a cutoff yet (fewer than two clean runs) previews
+     *   as before.
+     *
+     * Bounded: one LIMIT PREVIEW_LIMIT read, plus the projection's per-chain
+     * memoised checks.
+     *
+     * @return list<object>
+     */
+    private static function previewValidatorRows(int $chainId): array
+    {
+        if (ValidatorStatusProjection::isStale($chainId)) {
+            return [];
+        }
+
+        return ValidatorRepository::getActiveForChain(
+            $chainId,
+            self::PREVIEW_LIMIT,
+            ValidatorStatusProjection::unseenCutoff($chainId)
         );
     }
 
