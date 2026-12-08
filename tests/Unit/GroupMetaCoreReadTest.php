@@ -99,6 +99,43 @@ final class GroupMetaCoreReadTest extends TestCase
         self::assertSame($weighting, $ctx->trustWeightingEnabled);
     }
 
+    // ── topic Halls 3b: an unpublished Hall has no context ─────────────
+
+    /** @return iterable<string, array{0: string, 1: string, 2: GroupType|null}> */
+    public static function statuses(): iterable
+    {
+        yield 'a published Hall'              => ['hall', 'publish', GroupType::Hall];
+        yield 'an archived Hall'              => ['hall', 'private', null];
+        yield 'a draft Hall'                  => ['hall', 'draft', null];
+        yield 'a trashed Hall'                => ['hall', 'trash', null];
+        yield 'an unpublished plain group'    => ['', 'private', GroupType::User];
+        yield 'an unpublished holder group'   => ['holders', 'draft', GroupType::Nft];
+    }
+
+    /**
+     * ⭐ An archived (unpublished) Hall resolves like a missing group, so
+     * every door by its id is a 404. Halls only: other groups are unchanged.
+     */
+    #[DataProvider('statuses')]
+    public function testAnUnpublishedHallHasNoContext(string $kind, string $status, ?GroupType $type): void
+    {
+        self::core(self::GROUP, $kind === '' ? [] : ['_bcc_group_kind' => [$kind]]);
+        $GLOBALS['__f463_status'] = [self::GROUP => $status];
+
+        $ctx = (new GroupContextResolver())->forGroup(self::GROUP);
+
+        self::assertSame($type, $ctx?->type);
+    }
+
+    /** The batch path (lists) resolves through forGroup(), so it agrees. */
+    public function testTheBatchPathAgrees(): void
+    {
+        self::core(self::GROUP, ['_bcc_group_kind' => ['hall']]);
+        $GLOBALS['__f463_status'] = [self::GROUP => 'private'];
+
+        self::assertSame([], array_filter((new GroupContextResolver())->forManyGroups([self::GROUP])));
+    }
+
     // ── it delegates to core, never get_post_meta() ────────────────────
 
     /**
@@ -203,6 +240,8 @@ final class GroupMetaCoreReadTest extends TestCase
                     {
                         public int $ID = 0;
                         public string $post_type = '';
+                        // WordPress's own default (the resolver reads it for a Hall).
+                        public string $post_status = 'publish';
                     }
                 }
             }
@@ -216,6 +255,7 @@ final class GroupMetaCoreReadTest extends TestCase
                     $post = new \WP_Post();
                     $post->ID = (int) $id;
                     $post->post_type = $type;
+                    $post->post_status = $GLOBALS['__f463_status'][(int) $id] ?? 'publish';
                     return $post;
                 }
                 function get_post_meta($id, $key = '', $single = false)

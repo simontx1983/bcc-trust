@@ -194,6 +194,23 @@ final class BlogTabGroupVisibilityTest extends TestCase
     }
 
     /**
+     * Topic Halls 3b (F-597): an archived Hall's group-blog posts stay off the
+     * Blog tab for its own members too. Membership lifts the closed group (4),
+     * never the archived Hall (5).
+     */
+    public function testAMemberOfAnArchivedHallIsStillDeniedItsPosts(): void
+    {
+        $this->session(self::VISITOR);
+        PeepSoGroupRepository::$strictNonOpen = [3, 4, 5];
+        PeepSoGroupRepository::$memberships   = [4, 5];
+        \BCC\Trust\Onchain\Repositories\HallRepository::$unpublished = [5];
+
+        $this->service()->getUserBlog(self::OWNER, self::VISITOR);
+
+        self::assertSame([3, 5], array_values((array) $this->lastCall()['restrictedGroupIds']));
+    }
+
+    /**
      * The STRICT lookup must be the one consulted. The lenient stub returns
      * a sentinel the strict one never does, so reaching for the wrong seam
      * shows up here instead of silently under-restricting in production.

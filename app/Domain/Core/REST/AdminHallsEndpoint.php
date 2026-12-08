@@ -2,10 +2,12 @@
 /**
  * Admin Halls API (F-597, topic Halls step 3a). Site administrators only.
  *
- *   GET   /bcc/v1/admin/halls       — every published Hall (kind, chain, q filters)
- *   POST  /bcc/v1/admin/halls       — create a topic Hall
- *   GET   /bcc/v1/admin/halls/{id}  — one Hall, in any post status
- *   PATCH /bcc/v1/admin/halls/{id}  — edit a Hall's name, description or topic label
+ *   GET   /bcc/v1/admin/halls                 — published Halls, or archived ones (status, kind, chain, q filters)
+ *   POST  /bcc/v1/admin/halls                 — create a topic Hall
+ *   GET   /bcc/v1/admin/halls/{id}            — one Hall, in any post status
+ *   PATCH /bcc/v1/admin/halls/{id}            — edit a Hall's name, description or topic label
+ *   POST  /bcc/v1/admin/halls/{id}/archive    — archive a Hall (re-asks `current_password`)
+ *   POST  /bcc/v1/admin/halls/{id}/unarchive  — bring an archived Hall back
  *
  * Every refusal carries `error.data.reason` (and `field` / `rule` for a bad
  * value): admin UIs key their copy on the code and `data`, never on the
@@ -56,6 +58,8 @@ final class AdminHallsEndpoint
                     'page_size' => ['type' => 'integer', 'default' => self::DEFAULT_PAGE_SIZE, 'minimum' => 1, 'maximum' => self::MAX_PAGE_SIZE, 'sanitize_callback' => 'absint'],
                     // chain | topic; the handler refuses anything else (as GET /halls does).
                     'kind'      => ['sanitize_callback' => 'sanitize_key'],
+                    // active (default) | archived; the handler refuses anything else.
+                    'status'    => ['sanitize_callback' => 'sanitize_key'],
                     'chain'     => ['type' => 'string', 'sanitize_callback' => 'sanitize_text_field'],
                     'q'         => [
                         'type'              => 'string',
@@ -99,6 +103,25 @@ final class AdminHallsEndpoint
                 ],
             ],
         ]);
+
+        // A password is never sanitized: it is checked exactly as typed.
+        register_rest_route(self::ROUTE_NAMESPACE, '/admin/halls/(?P<id>\d+)/archive', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'callback'            => [$instance, 'archive'],
+            'permission_callback' => [BearerAuth::class, 'requireAdmin'],
+            'args'                => [
+                'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+            ],
+        ]);
+
+        register_rest_route(self::ROUTE_NAMESPACE, '/admin/halls/(?P<id>\d+)/unarchive', [
+            'methods'             => WP_REST_Server::CREATABLE,
+            'callback'            => [$instance, 'unarchive'],
+            'permission_callback' => [BearerAuth::class, 'requireAdmin'],
+            'args'                => [
+                'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+            ],
+        ]);
     }
 
     public function list(WP_REST_Request $request): WP_REST_Response
@@ -116,12 +139,73 @@ final class AdminHallsEndpoint
         if (mb_strlen($query) > CardsListEndpoint::Q_MAX_LENGTH) {
             return self::noStore(ApiResponse::error('bcc_invalid_request', sprintf('q must be at most %d characters.', CardsListEndpoint::Q_MAX_LENGTH), 400, ['reason' => 'invalid_value', 'field' => 'q', 'rule' => 'too_long']));
         }
+        $status = (string) $request->get_param('status');
+        $status = $status === '' ? 'active' : $status;
+        if (!in_array($status, AdminHallsService::STATUSES, true)) {
+            return self::noStore(ApiResponse::error('bcc_invalid_request', 'status must be one of: ' . implode(', ', AdminHallsService::STATUSES) . '.', 400, ['reason' => 'invalid_value', 'field' => 'status', 'rule' => 'format']));
+        }
         $chainRaw = $request->get_param('chain');
         $chain    = is_string($chainRaw) && $chainRaw !== '' ? $chainRaw : null;
         $page     = max(1, (int) $request->get_param('page'));
         $pageSize = max(1, min(self::MAX_PAGE_SIZE, (int) ($request->get_param('page_size') ?: self::DEFAULT_PAGE_SIZE)));
 
-        return self::noStore(ApiResponse::ok(self::service()->list($page, $pageSize, $kind, $chain, $query)));
+        $result = self::service()->list($page, $pageSize, $kind, $chain, $query, $status);
+        if (isset($result['error'])) {
+            return self::noStore(ApiResponse::error($result['error'], $result['message'], self::statusForCode($result['error'])));
+        }
+
+        return self::noStore(ApiResponse::ok($result));
+    }
+
+    /**
+     * Archive a Hall. The body carries `current_password`; see
+     * AdminHallsService::archive() for every refusal and its order.
+     *
+     * @param WP_REST_Request<array<string, mixed>> $request
+     */
+    public function archive(WP_REST_Request $request): WP_REST_Response
+    {
+        $gateError = self::adminGate();
+        if ($gateError !== null) {
+            return $gateError;
+        }
+
+        return self::statusChange(self::service()->archive((int) $request->get_param('id'), $request, get_current_user_id()));
+    }
+
+    /** @param WP_REST_Request<array<string, mixed>> $request */
+    public function unarchive(WP_REST_Request $request): WP_REST_Response
+    {
+        $gateError = self::adminGate();
+        if ($gateError !== null) {
+            return $gateError;
+        }
+
+        return self::statusChange(self::service()->unarchive((int) $request->get_param('id'), get_current_user_id()));
+    }
+
+    /**
+     * An archive or unarchive result as a response: 200 `{hall,
+     * audit_degraded}`, or the refusal in the envelope. A rate-limited
+     * refusal also carries `Retry-After`. Public, as createStatus() is, so
+     * the mapping is tested on its own.
+     *
+     * @param array<string, mixed> $result
+     */
+    public static function statusChange(array $result): WP_REST_Response
+    {
+        if (!isset($result['error'])) {
+            return self::noStore(ApiResponse::ok($result));
+        }
+
+        $code     = (string) $result['error'];
+        $data     = is_array($result['data'] ?? null) ? $result['data'] : [];
+        $response = ApiResponse::error($code, (string) ($result['message'] ?? ''), self::statusForCode($code), $data);
+        if ($code === 'bcc_rate_limited') {
+            $response->header('Retry-After', (string) (int) ($data['retry_after'] ?? 60));
+        }
+
+        return self::noStore($response);
     }
 
     public function create(WP_REST_Request $request): WP_REST_Response
@@ -240,9 +324,11 @@ final class AdminHallsEndpoint
         return match ($code) {
             'bcc_unauthorized'    => 401,
             'bcc_forbidden'       => 403,
+            'bcc_step_up_failed'  => 403,
             'bcc_not_found'       => 404,
             'bcc_invalid_request' => 400,
             'bcc_conflict'        => 409,
+            'bcc_rate_limited'    => 429,
             default               => 503,
         };
     }
