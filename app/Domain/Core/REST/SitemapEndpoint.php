@@ -63,10 +63,11 @@ final class SitemapEndpoint
      * `limit=1000` and walks up to MAX_SCAN_PAGES = 200 pages per section
      * before giving up (bcc-frontend `src/lib/seo/public-index.ts`), and
      * the scan is all-or-nothing: one refused page fails the whole
-     * section, which this route reports as 503 and the crawler answers by
-     * keeping its last good copy. A large index can therefore need more
-     * pages in one rebuild than this window allows, and the cost of the
-     * refusal is a whole section rather than one page.
+     * section. This route answers that page 429; it is the FRONTEND's
+     * sitemap route that turns the failed section into the 503 a crawler
+     * answers by keeping its last good copy. A large index can therefore
+     * need more pages in one rebuild than this window allows, and the
+     * cost of the refusal is a whole section rather than one page.
      *
      * The figure is unchanged here — raising it is a decision
      * (F-624 part 2).
