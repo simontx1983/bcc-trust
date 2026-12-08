@@ -1333,9 +1333,16 @@ add_action(\BCC\Trust\Onchain\Services\PageOwnershipAligner::HOOK, static functi
 });
 add_action(\BCC\Trust\Onchain\Services\PageOwnershipAligner::SWEEP_HOOK, [\BCC\Trust\Onchain\Services\PageOwnershipAligner::class, 'sweep']);
 // The bells for a committed validator relationship change.
-add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = []): void {
-    \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged($action, $pageId, $subjectUserId, $actorId, $linkId, $replaced);
-}, 10, 6);
+add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void {
+    // The hook is public, so the actor kind is NORMALISED here rather than
+    // trusted: anything that is not one of the three documented kinds is
+    // treated as absent, which is the staff-path default the dispatcher
+    // documents, so an unrecognised value loses no notification. Narrowing
+    // at this boundary is what lets the dispatcher keep the precise union
+    // in its signature instead of accepting any string.
+    $kind = in_array($actorKind, ['member', 'staff', 'system'], true) ? $actorKind : null;
+    \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged($action, $pageId, $subjectUserId, $actorId, $linkId, $replaced, $kind);
+}, 10, 7);
 // A Solana node-key owner replaced by the owner key is also told by email
 // (rev 3.13 §3). The mailer never throws.
 add_action('bcc_validator_relationship_changed', static function (string $action, int $pageId, int $subjectUserId): void {

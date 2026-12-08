@@ -548,11 +548,33 @@ final class ValidatorRelationshipService
 
                 return [
                     'appended' => $appended,
-                    'release'  => static function () use ($claimId, $revoked, $reason): void {
+                    'release'  => static function () use ($claimId, $revoked, $reason, $actorKind, $actorId): void {
                         self::safely('revoke_followups', static fn () => ClaimService::afterRevokeCommitted($claimId, $revoked, $reason, true));
                         foreach (array_values(array_unique(array_merge($revoked['mirror_page_ids'], $revoked['bound_page_ids']))) as $page) {
                             self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                         }
+                        // F-644 — tell the member their ownership ended,
+                        // the way a staff end already tells them. This path
+                        // raised nothing at all: the only bell was the
+                        // weekly re-verify sweep's CLAIM_BADGE_REMOVED, and
+                        // only in enforce mode, so a wallet unlink took a
+                        // verified badge away in silence.
+                        //
+                        // The page and the subject are read from the REVOKED
+                        // row, the same two values the `owner_revoked` log
+                        // entry above names, so the bell and the log cannot
+                        // disagree about which page ended. A revoked claim
+                        // bound to no page gives 0, which the dispatcher
+                        // already refuses.
+                        self::changed(
+                            'owner_revoked',
+                            (int) ($revoked['mirror_page_ids'][0] ?? ($revoked['bound_page_ids'][0] ?? 0)),
+                            (int) $revoked['user_id'],
+                            $actorId,
+                            $claimId,
+                            [],
+                            $actorKind
+                        );
                     },
                 ];
             }, static function (array $done): array {
@@ -810,12 +832,21 @@ final class ValidatorRelationshipService
     /**
      * Announce a committed relationship change (notifications listen).
      *
+     * ⚠ `$actorKind` decides the AUDIENCE, never the wording. The staff
+     * paths and both supersede paths leave it null, which means exactly
+     * what it meant before: every administrator plus the member. A member
+     * or system end passes its own kind and the dispatcher narrows the
+     * audience from there — the rule, and why each case is what it is,
+     * lives in one place, {@see
+     * \BCC\Trust\Core\Services\NotificationDispatcher::onValidatorRelationshipChanged()}.
+     *
      * @param list<int> $replaced
+     * @param 'member'|'staff'|'system'|null $actorKind
      */
-    private static function changed(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = []): void
+    private static function changed(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
     {
         try {
-            do_action('bcc_validator_relationship_changed', $action, $pageId, $subjectUserId, $actorId, $linkId, $replaced);
+            do_action('bcc_validator_relationship_changed', $action, $pageId, $subjectUserId, $actorId, $linkId, $replaced, $actorKind);
         } catch (\Throwable $e) {
             \BCC\Core\Log\Logger::warning('[bcc-trust] relationship change listener failed', ['action' => $action, 'error' => $e->getMessage()]);
         }
