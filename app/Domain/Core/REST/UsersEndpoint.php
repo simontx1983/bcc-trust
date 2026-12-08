@@ -580,8 +580,23 @@ final class UsersEndpoint
 
     public function endorsements(WP_REST_Request $request): WP_REST_Response
     {
-        // Per-handle bucket so a hot profile can't starve the rest of the
-        // namespace; matches /endorsements/mine throttle posture.
+        // ⚠ ONE SHARED BUCKET, not per handle. The action string carries
+        // no handle and no `$key`, so every caller of every handle counts
+        // against the same 30/60; and the route is public
+        // (`__return_true` at registration), so a signed-out caller falls
+        // back to Throttle's anonymous key, which is an IP subnet.
+        // Server-side reads from the frontend therefore arrive from one
+        // address and share a single bucket between them.
+        //
+        // ⛔ It does NOT match /endorsements/mine, which is where that
+        // claim came from. The identical three arguments ARE per-user
+        // there, because that route requires `is_user_logged_in()`, so
+        // `get_current_user_id()` is never 0. The same call shape means
+        // different things on an authenticated route and a public one,
+        // which is how this comment came to be wrong.
+        //
+        // The figure is unchanged here: sizing a shared bucket is a
+        // decision, not a comment fix (F-624 part 2).
         if (!Throttle::allow('users_endorsements', 30, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
         }

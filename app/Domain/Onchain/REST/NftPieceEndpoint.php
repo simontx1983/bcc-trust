@@ -51,10 +51,19 @@ final class NftPieceEndpoint
     private const SUPPORTED_CHAIN_SLUGS = ['ethereum', 'solana', 'cosmos'];
 
     /**
-     * Per-caller throttle, the figure api-contract-v1.md §4.17 already
-     * documents ("60/min/user (anonymous: 60/min/IP)") but the route never
-     * enforced (F-154). Throttle::allow keys anonymous callers by /24 or
-     * /64 subnet, signed-in callers by user id.
+     * The request throttle api-contract-v1.md §4.17 already documents
+     * ("60/min/user (anonymous: 60/min/IP)") but the route never enforced
+     * (F-154). `Throttle::allow` keys signed-in callers by user id and
+     * anonymous ones by IP subnet — /24 for IPv4 and /48 for IPv6, NOT
+     * /64 as this note used to say. A /48 is the standard end-site
+     * allocation, which is why bcc-core's `normalizeIpToSubnet()` and
+     * bcc-trust's own RateLimiter both settle on it.
+     *
+     * ⚠ So "per caller" holds for SIGNED-IN callers only. The piece page
+     * renders server-side and sends a bearer only when the viewer has one,
+     * so signed-out readers arrive from the frontend's own address and
+     * share a single 60/60 bucket between them. Sizing that is a decision
+     * (F-624 part 2); the figures here are unchanged.
      */
     private const RATE_LIMIT  = 60;
     private const RATE_WINDOW = 60;
