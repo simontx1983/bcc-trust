@@ -377,19 +377,22 @@ final class ValidatorGroupsEndpoint
             ? (string) $row->page_slug
             : null;
 
+        // F-584: the status reads `unknown` while the chain has stopped
+        // answering (a row with no chain id cannot be shown as current
+        // either), or for an `active` row its clean index runs no longer
+        // list. F-635: the stake and delegator figures are as old as that
+        // status, so the same decision serves them as null.
+        $hidden = ValidatorStatusProjection::hidesStoredRow((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null);
+
         return [
             'moniker'           => $row->moniker !== null && $row->moniker !== '' ? (string) $row->moniker : null,
             'chain_name'        => isset($row->chain_name) && $row->chain_name !== '' ? (string) $row->chain_name : null,
-            // F-584: `unknown` while the chain has stopped answering (a row
-            // with no chain id cannot be shown as current either), or for an
-            // `active` row its clean index runs no longer list.
-            'status'            => ValidatorStatusProjection::isStale((int) ($row->chain_id ?? 0))
-                    || ValidatorStatusProjection::readsUnseen((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null)
+            'status'            => $hidden
                 ? ValidatorStatusProjection::UNKNOWN
                 : ($row->status !== null && $row->status !== '' ? (string) $row->status : null),
             'commission'        => $row->commission_rate !== null ? (float) $row->commission_rate : null,
-            'total_stake'       => $row->total_stake !== null ? (float) $row->total_stake : null,
-            'delegator_count'   => $row->delegator_count !== null ? (int) $row->delegator_count : null,
+            'total_stake'       => !$hidden && $row->total_stake !== null ? (float) $row->total_stake : null,
+            'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
             'min_stake_display' => self::formatMinStakeDisplay($minStake, $row->native_token),
             // CardUrlMap is the locked kind→URL composer — never inline
             // the '/v/' prefix.

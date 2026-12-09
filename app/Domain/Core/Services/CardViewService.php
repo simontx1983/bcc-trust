@@ -1772,20 +1772,25 @@ final class CardViewService
         $uptime = $row->uptime_30d !== null ? (float) $row->uptime_30d / 100.0 : null;
         $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
 
+        // F-584: the status reads `unknown` while the chain has stopped
+        // answering, or once its clean index runs no longer list this
+        // validator. F-635: the rank, stake and delegator figures are as old
+        // as that status (the index writes them only on rows it returns), so
+        // the same decision serves them as null.
+        $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
+
         return [
-            // F-584: `unknown` while the chain has stopped answering, or
-            // once its clean index runs no longer list this validator.
-            'status'            => ValidatorStatusProjection::effective((string) $row->status, (int) $row->chain_id, $row->last_indexed_at),
+            'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
             'uptime_30d'        => $uptime,
             'commission_rate'   => $comm,
-            'voting_power_rank' => $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
+            'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             // Stakes are DECIMAL(30,8); preserve precision by passing
             // through as strings. The frontend formats with a chain-aware
             // helper rather than parsing as float (which would clip
             // precision for large Cosmos stake amounts).
-            'total_stake'       => $row->total_stake,
-            'self_stake'        => $row->self_stake,
-            'delegator_count'   => $row->delegator_count !== null ? (int) $row->delegator_count : null,
+            'total_stake'       => $hidden ? null : $row->total_stake,
+            'self_stake'        => $hidden ? null : $row->self_stake,
+            'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
             'jailed_count'      => $row->jailed_count !== null ? (int) $row->jailed_count : null,
             'last_fetched_at'   => self::formatIso8601($row->fetched_at),
         ];

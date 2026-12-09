@@ -67,6 +67,65 @@ final class PageDiscoveryRepository
     }
 
     /**
+     * F-635: the self-stake of the `v_chain` row AS ITS CARD SHOWS IT: the
+     * stored `self_stake`, or NULL for a row the status projection hides
+     * (CardViewService serves `onchain_signals.self_stake` as null for it).
+     * The `min_self_stake` floor and `sort=self_stake` both read this, so a
+     * hidden row is filtered and ordered as a row with no stake reading.
+     *
+     * The row is SHOWN, in SQL, by the rule of
+     * {@see \BCC\Trust\Onchain\Support\ValidatorStatusProjection::hidesStoredRow()}
+     * negated: its chain is current ($chainIds), and, on a chain with an
+     * unseen cutoff, it is not a stored `active` row the chain's clean index
+     * runs no longer list (`status <> 'active' OR last_indexed_at >= cutoff`;
+     * a NULL `last_indexed_at` fails the comparison, as isUnseen() treats it).
+     * Any other row, and every row when no chain is current, is NULL.
+     *
+     * Appends its placeholders' values to $params in the order they appear:
+     * the IN list of current chains without a cutoff, then for each chain
+     * with one its id, the judged status and the cutoff.
+     *
+     * @param array<int, int|string> $chainIds the current chains
+     * @param array<int, string> $cutoffs chain id => unseen cutoff
+     * @param array<int|float|string> $params the statement's values so far, in placeholder order
+     */
+    private static function shownSelfStakeSql(array $chainIds, array $cutoffs, array &$params): string
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $chainIds),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        $plain      = [];
+        $pairTerms  = [];
+        $pairParams = [];
+        foreach ($ids as $chainId) {
+            $cutoff = $cutoffs[$chainId] ?? null;
+            if (is_string($cutoff) && $cutoff !== '') {
+                $pairTerms[]  = '(v_chain.chain_id = %d AND (v_chain.status <> %s OR v_chain.last_indexed_at >= %s))';
+                $pairParams[] = $chainId;
+                $pairParams[] = \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES;
+                $pairParams[] = $cutoff;
+            } else {
+                $plain[] = $chainId;
+            }
+        }
+
+        $terms = $pairTerms;
+        if ($plain !== []) {
+            array_unshift($terms, 'v_chain.chain_id IN (' . implode(',', array_fill(0, count($plain), '%d')) . ')');
+        }
+        if ($terms === []) {
+            // No current chain: no row shows a self-stake.
+            $terms = ['1 = 0'];
+        }
+
+        $params = array_merge($params, $plain, $pairParams);
+
+        return 'CASE WHEN ' . implode(' OR ', $terms) . ' THEN v_chain.self_stake ELSE NULL END';
+    }
+
+    /**
      * Query the denormalized read model table for discovery pages.
      *
      * @param string[] $types
@@ -75,6 +134,12 @@ final class PageDiscoveryRepository
      * @param array<int, string> $status_unseen_cutoffs chain id => the instant a validator's
      *        `last_indexed_at` must reach to count as still listed on that chain; used only
      *        with a `status` filter, for chains in $status_chain_ids.
+     * @param array<int, int|string> $stake_chain_ids the chains whose validator figures are
+     *        current (F-635); used only with a `min_self_stake` floor or `sort=self_stake`,
+     *        where a row on any other chain has no self-stake (NULL). None hides every row.
+     * @param array<int, string> $stake_unseen_cutoffs chain id => the instant an `active`
+     *        row's `last_indexed_at` must reach to still have a self-stake on that chain,
+     *        whatever `status` was asked for; for chains in $stake_chain_ids.
      * @return array{rows: list<object>, total: int, pages: int, page: int}
      * @phpstan-return array{
      *   rows: list<object{
@@ -116,7 +181,9 @@ final class PageDiscoveryRepository
         string $status = '',
         ?float $min_self_stake = null,
         array $status_chain_ids = [],
-        array $status_unseen_cutoffs = []
+        array $status_unseen_cutoffs = [],
+        array $stake_chain_ids = [],
+        array $stake_unseen_cutoffs = []
     ): array {
         global $wpdb;
 
@@ -235,7 +302,10 @@ final class PageDiscoveryRepository
             }
         }
         if ($min_self_stake !== null) {
-            $where[]  = 'v_chain.self_stake >= %f';
+            // F-635: the floor reads the self-stake the row's card shows, so
+            // a hidden row (NULL) never clears it. Its placeholders bind
+            // before the floor's.
+            $where[]  = self::shownSelfStakeSql($stake_chain_ids, $stake_unseen_cutoffs, $params) . ' >= %f';
             $params[] = $min_self_stake;
         }
         if ($min_confidence > 0) {
@@ -269,14 +339,18 @@ final class PageDiscoveryRepository
             + rm.is_verified * 3.0
         )";
 
+        // Placeholders the ORDER BY carries; only the paged SELECT has one,
+        // so they bind after the WHERE's and before LIMIT/OFFSET.
+        $order_params = [];
         $orderby = match ($sort) {
             'endorsements' => 'rm.endorsement_count DESC',
             'newest'       => 'p.post_date DESC',
             'followers'    => 'rm.follower_count DESC',
             // Validator-only — v_chain present via $needs_validator_join.
-            // MySQL sorts NULL last under DESC, so validators with no stake
-            // reading fall to the bottom.
-            'self_stake'   => 'v_chain.self_stake DESC',
+            // F-635: orders by the self-stake the row's card shows. MySQL
+            // sorts NULL last under DESC, so validators with no stake
+            // reading, hidden rows among them, fall to the bottom.
+            'self_stake'   => self::shownSelfStakeSql($stake_chain_ids, $stake_unseen_cutoffs, $order_params) . ' DESC',
             default        => $ranking_expr . ' DESC',
         };
 
@@ -345,7 +419,7 @@ final class PageDiscoveryRepository
         // MySQL returns tied rows in no fixed order, so LIMIT/OFFSET pages
         // skipped or repeated pages that tied across a page boundary.
 
-        $all_params = array_merge($params, [$limit, $offset]);
+        $all_params = array_merge($params, $order_params, [$limit, $offset]);
 
         // The row shape is restated here because trustedRows() takes an
         // arbitrary SQL string and can only promise list<object>; this
