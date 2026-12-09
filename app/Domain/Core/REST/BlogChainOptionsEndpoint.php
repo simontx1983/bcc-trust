@@ -80,7 +80,8 @@ final class BlogChainOptionsEndpoint
                 'slug'     => (string) $chain->slug,
                 'name'     => (string) $chain->name,
                 'color'    => is_string($chain->color)    && $chain->color    !== '' ? $chain->color    : null,
-                'icon_url' => is_string($chain->icon_url) && $chain->icon_url !== '' ? $chain->icon_url : null,
+                // Sibling-host Media Library icon → this site (LocalUploadUrl).
+                'icon_url' => is_string($chain->icon_url) && $chain->icon_url !== '' ? \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase($chain->icon_url) : null,
             ];
         }
 

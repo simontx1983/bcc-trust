@@ -97,6 +97,16 @@ namespace {
              */
             public static ?array $capableUserIds = null;
 
+            /**
+             * Capabilities the current user lacks even when $can is true,
+             * for a gate that checks two of them (e.g. manage_options AND
+             * upload_files). Empty by default, so existing tests are
+             * unaffected.
+             *
+             * @var list<string>
+             */
+            public static array $deniedCaps = [];
+
             public static function reset(): void
             {
                 self::$can = true;
@@ -105,6 +115,7 @@ namespace {
                 self::$nonceChecks = [];
                 self::$knownUserIds = null;
                 self::$capableUserIds = null;
+                self::$deniedCaps = [];
             }
         }
     }
@@ -113,6 +124,9 @@ namespace {
         /** @param mixed ...$args */
         function current_user_can(...$args): bool
         {
+            if (in_array($args[0] ?? null, \BccAdminTestState::$deniedCaps, true)) {
+                return false;
+            }
             return \BccAdminTestState::$can;
         }
     }

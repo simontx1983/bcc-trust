@@ -652,7 +652,9 @@ final class BlogService
             // The ChainRow phpdoc declares `color: string|null` so this
             // narrows cleanly.
             $color   = is_string($chain->color)    ? $chain->color    : null;
-            $iconUrl = is_string($chain->icon_url) ? $chain->icon_url : null;
+            // A Media Library icon carries its host; a sibling-host copy
+            // (DB restore) is served from this site (LocalUploadUrl).
+            $iconUrl = is_string($chain->icon_url) ? \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase($chain->icon_url) : null;
             $chainRows[] = [
                 'id'       => (int) $chain->id,
                 'slug'     => (string) $chain->slug,

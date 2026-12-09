@@ -114,6 +114,47 @@ class ChainsPage
         // answers it moved. See NftDiscoveryPage::register_actions().
     }
 
+    /** Script handle for the Identity tab's Media Library picker. */
+    public const MEDIA_PICKER_HANDLE = 'bcc-media-url-picker';
+
+    /**
+     * admin_enqueue_scripts: the Media Library picker on the Identity tab.
+     *
+     * The tab's "Icon URL" field used to take a pasted link only.
+     * wp_enqueue_media() loads the core media modal (upload from the
+     * computer, or pick an image already in the library), and the picker
+     * script writes the chosen image's URL into that same field. The save
+     * is unchanged: the form still posts a URL, and handle_identity_save()
+     * still runs it through esc_url_raw().
+     *
+     * Only this page's Identity tab loads it, so the other tabs and the
+     * other onchain pages don't pay for the modal's scripts and templates.
+     * Without upload_files the modal is not loaded, the button stays hidden
+     * and the field works as before.
+     */
+    public static function enqueue_assets(string $hook): void
+    {
+        if (!str_ends_with($hook, '_page_' . self::PAGE_SLUG)) {
+            return;
+        }
+        $subtab = isset($_GET['subtab']) && is_string($_GET['subtab']) ? sanitize_key($_GET['subtab']) : '';
+        if ($subtab !== 'identity') {
+            return;
+        }
+        if (!current_user_can('manage_options') || !current_user_can('upload_files')) {
+            return;
+        }
+
+        wp_enqueue_media();
+        wp_enqueue_script(
+            self::MEDIA_PICKER_HANDLE,
+            BCC_TRUST_URL . 'assets/js/bcc-media-url-picker.js',
+            ['media-views'],
+            BCC_TRUST_VERSION,
+            true
+        );
+    }
+
     // ── AJAX: Validator Refresh ─────────────────────────────────────────────
 
     public static function ajax_refresh(): void
@@ -1474,7 +1515,9 @@ class ChainsPage
         </p>
 
         <?php foreach ($chains as $chain):
-            $cid = (int) $chain->id;
+            $cid     = (int) $chain->id;
+            $iconId  = 'bcc-chain-icon-url-' . $cid;
+            $iconUrl = is_string($chain->icon_url) ? $chain->icon_url : '';
         ?>
         <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"
               style="margin:0 0 12px 0;padding:12px;background:var(--bcc-bg-card);border:1px solid var(--bcc-border-strong);max-width:1100px;">
@@ -1492,9 +1535,19 @@ class ChainsPage
                               placeholder="Short description shown on this chain's Hall…"><?php echo esc_textarea($chain->description ?? ''); ?></textarea>
                 </div>
                 <div style="flex:0 0 240px;">
-                    <label style="display:block;font-weight:600;margin-bottom:4px;">Icon URL</label>
-                    <input type="url" name="icon_url" style="width:100%;"
-                           value="<?php echo esc_attr($chain->icon_url ?? ''); ?>" placeholder="https://…">
+                    <label for="<?php echo esc_attr($iconId); ?>" style="display:block;font-weight:600;margin-bottom:4px;">Icon URL</label>
+                    <input type="url" id="<?php echo esc_attr($iconId); ?>" name="icon_url" style="width:100%;"
+                           value="<?php echo esc_attr($iconUrl); ?>" placeholder="https://…">
+                    <?php /* The button stays hidden unless enqueue_assets() loaded the media modal; the picker script reveals it. */ ?>
+                    <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                        <img id="<?php echo esc_attr($iconId); ?>-preview" alt="" width="32" height="32"
+                             <?php if ($iconUrl !== ''): ?>src="<?php echo esc_url($iconUrl); ?>" style="object-fit:contain;"<?php else: ?>style="object-fit:contain;display:none;"<?php endif; ?>>
+                        <button type="button" class="button bcc-media-url-pick" hidden
+                                data-target="<?php echo esc_attr($iconId); ?>"
+                                data-preview="<?php echo esc_attr($iconId); ?>-preview"
+                                data-title="Choose a chain icon"
+                                data-button="Use this image">Choose image</button>
+                    </div>
                     <label style="display:block;font-weight:600;margin:8px 0 4px;">Color</label>
                     <input type="text" name="color" style="width:100px;" maxlength="7"
                            value="<?php echo esc_attr($chain->color ?? ''); ?>" placeholder="#RRGGBB">

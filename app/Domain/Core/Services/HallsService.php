@@ -544,7 +544,9 @@ final class HallsService
             'native_token' => self::nonEmptyString($row->native_token ?? null),
             'chain_type'   => (string) ($row->chain_type ?? ''),
             'explorer_url' => self::nonEmptyString($row->explorer_url ?? null),
-            'icon_url'     => self::nonEmptyString($row->icon_url ?? null),
+            // A Media Library icon is stored with its host baked in; a
+            // sibling-host copy (DB restore) is served from this site.
+            'icon_url'     => \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase(self::nonEmptyString($row->icon_url ?? null)),
             'color'        => self::nonEmptyString($row->color ?? null),
             'description'  => self::nonEmptyString($row->description ?? null),
         ];

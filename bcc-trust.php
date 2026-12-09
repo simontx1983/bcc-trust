@@ -2127,6 +2127,8 @@ add_action('plugins_loaded', function (): void {
                 'nonce'   => wp_create_nonce('wp_rest'),
             ]);
         }
+        // Chains ▸ Identity: the Media Library picker for the Icon URL field.
+        \BCC\Trust\Onchain\Admin\ChainsPage::enqueue_assets(is_string($hook) ? $hook : '');
     });
 
 }, 20);
