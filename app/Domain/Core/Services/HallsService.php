@@ -30,6 +30,7 @@ use BCC\Core\PeepSo\PeepSoGroupWriter;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\CardUrlMap;
+use BCC\Trust\Core\Support\GroupLeaveGuard;
 use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -766,17 +767,28 @@ final class HallsService
     /**
      * Remove the viewer from $groupId via PeepSo's canonical write path.
      *
-     * Atomic primary cleanup: if the user is leaving their primary Hall,
-     * we clear `bcc_primary_hall_group_id` BEFORE removing the membership
-     * so the pointer never dangles. Idempotent — leaving when not a
-     * member returns success with the non-member shape.
+     * The membership is read first, fail-closed, through the same decision
+     * the other leave routes use (GroupLeaveGuard::classify, F-667):
+     *   - the read failed       → bcc_unavailable, nothing written;
+     *   - the viewer is owner   → 403 `hall_owner`, and the writer is never
+     *                             called (it would refuse anyway, which used
+     *                             to surface as a non-retryable 503);
+     *   - no membership row     → the writer is not called; the idempotent
+     *                             200 below, as before (F-668);
+     *   - any other row (an active member, a pending row, a ban) goes to
+     *     the writer, which keeps a ban in place.
+     *
+     * The primary pointer is cleared only AFTER PeepSo accepts the leave,
+     * on purpose: a failed write must not strand a member with a cleared
+     * primary. Idempotent — leaving when not a member returns success with
+     * the non-member shape.
      *
      * @return array{
      *   ok: true,
      *   group_id: int,
      *   primary_cleared: bool,
      *   viewer_membership: array{is_member: false, is_primary: false, joined_at: null}
-     * }|array{error: string, message: string}
+     * }|array{error: string, message: string, data?: array{reason_code: string}}
      */
     public function leaveHall(int $viewerId, int $groupId): array
     {
@@ -790,10 +802,21 @@ final class HallsService
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
 
+        [$refusal, $status] = GroupLeaveGuard::classify($viewerId, $groupId);
+        if ($refusal === GroupLeaveGuard::UNAVAILABLE) {
+            return ['error' => 'bcc_unavailable', 'message' => 'Group membership service is unavailable.'];
+        }
+        if ($refusal === GroupLeaveGuard::OWNER) {
+            return [
+                'error'   => 'bcc_forbidden',
+                'message' => "A Hall's owner cannot leave it.",
+                'data'    => ['reason_code' => 'hall_owner'],
+            ];
+        }
+
         $wasPrimary = $this->loadPrimaryGroupId($viewerId) === $groupId;
 
-        $ok = PeepSoGroupWriter::leave($viewerId, $groupId);
-        if (!$ok) {
+        if ($status !== null && !PeepSoGroupWriter::leave($viewerId, $groupId)) {
             return ['error' => 'bcc_unavailable', 'message' => 'Group membership service is unavailable.'];
         }
 
