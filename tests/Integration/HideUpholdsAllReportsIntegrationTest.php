@@ -106,7 +106,7 @@ final class HideUpholdsAllReportsIntegrationTest extends TestCase
             self::assertSame(ModerationQueueService::STATUS_RESOLVED, $this->reportStatus($id), "report {$id} upheld");
         }
         self::assertSame(0, $this->reports->countPendingForTarget('feed_item', self::ACT_ID));
-        self::assertTrue($this->reports->hasUpheldForTarget('feed_item', self::ACT_ID));
+        self::assertTrue($this->reports->hasUpheldForTargetOrUnknown('feed_item', self::ACT_ID));
 
         // The Rank listener credits every upheld reporter: the hook carries the siblings.
         self::assertSame([[self::ACT_ID, self::ADMIN, $r1, [$r2]]], $this->firedArgs('bcc_content_hidden_by_admin'));

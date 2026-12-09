@@ -20,7 +20,7 @@ use PHPUnit\Framework\TestCase;
  * it must never read as an UPHELD report. Real SQL on both engines.
  *
  * Before the fix, restore wrote status 1 (the same value as "action taken").
- * ContentReportRepository::hasUpheldForTarget() — the Apprentice confirmation
+ * ContentReportRepository::hasUpheldForTargetOrUnknown() — the Apprentice confirmation
  * predicate — then VOIDED the author's confirmation, and
  * countUpheldByReporterSince() credited the reporters. An earlier admin
  * Hide's report also stayed upheld after the restore, and undoing a
@@ -74,14 +74,14 @@ final class ModerationRestoreIntegrationTest extends TestCase
 
         $hide = $this->service->resolve($r1, ModerationQueueService::ACTION_HIDE, self::ADMIN_1);
         self::assertTrue($hide['ok'] ?? false);
-        self::assertTrue($this->reports->hasUpheldForTarget('feed_item', self::TARGET), 'precondition: the hide upheld r1');
+        self::assertTrue($this->reports->hasUpheldForTargetOrUnknown('feed_item', self::TARGET), 'precondition: the hide upheld r1');
 
         $restore = $this->service->resolve($r2, ModerationQueueService::ACTION_RESTORE, self::ADMIN_2);
         self::assertTrue($restore['ok'] ?? false);
 
         self::assertSame(ModerationQueueService::STATUS_DISMISSED, $this->reportStatus($r2), 'the restored report is dismissed, never resolved');
         self::assertSame(ModerationQueueService::STATUS_DISMISSED, $this->reportStatus($r1), 'the earlier hide report is no longer upheld');
-        self::assertFalse($this->reports->hasUpheldForTarget('feed_item', self::TARGET), 'nothing voids the author any more');
+        self::assertFalse($this->reports->hasUpheldForTargetOrUnknown('feed_item', self::TARGET), 'nothing voids the author any more');
         self::assertSame(0, $this->reports->countUpheldByReporterSince(930001, '2000-01-01 00:00:00'));
         self::assertFalse($this->hidden->exists(self::TARGET));
 
@@ -103,7 +103,7 @@ final class ModerationRestoreIntegrationTest extends TestCase
         self::assertTrue($restore['ok'] ?? false);
 
         self::assertSame(ModerationQueueService::STATUS_DISMISSED, $this->reportStatus($r1));
-        self::assertFalse($this->reports->hasUpheldForTarget('feed_item', self::TARGET));
+        self::assertFalse($this->reports->hasUpheldForTargetOrUnknown('feed_item', self::TARGET));
         self::assertSame(0, $this->reports->countUpheldByReporterSince(930001, '2000-01-01 00:00:00'));
     }
 
