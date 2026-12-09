@@ -121,14 +121,26 @@ class ClaimService {
 
     /**
      * The Solana owner-key match reads the chain (two endpoints, up to
-     * {@see SolanaVoteAuthorityFetcher::DEADLINE} seconds), so it is limited
-     * per member AND per validator before any read. The route's own
-     * claim_entity limit runs first and counts every attempt.
+     * {@see SolanaVoteAuthorityFetcher::DEADLINE} seconds). The member limit
+     * runs before everything and counts every attempt; the validator limit
+     * counts chain READS: it is charged only when no recent settled answer
+     * is cached, just before the read. The route's own claim_entity limit
+     * runs first and counts every attempt.
      */
     private const OWNER_KEY_BUCKET          = 'solana_owner_key_claim';
     private const OWNER_KEY_MEMBER_LIMIT    = 5;
     private const OWNER_KEY_VALIDATOR_LIMIT = 20;
     private const OWNER_KEY_WINDOW          = 600;
+
+    /**
+     * A settled owner-key answer (`ok`: an agreed withdraw authority and node
+     * key) is reused on the claim path for up to this long, keyed by the
+     * stored chain, vote account and identity. One minute keeps a validator
+     * at about 10 reads per 10-minute window, under its limit of 20. The
+     * weekly sweep never reads this cache.
+     */
+    private const OWNER_KEY_ANSWER_TTL   = 60;
+    private const OWNER_KEY_ANSWER_GROUP = 'bcc_onchain';
 
     /**
      * F-303: the much tighter cap for COLLECTION matching, which the fix makes
@@ -420,11 +432,17 @@ class ClaimService {
      *    candidate (R5): the node key is proven only through its own
      *    challenge, so this path can never record it as a wallet proof.
      *  - No candidate wallet: no match, and nothing is read.
-     *  - Otherwise the member AND the validator are rate limited BEFORE the
-     *    read, and the read happens before any lock or transaction.
-     *  - Any answer that is not a settled withdraw authority (unconfigured,
-     *    unavailable, disagreement, not a vote account, another identity)
-     *    is `owner_key_unavailable`: "not now", nothing decided.
+     *  - Otherwise the member is rate limited first, on every attempt.
+     *  - A settled answer for the same stored chain, vote account and
+     *    identity from the last {@see self::OWNER_KEY_ANSWER_TTL} seconds is
+     *    reused: no read, and the validator limit is not charged. On a miss
+     *    the validator limit is charged, then the chain is read, before any
+     *    lock or transaction. So the validator limit counts chain reads,
+     *    not attempts.
+     *  - Only a settled answer is cached. Any answer that is not a settled
+     *    withdraw authority (unconfigured, unavailable, disagreement, not a
+     *    vote account, another identity) is `owner_key_unavailable`: "not
+     *    now", nothing decided, nothing cached.
      *
      * @param list<WalletWithChain> $wallets
      * @param EntityForClaim $entity
@@ -449,13 +467,22 @@ class ClaimService {
         }
         $candidates = array_slice($candidates, 0, self::MAX_WALLETS_PER_CLAIM_MATCH);
 
-        if (!Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_MEMBER_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_user_' . $userId)
-            || !Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_VALIDATOR_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_validator_' . (int) $entity->id)
-        ) {
-            return ['error' => self::ERROR_RATE_LIMITED, 'message' => 'Too many claim attempts. Please wait.'];
+        $refused = ['error' => self::ERROR_RATE_LIMITED, 'message' => 'Too many claim attempts. Please wait.'];
+        if (!Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_MEMBER_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_user_' . $userId)) {
+            return $refused;
         }
 
-        $answer = SolanaVoteAuthorityFetcher::fetch($vote, $identity);
+        $cacheKey = 'solana_owner_key_answer_' . hash('sha256', $chainId . '|' . $vote . '|' . $identity);
+        $answer   = self::settledOwnerKeyAnswer(wp_cache_get($cacheKey, self::OWNER_KEY_ANSWER_GROUP));
+        if ($answer === null) {
+            if (!Throttle::allow(self::OWNER_KEY_BUCKET, self::OWNER_KEY_VALIDATOR_LIMIT, self::OWNER_KEY_WINDOW, 'bcc_throttle_' . self::OWNER_KEY_BUCKET . '_validator_' . (int) $entity->id)) {
+                return $refused;
+            }
+            $answer = SolanaVoteAuthorityFetcher::fetch($vote, $identity);
+            if ($answer['ok'] === true) {
+                wp_cache_set($cacheKey, $answer, self::OWNER_KEY_ANSWER_GROUP, self::OWNER_KEY_ANSWER_TTL);
+            }
+        }
         if ($answer['ok'] !== true) {
             return [
                 'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
@@ -474,6 +501,27 @@ class ClaimService {
         }
 
         return ['match' => null];
+    }
+
+    /**
+     * A cached owner-key answer, if it is a settled one (an agreed withdraw
+     * authority and node key); anything else, including a miss, is null and
+     * is read afresh.
+     *
+     * @return array{ok: true, withdrawer: string, node: string}|null
+     */
+    private static function settledOwnerKeyAnswer(mixed $cached): ?array
+    {
+        if (!is_array($cached) || ($cached['ok'] ?? null) !== true) {
+            return null;
+        }
+        $withdrawer = $cached['withdrawer'] ?? null;
+        $node       = $cached['node'] ?? null;
+        if (!is_string($withdrawer) || $withdrawer === '' || !is_string($node) || $node === '') {
+            return null;
+        }
+
+        return ['ok' => true, 'withdrawer' => $withdrawer, 'node' => $node];
     }
 
     /**
