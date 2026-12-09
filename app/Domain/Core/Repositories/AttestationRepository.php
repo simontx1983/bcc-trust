@@ -455,7 +455,7 @@ final class AttestationRepository
         if (!in_array($kind, self::KINDS, true)) {
             return null;
         }
-        if ($forUpdate && !TransactionManager::isInRunTransaction()) {
+        if ($forUpdate && !\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new RuntimeException(
                 'AttestationRepository::findActiveOneByAttestorTargetKind('
                 . '… forUpdate=true) requires TransactionManager::run().'
@@ -1031,7 +1031,7 @@ final class AttestationRepository
         if (!in_array($targetKind, self::TARGET_KINDS, true) || $targetId <= 0) {
             return 0;
         }
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new RuntimeException(
                 'AttestationRepository::nextOrderInTarget() requires TransactionManager::run().'
             );
@@ -1077,7 +1077,7 @@ final class AttestationRepository
         ?string $contextNote,
         int $orderInTarget
     ): int {
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new RuntimeException(
                 'AttestationRepository::insert() requires TransactionManager::run().'
             );
@@ -1142,7 +1142,7 @@ final class AttestationRepository
         if ($id <= 0 || $attestorUserId <= 0) {
             return false;
         }
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new RuntimeException(
                 'AttestationRepository::softRevoke() requires TransactionManager::run().'
             );
@@ -2213,7 +2213,7 @@ final class AttestationRepository
         if ($id <= 0 || $attestorUserId <= 0) {
             return false;
         }
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new RuntimeException(
                 'AttestationRepository::markReaffirmed() requires TransactionManager::run().'
             );

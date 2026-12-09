@@ -583,7 +583,7 @@ class DisputeRepository
      */
     private static function createDisputeInTransaction(array $disputeData): array
     {
-        if (!TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException(
                 'DisputeRepository::createDisputeInTransaction() runs only inside TransactionManager::run().'
             );

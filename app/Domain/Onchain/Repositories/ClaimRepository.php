@@ -1572,7 +1572,7 @@ class ClaimRepository {
      */
     public static function revokeInTransaction(int $claimId): array
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::revokeInTransaction() must run inside a TransactionManager transaction');
         }
         if ($claimId <= 0) {
@@ -1695,7 +1695,7 @@ class ClaimRepository {
         int $chainId,
         array $pageIds
     ): array {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::writeRelationshipClaim() must run inside a TransactionManager transaction');
         }
         if ($userId <= 0 || $entityId <= 0 || !in_array($entityType, ['validator', 'collection'], true)
@@ -1834,7 +1834,7 @@ class ClaimRepository {
      */
     public static function teamRoleOnPageForUpdate(int $userId, int $pageId): ?string
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
             throw new \LogicException('ClaimRepository::teamRoleOnPageForUpdate() must run inside a TransactionManager transaction');
         }
         if ($userId <= 0 || $pageId <= 0) {
@@ -2221,10 +2221,17 @@ class ClaimRepository {
         ];
     }
 
-    /** @throws \LogicException when called outside a TransactionManager run */
+    /**
+     * The team-membership writes and FOR UPDATE reads run inside a
+     * transaction: asked of the connection (TransactionGuard::inside(), F-599),
+     * not TransactionManager's counter, so a transaction opened anywhere
+     * counts and a stale counter does not. The refusal is unchanged.
+     *
+     * @throws \LogicException when no transaction is open, or the connection cannot say
+     */
     private static function assertInRunTransaction(string $method): void
     {
-        if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside('ClaimRepository::' . $method)) {
             throw new \LogicException('ClaimRepository::' . $method . '() must run inside a TransactionManager transaction');
         }
     }
