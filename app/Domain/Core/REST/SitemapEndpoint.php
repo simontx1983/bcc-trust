@@ -8,13 +8,15 @@
  *   GET /bcc/v1/sitemap/groups?after=&limit=    open groups       (/communities/{slug})
  *   GET /bcc/v1/sitemap/announcements?after=&limit=
  *                                               validator-page announcements (/v/{slug}/a/{id}, F-678)
+ *   GET /bcc/v1/sitemap/blogs?after=&limit=     member blog posts (/u/{handle}/post/{code}, F-680)
  *
  * Each answers `{ items: [{ path, updated_at? }], next_after }`, keyset-paged
- * by id. `updated_at` (ISO 8601 UTC, F-678) is on pages, groups and
- * announcements; members carry none.
+ * by id. `updated_at` (ISO 8601 UTC, F-678) is on pages, groups,
+ * announcements and blog posts; members carry none.
  * `next_after` is the last id SCANNED, so a page can hold fewer items than
  * `limit` (eligibility is checked after the scan) and still have a next one;
- * it is null when the scan reached the end.
+ * it is null when the scan reached the end. The blogs section scans at most
+ * 200 per page whatever `limit` asks (PublicProfileIndex::blogsAfter()).
  *
  * ⚠ VIEWER-INDEPENDENT. What is listed is the anonymous answer, decided by
  * {@see \BCC\Trust\Core\Services\PublicProfileIndex}. This class never reads
@@ -54,10 +56,11 @@ final class SitemapEndpoint
     public const MAX_LIMIT     = PublicIndexRepository::PAGE_MAX;
 
     /**
-     * ⚠ ONE SHARED BUCKET. All four sections reach `respond()` below,
+     * ⚠ ONE SHARED BUCKET. All five sections reach `respond()` below,
      * which passes the same `'sitemap_index'` action with no `$key`, so
-     * members, pages, groups and announcements compete for this single
-     * 120/60. The routes
+     * members, pages, groups, announcements and blogs compete for this
+     * single 120/60. The blogs section's smaller page (200) means a walk of
+     * it takes up to five times as many requests as another section's. The routes
      * are anonymous by design, so Throttle falls back to an IP subnet; and
      * the sitemap client sends no token at all (bcc-frontend
      * `src/lib/api/sitemap-endpoints.ts` passes `token: null`), so these
@@ -85,7 +88,7 @@ final class SitemapEndpoint
 
     public static function register(): void
     {
-        // Four literal registrations, each with its own literal `methods`,
+        // Five literal registrations, each with its own literal `methods`,
         // so contract-parity's scan resolves every path AND method (a route
         // array built by a helper call is UNRESOLVED there, which fails CI).
         // Anonymous by design: this is the public index.
@@ -110,6 +113,12 @@ final class SitemapEndpoint
         register_rest_route(self::ROUTE_NAMESPACE, '/sitemap/announcements', [
             'methods'             => WP_REST_Server::READABLE,
             'callback'            => static fn (WP_REST_Request $request): WP_REST_Response => self::respond($request, 'announcements'),
+            'permission_callback' => '__return_true',
+            'args'                => self::args(),
+        ]);
+        register_rest_route(self::ROUTE_NAMESPACE, '/sitemap/blogs', [
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => static fn (WP_REST_Request $request): WP_REST_Response => self::respond($request, 'blogs'),
             'permission_callback' => '__return_true',
             'args'                => self::args(),
         ]);
@@ -146,7 +155,7 @@ final class SitemapEndpoint
     }
 
     /**
-     * @param 'members'|'pages'|'groups'|'announcements' $kind
+     * @param 'members'|'pages'|'groups'|'announcements'|'blogs' $kind
      */
     private static function respond(WP_REST_Request $request, string $kind): WP_REST_Response
     {
@@ -170,6 +179,7 @@ final class SitemapEndpoint
             'pages'         => $index->pagesAfter($after, $limit),
             'groups'        => $index->groupsAfter($after, $limit),
             'announcements' => $index->announcementsAfter($after, $limit),
+            'blogs'         => $index->blogsAfter($after, $limit),
         };
         if ($page === null) {
             $resp = ApiResponse::error('bcc_unavailable', 'The public index is temporarily unavailable.', 503);

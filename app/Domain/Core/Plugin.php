@@ -891,7 +891,11 @@ final class Plugin
     {
         return $this->publicProfileIndex ??= new Services\PublicProfileIndex(
             new Repositories\PublicIndexRepository($this->userInfoRepository()),
-            $this->groupContextResolver()
+            $this->groupContextResolver(),
+            // F-680: a blog post is listed only when its own permalink would
+            // show it to a signed-out visitor. Resolved lazily, so building
+            // the index does not build the feed stack.
+            fn (int $actId, int $viewerId): bool => $this->feedRankingService()->canView($actId, $viewerId)
         );
     }
 

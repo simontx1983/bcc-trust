@@ -1,7 +1,8 @@
 <?php
 /**
  * PublicIndexRepository — the SQL half of the public index (F-518, the app
- * sitemap): which members and pages a signed-out visitor may see listed.
+ * sitemap): which members, pages, announcements and blog posts a signed-out
+ * visitor may see listed.
  *
  * Every read here answers for an ANONYMOUS viewer, whoever is signed in.
  * Nothing reads the current user, so a signed-in or admin request can never
@@ -27,10 +28,12 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Feed\PostVisibilityLevel;
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
+use BCC\Trust\Core\Database\TableRegistry;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -39,6 +42,7 @@ if (!defined('ABSPATH')) {
 /**
  * @phpstan-type PublicPageRow array{id: int, slug: string, page_type: string, updated_gmt: string}
  * @phpstan-type PublicAnnouncementRow array{id: int, page_slug: string, updated_gmt: string}
+ * @phpstan-type PublicBlogRow array{id: int, code: string, author_id: int, updated_gmt: string}
  */
 final class PublicIndexRepository
 {
@@ -69,6 +73,21 @@ final class PublicIndexRepository
 
     /** The `_bcc_page_type` whose pages live at /v/{slug}, the only ones with announcements. */
     private const VALIDATOR_PAGE_TYPE = 'validator';
+
+    /**
+     * Largest page the blogs section reads (F-680). Smaller than PAGE_MAX
+     * because every candidate then costs a permalink check; keyset paging
+     * carries the rest to the next page.
+     */
+    public const BLOGS_PAGE_MAX = 200;
+
+    /** The module a member's blog post is written under (PeepSoActivityWriter's `blog`, 204). */
+    private const BLOG_MODULE = 'blog';
+
+    /** The post type behind a blog activity (PeepSoStatusWriter::createSelfBlogPost). */
+    private const BLOG_POST_TYPE = 'peepso-post';
+
+    private const ACTIVITIES_TABLE = 'peepso_activities';
 
     public function __construct(private readonly UserInfoRepository $userInfo)
     {
@@ -276,6 +295,98 @@ final class PublicIndexRepository
             $out[] = [
                 'id'          => $id,
                 'page_slug'   => $slug,
+                'updated_gmt' => (string) ($row['updated_gmt'] ?? ''),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Member blog posts after `$afterId`, ascending by activity id (F-680):
+     * the SQL half of the blogs section. A row is a candidate only when ALL
+     * of these hold:
+     *
+     *   - it is a blog activity (the numeric `blog` module the writer stamps,
+     *     the one BlogService reads) on a published `peepso-post`. A comment's
+     *     activity carries its parent's module but not that post type, so it
+     *     never matches;
+     *   - it already has a short code: the code table is INNER JOINed and
+     *     drives the scan. A code is minted the first time a post is
+     *     rendered, so a blog without one has never been shown, and the
+     *     index lists only the canonical /u/{handle}/post/{code} link;
+     *   - its audience is public: PostVisibilityLevel::sqlEffective() of the
+     *     post's `act_access` and the author's profile access, at the PUBLIC
+     *     rung, as public trending reads it;
+     *   - its author passes {@see memberClauses()}, the members section's own
+     *     predicate, so no post is listed for an author that section would
+     *     not list.
+     *
+     * The caller applies the rest: the author's handle and Blogs-section
+     * switch, and the post's own permalink gate.
+     *
+     * @param bool $withLegacyOptOut also honour the legacy listing opt-out: PrivacySettings::legacyOptOutStillRead()
+     * @return list<PublicBlogRow>|null null = the read failed, or the arguments are out of range
+     */
+    public function blogsAfter(int $afterId, int $limit, bool $withLegacyOptOut): ?array
+    {
+        if ($afterId < 0 || $limit < 1 || $limit > self::BLOGS_PAGE_MAX) {
+            return null;
+        }
+
+        $blogModule = PeepSoActivityWriter::getNumericId(self::BLOG_MODULE);
+        if ($blogModule === null) {
+            return [];
+        }
+
+        global $wpdb;
+
+        [$from, $where] = $this->memberClauses($withLegacyOptOut);
+        $public     = PostVisibilityLevel::sqlEffective('act.act_access', 'bcc_pub_acc.usr_profile_acc');
+        $updated    = self::updatedGmtSql('bp');
+        $codes      = TableRegistry::postShortcodes();
+        $activities = $wpdb->prefix . self::ACTIVITIES_TABLE;
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT sc.act_id AS id,
+                    sc.short_id AS code,
+                    bp.post_author AS author_id,
+                    {$updated} AS updated_gmt
+               FROM {$codes} sc
+              INNER JOIN {$activities} act ON act.act_id = sc.act_id
+              INNER JOIN {$wpdb->posts} bp ON bp.ID = act.act_external_id
+              INNER JOIN {$wpdb->users} ON {$wpdb->users}.ID = bp.post_author{$from}
+              WHERE sc.act_id > %d
+                AND act.act_module_id = %d
+                AND bp.post_type   = %s
+                AND bp.post_status = %s
+                AND {$public} <= %d
+                AND {$where}
+              ORDER BY sc.act_id ASC
+              LIMIT %d",
+            $afterId,
+            $blogModule,
+            self::BLOG_POST_TYPE,
+            self::POST_STATUS,
+            PostVisibilityLevel::PUBLIC,
+            $limit
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $id       = (int) ($row['id'] ?? 0);
+            $code     = (string) ($row['code'] ?? '');
+            $authorId = (int) ($row['author_id'] ?? 0);
+            if ($id <= 0 || $code === '' || $authorId <= 0) {
+                continue;
+            }
+            $out[] = [
+                'id'          => $id,
+                'code'        => $code,
+                'author_id'   => $authorId,
                 'updated_gmt' => (string) ($row['updated_gmt'] ?? ''),
             ];
         }

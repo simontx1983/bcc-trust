@@ -31,6 +31,10 @@
  * permalink composer), the composers every other link goes through, so an
  * entry is byte-for-byte the canonical the page itself declares.
  *
+ * Member blog posts (F-680) are listed by {@see blogsAfter()}: the members
+ * section's predicate for the author, the author's Blogs-section switch,
+ * and each post's own permalink gate for a signed-out viewer.
+ *
  * `updated_at` (F-678, for the sitemap's `<lastmod>`): ISO 8601 UTC, the
  * later of the post's GMT date and GMT modified time, on pages, groups and
  * announcements. Members carry none: no stored timestamp records a profile
@@ -42,6 +46,7 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
@@ -49,6 +54,7 @@ use BCC\Trust\Core\Repositories\PublicIndexRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PrivacySettings;
+use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 
 if (!defined('ABSPATH')) {
@@ -83,9 +89,17 @@ final class PublicProfileIndex
         HandleService::META_HANDLE,
     ];
 
+    /**
+     * @param \Closure(int, int): bool $canViewActivity may this viewer open
+     *        this activity's permalink? FeedRankingService::canView(), the
+     *        permalink's own gate. Throws ActivityReadFailedException when
+     *        its read did not run. Used by the blogs section (F-680), with
+     *        viewer 0.
+     */
     public function __construct(
         private readonly PublicIndexRepository $repository,
         private readonly GroupContextResolver $groups,
+        private readonly \Closure $canViewActivity,
     ) {
     }
 
@@ -250,6 +264,80 @@ final class PublicProfileIndex
         return [
             'items'      => $items,
             'next_after' => self::nextAfter(array_column($rows, 'id'), $limit),
+        ];
+    }
+
+    /**
+     * One keyset page of public member blog posts (F-680), at their
+     * canonical permalink /u/{handle}/post/{code}. After the SQL half
+     * (PublicIndexRepository::blogsAfter(): a blog with a short code, a
+     * public audience, an author the members section lists), a post is
+     * listed only when ALL of these hold:
+     *
+     *   1. its author has a listable handle, the members section's own
+     *      check ({@see listableHandles()});
+     *   2. its author shows Blogs on their profile to a signed-out visitor
+     *      (ProfileSectionVisibility, the switch's one owner, which the blog
+     *      tab also reads). The permalink does not read this switch, so this
+     *      is what keeps a member who hid their Blogs section out of the
+     *      index. Its batch prime makes it one read per page, and an
+     *      unreadable switch counts as hidden;
+     *   3. the post's own permalink gate shows it to a signed-out viewer
+     *      ($canViewActivity with viewer 0): what /feed/{id} and the short
+     *      link would serve an anonymous visitor.
+     *
+     * ⚠ A SMALLER PAGE. At most BLOGS_PAGE_MAX rows are scanned, whatever
+     * `$limit` asks. That is a clamp, not a refusal: the app asks every
+     * section for 1000. `next_after` is computed against the clamped size,
+     * so a full page still says more may follow.
+     *
+     * ⚠ FAIL CLOSED: the SQL, the handle read, or a permalink check whose
+     * read did not run fails the whole page.
+     *
+     * @return IndexPage|null
+     */
+    public function blogsAfter(int $afterId, int $limit): ?array
+    {
+        if ($afterId < 0 || $limit < 1 || $limit > PublicIndexRepository::PAGE_MAX) {
+            return null;
+        }
+        $scan = min($limit, PublicIndexRepository::BLOGS_PAGE_MAX);
+
+        $rows = $this->repository->blogsAfter($afterId, $scan, PrivacySettings::legacyOptOutStillRead());
+        if ($rows === null) {
+            return null;
+        }
+
+        $authorIds = array_values(array_unique(array_column($rows, 'author_id')));
+        $handles   = $this->listableHandles($authorIds);
+        if ($handles === null) {
+            return null;
+        }
+        ProfileSectionVisibility::prime(array_keys($handles));
+
+        $items = [];
+        foreach ($rows as $row) {
+            $handle = $handles[$row['author_id']] ?? null;
+            if ($handle === null) {
+                continue;
+            }
+            if (ProfileSectionVisibility::hides(ProfileSectionVisibility::SECTION_BLOGS, $row['author_id'], 0)) {
+                continue;
+            }
+            try {
+                $visible = ($this->canViewActivity)($row['id'], 0) === true;
+            } catch (ActivityReadFailedException) {
+                return null;
+            }
+            if (!$visible) {
+                continue;
+            }
+            $items[] = self::item(CardUrlMap::postUrl($handle, $row['code']), $row['updated_gmt']);
+        }
+
+        return [
+            'items'      => $items,
+            'next_after' => self::nextAfter(array_column($rows, 'id'), $scan),
         ];
     }
 
