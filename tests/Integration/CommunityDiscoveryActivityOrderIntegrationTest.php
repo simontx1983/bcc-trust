@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\REST\GroupsDiscoveryEndpoint;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -75,6 +76,19 @@ final class CommunityDiscoveryActivityOrderIntegrationTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/community-cover-integration-stubs.php';
+        // The REAL bcc_hidden_activities table, as GroupActivityHeatIntegrationTest
+        // and the moderation suites build it. The activity read first reads the
+        // hidden set (moderated posts are left out of every count) and FAILS
+        // CLOSED when that table is missing: a fresh process has no
+        // last-known-good list, so every group's activity reads null and the
+        // precondition below fails before the order is ever tested. Loaded
+        // AFTER the cover shims, so their get_current_user_id (the one that
+        // reads $GLOBALS['__bcc_current_user']) keeps the guard.
+        require_once dirname(__DIR__) . '/Stubs/moderation-integration-stubs.php';
+        // The hidden set is read from the table this process built, not from
+        // a cached or remembered list (the heat suite's own hygiene).
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        unset($GLOBALS['__bcc_test_options'][HiddenActivityRepository::LAST_GOOD_OPTION]);
 
         global $wpdb;
         $wpdb->query(
