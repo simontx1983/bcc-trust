@@ -43,6 +43,44 @@ final class GroupJoinVerdictWiringTest extends TestCase
         self::assertStringContainsString('=== null ? false :', $src, 'a failed read reaches the verdict as FALSE (unavailable)');
     }
 
+    /**
+     * F-477: every surface reads the trust minimum through the ONE guarded
+     * reader (TrustGateMinRepository over bcc-core's PostMetaRepository),
+     * never get_post_meta(), and the list surfaces pass the tri-state to the
+     * verdict (null = `unavailable`), not a cast-to-zero.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function trustMinSurfaces(): array
+    {
+        return [
+            'discovery'   => ['app/Domain/Core/REST/GroupsDiscoveryEndpoint.php', 'TrustGateMinRepository::forGroups('],
+            'profile tab' => ['app/Domain/Core/REST/UserGroupsEndpoint.php', 'TrustGateMinRepository::forGroups('],
+            'group page'  => ['app/Domain/Core/Services/GroupsService.php', 'TrustGateMinRepository::forGroup('],
+            'join door'   => ['app/Domain/Core/REST/MyGroupsEndpoint.php', 'TrustGateMinRepository::forGroup('],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('trustMinSurfaces')]
+    public function testEverySurfaceReadsTheTrustMinimumThroughTheOneGuardedReader(string $file, string $call): void
+    {
+        $src = self::source($file);
+
+        self::assertStringContainsString($call, $src);
+        self::assertStringNotContainsString("'_bcc_trust_gate_min'", $src, 'the key lives in TrustGateMinRepository only');
+        self::assertStringNotContainsString('update_meta_cache(', $src, 'no WP meta-cache warm-up for a gate read');
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('listSurfaces')]
+    public function testListSurfacesPassTheTriStateMinimumToTheVerdict(string $file): void
+    {
+        $src = self::source($file);
+
+        self::assertStringContainsString('$trustMinByGroup === null ? null : ($trustMinByGroup[$groupId] ?? 0)', $src);
+        self::assertStringNotContainsString("(int) (\$row['trust_min'] ?? 0)", $src);
+        self::assertStringNotContainsString('$trustMin ?? 0', $src);
+    }
+
     public function testTheProfileTabKeepsNoLocalJoinOrLeaveLogic(): void
     {
         $src = self::source('app/Domain/Core/REST/UserGroupsEndpoint.php');

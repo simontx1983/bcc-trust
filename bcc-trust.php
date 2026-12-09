@@ -1435,11 +1435,22 @@ add_action('peepso_action_group_user_delete', function ($groupId, $userId) {
     // so a delegator community evicting a member must stick exactly like
     // a holder group does (otherwise the next join re-admits a banned
     // user the moment they still delegate).
-    $isGatedGroup =
-        \BCC\Trust\Onchain\Repositories\GatedGroupRepository::getGateConfig($groupId) !== null
-        || \BCC\Trust\Onchain\Repositories\ValidatorGroupRepository::getGateConfig($groupId) !== null;
-    if (!$isGatedGroup) {
+    //
+    // F-487: the kind is a TRI-STATE read. Only a trusted "neither" skips
+    // the block; an unreadable kind records it anyway. The opt-out map is
+    // group-id-keyed and consulted by the gated join doors alone, so for a
+    // plain group the entry is inert, while skipping it for a gated group
+    // would re-admit the evicted member the moment they still qualify.
+    $holders    = \BCC\Trust\Onchain\Repositories\GatedGroupRepository::isHoldersGroupOrUnknown($groupId);
+    $delegators = \BCC\Trust\Onchain\Repositories\ValidatorGroupRepository::isDelegatorCommunityOrUnknown($groupId);
+    if ($holders === false && $delegators === false) {
         return; // Neither a holder group nor a delegator community.
+    }
+    if ($holders === null || $delegators === null) {
+        \BCC\Core\Log\Logger::warning('[bcc-trust] group kind unreadable on eviction; recording the rejoin block regardless', [
+            'group_id' => $groupId,
+            'user_id'  => $userId,
+        ]);
     }
     // A rejoin block that cannot be recorded now is audited and retried
     // (NftGroupGateService::recordEvictionRejoinBlock).

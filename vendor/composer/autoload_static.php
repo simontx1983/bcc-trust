@@ -351,6 +351,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Repositories\\SuspensionRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/SuspensionRepository.php',
         'BCC\\Trust\\Core\\Repositories\\TargetDivergenceStateRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/TargetDivergenceStateRepository.php',
         'BCC\\Trust\\Core\\Repositories\\TokenStateRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/TokenStateRepository.php',
+        'BCC\\Trust\\Core\\Repositories\\TrustGateMinRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/TrustGateMinRepository.php',
         'BCC\\Trust\\Core\\Repositories\\UserInfoRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/UserInfoRepository.php',
         'BCC\\Trust\\Core\\Repositories\\UserMetaSwapRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/UserMetaSwapRepository.php',
         'BCC\\Trust\\Core\\Repositories\\UserMiniRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/UserMiniRepository.php',

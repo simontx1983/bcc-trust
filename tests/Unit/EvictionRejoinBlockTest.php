@@ -194,6 +194,15 @@ namespace BCC\Trust\Core\Tests\Unit {
             self::assertStringContainsString('->recordEvictionRejoinBlock($userId, $groupId);', $listener);
             self::assertStringNotContainsString('->recordPermanentOptOut(', $listener);
 
+            // F-487: the kind is a TRI-STATE read, and only a trusted "neither"
+            // skips the block. An unreadable kind records it (and logs), so a
+            // failed read can never re-admit an evicted member of a gated group.
+            self::assertStringContainsString('GatedGroupRepository::isHoldersGroupOrUnknown($groupId);', $listener);
+            self::assertStringContainsString('ValidatorGroupRepository::isDelegatorCommunityOrUnknown($groupId);', $listener);
+            self::assertStringContainsString('if ($holders === false && $delegators === false) { return;', $listener);
+            self::assertStringContainsString('if ($holders === null || $delegators === null) {', $listener);
+            self::assertStringNotContainsString('getGateConfig(', $listener, 'the two-state config read cannot tell "not gated" from "unreadable"');
+
             self::assertStringContainsString(
                 '\BCC\Trust\Onchain\Services\NftGroupGateService::REJOIN_BLOCK_RETRY_HOOK, static function ($userId, $groupId, $attempt): void { \BCC\Trust\Onchain\OnchainPlugin::instance() ->nftGroupGateService() ->recordEvictionRejoinBlock((int) $userId, (int) $groupId, (int) $attempt); }, 10, 3 );',
                 $src

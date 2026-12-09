@@ -33,6 +33,7 @@ namespace BCC\Trust\Tests\Unit {
         {
             // Child process only (see the stub file's header).
             require_once dirname(__DIR__) . '/Stubs/announcement-moderation-notice-stubs.php';
+            \BCC\Core\Repositories\PostMetaRepository::reset();
             $GLOBALS['__f307'] = ['posts' => [], 'meta' => [], 'cron' => [], 'logs' => []];
             $post = new \WP_Post();
             $post->ID = self::ID;
@@ -137,6 +138,58 @@ namespace BCC\Trust\Tests\Unit {
 
             self::assertSame([], $this->sent, 'an unreadable notice fails closed: no bell');
             self::assertNotEmpty($GLOBALS['__f307']['logs'], 'the skip is logged');
+        }
+
+        // ── F-489: the marker is read through bcc-core's guarded post-meta read ──
+
+        /** A marker nobody could read warrants no bell; the skip is logged and a later delivery re-checks. */
+        public function testAnUnreadableTakedownMarkerSendsNoBell(): void
+        {
+            $this->setHidden(true);
+            Svc::scheduleOutcomeNotice(self::ID, true);
+            \BCC\Core\Repositories\PostMetaRepository::$failAll = true;
+
+            $this->runCron();
+
+            self::assertSame([], $this->sent, 'no bell on a state nobody could read');
+            self::assertNotEmpty($GLOBALS['__f307']['logs'], 'the skip is logged');
+            self::assertArrayNotHasKey(Svc::META_LAST_NOTICE, $GLOBALS['__f307']['meta'][self::ID] ?? [], 'not marked as sent');
+
+            // Readable again: the bell is still owed, and goes out once.
+            \BCC\Core\Repositories\PostMetaRepository::$failAll = false;
+            Svc::scheduleOutcomeNotice(self::ID, true);
+            $this->runCron();
+            self::assertSame([[self::ID, true]], $this->sent);
+        }
+
+        /** The read gates (edit, pin, every public read) fail CLOSED: unreadable is taken down. */
+        public function testAnUnreadableMarkerReadsAsTakenDownForTheGates(): void
+        {
+            self::assertFalse(Svc::isTakenDown(self::ID), 'no marker: up');
+            self::assertFalse(Svc::isTakenDownOrUnknown(self::ID));
+
+            $this->setHidden(true);
+            self::assertTrue(Svc::isTakenDown(self::ID));
+            self::assertTrue(Svc::isTakenDownOrUnknown(self::ID));
+
+            \BCC\Core\Repositories\PostMetaRepository::$failAll = true;
+            self::assertTrue(Svc::isTakenDown(self::ID), 'closed: a gate refuses on an unreadable marker');
+            self::assertNull(Svc::isTakenDownOrUnknown(self::ID), 'the writes see the unknown, not a verdict');
+            self::assertTrue($this->svc->isHidden(self::ID));
+        }
+
+        /** hide() and restore() never claim a state they could not read: both refuse, write nothing, and log. */
+        public function testHideAndRestoreRefuseWhenTheMarkerCannotBeRead(): void
+        {
+            \BCC\Core\Repositories\PostMetaRepository::$failAll = true;
+
+            self::assertFalse($this->svc->hide(self::ID, 3, 9));
+            self::assertFalse($this->svc->restore(self::ID, 3));
+
+            self::assertArrayNotHasKey(Vis::META_MODERATION_HIDDEN_AT, $GLOBALS['__f307']['meta'][self::ID] ?? [], 'no marker written');
+            self::assertCount(2, $GLOBALS['__f307']['logs']);
+            self::assertStringContainsString('hide refused', $GLOBALS['__f307']['logs'][0]);
+            self::assertStringContainsString('restore refused', $GLOBALS['__f307']['logs'][1]);
         }
 
         /** F-307 B2 (Low a): a scheduler refusal is logged, not swallowed. */

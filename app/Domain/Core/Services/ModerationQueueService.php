@@ -423,7 +423,7 @@ final class ModerationQueueService
             // rest stayed pending on a hidden post, where the queue offers
             // only Restore and Dismiss, so the one way to clear them recorded
             // them as NOT upheld (no report_upheld credit for the reporters,
-            // and hasUpheldForTarget() never saw them).
+            // and hasUpheldForTargetOrUnknown() never saw them).
             $upheldIds = array_values(array_filter(
                 $this->reportRepo->listIdsForTargetByStatus($targetKind, $targetId, self::STATUS_PENDING),
                 static fn (int $id): bool => $id !== $reportId
@@ -490,7 +490,7 @@ final class ModerationQueueService
             // fine". It is therefore NOT an upheld report:
             //   - every OTHER report on this target that was upheld
             //     (status 1 — e.g. the one an earlier admin Hide resolved)
-            //     becomes dismissed, so hasUpheldForTarget() stops voiding
+            //     becomes dismissed, so hasUpheldForTargetOrUnknown() stops voiding
             //     the author's Apprentice confirmation and
             //     countUpheldByReporterSince() stops crediting reporters;
             //   - the clicked report is DISMISSED, never RESOLVED (status 1

@@ -43,6 +43,7 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
+use BCC\Trust\Core\Repositories\TrustGateMinRepository;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\ValueObjects\GroupContext;
@@ -268,17 +269,9 @@ final class GroupsDiscoveryEndpoint
         // the OPEN privacy chip when set). Bulk-resolve to avoid N+1:
         //   - chain slugs come from one indexed SELECT joining wp_postmeta
         //     → bcc_onchain_chains.
-        //   - trust gate min: warm WP's post-meta cache once for the
-        //     candidate set, then read per-group from L1.
+        //   - trust gate min: for the PAGE only, below, beside the cover
+        //     read (F-477) - it is not a sort key, so the pool needs none.
         $chainSlugByGroup = \BCC\Core\ServiceLocator::resolveChainRead()->resolveSlugsForGroups($orderedIds);
-        update_meta_cache('post', $orderedIds);
-        $trustMinByGroup = [];
-        foreach ($orderedIds as $gid) {
-            $v = (int) get_post_meta($gid, '_bcc_trust_gate_min', true);
-            if ($v > 0) {
-                $trustMinByGroup[$gid] = $v;
-            }
-        }
 
         // Build sortable rows.
         $rows = [];
@@ -305,7 +298,6 @@ final class GroupsDiscoveryEndpoint
                 'validator_stats'   => $validatorStatsByGroup[$groupId] ?? null,
                 'description'       => $description,
                 'chain_tag'         => $chainSlugByGroup[$groupId] ?? null,
-                'trust_min'         => $trustMinByGroup[$groupId] ?? null,
                 'sort'              => [
                     'posts'   => (int) ($heat['posts_last_7d'] ?? 0),
                     'members' => $display !== null ? (int) $display->member_count : 0,
@@ -350,6 +342,12 @@ final class GroupsDiscoveryEndpoint
         // hide it ({@see GroupCoverUrlRepository::forGroups()}).
         $coverByGroup = GroupCoverUrlRepository::forGroups($pagedGroupIds);
 
+        // The trust minimum, for the page only and through the ONE guarded
+        // reader every surface shares (F-477). Null = the read could not be
+        // trusted: no card on this page shows a minimum, and every plain
+        // group's join verdict answers `unavailable`, never a guessed Join.
+        $trustMinByGroup = TrustGateMinRepository::forGroups($pagedGroupIds);
+
         $cardView = Plugin::instance()->cardViewService();
 
         // Topic Halls (F-597): the page's Halls carry their kind, topic and
@@ -369,12 +367,17 @@ final class GroupsDiscoveryEndpoint
             /** @var GroupContext $ctx */
             $ctx     = $row['context'];
             $display = $row['display'];
+            // F-477: 0 = no minimum, a real answer; null = it could not be
+            // read, which the verdict answers as `unavailable` and the wire
+            // shows as no minimum (never an invented one).
+            $trustGateMin     = $trustMinByGroup === null ? null : ($trustMinByGroup[$groupId] ?? 0);
+            $row['trust_min'] = $trustGateMin !== null && $trustGateMin > 0 ? $trustGateMin : null;
             $rawStatus = $statusByGroup === null ? false : ($statusByGroup[$groupId] ?? null);
             $joinFields = $groups->listJoinFields(
                 $ctx,
                 $viewerId,
                 $rawStatus,
-                (int) ($row['trust_min'] ?? 0),
+                $trustGateMin,
                 is_string($row['validator_stats']['min_stake_display'] ?? null) ? $row['validator_stats']['min_stake_display'] : null
             );
             // §4.4 community Card — pure composition from the row data

@@ -17,6 +17,7 @@
 
 namespace BCC\Trust\Onchain\Repositories;
 
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig;
 
 if (!defined('ABSPATH')) {
@@ -90,28 +91,117 @@ final class ValidatorGroupRepository {
     }
 
     /**
-     * Read the gate config for a group. Returns null if not a delegator
-     * community. Uses WP's post-meta cache (call update_meta_cache for
-     * batches first).
+     * The meta keys one gate config is built from, read in ONE call.
+     *
+     * @var list<string>
+     */
+    private const GATE_META_KEYS = [
+        self::META_KIND,
+        self::META_CHAIN_ID,
+        self::META_VALIDATOR_ID,
+        self::META_OPERATOR,
+        self::META_MIN_STAKE,
+    ];
+
+    /**
+     * Read the gate config for a group. Null when it is not a delegator
+     * community (or its config is incomplete) AND when the read cannot be
+     * trusted: every caller of this shape treats null as "no gate to
+     * apply", which grants nothing. A caller that must tell the two apart
+     * (the eviction hook's permanent rejoin block, F-487) asks
+     * {@see isDelegatorCommunityOrUnknown()}.
+     *
+     * One probed read through bcc-core's PostMetaRepository (ProbesReads),
+     * never get_post_meta(): WP's post-meta cache is not consulted, so a
+     * failed load can neither be cached nor served.
      */
     public static function getGateConfig(int $groupId): ?ValidatorGatedGroupConfig {
         if ($groupId <= 0) {
             return null;
         }
+        $configs = self::findManyByGroupIdsOrUnknown([$groupId]);
 
-        $kind = (string) get_post_meta($groupId, self::META_KIND, true);
-        if ($kind !== self::KIND_DELEGATORS) {
+        return $configs[$groupId] ?? null;
+    }
+
+    /**
+     * F-487: is this group a delegator community? Tri-state: null when the
+     * read cannot be trusted, so a caller whose CLOSED answer is "treat it
+     * as gated" (the eviction hook recording a rejoin block) can do that
+     * instead of reading "not gated". Any kind row saying 'delegators'
+     * counts.
+     */
+    public static function isDelegatorCommunityOrUnknown(int $groupId): ?bool {
+        if ($groupId <= 0) {
+            return false;
+        }
+        $rows = PostMetaRepository::valuesOrUnknown([$groupId], [self::META_KIND]);
+        if ($rows === null) {
             return null;
         }
 
-        $chainId     = (int) get_post_meta($groupId, self::META_CHAIN_ID, true);
-        $validatorId = (int) get_post_meta($groupId, self::META_VALIDATOR_ID, true);
-        $operator    = (string) get_post_meta($groupId, self::META_OPERATOR, true);
+        return in_array(self::KIND_DELEGATORS, $rows[$groupId][self::META_KIND] ?? [], true);
+    }
+
+    /**
+     * Gate configs for a set of groups from ONE probed read per chunk of
+     * PostMetaRepository::BATCH_MAX ids; null when any chunk cannot be
+     * trusted. A group that is not a delegator community, or whose config
+     * is incomplete, is absent.
+     *
+     * @param  int[] $groupIds
+     * @return array<int, ValidatorGatedGroupConfig>|null map keyed by group_id
+     */
+    public static function findManyByGroupIdsOrUnknown(array $groupIds): ?array {
+        $ids = [];
+        foreach ($groupIds as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $map = [];
+        foreach (array_chunk(array_values($ids), PostMetaRepository::BATCH_MAX) as $chunk) {
+            $rows = PostMetaRepository::valuesOrUnknown($chunk, self::GATE_META_KEYS);
+            if ($rows === null) {
+                return null;
+            }
+            foreach ($chunk as $groupId) {
+                $cfg = self::configFromRows($groupId, $rows[$groupId] ?? []);
+                if ($cfg !== null) {
+                    $map[$groupId] = $cfg;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * One group's config from its stored rows: the FIRST row of each key
+     * (lowest meta_id), what get_post_meta(..., true) answered before.
+     *
+     * @param array<string, list<string>> $rows meta key => stored values
+     */
+    private static function configFromRows(int $groupId, array $rows): ?ValidatorGatedGroupConfig {
+        $first = static fn (string $key): string => $rows[$key][0] ?? '';
+
+        if ($first(self::META_KIND) !== self::KIND_DELEGATORS) {
+            return null;
+        }
+
+        $chainId     = (int) $first(self::META_CHAIN_ID);
+        $validatorId = (int) $first(self::META_VALIDATOR_ID);
+        $operator    = $first(self::META_OPERATOR);
         if ($chainId <= 0 || $validatorId <= 0 || $operator === '') {
             return null;
         }
 
-        $minStake = (float) get_post_meta($groupId, self::META_MIN_STAKE, true);
+        $minStake = (float) $first(self::META_MIN_STAKE);
         if ($minStake <= 0.0) {
             $minStake = 1.0;
         }
@@ -141,10 +231,11 @@ final class ValidatorGroupRepository {
      * Replace the minimum on an existing community and prove it landed.
      *
      * `update_post_meta` is the one write path on purpose: it clears the post's
-     * meta cache, and the join gate and revoke sweep both read through that
-     * cache in {@see getGateConfig()}, so neither can see the old value after
-     * this returns. Its own return value can't be the check, because it answers
-     * false for an unchanged value as well as for a failure.
+     * meta cache for every WP-level reader, and {@see getGateConfig()} reads
+     * the table directly (F-487), so neither the join gate nor the revoke
+     * sweep can see the old value after this returns. Its own return value
+     * can't be the check, because it answers false for an unchanged value as
+     * well as for a failure.
      */
     public static function writeMinStake(int $groupId, string $minStake): bool {
         update_post_meta($groupId, self::META_MIN_STAKE, $minStake);
@@ -178,8 +269,8 @@ final class ValidatorGroupRepository {
 
     /**
      * All delegator communities, hydrated to ValidatorGatedGroupConfig.
-     * One SELECT for IDs, one update_meta_cache, then per-group hydration
-     * off the warm cache.
+     * One SELECT for IDs, then one probed meta read per BATCH_MAX chunk
+     * ({@see findManyByGroupIds()}).
      *
      * @return list<ValidatorGatedGroupConfig>
      */
@@ -194,28 +285,17 @@ final class ValidatorGroupRepository {
 
     /**
      * Bulk-fetch ValidatorGatedGroupConfig for a caller-supplied set of
-     * group_ids. One `update_meta_cache` warms post_meta for the whole
-     * batch; each subsequent `getGateConfig` call hits the warm cache
-     * instead of the DB. Non-delegator group_ids are silently dropped.
+     * group_ids in ONE probed read per BATCH_MAX chunk. Non-delegator
+     * group_ids are dropped, and so is EVERY id when the read cannot be
+     * trusted: this shape serves the enrichment and list surfaces, where
+     * "no config" grants nothing. A caller that must act on the unknown
+     * reads {@see findManyByGroupIdsOrUnknown()}.
      *
      * @param int[] $groupIds
      * @return array<int, ValidatorGatedGroupConfig> map keyed by group_id
      */
     public static function findManyByGroupIds(array $groupIds): array {
-        if ($groupIds === []) {
-            return [];
-        }
-
-        update_meta_cache('post', $groupIds);
-
-        $map = [];
-        foreach ($groupIds as $groupId) {
-            $cfg = self::getGateConfig($groupId);
-            if ($cfg !== null) {
-                $map[$cfg->groupId] = $cfg;
-            }
-        }
-        return $map;
+        return self::findManyByGroupIdsOrUnknown($groupIds) ?? [];
     }
 
     /**

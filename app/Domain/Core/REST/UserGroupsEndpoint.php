@@ -28,6 +28,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\TrustGateMinRepository;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileGroupVisibility;
@@ -113,18 +114,14 @@ final class UserGroupsEndpoint
 
         // Bulk-resolve chain + trust enrichment so the profile-tab rows
         // carry the same chips the /communities discovery surface emits.
-        // One JOIN'd SELECT for chain slugs + one warmed meta cache for
-        // trust thresholds — keeps the surface consistent without N+1.
+        // One JOIN'd SELECT for chain slugs + ONE guarded batched read for
+        // the trust minimums (F-477) — consistent without N+1. A trust read
+        // that cannot be trusted is null: no row shows a minimum, and every
+        // plain group's join verdict answers `unavailable`, never a guessed
+        // Join.
         $visibleIds       = array_keys($visibleContexts);
         $chainSlugByGroup = \BCC\Core\ServiceLocator::resolveChainRead()->resolveSlugsForGroups($visibleIds);
-        update_meta_cache('post', $visibleIds);
-        $trustMinByGroup = [];
-        foreach ($visibleIds as $gid) {
-            $v = (int) get_post_meta($gid, '_bcc_trust_gate_min', true);
-            if ($v > 0) {
-                $trustMinByGroup[$gid] = $v;
-            }
-        }
+        $trustMinByGroup  = TrustGateMinRepository::forGroups($visibleIds);
 
         // Posting capability, for the §D6 blog-editor group picker. One
         // batched membership read, in the same spirit as the enrichment
@@ -155,7 +152,7 @@ final class UserGroupsEndpoint
                 $isSelf,
                 $holderEligibility[$groupId] ?? null,
                 $chainSlugByGroup[$groupId] ?? null,
-                $trustMinByGroup[$groupId] ?? null,
+                $trustMinByGroup === null ? null : ($trustMinByGroup[$groupId] ?? 0),
                 $postingStatusByGroup[$groupId] ?? null,
                 $viewerId,
                 $viewerStatuses === null ? false : ($viewerStatuses[$groupId] ?? null)
@@ -301,6 +298,7 @@ final class UserGroupsEndpoint
     /**
      * @param object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}|null $display
      * @param array{eligible: bool, min_balance: int, balance: int}|null $holderEligibility
+     * @param int|null $trustGateMin 0 = no minimum; null = it could not be read (F-477)
      * @return array<string, mixed>
      */
     private function composeItem(
@@ -309,7 +307,7 @@ final class UserGroupsEndpoint
         bool $isSelf,
         ?array $holderEligibility,
         ?string $chainTag,
-        ?int $trustMin,
+        ?int $trustGateMin,
         ?string $memberStatus = null,
         int $viewerId = 0,
         string|null|false $viewerStatus = null
@@ -323,7 +321,7 @@ final class UserGroupsEndpoint
             $ctx,
             $viewerId,
             $viewerStatus,
-            $trustMin ?? 0,
+            $trustGateMin,
             null,
             $holderEligibility !== null ? $holderEligibility['eligible'] : null
         );
@@ -344,7 +342,8 @@ final class UserGroupsEndpoint
             // Groups tab carries them too so the same group renders with
             // the same chips wherever it appears.
             'chain_tag'    => $chainTag,
-            'trust_min'    => $trustMin,
+            // F-477: an unreadable minimum is shown as none, never invented.
+            'trust_min'    => $trustGateMin !== null && $trustGateMin > 0 ? $trustGateMin : null,
             'actions'      => [
                 'join'  => ['url' => self::REST_BASE . '/' . $route . '/' . $ctx->groupId . '/join'],
                 'leave' => ['url' => self::REST_BASE . '/' . $route . '/' . $ctx->groupId . '/leave'],

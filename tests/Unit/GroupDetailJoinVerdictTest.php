@@ -128,6 +128,24 @@ final class GroupDetailJoinVerdictTest extends TestCase
         );
     }
 
+    /**
+     * F-477: a trust minimum that could not be read is `unavailable` on the
+     * page (resolveCanJoin), never a guessed "no minimum" Join; 0 stays a
+     * real "no minimum". GroupJoinVerdictTest pins the same verdict on the
+     * list cards (listJoinFields).
+     */
+    public function testAnUnreadableTrustMinimumAnswersUnavailableNotJoin(): void
+    {
+        $m   = new ReflectionMethod(GroupsService::class, 'resolveCanJoin');
+        $ctx = new GroupContext(self::GROUP, GroupType::User, PeepSoPrivacy::Open, false, null, null, null);
+
+        self::assertSame(
+            ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'],
+            $m->invoke($this->groups, $ctx, self::VIEWER, false, null, null)
+        );
+        self::assertTrue($m->invoke($this->groups, $ctx, self::VIEWER, false, null, 0)['allowed'], '0 is no minimum: Join');
+    }
+
     public function testADelegatorGroupStillRefusesARemovedViewerAndWelcomesAMember(): void
     {
         $m = new ReflectionMethod(GroupsService::class, 'resolveCanJoin');

@@ -40,6 +40,7 @@ final class CommentPermanentRefusalTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/comment-delete-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/comment-permission-stubs.php';
         CommentDeleteFakes::reset();
+        \BCC\Core\Repositories\PostMetaRepository::reset();
         $GLOBALS['__bcc_cpr'] = ['perm' => true, 'perm_calls' => [], 'throttle_calls' => []];
 
         // An open (non-group) post owned by OWNER.
@@ -61,6 +62,35 @@ final class CommentPermanentRefusalTest extends TestCase
             $this->create()
         );
         self::assertSame([], $GLOBALS['__bcc_cpr']['throttle_calls'], 'a permanent no spends no throttle slot');
+    }
+
+    /**
+     * F-482: the setting is read through bcc-core's guarded post-meta read.
+     * Unreadable is NOT "comments on": a retryable 503, no throttle slot
+     * spent, no write. A stored '0' is "on" (PeepSo's own truthiness).
+     */
+    public function testAnUnreadableCommentsSettingRefusesRetryablyBeforeTheThrottle(): void
+    {
+        \BCC\Core\Repositories\PostMetaRepository::$failAll = true;
+
+        self::assertSame(
+            ['error' => 'bcc_unavailable', 'message' => "Could not check this post's comment settings. Try again."],
+            $this->create()
+        );
+        self::assertSame([], $GLOBALS['__bcc_cpr']['throttle_calls'], 'no slot spent on a read nobody could trust');
+        self::assertSame([], $GLOBALS['__bcc_cpr']['perm_calls'], 'refused before the permission check');
+        self::assertSame(
+            [['ids' => [self::PARENT_POST], 'keys' => ['peepso_disable_comments']]],
+            \BCC\Core\Repositories\PostMetaRepository::$calls,
+            'one guarded read of the one key'
+        );
+    }
+
+    public function testAStoredZeroLeavesCommentsOn(): void
+    {
+        CommentDeleteFakes::$postMeta[self::PARENT_POST]['peepso_disable_comments'] = '0';
+
+        self::assertSame('bcc_rate_limited', $this->create()['error'], 'past the check, stopped by the denying throttle double');
     }
 
     public function testAPermissionRefusalIsA403ThatDoesNotSayWhy(): void

@@ -787,33 +787,16 @@ final class MyGroupsEndpoint
     }
 
     /**
-     * The group's trust-score minimum for the plain join (F-463), read
-     * through bcc-core's PostMetaRepository: through ProbesReads, never
-     * get_post_meta(); a read that cannot be trusted answers null, and the
-     * join refuses.
-     *
-     *   - no row (or only empty rows) is 0: no minimum, a real answer;
-     *   - duplicate rows: the HIGHEST counts;
-     *   - a non-empty value that is not a number is unknown (null), never 0.
+     * The group's trust-score minimum for the plain join (F-463), through
+     * the ONE guarded reader every surface shares (F-477): bcc-core's
+     * PostMetaRepository underneath, never get_post_meta(). Null = it could
+     * not be known (an untrusted read, or a value that is not a number),
+     * and the join refuses before any write.
+     * {@see \BCC\Trust\Core\Repositories\TrustGateMinRepository}
      */
     private static function trustGateMin(int $groupId): ?int
     {
-        $rows = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown([$groupId], ['_bcc_trust_gate_min']);
-        if ($rows === null) {
-            return null;
-        }
-        $min = 0;
-        foreach ($rows[$groupId]['_bcc_trust_gate_min'] ?? [] as $value) {
-            $value = trim($value);
-            if ($value === '') {
-                continue;
-            }
-            if (!is_numeric($value)) {
-                return null;
-            }
-            $min = max($min, (int) $value);
-        }
-        return $min;
+        return \BCC\Trust\Core\Repositories\TrustGateMinRepository::forGroup($groupId);
     }
 
     /**

@@ -101,6 +101,33 @@ final class AuthCountsFailuresOnlyTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_ph']['throttle_releases'] ?? [], 'nothing was given back');
     }
 
+    /**
+     * F-481: the email-verification flag is read through bcc-core's guarded
+     * user-meta read. A flag that cannot be read is neither "verified" nor
+     * "legacy": the sign-in answers a retryable 503 and mints nothing. The
+     * attempt stays counted (the password was checked), like a correct one.
+     */
+    public function testAnUnreadableVerificationFlagAnswers503AndMintsNothing(): void
+    {
+        \BCC\Core\Repositories\UserMetaRepository::$unreadable[self::ALICE] = true;
+
+        $response = (new PasswordAuthController())->login(
+            new \WP_REST_Request(['identifier' => 'alice', 'password' => 'right'])
+        );
+        $data = $response->get_data();
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', is_array($data) ? ($data['error']['code'] ?? null) : null);
+        self::assertArrayNotHasKey('data', is_array($data) ? $data : [], 'no token, no session');
+        self::assertSame(1, self::hits('login'), 'the attempt stays counted');
+        self::assertSame([], $GLOBALS['__bcc_ph']['throttle_releases'] ?? [], 'nothing was given back');
+        self::assertSame([[self::ALICE], [AuthSupport::META_EMAIL_VERIFIED], true], array_values(end(\BCC\Core\Repositories\UserMetaRepository::$calls) ?: []), 'read fresh, through core');
+
+        // The same account, readable again: the unverified flag still refuses with its own 403.
+        \BCC\Core\Repositories\UserMetaRepository::$unreadable = [];
+        self::assertSame(403, self::login('alice', 'right'));
+    }
+
     public function testACallALaterBucketRefusesGivesBackWhatItCharged(): void
     {
         // The per-identifier ceiling is already spent.
