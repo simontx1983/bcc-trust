@@ -418,10 +418,15 @@ final class PagesEndpoint
             );
         }
 
+        // A SECRET page the viewer may not see answers exactly as a missing
+        // page does, as on the read routes (feed above; F-549, private
+        // tracker). Checked before the binding and the claim reads, so
+        // nothing about the page is read for this viewer.
         $post = get_post($pageId);
         if (!$post instanceof \WP_Post
             || $post->post_type !== 'peepso-page'
             || $post->post_status !== 'publish'
+            || !PageAccess::viewerMaySeeId($pageId, $userId)
         ) {
             return ApiResponse::error('bcc_not_found', 'Page not found.', 404);
         }

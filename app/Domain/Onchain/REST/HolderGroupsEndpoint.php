@@ -554,20 +554,26 @@ final class HolderGroupsEndpoint
                 // leave no longer blocks an explicit Join), so the copy says
                 // so. The old "try again later or rejoin from the discovery
                 // page" pointed at the very gate that was refusing.
+                // `reason_code` as the delegator join sends it
+                // (ValidatorGroupsEndpoint::translateFailure; F-506, private
+                // tracker): the frontend may not render the message, so the
+                // two 403s were indistinguishable without it. A ban maps here
+                // too (NftGroupGateService::joinIfEligible).
                 return ApiResponse::error(
                     'bcc_permission_denied',
                     'A moderator removed you from this community, so you cannot rejoin it.',
-                    403
+                    403,
+                    ['reason_code' => 'opt_out_active']
                 );
 
             case JoinResult::CODE_NOT_ELIGIBLE:
                 $hint = $this->buildNotEligibleHint($groupId, $result->minBalance ?? 1);
-                $response = ApiResponse::error(
+                return ApiResponse::error(
                     'bcc_permission_denied',
                     $hint,
-                    403
+                    403,
+                    ['reason_code' => 'not_eligible']
                 );
-                return $response;
 
             case JoinResult::CODE_CHAIN_UNSUPPORTED:
                 return ApiResponse::error(

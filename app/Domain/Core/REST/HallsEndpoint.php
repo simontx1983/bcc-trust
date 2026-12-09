@@ -374,8 +374,10 @@ final class HallsEndpoint
         // suspension. Admin bypass off: a suspended account is blocked
         // regardless of role. Parity with MyGroupsEndpoint::postJoin
         // [audit M — group-rejoin].
+        // `reason_code` (F-505): the frontend may not render the message, so
+        // the code is what tells this refusal from the service's two 403s.
         if (!\BCC\Core\Permissions\Permissions::is_not_suspended($viewerId, false)) {
-            return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403);
+            return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403, ['reason_code' => 'account_suspended']);
         }
 
         $groupId = (int) $request->get_param('id');
@@ -384,7 +386,8 @@ final class HallsEndpoint
         if (isset($result['error'])) {
             $code   = (string) $result['error'];
             $status = self::statusForCode($code);
-            return ApiResponse::error($code, (string) ($result['message'] ?? ''), $status);
+            $data   = isset($result['data']) && is_array($result['data']) ? $result['data'] : null;
+            return ApiResponse::error($code, (string) ($result['message'] ?? ''), $status, $data);
         }
 
         $response = ApiResponse::ok($result);
