@@ -92,6 +92,51 @@ final class ValidatorRelationshipBellsTest extends TestCase
         }
     }
 
+    /**
+     * A member ending their own claim — a wallet unlink, or deleting their
+     * own account. They hear it; no administrator does.
+     */
+    public function testAMemberEndRingsTheMemberAndNoAdministrator(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, self::MEMBER, 77, [], 'member');
+
+        self::assertSame(
+            [[self::MEMBER, self::MEMBER, NotificationType::VALIDATOR_OWNERSHIP_REMOVED, self::PAGE]],
+            self::bells(),
+            'the member alone, as a self-notification'
+        );
+    }
+
+    /**
+     * A system end — the weekly re-verify sweep, or the CLI break-glass.
+     * Nothing rings HERE: the sweep tells the member through
+     * CLAIM_BADGE_REMOVED, and a second, differently worded bell for one
+     * revoke would be a product change rather than a fix.
+     */
+    public function testASystemEndRingsNobody(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system');
+
+        self::assertSame([], self::bells());
+    }
+
+    /**
+     * The staff paths pass no actor kind at all, so an explicit 'staff'
+     * must mean the same thing. Pinned as an equality rather than a
+     * restated expectation: if either side ever changes, this fails.
+     */
+    public function testAnExplicitStaffEndIsTheSameAsTheStaffPathsDefault(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, self::STAFF, 77, [], 'staff');
+        $explicit = self::bells();
+
+        $GLOBALS['__bcc_mna']['bells'] = [];
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, self::STAFF, 77);
+
+        self::assertSame($explicit, self::bells(), "'staff' and the default must not diverge");
+        self::assertCount(3, $explicit, 'two administrators and the member');
+    }
+
     /** A wallet proof replaced a staff-approved owner: no member is named as the actor. */
     public function testASupersedeTellsAdminsAndThePreviousOwnerWithoutNamingTheClaimer(): void
     {

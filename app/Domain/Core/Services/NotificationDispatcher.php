@@ -1883,6 +1883,66 @@ final class NotificationDispatcher
     }
 
     /**
+     * Register the listener for `bcc_validator_relationship_changed`.
+     *
+     * The registration lives here rather than in a boot-file closure so a
+     * test can RUN it, because the accepted-args count is behaviour and not
+     * configuration: at six, the actor kind is sliced off before the
+     * listener sees it, every member unlink rings every administrator
+     * again, and a test that only called the listener directly would still
+     * pass. Found in review of F-644.
+     *
+     * Priority 10 is WordPress's default and nothing on this hook depends
+     * on order: the only other listener (AccountSecurityMailer, three args)
+     * reads a different action.
+     */
+    public static function registerRelationshipListener(): void
+    {
+        add_action('bcc_validator_relationship_changed', [self::class, 'onRelationshipChangedHook'], 10, 7);
+    }
+
+    /**
+     * The hook's listener: normalise the actor kind, then hand the change
+     * to the live dispatcher.
+     *
+     * Deliberately those two steps and nothing else. It is the only part of
+     * this path a caller reaches through WordPress rather than by calling a
+     * method, so anything else put here would be reachable only through the
+     * hook.
+     *
+     * @param list<int> $replaced
+     */
+    public static function onRelationshipChangedHook(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
+    {
+        \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged(
+            $action,
+            $pageId,
+            $subjectUserId,
+            $actorId,
+            $linkId,
+            $replaced,
+            self::normaliseActorKind($actorKind)
+        );
+    }
+
+    /**
+     * The hook is PUBLIC, so the actor kind is NORMALISED rather than
+     * trusted: anything that is not one of the three documented kinds is
+     * treated as absent, which is the staff-path default, so an
+     * unrecognised value loses no notification.
+     *
+     * Narrowing at this boundary is what lets
+     * {@see self::onValidatorRelationshipChanged()} keep the precise union
+     * in its signature instead of accepting any string.
+     *
+     * @return 'member'|'staff'|'system'|null
+     */
+    public static function normaliseActorKind(?string $actorKind): ?string
+    {
+        return in_array($actorKind, ['member', 'staff', 'system'], true) ? $actorKind : null;
+    }
+
+    /**
      * A validator relationship change committed (ValidatorRelationshipService
      * fires bcc_validator_relationship_changed). Every administrator gets a
      * bell naming the page and the acting staff member; the member gets a
@@ -1893,9 +1953,42 @@ final class NotificationDispatcher
      * replaced a node-key owner (owner_superseded_by_owner_key) reads the
      * same way, naming the owner key. Never throws.
      *
+     * ## Who hears it depends on WHO ENDED IT (`$actorKind`)
+     *
+     *   - `staff`, or **null** — every administrator plus the member. Null
+     *     is what the staff link / revoke / cancel paths and both supersede
+     *     paths pass, so their behaviour is unchanged.
+     *   - `member` — the member alone. ⭐ This is SETTLED POLICY, not a
+     *     placeholder: the project owner's 2026-12-08 ruling is that staff
+     *     are told only when the CHAIN SIDE changed (the owner key changed,
+     *     the validator is gone, the address no longer matches), and never
+     *     for a member's own unlink or account deletion. A member ending
+     *     their own claim is their own action, so there is nothing to
+     *     report.
+     *   - `system` — nobody here. The weekly re-verify sweep already tells
+     *     the member through {@see self::onClaimBadgeRemoved()}, which its
+     *     own docblock records as sent by the sweep ALONE so that other
+     *     revoke callers do not ring it. Ringing here too would give one
+     *     revoke two differently worded bells, which is a product change
+     *     rather than a fix. The CLI break-glass is silent for the same
+     *     reason.
+     *
+     *     ⚠⚠ A KNOWN GAP THIS DOES NOT CLOSE. The sweep's reasons
+     *     (`owner_key_changed`, `validator_row_gone`, `wallet_link_gone`)
+     *     ARE the chain-side changes the 12-08 ruling says staff should
+     *     hear about, and they reach this method as `system`. Nothing is
+     *     taken away by the line above — this whole path announced nothing
+     *     before F-644, so a sweep-driven end rang no administrator either
+     *     — but the staff bell the ruling calls for is still missing for
+     *     one. Adding it is its own change, and today the only staff-side
+     *     signal for such a revoke is the
+     *     `solana_vote_authority.owner_key_changed` degradation counter,
+     *     which feeds the health page and not a bell.
+     *
      * @param list<int> $replaced
+     * @param 'member'|'staff'|'system'|null $actorKind who ended it; null means a staff path
      */
-    public function onValidatorRelationshipChanged(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = []): void
+    public function onValidatorRelationshipChanged(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
     {
         $adminType = match ($action) {
             'owner_linked'         => NotificationType::VALIDATOR_OWNER_LINKED,
@@ -1906,27 +1999,35 @@ final class NotificationDispatcher
         if ($adminType === null || $pageId <= 0 || $subjectUserId <= 0) {
             return;
         }
+        // A system end is already accounted for elsewhere, so it rings
+        // nothing here — see the audience rule in the docblock.
+        if ($actorKind === 'system') {
+            return;
+        }
         $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
         $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
-        $superseded = $action === 'owner_superseded' || $action === 'owner_superseded_by_owner_key';
-        $staff = !$superseded && $actorId !== null && $actorId > 0 ? (string) (get_userdata($actorId)->display_name ?? 'A staff member') : 'The system';
-        $verb  = match ($action) {
-            'owner_linked'  => 'linked an owner to',
-            'owner_revoked' => 'revoked the owner of',
-            default         => 'cancelled the owner link on',
-        };
-        $from      = !$superseded && $actorId !== null && $actorId > 0 ? $actorId : self::resolveSystemSenderId();
-        $adminText = match (true) {
-            $action === 'owner_superseded_by_owner_key' => "The validator's owner key replaced the node-key owner of {$title}.",
-            $superseded => "A wallet proof replaced the staff-approved owner of {$title}.",
-            default     => "{$staff} {$verb} {$title}.",
-        };
 
-        foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
-            try {
-                $this->dispatch($from, $adminId, mb_substr($adminText, 0, 200), $adminType, $pageId, 0);
-            } catch (\Throwable $e) {
-                Logger::warning('[NotificationDispatcher] validator relationship admin bell failed', ['page_id' => $pageId, 'admin_id' => $adminId, 'error' => $e->getMessage()]);
+        if ($actorKind !== 'member') {
+            $superseded = $action === 'owner_superseded' || $action === 'owner_superseded_by_owner_key';
+            $staff = !$superseded && $actorId !== null && $actorId > 0 ? (string) (get_userdata($actorId)->display_name ?? 'A staff member') : 'The system';
+            $verb  = match ($action) {
+                'owner_linked'  => 'linked an owner to',
+                'owner_revoked' => 'revoked the owner of',
+                default         => 'cancelled the owner link on',
+            };
+            $from      = !$superseded && $actorId !== null && $actorId > 0 ? $actorId : self::resolveSystemSenderId();
+            $adminText = match (true) {
+                $action === 'owner_superseded_by_owner_key' => "The validator's owner key replaced the node-key owner of {$title}.",
+                $superseded => "A wallet proof replaced the staff-approved owner of {$title}.",
+                default     => "{$staff} {$verb} {$title}.",
+            };
+
+            foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
+                try {
+                    $this->dispatch($from, $adminId, mb_substr($adminText, 0, 200), $adminType, $pageId, 0);
+                } catch (\Throwable $e) {
+                    Logger::warning('[NotificationDispatcher] validator relationship admin bell failed', ['page_id' => $pageId, 'admin_id' => $adminId, 'error' => $e->getMessage()]);
+                }
             }
         }
 

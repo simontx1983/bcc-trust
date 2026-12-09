@@ -542,6 +542,58 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertCount(1, self::revokedRows(), 'owner_revoked only when something was revoked');
     }
 
+    /**
+     * This path announced nothing at all, so the member was never told
+     * their ownership had ended. It announces now, carrying the actor kind
+     * the dispatcher picks the audience from.
+     */
+    public function testAMemberEndAnnouncesTheChangeWithTheActorKind(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+
+        self::assertSame(1, \BCC\Trust\Onchain\Services\ClaimService::revokeAllForUser(self::OWNER, 'wallet_unlinked', 'cosmos1own', 7, 'member', self::OWNER));
+
+        $changed = self::changedHooks();
+        self::assertCount(1, $changed, 'one announcement for one revoke');
+        self::assertSame(
+            ['owner_revoked', self::PAGE, self::OWNER, self::OWNER],
+            [$changed[0][1] ?? null, $changed[0][2] ?? null, $changed[0][3] ?? null, $changed[0][4] ?? null]
+        );
+        self::assertSame('member', $changed[0][7] ?? null, 'the actor kind rides along');
+        self::assertSame(
+            (int) self::revokedRows()[0]->page_id,
+            $changed[0][2] ?? null,
+            'the announcement and the log row name the same page'
+        );
+    }
+
+    /** A system end announces itself too; what it means is the dispatcher's business. */
+    public function testASystemEndAnnouncesItselfAsTheSystem(): void
+    {
+        $claimId = $this->seedOwner(self::OWNER, 'wallet');
+
+        self::assertTrue(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, 'wallet_link_gone', 'system', null));
+
+        $changed = self::changedHooks();
+        self::assertCount(1, $changed);
+        self::assertSame(['owner_revoked', 'system'], [$changed[0][1] ?? null, $changed[0][7] ?? null]);
+    }
+
+    /**
+     * The announcement sits in the same branch as the log row: a revoke
+     * that revoked nothing announces nothing. Without this, an
+     * unconditional raise would ring on every repeat call.
+     */
+    public function testAnEndThatRevokedNothingAnnouncesNothing(): void
+    {
+        $claimId = $this->seedOwner(self::OWNER, 'wallet');
+        self::assertTrue(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, 'wallet_unlinked', 'member', self::OWNER));
+        self::assertCount(1, self::changedHooks(), 'the first end announced');
+
+        self::assertFalse(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, 'wallet_unlinked', 'member', self::OWNER), 'already revoked');
+        self::assertCount(1, self::changedHooks(), 'and the second announced nothing');
+    }
+
     public function testAnEndThatCannotTakeTheLogLockThrowsAndWritesNothing(): void
     {
         $claimId = $this->seedOwner(self::OWNER, 'wallet');
