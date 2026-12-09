@@ -893,9 +893,10 @@ final class Plugin
             new Repositories\PublicIndexRepository($this->userInfoRepository()),
             $this->groupContextResolver(),
             // F-680: a blog post is listed only when its own permalink would
-            // show it to a signed-out visitor. Resolved lazily, so building
-            // the index does not build the feed stack.
-            fn (int $actId, int $viewerId): bool => $this->feedRankingService()->canView($actId, $viewerId)
+            // show it to a signed-out visitor. Asked once per page, so the
+            // viewer's exclusion lists are read once per page. Resolved
+            // lazily, so building the index does not build the feed stack.
+            fn (array $actIds, int $viewerId): array => $this->feedRankingService()->canViewEach($actIds, $viewerId)
         );
     }
 

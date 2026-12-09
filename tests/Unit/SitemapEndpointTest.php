@@ -66,7 +66,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
     /**
      * F-518: the HTTP contract of the public index.
      *
-     *   - four literal routes (announcements: F-678), anonymous, with the documented defaults;
+     *   - five literal routes (announcements: F-678, blogs: F-680), anonymous, with the documented defaults;
      *   - `after` / `limit` out of range → 400 `bcc_invalid_request`, and
      *     nothing is read (refused, never clamped);
      *   - throttled → 429, nothing read;
@@ -106,13 +106,16 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Repositories/PeepSoPageRepository.php');
             require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Repositories/PeepSoGroupPrivacy.php');
             require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Repositories/PeepSoGroupRepository.php');
+            // F-680: the blogs section's audience rung and its permalink-read failure.
+            require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Feed/PostVisibilityLevel.php');
+            require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Contracts/ActivityReadFailedException.php');
             $GLOBALS['__bcc_cst'] = ['user_id' => 0, 'throttle_allow' => true, 'throttle_calls' => [], 'routes' => []];
             $this->wpdb      = new SitemapWpdb();
             $GLOBALS['wpdb'] = $this->wpdb;
             SitemapEndpoint::register();
         }
 
-        private const PATHS = ['/sitemap/members', '/sitemap/pages', '/sitemap/groups', '/sitemap/announcements'];
+        private const PATHS = ['/sitemap/members', '/sitemap/pages', '/sitemap/groups', '/sitemap/announcements', '/sitemap/blogs'];
 
         /** @return array<string, mixed> the route args registered for $path */
         private static function route(string $path): array
@@ -134,7 +137,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             return $callback(new \WP_REST_Request($params));
         }
 
-        public function testFourAnonymousRoutesWithTheDocumentedDefaults(): void
+        public function testFiveAnonymousRoutesWithTheDocumentedDefaults(): void
         {
             foreach (self::PATHS as $path) {
                 $args = self::route($path);
@@ -144,7 +147,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
                 self::assertSame(500, $args['args']['limit']['default']);
                 self::assertSame(1000, $args['args']['limit']['maximum']);
             }
-            self::assertCount(4, $GLOBALS['__bcc_cst']['routes']);
+            self::assertCount(5, $GLOBALS['__bcc_cst']['routes']);
         }
 
         /** @return iterable<string, array{0: array<string, mixed>}> */
@@ -213,6 +216,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             self::call('/sitemap/members', ['after' => '42', 'limit' => '7']);
             self::call('/sitemap/pages', ['after' => '43', 'limit' => '8']);
             self::call('/sitemap/announcements', ['after' => '44', 'limit' => '9']);
+            self::call('/sitemap/blogs', ['after' => '45', 'limit' => '10']);
 
             self::assertStringContainsString('wp_users.ID > 42', $this->wpdb->queries[0]);
             self::assertStringContainsString('LIMIT 7', $this->wpdb->queries[0]);
@@ -220,6 +224,8 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             self::assertStringContainsString('LIMIT 8', $this->wpdb->queries[1]);
             self::assertStringContainsString('a.ID > 44', $this->wpdb->queries[2]);
             self::assertStringContainsString('LIMIT 9', $this->wpdb->queries[2]);
+            self::assertStringContainsString('sc.act_id > 45', $this->wpdb->queries[3]);
+            self::assertStringContainsString('LIMIT 10', $this->wpdb->queries[3]);
         }
 
         /**
@@ -420,6 +426,197 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
 
             $this->wpdb->fail = true;
             self::assertNull($repo->updatedGmtFor([4]));
+        }
+
+        // ── F-680: blogs ────────────────────────────────────────────────
+
+        /**
+         * The blog SQL: the short-code table drives it (a post without a code
+         * is never read), a blog activity on a published post, the PUBLIC rung
+         * of the audience ladder byte for byte, and the members section's own
+         * predicate on the author, byte for byte.
+         */
+        public function testTheBlogSqlCarriesEveryPrefilterPredicate(): void
+        {
+            self::call('/sitemap/members');
+            self::call('/sitemap/blogs');
+            [$membersSql, $blogSql] = $this->wpdb->queries;
+
+            self::assertStringContainsString(
+                'FROM wp_bcc_post_shortcodes sc INNER JOIN wp_peepso_activities act ON act.act_id = sc.act_id',
+                $blogSql,
+                'only posts that already have a short code'
+            );
+            self::assertStringContainsString('INNER JOIN wp_posts bp ON bp.ID = act.act_external_id', $blogSql);
+            self::assertStringContainsString('act.act_module_id = 204', $blogSql, 'the blog module');
+            self::assertStringContainsString("bp.post_type = 'peepso-post' AND bp.post_status = 'publish'", $blogSql);
+            self::assertStringContainsString(
+                \BCC\Core\Feed\PostVisibilityLevel::sqlEffective('act.act_access', 'bcc_pub_acc.usr_profile_acc') . ' <= 10',
+                $blogSql,
+                'the public rung of the audience ladder, not a parallel one'
+            );
+
+            // The members section's FROM additions and WHERE, as its own query carries them.
+            self::assertSame(1, preg_match('/FROM wp_users(.*?) WHERE (.*) AND wp_users\.ID > 0 ORDER BY/', $membersSql, $m));
+            self::assertStringContainsString('INNER JOIN wp_users ON wp_users.ID = bp.post_author' . $m[1] . ' WHERE', $blogSql);
+            self::assertStringContainsString('AND ' . $m[2] . ' ORDER BY sc.act_id ASC LIMIT 200', $blogSql, 'the member predicate, verbatim');
+        }
+
+        /**
+         * One post per rule, through the index with a recording permalink
+         * gate. Rows that no rule drops are listed; the gate runs only for
+         * posts the author checks keep, and always for viewer 0.
+         */
+        public function testABlogIsListedOnlyWhenItsAuthorItsSwitchAndItsPermalinkAllow(): void
+        {
+            $this->wpdb->rows = [
+                self::blogRow(21, 'abcdefgh', 5),
+                self::blogRow(22, 'bcdefghi', 6),
+                self::blogRow(23, 'cdefghij', 7),
+                self::blogRow(24, 'defghijk', 5),
+                self::blogRow(25, 'efghijkl', 8, '0000-00-00 00:00:00'),
+            ];
+            $GLOBALS['__bcc_sitemap_meta'] = [
+                5 => ['bcc_handle' => 'good-one'],
+                6 => ['bcc_handle' => 'someone@example.test'],
+                7 => ['bcc_handle' => 'blog-hider', 'bcc_show_blogs_on_profile' => '0'],
+                8 => ['bcc_handle' => 'shows-blogs', 'bcc_show_blogs_on_profile' => '1'],
+            ];
+            $calls = [];
+
+            $page = $this->blogIndex($calls, notVisible: [24])->blogsAfter(0, 10);
+
+            self::assertSame(
+                [
+                    'items' => [
+                        ['path' => '/u/good-one/post/abcdefgh', 'updated_at' => '2026-03-04T05:06:07Z'],
+                        ['path' => '/u/shows-blogs/post/efghijkl'],
+                    ],
+                    'next_after' => null,
+                ],
+                $page,
+                '22: not a listable handle; 23: Blogs hidden; 24: the permalink refuses a signed-out viewer'
+            );
+            self::assertSame([[[21, 24, 25], 0]], $calls, 'the permalink gate, asked once for the page, for viewer 0, on what the author checks keep');
+        }
+
+        public function testTheBlogsSectionScansAtMost200AndNextAfterFollowsTheClamp(): void
+        {
+            $GLOBALS['__bcc_sitemap_meta'] = [5 => ['bcc_handle' => 'good-one']];
+            $calls = [];
+            $index = $this->blogIndex($calls);
+
+            $this->wpdb->rows = [];
+            for ($id = 1; $id <= 200; ++$id) {
+                $this->wpdb->rows[] = self::blogRow($id, 'code' . $id, 5);
+            }
+            $full = $index->blogsAfter(0, 1000);
+            self::assertNotNull($full);
+            self::assertStringContainsString('LIMIT 200', (string) end($this->wpdb->queries), 'asked for 1000, scans 200');
+            self::assertCount(200, $full['items']);
+            self::assertSame(200, $full['next_after'], 'a full clamped page: more may follow');
+            self::assertCount(1, $calls, 'one permalink-gate call for the page, not one per row');
+            self::assertCount(200, $calls[0][0]);
+
+            $this->wpdb->rows = array_slice($this->wpdb->rows, 0, 150);
+            $short = $index->blogsAfter(0, 1000);
+            self::assertNotNull($short);
+            self::assertNull($short['next_after'], 'a short scan: the end');
+
+            $index->blogsAfter(0, 7);
+            self::assertStringContainsString('LIMIT 7', (string) end($this->wpdb->queries), 'a smaller ask is kept');
+
+            self::assertNull($index->blogsAfter(0, 1001), 'over the route bound: refused');
+            self::assertNull($index->blogsAfter(-1, 10));
+            $repo = new \BCC\Trust\Core\Repositories\PublicIndexRepository(new \BCC\Trust\Core\Repositories\UserInfoRepository());
+            self::assertNull($repo->blogsAfter(0, 201, false), 'the repository refuses more than its page');
+        }
+
+        /** "Unknown" is not "no": a permalink check whose read did not run fails the page. */
+        public function testAPermalinkCheckThatCannotRunFailsTheWholePage(): void
+        {
+            $this->wpdb->rows = [self::blogRow(21, 'abcdefgh', 5), self::blogRow(22, 'bcdefghi', 5)];
+            $GLOBALS['__bcc_sitemap_meta'] = [5 => ['bcc_handle' => 'good-one']];
+            $calls = [];
+
+            self::assertNull($this->blogIndex($calls, throws: true)->blogsAfter(0, 10));
+            self::assertSame([[[21, 22], 0]], $calls, 'asked once; an unknown answer lists nothing');
+        }
+
+        /**
+         * A row the gate gives no answer for is not listed, and a page with
+         * no row left after the author checks does not ask the gate at all.
+         */
+        public function testARowTheGateDoesNotAnswerIsNotListedAndAnEmptyBatchIsNotAsked(): void
+        {
+            $GLOBALS['__bcc_sitemap_meta'] = [
+                5 => ['bcc_handle' => 'good-one'],
+                7 => ['bcc_handle' => 'blog-hider', 'bcc_show_blogs_on_profile' => '0'],
+            ];
+            $this->wpdb->rows = [self::blogRow(21, 'abcdefgh', 5), self::blogRow(22, 'bcdefghi', 5)];
+            $calls = [];
+
+            $page = $this->blogIndex($calls, unanswered: [22])->blogsAfter(0, 10);
+            self::assertNotNull($page);
+            self::assertSame(['/u/good-one/post/abcdefgh'], array_column($page['items'], 'path'));
+
+            $this->wpdb->rows = [self::blogRow(23, 'cdefghij', 7)];
+            $calls = [];
+            self::assertSame(['items' => [], 'next_after' => null], $this->blogIndex($calls)->blogsAfter(0, 10));
+            self::assertSame([], $calls, 'nothing left to ask about');
+        }
+
+        public function testAFailedBlogOrHandleReadFailsThePageBeforeAnyPermalinkCheck(): void
+        {
+            $GLOBALS['__bcc_sitemap_meta'] = [5 => ['bcc_handle' => 'good-one'], 6 => ['bcc_handle' => 'good-two']];
+            $this->wpdb->rows = [self::blogRow(21, 'abcdefgh', 5), self::blogRow(22, 'bcdefghi', 6)];
+            $calls = [];
+            $index = $this->blogIndex($calls);
+
+            \BCC\Core\Repositories\UserMetaRepository::$unreadable = [6 => true];
+            self::assertNull($index->blogsAfter(0, 10), 'an author handle that cannot be read');
+
+            \BCC\Core\Repositories\UserMetaRepository::$unreadable = [];
+            $this->wpdb->fail = true;
+            self::assertNull($index->blogsAfter(0, 10), 'the SQL');
+            self::assertSame([], $calls);
+        }
+
+        /**
+         * The index with a recording permalink gate in place of
+         * FeedRankingService::canViewEach(), which the integration suite runs
+         * for real.
+         *
+         * @param list<array{0: list<int>, 1: int}> $calls
+         * @param list<int> $notVisible
+         * @param list<int> $unanswered ids the gate leaves out of its answer
+         */
+        private function blogIndex(array &$calls, array $notVisible = [], bool $throws = false, array $unanswered = []): \BCC\Trust\Core\Services\PublicProfileIndex
+        {
+            return new \BCC\Trust\Core\Services\PublicProfileIndex(
+                new \BCC\Trust\Core\Repositories\PublicIndexRepository(new \BCC\Trust\Core\Repositories\UserInfoRepository()),
+                new \BCC\Trust\Core\Services\GroupContextResolver(),
+                static function (array $actIds, int $viewerId) use (&$calls, $notVisible, $throws, $unanswered): array {
+                    $calls[] = [$actIds, $viewerId];
+                    if ($throws) {
+                        throw new \BCC\Core\Contracts\ActivityReadFailedException('the permalink read did not run');
+                    }
+
+                    $answers = [];
+                    foreach ($actIds as $actId) {
+                        if (!in_array($actId, $unanswered, true)) {
+                            $answers[$actId] = !in_array($actId, $notVisible, true);
+                        }
+                    }
+
+                    return $answers;
+                }
+            );
+        }
+
+        private static function blogRow(int $id, string $code, int $author, string $updated = '2026-03-04 05:06:07'): object
+        {
+            return (object) ['id' => (string) $id, 'code' => $code, 'author_id' => (string) $author, 'updated_gmt' => $updated];
         }
 
         public function testASignedInAdminGetsExactlyTheAnonymousAnswer(): void

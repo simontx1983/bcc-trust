@@ -193,7 +193,10 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
     {
         return new PublicProfileIndex(
             new PublicIndexRepository(new UserInfoRepository()),
-            new GroupContextResolver()
+            new GroupContextResolver(),
+            // Only the blogs section reads it, and that section is proven in
+            // PublicSitemapBlogsIntegrationTest with the real permalink gate.
+            static fn (array $actIds, int $viewerId): array => throw new \LogicException('no blogs section here')
         );
     }
 

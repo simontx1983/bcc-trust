@@ -1151,6 +1151,40 @@ final class FeedRankingService
     }
 
     /**
+     * {@see canView()} for many activities and one viewer, with the viewer's
+     * exclusion lists ({@see viewerExclusions()}) and exemption read ONCE
+     * for the whole batch rather than once per id. Every id then takes the
+     * same visibleActivity() check canView() runs, so the answers are the
+     * ones canView() gives id by id.
+     *
+     * For a caller that asks about a page of rows at a time: the public
+     * sitemap's blogs section (F-680) asks for viewer 0.
+     *
+     * Fails as canView() does: a list or a post read that did not run
+     * throws, and the whole batch is unanswered.
+     *
+     * @param list<int> $actIds
+     * @return array<int, bool> act id => may $viewerId open its permalink
+     * @throws ActivityReadFailedException when an exclusion list or a post read did not run
+     */
+    public function canViewEach(array $actIds, int $viewerId): array
+    {
+        if ($actIds === []) {
+            return [];
+        }
+
+        $exempt     = ProfileAccess::userIsExemptFromVisibility($viewerId);
+        $exclusions = $this->viewerExclusions($viewerId);
+
+        $answers = [];
+        foreach ($actIds as $actId) {
+            $answers[$actId] = $this->visibleActivity($actId, $viewerId, $exempt, $exclusions) !== null;
+        }
+
+        return $answers;
+    }
+
+    /**
      * The permalink's visibility gates, before hydration: the shared core of
      * getActivityById() and canView(), so the two cannot disagree. See
      * getActivityById() for what each gate is.

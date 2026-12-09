@@ -90,16 +90,17 @@ final class PublicProfileIndex
     ];
 
     /**
-     * @param \Closure(int, int): bool $canViewActivity may this viewer open
-     *        this activity's permalink? FeedRankingService::canView(), the
-     *        permalink's own gate. Throws ActivityReadFailedException when
-     *        its read did not run. Used by the blogs section (F-680), with
-     *        viewer 0.
+     * @param \Closure(list<int>, int): array<int, bool> $canViewActivities
+     *        may this viewer open each activity's permalink?
+     *        FeedRankingService::canViewEach(), the permalink's own gate,
+     *        with the viewer's exclusion lists read once for the batch.
+     *        Throws ActivityReadFailedException when a read did not run.
+     *        Used by the blogs section (F-680), with viewer 0.
      */
     public function __construct(
         private readonly PublicIndexRepository $repository,
         private readonly GroupContextResolver $groups,
-        private readonly \Closure $canViewActivity,
+        private readonly \Closure $canViewActivities,
     ) {
     }
 
@@ -283,8 +284,11 @@ final class PublicProfileIndex
      *      index. Its batch prime makes it one read per page, and an
      *      unreadable switch counts as hidden;
      *   3. the post's own permalink gate shows it to a signed-out viewer
-     *      ($canViewActivity with viewer 0): what /feed/{id} and the short
-     *      link would serve an anonymous visitor.
+     *      ($canViewActivities with viewer 0): what /feed/{id} and the short
+     *      link would serve an anonymous visitor. Asked ONCE per page, for
+     *      the rows that passed 1 and 2, so the viewer's exclusion lists are
+     *      read once per page rather than once per row. A row the gate gives
+     *      no answer for is not listed.
      *
      * ⚠ A SMALLER PAGE. At most BLOGS_PAGE_MAX rows are scanned, whatever
      * `$limit` asks. That is a clamp, not a refusal: the app asks every
@@ -315,7 +319,9 @@ final class PublicProfileIndex
         }
         ProfileSectionVisibility::prime(array_keys($handles));
 
-        $items = [];
+        // Rules 1 and 2 first, so only the rows that pass both reach the
+        // permalink gate, and the gate is asked about them all at once.
+        $candidates = [];
         foreach ($rows as $row) {
             $handle = $handles[$row['author_id']] ?? null;
             if ($handle === null) {
@@ -324,12 +330,24 @@ final class PublicProfileIndex
             if (ProfileSectionVisibility::hides(ProfileSectionVisibility::SECTION_BLOGS, $row['author_id'], 0)) {
                 continue;
             }
+            $candidates[] = ['row' => $row, 'handle' => $handle];
+        }
+
+        $visible = [];
+        if ($candidates !== []) {
             try {
-                $visible = ($this->canViewActivity)($row['id'], 0) === true;
+                $visible = ($this->canViewActivities)(
+                    array_map(static fn (array $c): int => $c['row']['id'], $candidates),
+                    0
+                );
             } catch (ActivityReadFailedException) {
                 return null;
             }
-            if (!$visible) {
+        }
+
+        $items = [];
+        foreach ($candidates as ['row' => $row, 'handle' => $handle]) {
+            if (($visible[$row['id']] ?? false) !== true) {
                 continue;
             }
             $items[] = self::item(CardUrlMap::postUrl($handle, $row['code']), $row['updated_gmt']);
