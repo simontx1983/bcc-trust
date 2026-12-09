@@ -399,13 +399,22 @@ final class HallsEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
+        // Its own bucket, as on the other three leave doors (group_leave,
+        // holder_group_leave, validator_group_leave; F-668, private
+        // tracker). Before any membership read.
+        if (!\BCC\Core\Security\Throttle::allow('hall_leave:' . $viewerId, 10, 60)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
+        }
+
         $groupId = (int) $request->get_param('id');
         $result  = Plugin::instance()->hallsService()->leaveHall($viewerId, $groupId);
 
         if (isset($result['error'])) {
             $code   = (string) $result['error'];
             $status = self::statusForCode($code);
-            return ApiResponse::error($code, (string) ($result['message'] ?? ''), $status);
+            // `reason_code` (the owner refusal, F-667) travels in error.data.
+            $data = isset($result['data']) && is_array($result['data']) ? $result['data'] : null;
+            return ApiResponse::error($code, (string) ($result['message'] ?? ''), $status, $data);
         }
 
         $response = ApiResponse::ok($result);
