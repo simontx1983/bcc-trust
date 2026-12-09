@@ -29,6 +29,7 @@ $GLOBALS['__dg_banned']  = [];
 $GLOBALS['__dg_mail']    = [];
 $GLOBALS['__dg_mail_ok'] = true;
 $GLOBALS['__dg_cron']    = [];
+$GLOBALS['__dg_digest_prefs'] = [];
 $GLOBALS['__dg_ledger']  = [];
 $GLOBALS['__dg_cache']   = [];
 $GLOBALS['__dg_no_table'] = false;
@@ -56,6 +57,49 @@ if (!class_exists('WP_User', false)) {
     }
 }
 
+if (!class_exists('WP_REST_Request', false)) {
+    class WP_REST_Request
+    {
+        public function __construct(private array $params)
+        {
+        }
+
+        public function get_param(string $key): mixed
+        {
+            return $this->params[$key] ?? null;
+        }
+    }
+}
+
+if (!class_exists('WP_REST_Response', false)) {
+    class WP_REST_Response
+    {
+        public array $headers = [];
+
+        public function __construct(mixed $data, public int $status)
+        {
+        }
+
+        public function header(string $key, string $value): void
+        {
+            $this->headers[$key] = $value;
+        }
+    }
+}
+
+if (!function_exists('add_filter')) {
+    function add_filter(string $hook, callable $callback): void
+    {
+    }
+}
+
+if (!function_exists('esc_html')) {
+    function esc_html(string $text): string
+    {
+        return htmlspecialchars($text);
+    }
+}
+
 if (!class_exists('DigestFakeWpdb')) {
     final class DigestFakeWpdb
     {
@@ -78,10 +122,25 @@ if (!class_exists('DigestFakeWpdb')) {
         public function get_col(string $sql): array
         {
             $this->queries[] = $sql;
+            if (str_contains($sql, 'SELECT DISTINCT CAST(meta_value AS BINARY)')) {
+                if (!empty($GLOBALS['__dg_gate_fail'])) {
+                    $this->last_error = 'simulated read failure';
+                    return [];
+                }
+
+                $this->last_error = '';
+                $id = (int) ($this->args[0] ?? 0);
+                $key = (string) ($this->args[1] ?? '');
+                return array_slice(array_values(array_unique($GLOBALS['__dg_digest_prefs'][$id][$key] ?? [])), 0, 2);
+            }
+
             // findUserIdsByMetaFlag: (metaKey, '1', afterUserId, limit)
             $after = (int) ($this->args[2] ?? 0);
             $limit = (int) ($this->args[3] ?? 0);
             $ids   = array_values(array_filter($GLOBALS['__dg_optins'], static fn (int $id) => $id > $after));
+            if (str_contains($sql, 'SELECT DISTINCT user_id')) {
+                $ids = array_values(array_unique($ids));
+            }
             sort($ids);
             return array_map('strval', array_slice($ids, 0, $limit));
         }
@@ -260,7 +319,9 @@ if (!class_exists('DigestFakeWpdb')) {
                 $this->last_error = 'simulated read failure';
                 return null;
             }
-            return (string) count($GLOBALS['__dg_optins']);
+            return (string) count(str_contains($sql, 'COUNT(DISTINCT user_id)')
+                ? array_unique($GLOBALS['__dg_optins'])
+                : $GLOBALS['__dg_optins']);
         }
     }
 }
@@ -300,7 +361,25 @@ if (!function_exists('get_userdata')) {
 if (!function_exists('get_user_meta')) {
     function get_user_meta(int $id, string $key = '', bool $single = false)
     {
-        return $key === 'bcc_handle' ? 'handle' . $id : '';
+        if ($key === 'bcc_handle') {
+            return 'handle' . $id;
+        }
+        $values = $GLOBALS['__dg_digest_prefs'][$id][$key] ?? [];
+        return $single ? ($values[0] ?? '') : $values;
+    }
+}
+if (!function_exists('update_user_meta')) {
+    function update_user_meta(int $id, string $key, string $value): bool
+    {
+        $values = $GLOBALS['__dg_digest_prefs'][$id][$key] ?? [];
+        if (!empty($GLOBALS['__dg_preference_write_fails']) || array_values(array_unique($values)) === [$value]) {
+            return false;
+        }
+        $GLOBALS['__dg_digest_prefs'][$id][$key] = array_fill(0, max(1, count($values)), $value);
+        if ($key === 'bcc_notif_pref_email_digest' && $value === '0') {
+            $GLOBALS['__dg_optins'] = array_values(array_filter($GLOBALS['__dg_optins'], static fn (int $candidate): bool => $candidate !== $id));
+        }
+        return true;
     }
 }
 if (!function_exists('wp_mail')) {
@@ -308,6 +387,9 @@ if (!function_exists('wp_mail')) {
     function wp_mail(string $to, string $subject, string $body, $headers = []): bool
     {
         $GLOBALS['__dg_mail'][] = ['to' => $to, 'subject' => $subject, 'body' => $body, 'headers' => (array) $headers];
+        if (isset($GLOBALS['__dg_after_mail'])) {
+            ($GLOBALS['__dg_after_mail'])();
+        }
         return $GLOBALS['__dg_mail_ok'];
     }
 }
@@ -369,7 +451,15 @@ if (!function_exists('wp_salt')) {
 if (!function_exists('rest_url')) {
     function rest_url(string $path = ''): string
     {
-        return 'https://example.test/wp-json/' . ltrim($path, '/');
+        return !empty($GLOBALS['__dg_query_url'])
+            ? 'https://example.test/?rest_route=/' . ltrim($path, '/')
+            : 'https://example.test/wp-json/' . ltrim($path, '/');
+    }
+}
+if (!function_exists('add_query_arg')) {
+    function add_query_arg(array $args, string $url): string
+    {
+        return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query($args);
     }
 }
 if (!function_exists('home_url')) {

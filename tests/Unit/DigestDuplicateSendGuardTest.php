@@ -62,6 +62,9 @@ final class DigestDuplicateSendGuardTest extends TestCase
     private static function member(int $id, int $n = 1): void
     {
         $GLOBALS['__dg_optins'][]    = $id;
+        // The opt-in is read again per member at send time, from the
+        // member's own preference row, so a member has to have one.
+        $GLOBALS['__dg_digest_prefs'][$id]['bcc_notif_pref_email_digest'] = ['1'];
         $GLOBALS['__dg_users'][$id]  = 'm' . $id . '@example.test';
         $GLOBALS['__dg_unread'][$id] = $n > 0
             ? array_map(static fn ($i) => (object) ['not_message' => 'note ' . $i], range(1, $n))
@@ -563,5 +566,33 @@ final class DigestDuplicateSendGuardTest extends TestCase
             $flat,
             'the digest send ledger must be purged with the member, not left to the TTL'
         );
+    }
+
+    /**
+     * The per-member opt-in check and the send ledger, together: a member
+     * who is listed but no longer opted in when their turn comes is skipped
+     * WITHOUT using up their window, so opting back in the same week still
+     * gets them the digest.
+     */
+    public function testAMemberSkippedAsOptedOutKeepsTheirWindow(): void
+    {
+        self::member(1);
+        self::member(2);
+        // Listed on the page of opt-ins, but the preference row now says no.
+        $GLOBALS['__dg_digest_prefs'][2]['bcc_notif_pref_email_digest'] = ['0'];
+
+        self::assertSame(1, self::service()->sendWeeklyDigest());
+        self::assertSame(['m1@example.test'], self::recipients());
+        $first = DigestSettings::runs()[0];
+        self::assertSame(1, $first['excluded']);
+        self::assertSame(0, $first['failed']);
+
+        $GLOBALS['__dg_digest_prefs'][2]['bcc_notif_pref_email_digest'] = ['1'];
+
+        self::assertSame(1, self::service()->sendWeeklyDigest(), 'member 2 is still owed this window');
+        self::assertSame(['m1@example.test', 'm2@example.test'], self::recipients());
+        $second = DigestSettings::runs()[0];
+        self::assertSame(1, $second['already_sent'], 'member 1 is not mailed twice');
+        self::assertSame(0, $second['excluded']);
     }
 }
