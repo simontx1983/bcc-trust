@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\AdminHallsService;
 use BCC\Trust\Core\Services\FeedColdStartService;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -26,12 +27,15 @@ use PHPUnit\Framework\TestCase;
  * bcc-trust on top of it: each Hall's `hall_kind` / `topic`
  * (HallRepository::kindFactsForHalls) follow the same rule, on GET /halls
  * and GET /halls/:slug; an untrusted read leaves them null; the feed's
- * cold-start panel tops a home chain's Halls up with topic Halls.
+ * cold-start panel tops a home chain's Halls up with topic Halls; the
+ * admin Halls list pages and filters as GET /halls does, without its
+ * public extras.
  */
 #[Group('integration')]
 #[Group('mariadb')]
 #[CoversClass(HallRepository::class)]
 #[CoversClass(FeedColdStartService::class)]
+#[CoversClass(AdminHallsService::class)]
 // The real-row WP doubles this suite loads (get_post & co., for GET /halls'
 // card) must not outlive it: a later suite relies on its own get_post.
 #[RunTestsInSeparateProcesses]
@@ -284,6 +288,95 @@ final class HallKindFilterIntegrationTest extends TestCase
         } finally {
             $wpdb->delete($chains, ['id' => $chainId]);
         }
+    }
+
+    // ── bcc-trust: the admin Halls list ─────────────────────────────────
+
+    /** @return array<string, array{int, int, 'chain'|'topic'|null, ?string, string}> page, page size, kind, chain slug, name */
+    public static function adminListPages(): array
+    {
+        return [
+            'every published Hall'  => [1, 50, null, null, ''],
+            'a later page'          => [2, 2, null, null, ''],
+            'chain Halls'           => [1, 50, PeepSoGroupRepository::HALL_KIND_CHAIN, null, ''],
+            'topic Halls by name'   => [1, 50, PeepSoGroupRepository::HALL_KIND_TOPIC, null, 'defi'],
+            'an unknown chain slug' => [1, 50, null, 'kind-no-such-chain', ''],
+            'past the last page'    => [9, 2, null, null, ''],
+            'clamped page and size' => [0, 500, null, null, ''],
+        ];
+    }
+
+    /**
+     * ⭐ The admin list pages and filters exactly as GET /halls does: the same Halls, the same pagination.
+     *
+     * @param 'chain'|'topic'|null $kind
+     */
+    #[DataProvider('adminListPages')]
+    public function testTheAdminListPagesAndFiltersAsTheHallsListDoes(int $page, int $pageSize, ?string $kind, ?string $chain, string $name): void
+    {
+        $public = Plugin::instance()->hallsService()->getHalls(0, $page, $pageSize, $chain, $name, $kind);
+        $admin  = (new AdminHallsService())->list($page, $pageSize, $kind, $chain, $name);
+
+        self::assertSame(array_column($public['items'], 'id'), array_column($admin['items'], 'id'));
+        self::assertSame($public['pagination'], $admin['pagination']);
+    }
+
+    public function testTheAdminListPinsItsPagination(): void
+    {
+        $service = new AdminHallsService();
+
+        $later = $service->list(2, 2, null, null, '');
+        self::assertSame([self::BOTH, self::TOPIC], array_column($later['items'], 'id'), 'title order, published Halls only');
+        self::assertSame(['page' => 2, 'page_size' => 2, 'total' => 7, 'total_pages' => 4], $later['pagination']);
+
+        self::assertSame(
+            ['items' => [], 'pagination' => ['page' => 1, 'page_size' => 50, 'total' => 0, 'total_pages' => 0]],
+            $service->list(1, 50, null, 'kind-no-such-chain', ''),
+            'a chain slug that names no chain is an empty page, never every Hall'
+        );
+        self::assertSame(['page' => 1, 'page_size' => 50, 'total' => 7, 'total_pages' => 1], $service->list(0, 500, null, null, '')['pagination']);
+    }
+
+    public function testTheAdminListCarriesTheAdminView(): void
+    {
+        $items = (new AdminHallsService())->list(1, 50, PeepSoGroupRepository::HALL_KIND_TOPIC, null, 'defi')['items'];
+
+        self::assertCount(1, $items);
+        self::assertSame(self::TOPIC, $items[0]['id']);
+        self::assertSame(['topic', ['slug' => 'defi', 'label' => 'DeFi'], null], [$items[0]['hall_kind'], $items[0]['topic'], $items[0]['chain']]);
+        self::assertSame(count(self::MEMBERS_ON_TOPIC), $items[0]['member_count']);
+        self::assertSame(['name' => true, 'description' => true, 'topic_label' => true], $items[0]['editable']);
+        self::assertSame(['self' => '/communities/kind-' . self::TOPIC], $items[0]['links']);
+        self::assertArrayNotHasKey('card', $items[0], 'no public card on the admin view');
+    }
+
+    /**
+     * ⭐ N+1 and cost: the admin list's reads do not grow with the page, and
+     * it reads less than GET /halls for the same page, because it never
+     * builds the public cards, chain content counts or membership fields.
+     * Both lists run once first, so a warm object cache is not mistaken for
+     * a saving.
+     */
+    public function testTheAdminListReadsNoPublicExtrasAndNothingPerRow(): void
+    {
+        global $wpdb;
+        $admin  = new AdminHallsService();
+        $public = Plugin::instance()->hallsService();
+        $admin->list(1, 50, null, null, '');
+        $public->getHalls(0, 1, 50, null, '');
+
+        $count = static function (callable $read) use ($wpdb): int {
+            $wpdb->resetQueryCount();
+            $read();
+            return $wpdb->queryCount;
+        };
+        $oneRow    = $count(static fn () => $admin->list(1, 1, null, null, ''));
+        $sevenRows = $count(static fn () => $admin->list(1, 50, null, null, ''));
+        $publicPage = $count(static fn () => $public->getHalls(0, 1, 50, null, ''));
+
+        self::assertGreaterThan(0, $oneRow, 'the count must actually move');
+        self::assertSame($oneRow, $sevenRows, 'no read per Hall');
+        self::assertLessThan($publicPage, $sevenRows, 'none of the public extras');
     }
 
     // ── bcc-trust: the feed's cold-start panel ──────────────────────────

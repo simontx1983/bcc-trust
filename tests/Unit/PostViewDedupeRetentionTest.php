@@ -7,6 +7,8 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Services\CronService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -33,6 +35,10 @@ use PHPUnit\Framework\TestCase;
  * {@see self::testARowOutlivesTheUtcDayItIsKeyedTo} is what refuses it.
  */
 #[CoversClass(PostReachRepository::class)]
+// The stub file declares a global apply_filters(): in a shared process it
+// would stay the run's apply_filters for every later suite.
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class PostViewDedupeRetentionTest extends TestCase
 {
     /** What the user-facing privacy copy promises. Not ours to move. */

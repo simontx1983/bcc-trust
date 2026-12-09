@@ -73,10 +73,12 @@ final class AdminHallsService
     private const PUBLISHED = 'publish';
 
     /**
-     * `active` (the default): every published Hall, filtered as GET /halls
-     * is (kind, chain, name), through the same reads, so the page and its
-     * total agree. `archived`: every archived Hall, by name, with the same
-     * three filters.
+     * `active` (the default): every published Hall, filtered and paged as
+     * GET /halls is (kind, chain, name, the page clamp) through
+     * HallsService::hallRows(), so the page and its total agree. Only the
+     * rows are shared: the public cards, chain content counts and
+     * membership fields are never built here. `archived`: every archived
+     * Hall, by name, with the same three filters.
      *
      * @param 'chain'|'topic'|null $kind
      * @param 'active'|'archived'  $status
@@ -88,14 +90,14 @@ final class AdminHallsService
             return $this->listArchived($page, $pageSize, $kind, $chain, $query);
         }
 
-        $payload = Plugin::instance()->hallsService()->getHalls(0, $page, $pageSize, $chain, $query, $kind);
-        $ids     = array_map(static fn (array $item): int => (int) $item['id'], $payload['items']);
-        $items   = $this->adminHalls($ids);
+        $found = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        $ids   = array_map(static fn (object $row): int => (int) $row->id, $found['rows']);
+        $items = $this->adminHalls($ids);
         if ($items === null) {
             return self::unavailable("The Halls couldn't be read just now.");
         }
 
-        return ['items' => $items, 'pagination' => $payload['pagination']];
+        return ['items' => $items, 'pagination' => $found['pagination']];
     }
 
     /**

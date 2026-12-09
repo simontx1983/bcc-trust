@@ -272,10 +272,11 @@ final class PostViewRecorder
      * window. True = count the view; false = a repeat inside the window.
      *
      * ── WHY THE OBJECT CACHE AND NOT A DEDUPE ROW ────────────────────
-     * A row per (post, reader, 30-minute bucket) would mean one row per
-     * bucket — 72 of them across this table's retention window
-     * (36h ÷ 30min) rather than one per reader per day — and would blow
-     * `DEDUPE_MAX_ROWS`, which is deliberately set below
+     * A row per (post, reader, 30-minute bucket) would mean up to 48 rows
+     * per reader per post per day instead of one (24h ÷ 30min), up to 72
+     * of them alive at once across this table's 36h retention window
+     * (36h ÷ 30min), and would blow `DEDUPE_MAX_ROWS`, which is
+     * deliberately set below
      * `RetentionHealthSnapshot`'s alarm watermark — the fix would have
      * broken the overgrown alarm. A cache key with a matching TTL costs no
      * table growth.
