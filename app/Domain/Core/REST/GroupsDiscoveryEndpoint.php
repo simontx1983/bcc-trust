@@ -452,6 +452,11 @@ final class GroupsDiscoveryEndpoint
         } else {
             $response->header('Cache-Control', 'public, max-age=60');
         }
+        // F-666 — sent UNCONDITIONALLY, as on `GET /halls`. `private` keeps a
+        // viewer-scoped body out of a shared cache, but says nothing about a
+        // public body already stored under the same URL being replayed to a
+        // signed-in viewer. Vary is what keys those apart.
+        $response->header('Vary', 'Authorization, Cookie');
         return $response;
     }
 
