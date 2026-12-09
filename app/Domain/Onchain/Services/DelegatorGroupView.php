@@ -99,9 +99,10 @@ final class DelegatorGroupView {
     }
 
     /**
-     * Each page's community, in a flat three queries however many pages: the
-     * reverse lookup, the meta cache warm, and the group rows. One query when
-     * none of them has a community.
+     * Each page's community, in a flat four queries however many pages: the
+     * reverse lookup, the gate configs, the stored minimums and the group
+     * rows (F-477: the first three are bcc-core's batched repositories, none
+     * of them the meta cache). One query when none of them has a community.
      *
      * @param array<int, list<object>> $rowsByPage
      * @phpstan-param array<int, list<ValidatorCardRow>> $rowsByPage
@@ -122,8 +123,9 @@ final class DelegatorGroupView {
         }
 
         $groupIds = array_values(array_unique($groupByValidator));
-        $configs  = ValidatorGroupRepository::findManyByGroupIds($groupIds);
-        $displays = PeepSoGroupRepository::findManyByIds($groupIds);
+        $configs   = ValidatorGroupRepository::findManyByGroupIds($groupIds);
+        $minStakes = ValidatorGroupRepository::readMinStakes($groupIds);
+        $displays  = PeepSoGroupRepository::findManyByIds($groupIds);
 
         $out = [];
         foreach ($rowsByPage as $pageId => $rows) {
@@ -150,7 +152,7 @@ final class DelegatorGroupView {
                 'id'                => $chosen,
                 'slug'              => $slug,
                 'url'               => CardUrlMap::groupUrl(GroupType::Validator->value, $slug),
-                'min_stake'         => ValidatorGroupRepository::readMinStake($chosen),
+                'min_stake'         => $minStakes[$chosen] ?? '1',
                 'min_stake_display' => ValidatorGroupsEndpoint::formatMinStakeDisplay(
                     isset($configs[$chosen]) ? $configs[$chosen]->minStake : null,
                     self::nativeToken($validator)

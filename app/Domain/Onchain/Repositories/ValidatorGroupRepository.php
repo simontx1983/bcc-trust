@@ -222,9 +222,44 @@ final class ValidatorGroupRepository {
      * what the operator typed free of float formatting.
      */
     public static function readMinStake(int $groupId): string {
-        $raw = trim((string) get_post_meta($groupId, self::META_MIN_STAKE, true));
+        return self::readMinStakes([$groupId])[$groupId] ?? '1';
+    }
 
-        return (is_numeric($raw) && (float) $raw > 0.0) ? $raw : '1';
+    /**
+     * {@see readMinStake()} for a whole list surface: ONE probed read per
+     * {@see PostMetaRepository::BATCH_MAX} groups (F-477), so a card grid pays
+     * no per-card query. The batched config read no longer warms WordPress's
+     * meta cache, which is what used to make a per-card get_post_meta() a
+     * cache hit, so the minimum is batched the same way. Every requested id
+     * is answered. A read that could not be trusted answers the same '1' a
+     * raw read answers for a row it could not fetch: this value is display
+     * and the operator's edit form, never the gate, which reads its own
+     * config and grants nothing on an untrusted read.
+     *
+     * @param list<int> $groupIds
+     * @return array<int, string>
+     */
+    public static function readMinStakes(array $groupIds): array {
+        $ids = [];
+        foreach ($groupIds as $groupId) {
+            if ($groupId > 0) {
+                $ids[$groupId] = true;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $out = [];
+        foreach (array_chunk(array_keys($ids), PostMetaRepository::BATCH_MAX) as $chunk) {
+            $rows = PostMetaRepository::valuesOrUnknown($chunk, [self::META_MIN_STAKE]);
+            foreach ($chunk as $groupId) {
+                $raw            = $rows === null ? '' : trim((string) ($rows[$groupId][self::META_MIN_STAKE][0] ?? ''));
+                $out[$groupId] = (is_numeric($raw) && (float) $raw > 0.0) ? $raw : '1';
+            }
+        }
+
+        return $out;
     }
 
     /**
