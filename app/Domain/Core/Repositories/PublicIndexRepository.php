@@ -29,13 +29,16 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Core\Repositories\ProbesReads;
+use BCC\Trust\Core\Announcements\AnnouncementPostType;
+use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
 /**
- * @phpstan-type PublicPageRow array{id: int, slug: string, page_type: string}
+ * @phpstan-type PublicPageRow array{id: int, slug: string, page_type: string, updated_gmt: string}
+ * @phpstan-type PublicAnnouncementRow array{id: int, page_slug: string, updated_gmt: string}
  */
 final class PublicIndexRepository
 {
@@ -63,6 +66,9 @@ final class PublicIndexRepository
     private const PAGE_POST_TYPE = 'peepso-page';
     private const POST_STATUS    = 'publish';
     private const META_PAGE_TYPE = '_bcc_page_type';
+
+    /** The `_bcc_page_type` whose pages live at /v/{slug}, the only ones with announcements. */
+    private const VALIDATOR_PAGE_TYPE = 'validator';
 
     public function __construct(private readonly UserInfoRepository $userInfo)
     {
@@ -146,12 +152,14 @@ final class PublicIndexRepository
      * Published, non-secret peepso-pages with a slug, after `$afterId`,
      * ascending. `page_type` is the FIRST `_bcc_page_type` value (what
      * get_post_meta(…, true) answers), '' when the page has none.
+     * `updated_gmt` is the later of the post's GMT date and GMT modified
+     * time, as MySQL returns it ('' when neither is set).
      *
-     * "Listable" is bcc-core's PeepSoPageRepository::listablePageSql(), the
-     * rule every page count and owner list uses, so the sitemap lists
-     * exactly the pages those surfaces count. The outer type / status
-     * conditions repeat part of it so the id-ordered scan stays on the
-     * type_status index rather than walking every post.
+     * "Listable" is {@see listablePageWhere()}: bcc-core's
+     * PeepSoPageRepository::listablePageSql(), the rule every page count and
+     * owner list uses, so the sitemap lists exactly the pages those surfaces
+     * count. The announcements section applies the same clause to an
+     * announcement's parent page.
      *
      * @return list<PublicPageRow>|null null = the read failed, or the arguments are out of range
      */
@@ -163,28 +171,20 @@ final class PublicIndexRepository
 
         global $wpdb;
 
-        $listable = PeepSoPageRepository::listablePageSql('p.ID');
+        $listable = $this->listablePageWhere('p');
+        $pageType = $this->firstPageTypeSql('p');
+        $updated  = self::updatedGmtSql('p');
 
         $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
             "SELECT p.ID AS id,
                     p.post_name AS slug,
-                    COALESCE((SELECT pt.meta_value
-                                FROM {$wpdb->postmeta} pt
-                               WHERE pt.post_id  = p.ID
-                                 AND pt.meta_key = %s
-                               ORDER BY pt.meta_id ASC
-                               LIMIT 1), '') AS page_type
+                    COALESCE({$pageType}, '') AS page_type,
+                    {$updated} AS updated_gmt
                FROM {$wpdb->posts} p
-              WHERE p.post_type   = %s
-                AND p.post_status = %s
-                AND p.post_name  <> ''
+              WHERE {$listable}
                 AND p.ID > %d
-                AND {$listable}
               ORDER BY p.ID ASC
               LIMIT %d",
-            self::META_PAGE_TYPE,
-            self::PAGE_POST_TYPE,
-            self::POST_STATUS,
             $afterId,
             $limit
         ));
@@ -200,13 +200,173 @@ final class PublicIndexRepository
                 continue;
             }
             $out[] = [
-                'id'        => $id,
-                'slug'      => $slug,
-                'page_type' => (string) ($row['page_type'] ?? ''),
+                'id'          => $id,
+                'slug'        => $slug,
+                'page_type'   => (string) ($row['page_type'] ?? ''),
+                'updated_gmt' => (string) ($row['updated_gmt'] ?? ''),
             ];
         }
 
         return $out;
+    }
+
+    /**
+     * Public validator-page announcements after `$afterId`, ascending by
+     * announcement id (F-678). A row is listed only when BOTH hold:
+     *
+     *   - the announcement passes {@see AnnouncementVisibility::publicPredicateSql()},
+     *     the ONE producer every announcement read path uses (published,
+     *     date reached, valid publication marker, not taken down). Archived
+     *     announcements stay public there, so they are listed too;
+     *   - its parent page passes {@see listablePageWhere()}, the clause the
+     *     pages section lists by, AND its first `_bcc_page_type` is
+     *     `validator`. So an announcement is listed exactly when its page is
+     *     listed at /v/{slug}, the prefix of its permalink.
+     *
+     * The feature switch is the caller's: this class reads no option.
+     *
+     * @return list<PublicAnnouncementRow>|null null = the read failed, or the arguments are out of range
+     */
+    public function announcementsAfter(int $afterId, int $limit): ?array
+    {
+        if ($afterId < 0 || $limit < 1 || $limit > self::PAGE_MAX) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $public   = AnnouncementVisibility::publicPredicateSql($wpdb->postmeta, 'a');
+        $listable = $this->listablePageWhere('pg');
+        $pageType = $this->firstPageTypeSql('pg');
+        $updated  = self::updatedGmtSql('a');
+
+        // The outer type / status conditions repeat part of the predicate so
+        // the id-ordered scan stays on the type_status index.
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT a.ID AS id,
+                    pg.post_name AS page_slug,
+                    {$updated} AS updated_gmt
+               FROM {$wpdb->posts} a
+              INNER JOIN {$wpdb->posts} pg ON pg.ID = a.post_parent
+              WHERE a.post_type   = %s
+                AND a.post_status = %s
+                AND a.ID > %d
+                AND {$public}
+                AND {$listable}
+                AND {$pageType} = %s
+              ORDER BY a.ID ASC
+              LIMIT %d",
+            AnnouncementPostType::POST_TYPE,
+            self::POST_STATUS,
+            $afterId,
+            self::VALIDATOR_PAGE_TYPE,
+            $limit
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $id   = (int) ($row['id'] ?? 0);
+            $slug = (string) ($row['page_slug'] ?? '');
+            if ($id <= 0 || $slug === '') {
+                continue;
+            }
+            $out[] = [
+                'id'          => $id,
+                'page_slug'   => $slug,
+                'updated_gmt' => (string) ($row['updated_gmt'] ?? ''),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The later of each post's GMT date and GMT modified time (F-678: the
+     * groups section's `updated_at`), keyed by id. Ids with no row are
+     * absent. At most PAGE_MAX ids, one bounded IN read on the primary key.
+     *
+     * @param list<int> $postIds
+     * @return array<int, string>|null null = the read failed, or too many ids
+     */
+    public function updatedGmtFor(array $postIds): ?array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $postIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        if (count($ids) > self::PAGE_MAX) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $placeholders = implode(', ', array_fill(0, count($ids), '%d'));
+        $updated      = self::updatedGmtSql('p');
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT p.ID AS id, {$updated} AS updated_gmt
+               FROM {$wpdb->posts} p
+              WHERE p.ID IN ({$placeholders})
+              LIMIT %d",
+            ...[...$ids, count($ids)]
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id > 0) {
+                $out[$id] = (string) ($row['updated_gmt'] ?? '');
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * "This peepso-page is listed": published, a slug, and bcc-core's
+     * listable rule. Written once and used by the pages section and by the
+     * announcements section's parent page, so the two cannot disagree.
+     * The type / status conditions repeat part of listablePageSql() so an
+     * id-ordered scan stays on the type_status index.
+     *
+     * Constants only; `$alias` is a fixed literal at every call site.
+     */
+    private function listablePageWhere(string $alias): string
+    {
+        $listable = PeepSoPageRepository::listablePageSql($alias . '.ID');
+
+        return "{$alias}.post_type = '" . self::PAGE_POST_TYPE . "'"
+            . " AND {$alias}.post_status = '" . self::POST_STATUS . "'"
+            . " AND {$alias}.post_name <> ''"
+            . " AND {$listable}";
+    }
+
+    /**
+     * The page's FIRST `_bcc_page_type` value, as get_post_meta(…, true)
+     * reads it; NULL when it has none. Constants only.
+     */
+    private function firstPageTypeSql(string $alias): string
+    {
+        global $wpdb;
+
+        return "(SELECT pt.meta_value
+                   FROM {$wpdb->postmeta} pt
+                  WHERE pt.post_id  = {$alias}.ID
+                    AND pt.meta_key = '" . self::META_PAGE_TYPE . "'
+                  ORDER BY pt.meta_id ASC
+                  LIMIT 1)";
+    }
+
+    /** The later of a post's GMT date and GMT modified time. */
+    private static function updatedGmtSql(string $alias): string
+    {
+        return "GREATEST({$alias}.post_date_gmt, {$alias}.post_modified_gmt)";
     }
 
     /**
