@@ -3,7 +3,9 @@
  * Shared unit-test stubs for the Rank domain (Phase 5.1 R1 suite).
  *
  * Namespaced WP-function fakes intercept the Rank services' calls
- * (PHP resolves unqualified functions namespace-first), and guarded
+ * (PHP resolves unqualified functions namespace-first), a guarded
+ * global wp_cache_incr / wp_cache_set pair catches the calls that
+ * CacheGeneration makes from its own namespace (F-603), and guarded
  * FQN class stubs stand in for bcc-core statics that the unit
  * bootstrap never loads. All guarded — first definition wins across
  * the suite (house convention: "fake-at-FQN, guarded").
@@ -71,6 +73,39 @@ namespace BCC\Trust\Rank\Repositories {
     }
 
     if (!function_exists(__NAMESPACE__ . '\\wp_cache_set')) {
+        function wp_cache_set(string $key, mixed $value, string $group = '', int $expire = 0): bool
+        {
+            unset($key, $value, $group, $expire);
+            return true;
+        }
+    }
+}
+
+// ── Global fallbacks for CacheGeneration (F-603) ─────────────────────
+//
+// The Rank repositories no longer call wp_cache_incr themselves:
+// FindingsRepository::invalidateCache() goes through
+// CacheGeneration::bump(), which lives in BCC\Trust\Core\Support and so
+// resolves wp_cache_incr / wp_cache_set from THAT namespace — past the
+// fakes above, down to the global functions. Run alone, a suite that
+// reaches a bump died with "undefined function
+// BCC\Trust\Core\Support\wp_cache_incr()" (FindingAppealGateTest); in the
+// full run it passed only because an earlier file happened to define the
+// global pair. Same guard shape as tests/Stubs/object-cache-stubs.php —
+// first definition wins across the process. Miss-always, store-nothing,
+// like the namespaced pair above: incr fails, so bump() takes its
+// wp_cache_set branch.
+namespace {
+    if (!function_exists('wp_cache_incr')) {
+        /** WP answers int|false; this fake only ever misses, so it says so. */
+        function wp_cache_incr(string $key, int $offset = 1, string $group = ''): false
+        {
+            unset($key, $offset, $group);
+            return false;
+        }
+    }
+
+    if (!function_exists('wp_cache_set')) {
         function wp_cache_set(string $key, mixed $value, string $group = '', int $expire = 0): bool
         {
             unset($key, $value, $group, $expire);

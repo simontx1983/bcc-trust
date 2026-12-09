@@ -69,6 +69,25 @@ final class EnvelopeMetaTest extends TestCase
         return ['version' => ApiResponse::VERSION, 'request_id' => RequestContext::FIXED_ID];
     }
 
+    /**
+     * F-605: the Envelope derives Retry-After from `time()` against the
+     * denial's `at` (`retry_after - since`), so a second boundary crossed
+     * between the test's clock read and the Envelope's shaves one second
+     * off. Accept [expected - 1, expected] — the X-RateLimit-Reset checks
+     * already bracket the same way — and hand the value back so the body's
+     * retry_after_seconds is compared against the header, not the clock.
+     */
+    private static function assertRetryAfterAbout(int $expected, \WP_REST_Response $r, string $message = ''): int
+    {
+        $header = $r->get_headers()['Retry-After'] ?? null;
+        self::assertIsString($header, $message !== '' ? $message : 'Retry-After is set');
+        self::assertMatchesRegularExpression('/^\d+$/', $header, $message);
+        $wait = (int) $header;
+        self::assertGreaterThanOrEqual($expected - 1, $wait, $message);
+        self::assertLessThanOrEqual($expected, $wait, $message);
+        return $wait;
+    }
+
     public function testSuccessWrapCarriesVersionAndRequestId(): void
     {
         $r = self::wrap([['id' => 4, 'slug' => 'cosmos']]);
@@ -240,9 +259,9 @@ final class EnvelopeMetaTest extends TestCase
         $r      = self::throttled(60, 17, $before);
         $after  = time();
 
-        $h = $r->get_headers();
-        self::assertSame('17', $h['Retry-After'] ?? null);
-        self::assertSame(17, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
+        $h    = $r->get_headers();
+        $wait = self::assertRetryAfterAbout(17, $r);
+        self::assertSame($wait, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
         self::assertSame('120', $h['X-RateLimit-Limit'] ?? null);
         self::assertSame('0', $h['X-RateLimit-Remaining'] ?? null);
         $reset = (int) ($h['X-RateLimit-Reset'] ?? 0);
@@ -255,8 +274,8 @@ final class EnvelopeMetaTest extends TestCase
     {
         $r = self::throttled(60, 95, time());
 
-        self::assertSame('95', $r->get_headers()['Retry-After'] ?? null);
-        self::assertSame(95, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
+        $wait = self::assertRetryAfterAbout(95, $r);
+        self::assertSame($wait, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
     }
 
     /** The seconds since the denial come off, so a slow request doesn't overstate the wait. */
@@ -339,8 +358,8 @@ final class EnvelopeMetaTest extends TestCase
 
         self::assertNull(\BCC\Core\Security\Throttle::lastDenial(), 'only the RateLimiter refused');
         $h = $r->get_headers();
-        self::assertSame('23', $h['Retry-After'] ?? null);
-        self::assertSame(23, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
+        $wait = self::assertRetryAfterAbout(23, $r);
+        self::assertSame($wait, self::body($r)['error']['data']['retry_after_seconds'] ?? null);
         self::assertSame('30', $h['X-RateLimit-Limit'] ?? null);
         self::assertSame('0', $h['X-RateLimit-Remaining'] ?? null);
         $reset = (int) ($h['X-RateLimit-Reset'] ?? 0);
@@ -356,13 +375,13 @@ final class EnvelopeMetaTest extends TestCase
         $GLOBALS['__bcc_envelope_meta_throttle'] = ['allow' => false, 'retry_after' => 50, 'at' => $now - 30];
         \BCC\Core\Security\Throttle::allow('me_write', 120, 60);
         self::rateLimiterDenial(['limit' => 30, 'window' => 3600, 'at' => $now, 'retry_after' => 7]);
-        self::assertSame('7', self::legacy429()->get_headers()['Retry-After'] ?? null, 'the RateLimiter refused last');
+        self::assertRetryAfterAbout(7, self::legacy429(), 'the RateLimiter refused last');
 
         $GLOBALS['__bcc_envelope_meta_throttle'] = ['allow' => false, 'retry_after' => 17, 'at' => $now];
         \BCC\Core\Security\Throttle::allow('me_write', 120, 60);
         self::rateLimiterDenial(['limit' => 30, 'window' => 3600, 'at' => $now - 30, 'retry_after' => 90]);
         $r = self::legacy429();
-        self::assertSame('17', $r->get_headers()['Retry-After'] ?? null, 'bcc-core refused last');
+        self::assertRetryAfterAbout(17, $r, 'bcc-core refused last');
         self::assertSame('120', $r->get_headers()['X-RateLimit-Limit'] ?? null, 'with its own limit');
     }
 
@@ -375,7 +394,7 @@ final class EnvelopeMetaTest extends TestCase
         self::rateLimiterDenial(['limit' => 30, 'window' => 3600, 'at' => $now, 'retry_after' => 41]);
 
         $r = self::legacy429();
-        self::assertSame('41', $r->get_headers()['Retry-After'] ?? null);
+        self::assertRetryAfterAbout(41, $r);
         self::assertSame('30', $r->get_headers()['X-RateLimit-Limit'] ?? null);
     }
 
