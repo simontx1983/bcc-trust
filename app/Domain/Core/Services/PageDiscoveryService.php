@@ -157,12 +157,15 @@ class PageDiscoveryService {
         // F-584: the `status` filter matches only validators on a chain that
         // is still answering (any other reads `unknown`). Active chains only:
         // a deactivated chain is not indexed, so its statuses are frozen.
-        $statusChainIds = $status !== ''
+        // F-635: the self-stake axes read the same set, see below.
+        $stakeAxis = $min_self_stake !== null || $sort === 'self_stake';
+        $currentChainIds = ($status !== '' || $stakeAxis)
             ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::currentAmong(array_map(
                 static fn (object $chain): int => (int) $chain->id,
                 \BCC\Trust\Onchain\Repositories\ChainRepository::getActive()
             ))
             : [];
+        $statusChainIds = $status !== '' ? $currentChainIds : [];
 
         // …and, for `status=active` only, only validators the chain's clean
         // index runs still list (an unlisted `active` row reads `unknown`).
@@ -171,10 +174,23 @@ class PageDiscoveryService {
             ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($status, $statusChainIds)
             : [];
 
+        // F-635: `min_self_stake` and `sort=self_stake` read the self-stake a
+        // row's card shows, NULL on a hidden row: one on a non-current chain,
+        // or a stored `active` row its chain no longer lists. The SQL checks
+        // the stored status itself, so every current chain's cutoff is passed
+        // whatever `status` was asked for.
+        $stakeChainIds = $stakeAxis ? $currentChainIds : [];
+        $stakeCutoffs  = $stakeChainIds !== []
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs(
+                \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES,
+                $stakeChainIds
+            )
+            : [];
+
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds, $statusCutoffs
+            $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs
         );
 
         $rows = $result['rows'];

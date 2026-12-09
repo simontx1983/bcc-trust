@@ -266,14 +266,24 @@ namespace BCC\Trust\Core\Tests\Unit {
             }
         }
 
-        /** Without a status filter, no chain is excluded (the other axes are unchanged). */
+        /**
+         * Without a status filter, the status filter excludes no chain: no
+         * status term, no `1 = 0`, and the only chain allowlist is the one the
+         * self-stake axes carry (F-635, below), which is given here as the
+         * service gives it.
+         */
         public function testWithoutAStatusFilterNoChainIsExcluded(): void
         {
-            PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, 'cosmos', '', 1.0, []);
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, 'cosmos', '', 1.0, [], [], [3], []);
 
             foreach (self::discoveryStatements() as $sql) {
-                self::assertStringNotContainsString('v_chain.chain_id IN', $sql);
+                self::assertStringNotContainsString('v_chain.status =', $sql);
                 self::assertStringNotContainsString('1 = 0', $sql);
+                self::assertSame(
+                    substr_count($sql, 'CASE WHEN v_chain.chain_id IN (3)'),
+                    substr_count($sql, 'v_chain.chain_id IN'),
+                    'every chain allowlist is a self-stake axis, none a status filter'
+                );
             }
         }
 
@@ -360,6 +370,175 @@ namespace BCC\Trust\Core\Tests\Unit {
                     self::assertStringContainsString('v_chain.chain_id IN (3,8)', $sql, $status);
                     self::assertStringNotContainsString('last_indexed_at', $sql, $status);
                 }
+            }
+        }
+
+        // ── F-635: the self-stake axes read the self-stake the card shows ──
+
+        /**
+         * The self-stake of a `v_chain` row as its card shows it, prepared
+         * for chains 3 and 8 without a cutoff and chain 5 with one.
+         */
+        private const SHOWN_SELF_STAKE_3_5_8 = "CASE WHEN v_chain.chain_id IN (3,8)"
+            . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
+            . ' THEN v_chain.self_stake ELSE NULL END';
+
+        /**
+         * The `min_self_stake` floor reads the shown self-stake, in the COUNT
+         * and the paged SELECT alike, so a hidden row (NULL) never clears it.
+         * The chain's own stored status is checked in SQL, so the cutoff is
+         * applied whatever `status` was asked for (here: none).
+         */
+        public function testTheSelfStakeFloorReadsTheShownSelfStake(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.5, [], [], [3, 5, 8], [5 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString(self::SHOWN_SELF_STAKE_3_5_8 . ' >= 1.500000', $sql);
+                self::assertStringNotContainsString('v_chain.self_stake >=', $sql, 'the stored figure is never the floor');
+            }
+        }
+
+        /**
+         * `sort=self_stake` orders by the shown self-stake (DESC, so NULL
+         * last), then the tiebreak. Only the paged SELECT carries an ORDER
+         * BY, so only it binds the expression's values, after the WHERE's
+         * and before LIMIT/OFFSET.
+         */
+        public function testTheSelfStakeSortOrdersByTheShownSelfStake(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, 'trusted', 0.0, false, 0, 12, 2, '', false, '', '', null, [], [], [3, 5, 8], [5 => '2026-11-24 08:00:00']);
+
+            [$count, $main] = self::discoveryStatements();
+            self::assertStringContainsString('COUNT(', $count);
+            self::assertStringNotContainsString('CASE WHEN v_chain', $count, 'the COUNT has no ORDER BY');
+            self::assertStringNotContainsString('self_stake', $count);
+
+            self::assertMatchesRegularExpression(
+                '/ORDER BY COALESCE\(.+\), 0\) ASC, ' . preg_quote(self::SHOWN_SELF_STAKE_3_5_8, '/') . ' DESC, p\.ID DESC\s+LIMIT 12 OFFSET 12$/s',
+                trim($main)
+            );
+            self::assertStringContainsString("rm.reputation_tier = 'trusted'", $main, 'the WHERE values bind first');
+            self::assertStringNotContainsString('v_chain.self_stake DESC', $main, 'the stored figure is never the sort key');
+        }
+
+        /** Both axes at once, with every other validator axis: each value lands where its placeholder is. */
+        public function testBothSelfStakeAxesBindTheirValuesInOrder(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 24, 3, 'moniker', false, 'cosmos', 'active', 2.0, [3, 5], [5 => '2026-11-24 08:00:00'], [3, 5], [5 => '2026-11-24 08:00:00']);
+
+            $shown = "CASE WHEN v_chain.chain_id IN (3)"
+                . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
+                . ' THEN v_chain.self_stake ELSE NULL END';
+
+            [$count, $main] = self::discoveryStatements();
+            foreach ([$count, $main] as $sql) {
+                self::assertStringContainsString("c_chain.slug = 'cosmos'", $sql);
+                self::assertStringContainsString("rm.page_type IN ('validator')", $sql);
+                self::assertStringContainsString("v_chain.status = 'active'", $sql);
+                self::assertStringContainsString("(v_chain.chain_id IN (3) OR (v_chain.chain_id = 5 AND v_chain.last_indexed_at >= '2026-11-24 08:00:00'))", $sql, 'the status filter is as before');
+                self::assertStringContainsString($shown . ' >= 2.000000', $sql);
+                self::assertStringContainsString("p.post_title LIKE '%moniker%'", $sql);
+            }
+            self::assertSame(1, substr_count($count, 'CASE WHEN v_chain'), 'the COUNT carries the floor only');
+            self::assertSame(2, substr_count($main, 'CASE WHEN v_chain'), 'the paged SELECT carries the floor and the sort');
+            self::assertMatchesRegularExpression('/ ' . preg_quote($shown, '/') . ' DESC, p\.ID DESC\s+LIMIT 24 OFFSET 48$/s', trim($main));
+        }
+
+        /** No current chain: no row shows a self-stake, so the floor admits none and the sort is a tie. */
+        public function testWithNoCurrentChainNoRowHasASelfStake(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], [], []);
+
+            $none = 'CASE WHEN 1 = 0 THEN v_chain.self_stake ELSE NULL END';
+            [$count, $main] = self::discoveryStatements();
+            self::assertStringContainsString($none . ' >= 1.000000', $count);
+            self::assertStringContainsString($none . ' >= 1.000000', $main);
+            self::assertStringContainsString($none . ' DESC, p.ID DESC', $main);
+        }
+
+        /** The current chains are positive integers, once each; a cutoff for a non-current chain is ignored. */
+        public function testTheStakeChainsArePositiveIntegersOnceAndCutoffsNeedACurrentChain(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], ['3', 0, -1, 3, 8], [9 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString('CASE WHEN v_chain.chain_id IN (3,8) THEN v_chain.self_stake ELSE NULL END >= 1.000000', $sql);
+                self::assertStringNotContainsString('chain_id = 9', $sql);
+            }
+        }
+
+        /** Without a self-stake axis, nothing about self-stake enters the SQL. */
+        public function testWithoutASelfStakeAxisTheSqlNamesNoSelfStake(): void
+        {
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, 'cosmos', 'active', null, [3], [], [3, 5], [5 => '2026-11-24 08:00:00']);
+
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('self_stake', $sql);
+            }
+        }
+
+        /**
+         * End to end through PageDiscoveryService: the self-stake axes get
+         * the current chains and EVERY current chain's cutoff, whatever
+         * `status` was asked for (none, or one the status filter never
+         * judges), while the status filter keeps its own rule. A stale chain
+         * is not current, so its rows have no self-stake.
+         */
+        public function testTheServicePassesEveryCurrentChainsCutoffToTheSelfStakeAxes(): void
+        {
+            require_once __DIR__ . '/../Stubs/breaker-real-stubs.php';
+            \BccBreakerStore::reset();
+            \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
+            \BccBreakerStore::$cache['bcc_chains:active_all'] = [
+                (object) ['id' => '3', 'slug' => 'cosmos', 'chain_type' => 'cosmos'],
+                (object) ['id' => '5', 'slug' => 'kujira', 'chain_type' => 'cosmos'],
+                (object) ['id' => '8', 'slug' => 'solana', 'chain_type' => 'solana'],
+            ];
+            update_option('bcc_onchain_last_success_3', time() - 60, false);
+            update_option('bcc_onchain_last_success_5', time() - (\BCC\Trust\Onchain\Support\ValidatorStatusProjection::STALE_AFTER + 1), false); // stale
+            update_option('bcc_onchain_last_success_8', time() - 60, false);
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 08:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 12:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(5, '2026-11-24 08:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(5, '2026-11-24 12:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
+
+            $shown = "CASE WHEN v_chain.chain_id IN (8)"
+                . " OR (v_chain.chain_id = 3 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
+                . ' THEN v_chain.self_stake ELSE NULL END';
+
+            $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
+            $query->setAccessible(true);
+
+            // No status filter, a floor: the cutoff is applied all the same.
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringContainsString($shown . ' >= 1.000000', $sql);
+                self::assertStringNotContainsString('v_chain.status = ', $sql, 'no status filter');
+                self::assertStringNotContainsString('chain_id = 5', $sql, 'a stale chain is not current');
+            }
+
+            // A status the status filter never judges, sorted by self-stake:
+            // the status filter keeps the plain allowlist; the sort has the cutoff.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, '', 'jailed', null);
+            [$count, $main] = self::discoveryStatements();
+            foreach ([$count, $main] as $sql) {
+                self::assertStringContainsString("v_chain.status = 'jailed'", $sql);
+                self::assertStringContainsString('v_chain.chain_id IN (3,8)', $sql);
+            }
+            self::assertStringNotContainsString('last_indexed_at', $count, 'the jailed filter has no cutoff');
+            [$where, $order] = explode('ORDER BY', $main, 2);
+            self::assertStringNotContainsString('last_indexed_at', $where);
+            self::assertStringContainsString($shown . ' DESC, p.ID DESC', $order);
+
+            // No validator axis: the service reads no chain at all.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('v_chain', $sql);
             }
         }
     }
