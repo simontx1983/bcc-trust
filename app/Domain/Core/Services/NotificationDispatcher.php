@@ -1898,7 +1898,7 @@ final class NotificationDispatcher
      */
     public static function registerRelationshipListener(): void
     {
-        add_action('bcc_validator_relationship_changed', [self::class, 'onRelationshipChangedHook'], 10, 7);
+        add_action('bcc_validator_relationship_changed', [self::class, 'onRelationshipChangedHook'], 10, 8);
     }
 
     /**
@@ -1912,7 +1912,7 @@ final class NotificationDispatcher
      *
      * @param list<int> $replaced
      */
-    public static function onRelationshipChangedHook(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
+    public static function onRelationshipChangedHook(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null, ?string $reason = null): void
     {
         \BCC\Trust\Core\Plugin::instance()->notificationDispatcher()->onValidatorRelationshipChanged(
             $action,
@@ -1921,7 +1921,8 @@ final class NotificationDispatcher
             $actorId,
             $linkId,
             $replaced,
-            self::normaliseActorKind($actorKind)
+            self::normaliseActorKind($actorKind),
+            self::normaliseReason($reason)
         );
     }
 
@@ -1940,6 +1941,18 @@ final class NotificationDispatcher
     public static function normaliseActorKind(?string $actorKind): ?string
     {
         return in_array($actorKind, ['member', 'staff', 'system'], true) ? $actorKind : null;
+    }
+
+    /**
+     * The reason is narrowed to the closed list of REVOKE_REASONS: anything
+     * else becomes null, so only sweep-driven ends with known reasons reach
+     * the dispatcher.
+     *
+     * @return string|null the reason if it is in REVOKE_REASONS, null otherwise
+     */
+    public static function normaliseReason(?string $reason): ?string
+    {
+        return $reason !== null && in_array($reason, \BCC\Trust\Onchain\Services\ClaimService::REVOKE_REASONS, true) ? $reason : null;
     }
 
     /**

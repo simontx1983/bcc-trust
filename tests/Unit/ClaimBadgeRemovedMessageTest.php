@@ -56,12 +56,12 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
 
     public function testNoMessageEverReadsYourThisClaimOrCarriesANudge(): void
     {
-        foreach ([‘wallet_link_gone’, ‘validator_row_gone’, ‘no_longer_holder’, ‘no_longer_owner’, ‘owner_key_changed’, ‘operator_address_mismatch’] as $reason) {
-            $text = NotificationDispatcher::claimBadgeRemovedMessage(‘’, $reason);
-            self::assertStringNotContainsString(‘your this’, $text);
-            self::assertStringNotContainsString(‘%s’, $text);
-            // The cadence-pressure guard’s patterns (scripts/cadence-pressure-guard.sh).
-            self::assertDoesNotMatchRegularExpression("/haven[‘’]?t|\\bstreak\\b|you should|days since/i", $text);
+        foreach (['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'owner_key_changed', 'operator_address_mismatch'] as $reason) {
+            $text = NotificationDispatcher::claimBadgeRemovedMessage('', $reason);
+            self::assertStringNotContainsString('your this', $text);
+            self::assertStringNotContainsString('%s', $text);
+            // The cadence-pressure guard's patterns (scripts/cadence-pressure-guard.sh).
+            self::assertDoesNotMatchRegularExpression("/haven['’]?t|\\bstreak\\b|you should|days since/i", $text);
         }
     }
 }
