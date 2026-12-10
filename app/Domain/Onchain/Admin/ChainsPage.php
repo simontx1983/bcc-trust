@@ -329,7 +329,14 @@ class ChainsPage
             <?php endif; ?>
             <?php self::render_sweep_notice(); ?>
 
-            <?php self::render_sweep_bar(); ?>
+            <?php if ($activeTab === 'validators'): ?>
+                <?php self::render_sweep_bar(); ?>
+            <?php else: ?>
+                <details class="bcc-help">
+                    <summary>Advanced refresh tools</summary>
+                    <?php self::render_sweep_bar(); ?>
+                </details>
+            <?php endif; ?>
 
             <nav class="nav-tab-wrapper" style="margin-bottom:16px">
                 <a href="<?php echo esc_url(add_query_arg('subtab', 'validators')); ?>"
