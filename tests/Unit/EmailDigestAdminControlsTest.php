@@ -34,6 +34,7 @@ final class EmailDigestAdminControlsTest extends TestCase
         require_once __DIR__ . '/../Stubs/digest-core-stubs.php';
         $GLOBALS['wpdb']           = new \DigestFakeWpdb();
         $GLOBALS['__dg_suspended'] = [];
+        $GLOBALS['__dg_log']       = [];
     }
 
     private static function service(): DigestService
@@ -344,14 +345,69 @@ final class EmailDigestAdminControlsTest extends TestCase
         self::assertSame(0, $second['excluded']);
     }
 
-    public function testUnreadableOptInPreventsSending(): void
+    /**
+     * F-649: a preference that could not be READ is a fault, not the
+     * member's choice. It lands in Failed (the column an operator looks
+     * at), it is logged, and it does not spend the member's F-618 window:
+     * once the read works again, the same window still mails them.
+     */
+    public function testUnreadableOptInIsFailedNotSkippedAndKeepsTheWindow(): void
     {
         self::member(1);
         $GLOBALS['__dg_gate_fail'] = true;
 
         self::assertSame(0, self::service()->sendWeeklyDigest());
         self::assertSame([], self::recipients());
-        self::assertSame(1, DigestSettings::runs()[0]['excluded']);
+        self::assertSame(
+            ['excluded' => 0, 'failed' => 1],
+            array_intersect_key(DigestSettings::runs()[0], array_flip(['excluded', 'failed']))
+        );
+        self::assertContains(
+            ['warning', '[DigestService] opt-in could not be read; skipping member', ['user_id' => 1]],
+            $GLOBALS['__dg_log']
+        );
+
+        $GLOBALS['__dg_gate_fail'] = false;
+        self::assertSame(1, self::service()->sendWeeklyDigest(), 'the failed read did not spend the window');
+        self::assertSame(['m1@example.test'], self::recipients());
+    }
+
+    /** The bail before flush() — false, no last_error — is the same fault, not "not opted in". */
+    public function testAnOptInReadThatBailsBeforeFlushIsFailedNotSkipped(): void
+    {
+        self::member(1);
+        $GLOBALS['__dg_gate_bail'] = true;
+
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        self::assertSame([], self::recipients());
+        self::assertSame(
+            ['excluded' => 0, 'failed' => 1],
+            array_intersect_key(DigestSettings::runs()[0], array_flip(['excluded', 'failed']))
+        );
+    }
+
+    /**
+     * A member who opted out and a member whose opt-in could not be read
+     * both get no mail; the run record must not say the same thing about
+     * them. The shape is AdminDashboardReadFailureIntegrationTest::
+     * testAFailedUserCountAndAnEmptyTableDoNotLookAlike.
+     */
+    public function testAGenuineOptOutAndAnUnreadableOptInDoNotLookAlike(): void
+    {
+        self::member(1);
+        $GLOBALS['__dg_digest_prefs'][1]['bcc_notif_pref_email_digest'] = ['0'];
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        $optedOut = array_intersect_key(DigestSettings::runs()[0], array_flip(['excluded', 'failed']));
+
+        $GLOBALS['__dg_digest_prefs'][1]['bcc_notif_pref_email_digest'] = ['1'];
+        $GLOBALS['__dg_gate_fail'] = true;
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        $unreadable = array_intersect_key(DigestSettings::runs()[0], array_flip(['excluded', 'failed']));
+
+        self::assertSame([], self::recipients());
+        self::assertSame(['excluded' => 1, 'failed' => 0], $optedOut, 'a choice');
+        self::assertSame(['excluded' => 0, 'failed' => 1], $unreadable, 'a fault');
+        self::assertNotSame($optedOut, $unreadable, 'no mail either way, different verdicts: that is the whole fix');
     }
 
     public function testUnsubscribeReportsFailureIfTheFlagWasNotSaved(): void
@@ -370,6 +426,30 @@ final class EmailDigestAdminControlsTest extends TestCase
         self::assertSame('1', get_user_meta(1, 'bcc_notif_pref_email_digest', true));
     }
 
+    /**
+     * F-649 scope fence: the write went through but the read-back could not
+     * be trusted. That is still "not confirmed", so still 503 — never a
+     * success page for a preference nobody could verify.
+     */
+    public function testUnsubscribeReportsFailureIfTheSavedFlagCannotBeReadBack(): void
+    {
+        self::member(1);
+        $expiry  = time() + 60;
+        $request = new \WP_REST_Request([
+            'uid' => 1,
+            'exp' => $expiry,
+            'sig' => hash_hmac('sha256', '1|' . $expiry, wp_salt('auth')),
+        ]);
+
+        foreach (['__dg_gate_fail', '__dg_gate_bail'] as $fault) {
+            $GLOBALS[$fault] = true;
+            self::assertSame(503, (new DigestUnsubscribeEndpoint())->handle($request)->status, $fault);
+            $GLOBALS[$fault] = false;
+        }
+
+        self::assertSame(200, (new DigestUnsubscribeEndpoint())->handle($request)->status, 'readable again: confirmed');
+    }
+
     public function testConflictingPreferencesDoNotConfirmConsentOrUnsubscribe(): void
     {
         self::member(1);
@@ -386,7 +466,9 @@ final class EmailDigestAdminControlsTest extends TestCase
         self::assertSame(503, $response->status);
         self::assertSame(0, self::service()->sendWeeklyDigest());
         self::assertSame([], self::recipients());
+        // Conflicting rows are a definite "not confirmed", not a fault.
         self::assertSame(1, DigestSettings::runs()[0]['excluded']);
+        self::assertSame(0, DigestSettings::runs()[0]['failed']);
     }
 
     public function testDuplicateOptInRowsDispatchOnlyOnceAndCanBeUnsubscribedTwice(): void

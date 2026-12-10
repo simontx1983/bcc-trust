@@ -19,6 +19,11 @@ declare(strict_types=1);
  *   $GLOBALS['__dg_cache']    array<string, mixed>       object cache
  *   $GLOBALS['__dg_no_table'] bool                       digest_sends missing
  *   $GLOBALS['__dg_db_fail']  string                     SQL fragment to fail on
+ *
+ *   F-649 (the per-member opt-in re-read, bcc-core's probed user-meta read):
+ *   $GLOBALS['__dg_gate_fail'] bool   a driver error: false, last_error set
+ *   $GLOBALS['__dg_gate_bail'] bool   a bail before flush(): false, last_error
+ *                                      untouched, last_result = the PREVIOUS query's rows
  */
 
 $GLOBALS['__dg_options'] = [];
@@ -34,6 +39,16 @@ $GLOBALS['__dg_ledger']  = [];
 $GLOBALS['__dg_cache']   = [];
 $GLOBALS['__dg_no_table'] = false;
 $GLOBALS['__dg_db_fail'] = '';
+$GLOBALS['__dg_gate_fail'] = false;
+$GLOBALS['__dg_gate_bail'] = false;
+
+// F-649: the digest re-reads each member's opt-in through bcc-core's REAL
+// probed user-meta read, so these suites load it before anything can
+// autoload the get_user_meta()-backed double from tests/bootstrap.php — that
+// double cannot express a failed or stale read. DigestFakeWpdb answers the
+// read through the same wpdb double the other real-reader suites use.
+require_once __DIR__ . '/../Support/UserMetaWpdb.php';
+\BCC\Trust\Tests\Support\UserMetaWpdb::loadCore();
 
 if (!defined('MINUTE_IN_SECONDS')) {
     define('MINUTE_IN_SECONDS', 60);
@@ -112,9 +127,18 @@ if (!class_exists('DigestFakeWpdb')) {
         /** @var list<string> */
         public array $queries = [];
 
+        /** F-649: answers the opt-in re-read, see userMetaRead(). */
+        private \BCC\Trust\Tests\Support\UserMetaWpdb $userMeta;
+
+        public function __construct()
+        {
+            $this->userMeta = new \BCC\Trust\Tests\Support\UserMetaWpdb();
+        }
+
         public function prepare(string $sql, ...$args): string
         {
             $this->args = $args;
+            $this->userMeta->prepare($sql, ...$args);
             return $sql;
         }
 
@@ -122,17 +146,6 @@ if (!class_exists('DigestFakeWpdb')) {
         public function get_col(string $sql): array
         {
             $this->queries[] = $sql;
-            if (str_contains($sql, 'SELECT DISTINCT CAST(meta_value AS BINARY)')) {
-                if (!empty($GLOBALS['__dg_gate_fail'])) {
-                    $this->last_error = 'simulated read failure';
-                    return [];
-                }
-
-                $this->last_error = '';
-                $id = (int) ($this->args[0] ?? 0);
-                $key = (string) ($this->args[1] ?? '');
-                return array_slice(array_values(array_unique($GLOBALS['__dg_digest_prefs'][$id][$key] ?? [])), 0, 2);
-            }
 
             // findUserIdsByMetaFlag: (metaKey, '1', afterUserId, limit)
             $after = (int) ($this->args[2] ?? 0);
@@ -149,14 +162,39 @@ if (!class_exists('DigestFakeWpdb')) {
         public $last_result = [];
 
         /**
+         * F-649: bcc-core's user-meta read, answered from __dg_digest_prefs
+         * by the same double the other real-reader suites use, so that the
+         * two ways a wpdb read fails are modelled as wpdb fails them. On a
+         * bail nothing on this object moves: `last_error` stays as the
+         * probe cleared it and `last_result` still holds the previous
+         * query's rows — the case a `last_error` check cannot see.
+         */
+        private function userMetaRead(string $sql): int|false
+        {
+            $this->userMeta->meta            = $GLOBALS['__dg_digest_prefs'] ?? [];
+            $this->userMeta->failRead        = !empty($GLOBALS['__dg_gate_fail']);
+            $this->userMeta->bailBeforeFlush = !empty($GLOBALS['__dg_gate_bail']);
+            $result = $this->userMeta->query($sql);
+            if ($this->userMeta->bailBeforeFlush) {
+                return $result;
+            }
+            $this->last_error  = $this->userMeta->last_error;
+            $this->last_result = $this->userMeta->last_result;
+            return $result;
+        }
+
+        /**
          * F-296: NotificationRepository's block reads (query() + last_result).
          * No blocks in these digest tests.
          *
-         * @return int
+         * @return int|false
          */
         public function query(string $sql)
         {
             $this->queries[] = $sql;
+            if (str_contains($sql, 'SELECT user_id, meta_key, meta_value') && str_contains($sql, 'FROM wp_usermeta')) {
+                return $this->userMetaRead($sql);
+            }
             $this->last_error  = '';
             $this->last_result = [];
 
