@@ -108,6 +108,9 @@ class ClaimService {
         // The weekly re-verify: a Solana owner-key claim whose vote account
         // both endpoints agree now names another withdraw authority.
         'owner_key_changed',
+        // The weekly re-verify: operator address no longer matches validator's
+        // stored address (chain-side reason, rings staff).
+        'operator_address_mismatch',
     ];
 
     /**

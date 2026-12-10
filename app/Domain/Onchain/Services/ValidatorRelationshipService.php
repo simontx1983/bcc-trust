@@ -573,7 +573,8 @@ final class ValidatorRelationshipService
                             $actorId,
                             $claimId,
                             [],
-                            $actorKind
+                            $actorKind,
+                            $reason
                         );
                     },
                 ];
@@ -843,10 +844,10 @@ final class ValidatorRelationshipService
      * @param list<int> $replaced
      * @param 'member'|'staff'|'system'|null $actorKind
      */
-    private static function changed(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
+    private static function changed(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null, ?string $reason = null): void
     {
         try {
-            do_action('bcc_validator_relationship_changed', $action, $pageId, $subjectUserId, $actorId, $linkId, $replaced, $actorKind);
+            do_action('bcc_validator_relationship_changed', $action, $pageId, $subjectUserId, $actorId, $linkId, $replaced, $actorKind, $reason);
         } catch (\Throwable $e) {
             \BCC\Core\Log\Logger::warning('[bcc-trust] relationship change listener failed', ['action' => $action, 'error' => $e->getMessage()]);
         }

@@ -261,7 +261,12 @@ class ClaimReverifySweepService
                 ]);
                 return [self::UNKNOWN, 'operator_address_undecodable'];
             }
-            return [self::REVOKE, 'wallet_link_gone'];
+            // A linked wallet that does not decode is a data fault, not a
+            // chain-side change: it keeps the reason that rings no staff.
+            if (!ClaimService::operatorAddressDecodes((string) $link->wallet_address, $chainType)) {
+                return [self::REVOKE, 'wallet_link_gone'];
+            }
+            return [self::REVOKE, 'operator_address_mismatch'];
         }
 
         return [self::KEEP, ''];

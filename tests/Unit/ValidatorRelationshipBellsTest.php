@@ -108,16 +108,85 @@ final class ValidatorRelationshipBellsTest extends TestCase
     }
 
     /**
-     * A system end — the weekly re-verify sweep, or the CLI break-glass.
-     * Nothing rings HERE: the sweep tells the member through
-     * CLAIM_BADGE_REMOVED, and a second, differently worded bell for one
-     * revoke would be a product change rather than a fix.
+     * A system end with a chain-side reason — the weekly re-verify sweep.
+     * Administrators hear one bell per end per admin; the member hears nothing
+     * (they already got CLAIM_BADGE_REMOVED from the sweep). An admin who is
+     * the subject skips the staff bell to avoid deduplication with the member
+     * notification.
      */
-    public function testASystemEndRingsNobody(): void
+    public function testASystemEndWithOwnerKeyChangedRingsEveryAdminExceptTheSubject(): void
     {
-        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system');
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', 'owner_key_changed');
+
+        $bells = self::bells();
+        self::assertSame(2, count($bells), 'two administrators, the member gets nothing');
+        self::assertSame([
+            [self::STAFF, NotificationType::VALIDATOR_OWNER_REVOKED, self::PAGE],
+            [self::ADMIN2, NotificationType::VALIDATOR_OWNER_REVOKED, self::PAGE],
+        ], array_map(static fn (array $b): array => [$b[0], $b[2], $b[3]], $bells));
+        $allBells = $GLOBALS['__bcc_mna']['bells'];
+        self::assertSame('The chain re-check ended the verified owner of Iqlusion: a different wallet now holds its owner key.', $allBells[0]['message'] ?? null);
+    }
+
+    public function testASystemEndWithValidatorRowGoneRingsEveryAdminExceptTheSubject(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', 'validator_row_gone');
+
+        $bells = self::bells();
+        self::assertSame(2, count($bells), 'two administrators, the member gets nothing');
+        $allBells = $GLOBALS['__bcc_mna']['bells'];
+        self::assertSame('The chain re-check ended the verified owner of Iqlusion: the validator is no longer in our records.', $allBells[0]['message'] ?? null);
+    }
+
+    public function testASystemEndWithOperatorAddressMismatchRingsEveryAdminExceptTheSubject(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', 'operator_address_mismatch');
+
+        $bells = self::bells();
+        self::assertSame(2, count($bells), 'two administrators, the member gets nothing');
+        $allBells = $GLOBALS['__bcc_mna']['bells'];
+        self::assertSame("The chain re-check ended the verified owner of Iqlusion: the owner's wallet no longer matches the validator's address.", $allBells[0]['message'] ?? null);
+    }
+
+    /**
+     * A system end with an out-of-scope reason — wallet_link_gone,
+     * wallet_unlinked, account_deleted, or null. Nothing rings: the reason
+     * is not chain-side, and the sweep already told the member through
+     * CLAIM_BADGE_REMOVED.
+     */
+    public function testASystemEndWithWalletLinkGoneRingsNobody(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', 'wallet_link_gone');
 
         self::assertSame([], self::bells());
+    }
+
+    public function testASystemEndWithWalletUnlinkedRingsNobody(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', 'wallet_unlinked');
+
+        self::assertSame([], self::bells());
+    }
+
+    public function testASystemEndWithNullReasonRingsNobody(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::MEMBER, null, 77, [], 'system', null);
+
+        self::assertSame([], self::bells());
+    }
+
+    /**
+     * When the subject is an administrator, they should not receive the
+     * staff bell to avoid deduplication with the member notification they
+     * already received from the sweep.
+     */
+    public function testASystemEndSkipsTheSubjectAdministrator(): void
+    {
+        self::dispatcher()->onValidatorRelationshipChanged('owner_revoked', self::PAGE, self::STAFF, null, 77, [], 'system', 'owner_key_changed');
+
+        $bells = self::bells();
+        self::assertSame(1, count($bells), 'only ADMIN2, not STAFF (the subject)');
+        self::assertSame(self::ADMIN2, $bells[0][0]);
     }
 
     /**
