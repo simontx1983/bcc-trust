@@ -184,7 +184,7 @@ function bcc_trust_render_repair_tab() {
                 <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
                     <?php wp_nonce_field( 'bcc_trust_admin_action' ); ?>
                     <input type="hidden" name="action" value="bcc_trust_complete_page_repair">
-                    <button type="submit" class="button" style="background:var(--bcc-highlight);color:#fff;border-color:var(--bcc-highlight);"
+                    <button type="submit" class="button bcc-btn-warning"
                             onclick="return confirm('Run complete page repair? This may take several minutes.');">
                         Run Complete Repair
                     </button>

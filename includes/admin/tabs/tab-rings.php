@@ -183,7 +183,7 @@ function bcc_trust_render_rings_tab(): void {
                         <input type="hidden" name="action"      value="bcc_trust_ring_action">
                         <input type="hidden" name="ring_action" value="invalidate_votes">
                         <input type="hidden" name="ring_fingerprint" value="<?php echo esc_attr( $ring_fp ); ?>">
-                        <button type="submit" class="button" style="background:var(--bcc-highlight);color:#fff;border-color:var(--bcc-highlight);">
+                        <button type="submit" class="button bcc-btn-warning">
                             🚫 Invalidate Ring Votes
                         </button>
                     </form>
@@ -195,7 +195,7 @@ function bcc_trust_render_rings_tab(): void {
                         <input type="hidden" name="ring_action" value="suspend_all">
                         <input type="hidden" name="ring_fingerprint" value="<?php echo esc_attr( $ring_fp ); ?>">
                         <input type="text"   name="reason"      placeholder="Suspension reason…" style="width:160px;" required>
-                        <button type="submit" class="button" style="background:var(--bcc-danger);color:#fff;border-color:var(--bcc-danger);">
+                        <button type="submit" class="button bcc-btn-danger">
                             🔴 Suspend All Members
                         </button>
                     </form>

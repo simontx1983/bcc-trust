@@ -76,7 +76,7 @@ function bcc_trust_render_activity_tab() {
                         <td style="font-size:12px;"><?php echo esc_html( $a->created_at ); ?></td>
                         <td>
                             <?php if ( $is_admin_action ): ?>
-                                <span style="background:var(--bcc-tier-elite);color:#fff;font-size:12px;padding:1px 5px;border-radius:3px;margin-right:4px;">ADMIN</span>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('ADMIN', \BCC\Trust\Core\Admin\AdminUiCompat::INFO); ?>
                             <?php endif; ?>
                             <?php echo esc_html( $a->action ); ?>
                         </td>

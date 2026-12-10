@@ -169,13 +169,6 @@ function bcc_trust_render_debug_page() {
     $score = $data['score'];
     $fraud = $data['fraud'];
 
-    // Color helpers
-    $tierColors = [
-        'elite' => '#2e7d32', 'trusted' => '#1565c0', 'neutral' => '#666',
-        'caution' => '#e65100', 'risky' => '#c62828',
-    ];
-    $tierColor = $tierColors[$score['reputation_tier']] ?? '#666';
-
     $fraudNonce = wp_create_nonce('bcc_trust_debug_fraud');
     $voteNonce  = wp_create_nonce('bcc_trust_debug_votes');
 
@@ -191,10 +184,10 @@ function bcc_trust_render_debug_page() {
     echo '<p>' . esc_html($page['owner_name']) . ' (#' . $page['owner_id'] . ')</p>';
 
     echo '<table class="widefat striped" style="border:none;">';
-    $check = $score['formula_check'] ? '<span style="color:green;">&#10003;</span>' : '<span style="color:red;">&#10007; expected ' . esc_html($score['formula_expected']) . '</span>';
+    $check = $score['formula_check'] ? '<span style="color:var(--bcc-success);">&#10003;</span>' : '<span style="color:var(--bcc-danger);">&#10007; expected ' . esc_html($score['formula_expected']) . '</span>';
     $rows = [
-        __('Total Score', 'bcc-trust') => sprintf('<strong style="color:%s;font-size:1.3em;">%.1f</strong> (%s) %s',
-            esc_attr($tierColor), $score['total_score'], esc_html(ucfirst($score['reputation_tier'])), $check),
+        __('Total Score', 'bcc-trust') => sprintf('<strong style="font-size:1.3em;">%.1f</strong> %s %s',
+            $score['total_score'], \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) $score['reputation_tier'], ucfirst($score['reputation_tier'])), $check),
         __('Positive', 'bcc-trust')    => round($score['positive_score'], 2),
         __('Negative', 'bcc-trust')    => round($score['negative_score'], 2),
         __('On-chain Bonus', 'bcc-trust')    => '+' . round($score['onchain_bonus'], 2),
@@ -211,14 +204,11 @@ function bcc_trust_render_debug_page() {
     echo '<div class="card" style="max-width:none;">';
     echo '<h2>' . esc_html__('Fraud Signals', 'bcc-trust') . ' <small>(stored)</small></h2>';
 
-    $riskColors = ['critical' => '#c62828', 'high' => '#e65100', 'medium' => '#ed6c02', 'low' => '#1565c0', 'minimal' => '#2e7d32'];
-    $riskColor = $riskColors[$fraud['risk_level']] ?? '#666';
-
     echo '<table class="widefat striped" style="border:none;">';
     $fRows = [
-        __('Fraud Score', 'bcc-trust')     => sprintf('<strong style="color:%s;">%d</strong> (%s)', esc_attr($riskColor), $fraud['fraud_score'], esc_html($fraud['risk_level'])),
-        __('Suspended', 'bcc-trust')       => $fraud['is_suspended'] ? '<span style="color:red;">Yes</span>' : 'No',
-        __('Email Verified', 'bcc-trust')  => $fraud['is_verified'] ? '<span style="color:green;">Yes</span>' : '<span style="color:var(--bcc-warning);">No</span>',
+        __('Fraud Score', 'bcc-trust')     => sprintf('<strong>%d</strong> %s', $fraud['fraud_score'], \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) $fraud['risk_level'], (string) $fraud['risk_level'])),
+        __('Suspended', 'bcc-trust')       => $fraud['is_suspended'] ? '<span style="color:var(--bcc-danger);">Yes</span>' : 'No',
+        __('Email Verified', 'bcc-trust')  => $fraud['is_verified'] ? '<span style="color:var(--bcc-success);">Yes</span>' : '<span style="color:var(--bcc-warning);">No</span>',
         __('Behavior Score', 'bcc-trust')  => $fraud['behavior_score'] . '/100',
         __('Trust Rank', 'bcc-trust')      => round($fraud['trust_rank'], 3),
         __('Automation Score', 'bcc-trust') => $fraud['automation_score'],

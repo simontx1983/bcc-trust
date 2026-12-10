@@ -107,9 +107,7 @@ function bcc_trust_render_pages_tab() {
                             </div>
                         </td>
                         <td>
-                            <span style="padding:2px 8px;border-radius:3px;background:<?php echo esc_attr($tier_info['color']); ?>;color:#fff;font-size:12px;">
-                                <?php echo esc_html( $tier_info['label'] ); ?>
-                            </span>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) ($tier_info['label']), (string) ($tier_info['label'])); ?>
                         </td>
                         <td><?php echo intval( $page->vote_count ?? 0 ); ?></td>
                         <td><?php echo isset( $page->confidence_score ) ? round( $page->confidence_score, 1 ) . '%' : '&mdash;'; ?></td>
@@ -200,9 +198,7 @@ function bcc_trust_render_all_pages_tab() {
                             <?php endif; ?>
                         </td>
                         <td>
-                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($tier_info['color']); ?>;color:#fff;font-size:12px;">
-                                <?php echo esc_html( $tier_info['label'] ); ?>
-                            </span>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) ($tier_info['label']), (string) ($tier_info['label'])); ?>
                         </td>
                         <td><?php echo intval( $page->vote_count ?? 0 ); ?></td>
                         <td><?php echo esc_html( $page->post_status ); ?></td>

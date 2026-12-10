@@ -57,13 +57,12 @@ function bcc_trust_render_devices_tab() {
                 <?php foreach ( $devices as $d ):
                     $fp_short   = substr( $d->fingerprint, 0, 16 ) . '…';
                     $is_wl      = \BCC\Trust\Core\Plugin::instance()->moderationService()->isFingerprintWhitelisted( $d->fingerprint );
-                    $risk_color = \BCC\Trust\Core\Support\Formatting::riskColor( $d->risk_level ?? 'unknown' );
                 ?>
                     <tr>
                         <td>
                             <code style="font-size:12px;"><?php echo esc_html( $fp_short ); ?></code>
                             <?php if ( $is_wl ): ?>
-                                <span style="background:var(--bcc-success);color:#fff;font-size:12px;padding:1px 4px;border-radius:2px;margin-left:4px;">WL</span>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('WL', \BCC\Trust\Core\Admin\AdminUiCompat::OK); ?>
                             <?php endif; ?>
                         </td>
                         <td>
@@ -87,9 +86,7 @@ function bcc_trust_render_devices_tab() {
                             </div>
                         </td>
                         <td>
-                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($risk_color); ?>;color:#fff;font-size:12px;">
-                                <?php echo esc_html( ucfirst( $d->risk_level ?? 'unknown' ) ); ?>
-                            </span>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($d->risk_level ?? 'unknown'), (string) (ucfirst( $d->risk_level ?? 'unknown' ))); ?>
                         </td>
                         <td>
                             <?php echo $d->user_count; ?>

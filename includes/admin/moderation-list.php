@@ -172,9 +172,9 @@ function bcc_trust_render_user_list() {
 
                             <td>
                                 <?php if ( $u->is_suspended || $u->active_suspensions > 0 ): ?>
-                                    <span style="background:var(--bcc-danger);color:#fff;padding:3px 8px;border-radius:3px;">Suspended</span>
+                                    <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('Suspended', \BCC\Trust\Core\Admin\AdminUiCompat::BAD); ?>
                                 <?php else: ?>
-                                    <span style="background:var(--bcc-success);color:#fff;padding:3px 8px;border-radius:3px;">Active</span>
+                                    <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('Active', \BCC\Trust\Core\Admin\AdminUiCompat::OK); ?>
                                 <?php endif; ?>
                                 <?php if ( $u->is_verified ): ?>
                                     <br><small style="color:var(--bcc-success);">✓ Verified</small>
@@ -191,9 +191,7 @@ function bcc_trust_render_user_list() {
                             </td>
 
                             <td>
-                                <span style="padding:3px 8px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $u->risk_level ) ); ?>;color:#fff;">
-                                    <?php echo esc_html( ucfirst( $u->risk_level ?: 'unknown' ) ); ?>
-                                </span>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_level), (string) (ucfirst( $u->risk_level ?: 'unknown' ))); ?>
                             </td>
 
                             <td>

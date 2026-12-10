@@ -63,22 +63,16 @@ function bcc_trust_render_users_tab() {
                                 <div style="width:60px;height:8px;background:var(--bcc-bg-code);border-radius:4px;overflow:hidden;">
                                     <div style="width:<?php echo esc_attr(intval($u->fraud_score)); ?>%;height:100%;background:<?php echo esc_attr($u->risk_color ?? '#999'); ?>;border-radius:4px;"></div>
                                 </div>
-                                <strong style="color:<?php echo esc_attr($u->risk_color ?? '#333'); ?>;"><?php echo intval($u->fraud_score); ?></strong>
+                                <strong><?php echo intval($u->fraud_score); ?></strong>
                             </div>
                         </td>
                         <td>
-                            <span style="padding:2px 8px;border-radius:3px;background:<?php echo esc_attr($u->risk_color ?? '#999'); ?>;color:#fff;font-size:12px;">
-                                <?php echo esc_html( $u->risk_label ?? 'Unknown' ); ?>
-                            </span>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_level ?? 'unknown'), (string) ($u->risk_label ?? 'Unknown')); ?>
                         </td>
                         <td><?php echo isset( $u->reputation_score ) ? round( $u->reputation_score, 1 ) : '—'; ?></td>
                         <td>
-                            <?php if ( ! empty( $u->user_tier ) ):
-                                $t = \BCC\Trust\Core\Support\Formatting::tierInfo( strtolower( $u->user_tier ) );
-                            ?>
-                                <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($t['color']); ?>;color:#fff;font-size:12px;">
-                                    <?php echo esc_html( ucfirst( $u->user_tier ) ); ?>
-                                </span>
+                            <?php if ( ! empty( $u->user_tier ) ): ?>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) ($u->user_tier), (string) (ucfirst( $u->user_tier ))); ?>
                             <?php else: ?>—<?php endif; ?>
                         </td>
                         <td><?php echo isset( $u->vote_weight ) ? round( $u->vote_weight, 2 ) : '—'; ?></td>

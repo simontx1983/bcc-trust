@@ -71,7 +71,6 @@ function bcc_trust_render_fraud_tab() {
             <tbody>
                 <?php foreach ( $users as $u ):
                     $score_color = \BCC\Trust\Core\Support\Formatting::scoreColor( $u->fraud_score );
-                    $risk_color  = \BCC\Trust\Core\Support\Formatting::riskColor( $u->risk_level ?? 'unknown' );
                     $signals     = $u->signals ?? [];
                     $row_id      = 'bcc-signals-' . (int) $u->user_id;
                 ?>
@@ -85,13 +84,11 @@ function bcc_trust_render_fraud_tab() {
                                 <div style="width:70px;height:10px;background:var(--bcc-bg-code);border-radius:5px;overflow:hidden;">
                                     <div style="width:<?php echo esc_attr(intval($u->fraud_score)); ?>%;height:100%;background:<?php echo esc_attr($score_color); ?>;border-radius:5px;"></div>
                                 </div>
-                                <strong style="color:<?php echo esc_attr($score_color); ?>;font-size:15px;"><?php echo intval($u->fraud_score); ?></strong>
+                                <strong style="font-size:15px;"><?php echo intval($u->fraud_score); ?></strong>
                             </div>
                         </td>
                         <td>
-                            <span style="padding:3px 8px;border-radius:3px;background:<?php echo esc_attr($risk_color); ?>;color:#fff;">
-                                <?php echo esc_html( ucfirst( $u->risk_level ?? 'unknown' ) ); ?>
-                            </span>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_level ?? 'unknown'), (string) (ucfirst( $u->risk_level ?? 'unknown' ))); ?>
                         </td>
                         <td>
                             <?php if ( ! empty( $signals ) ): ?>
