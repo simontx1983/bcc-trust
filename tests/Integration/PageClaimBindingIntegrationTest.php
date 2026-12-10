@@ -43,6 +43,8 @@ final class PageClaimBindingIntegrationTest extends TestCase
     private const PAGE_A        = 3101;
     private const PAGE_B        = 3102;
     private const PAGE_UNBOUND  = 3103;
+    /** Never inserted: what the route answers for a page that does not exist. */
+    private const PAGE_MISSING  = 3199;
 
     private const BYTES_A = '0123456789abcdef0123456789abcdef01234567';
     private const BYTES_B = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -217,6 +219,49 @@ final class PageClaimBindingIntegrationTest extends TestCase
         );
         self::assertStringContainsString('no operator address on record', (string) $error['message']);
         $this->assertNoSideEffects($before);
+    }
+
+    /**
+     * F-549 (private tracker): a SECRET page the viewer may not see answers
+     * exactly as a missing page does, as the read routes do, and nothing
+     * about it is read or written for this viewer. Everything else about the
+     * claim would succeed (compare testValidClaimWritesBothRowsAndFiresEachEventOnce).
+     */
+    public function testASecretPageTheViewerMayNotSeeAnswersAsMissing(): void
+    {
+        $validatorA = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        $this->bindPlaceholder(self::PAGE_A, $validatorA);
+        $this->insertWallet(self::USER_ID, self::BYTES_A, $this->chainOne);
+        $this->createPageMembersTable();
+        $this->makeSecret(self::PAGE_A);
+
+        $before   = $this->snapshot();
+        $response = $this->claim(self::PAGE_A, 'validator', $validatorA);
+
+        self::assertSame(404, $response->get_status());
+        self::assertSame(
+            $this->claim(self::PAGE_MISSING, 'validator', $validatorA)->get_data(),
+            $response->get_data(),
+            'a hidden page and a missing page must give the same answer'
+        );
+        self::assertSame('bcc_not_found', $this->errorOf($response)['code']);
+        $this->assertNoSideEffects($before);
+    }
+
+    /** Control for the case above: a member of the secret page still claims it. */
+    public function testAMemberOfASecretPageCanStillClaimIt(): void
+    {
+        global $wpdb;
+        $validatorA = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        $this->bindPlaceholder(self::PAGE_A, $validatorA);
+        $this->insertWallet(self::USER_ID, self::BYTES_A, $this->chainOne);
+        $this->createPageMembersTable();
+        $this->makeSecret(self::PAGE_A);
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_page_members', [
+            'pm_user_id' => self::USER_ID, 'pm_page_id' => self::PAGE_A, 'pm_user_status' => 'member',
+        ]), 'members fixture: ' . $wpdb->last_error);
+
+        self::assertSame(200, $this->claim(self::PAGE_A, 'validator', $validatorA)->get_status());
     }
 
     /**
@@ -542,6 +587,34 @@ final class PageClaimBindingIntegrationTest extends TestCase
         $post->post_status = 'publish';
 
         $GLOBALS['__bcc_posts'][$pageId] = $post;
+    }
+
+    /** PeepSo's privacy meta: 2 is SECRET (bcc-core PeepSoPagePrivacy reads it). */
+    private function makeSecret(int $pageId): void
+    {
+        self::assertTrue(update_post_meta($pageId, 'peepso_page_privacy', '2'));
+    }
+
+    /**
+     * PeepSo's page members table, which this harness does not create. With
+     * it present a non-member is refused because they hold no row, not
+     * because the read failed.
+     */
+    private function createPageMembersTable(): void
+    {
+        global $wpdb;
+        self::assertNotFalse(
+            $wpdb->query(
+                "CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_page_members` (
+                    pm_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                    pm_user_id BIGINT UNSIGNED NOT NULL,
+                    pm_page_id BIGINT UNSIGNED NOT NULL,
+                    pm_user_status VARCHAR(32) NOT NULL DEFAULT 'member',
+                    PRIMARY KEY (pm_id)
+                )"
+            ),
+            'members fixture: ' . $wpdb->last_error
+        );
     }
 
     private function bindPlaceholder(int $pageId, int $validatorId): void

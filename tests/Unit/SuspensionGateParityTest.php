@@ -109,6 +109,11 @@ final class SuspensionGateParityTest extends TestCase
     {
         $response = self::endpoint(HallsEndpoint::class)->join(new \WP_REST_Request());
         self::assertSuspendedRejection($response);
+        // F-505: the same code SuspendedWriteGate sends, so the frontend can
+        // tell this 403 from the Hall's own two without reading the message.
+        $data = $response->get_data();
+        self::assertIsArray($data);
+        self::assertSame(['reason_code' => 'account_suspended'], $data['error']['data'] ?? null);
     }
 
     public function testHolderGroupJoinRejectsSuspendedUser(): void

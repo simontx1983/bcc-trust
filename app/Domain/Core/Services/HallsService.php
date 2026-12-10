@@ -678,7 +678,14 @@ final class HallsService
      *   - viewer authed                   → bcc_unauthorized
      *   - groupId > 0                     → bcc_invalid_request
      *   - group exists AND is a Hall      → bcc_not_found
+     *   - Hall is open                    → bcc_forbidden, reason_code `hall_not_open`
      *   - already a member                → idempotent success
+     *   - not banned                      → bcc_forbidden, reason_code `opt_out_active`
+     *
+     * The two refusals carry `data.reason_code` (F-505, private tracker): the
+     * frontend may not render `error.message` (§γ), so the code is the only
+     * way it can tell them apart. `opt_out_active` is the code the holder
+     * and delegator joins already return for the same moderator removal.
      *
      * Delegates the actual write to PeepSoGroupWriter::join (single-graph
      * rule §C2 — PeepSo owns peepso_group_members). On success returns
@@ -689,7 +696,7 @@ final class HallsService
      *   ok: true,
      *   group_id: int,
      *   viewer_membership: array{is_member: bool, is_primary: bool, joined_at: string|null}
-     * }|array{error: string, message: string}
+     * }|array{error: string, message: string, data?: array{reason_code: string}}
      */
     public function joinHall(int $viewerId, int $groupId): array
     {
@@ -712,7 +719,7 @@ final class HallsService
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
         if ($context->privacy !== PeepSoPrivacy::Open) {
-            return ['error' => 'bcc_forbidden', 'message' => 'This Hall does not accept open membership.'];
+            return ['error' => 'bcc_forbidden', 'message' => 'This Hall does not accept open membership.', 'data' => ['reason_code' => 'hall_not_open']];
         }
 
         $existing = $this->loadViewerMemberships($viewerId, [$groupId]);
@@ -733,7 +740,7 @@ final class HallsService
 
         // F-271: a PeepSo ban is a moderator removal: 403, not a 503.
         if (PeepSoGroupRepository::getMembershipStatus($viewerId, $groupId) === 'banned') {
-            return ['error' => 'bcc_forbidden', 'message' => 'A moderator removed you from this Hall, so you cannot rejoin it.'];
+            return ['error' => 'bcc_forbidden', 'message' => 'A moderator removed you from this Hall, so you cannot rejoin it.', 'data' => ['reason_code' => 'opt_out_active']];
         }
 
         $ok = PeepSoGroupWriter::join($viewerId, $groupId);

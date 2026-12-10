@@ -341,6 +341,16 @@ namespace BCC\Core\Permissions {
                 }
                 return !self::is_not_suspended((int) $userId, $allowAdminBypass);
             }
+
+            /**
+             * The claim route asks PageAccess whether the viewer may see the
+             * page (F-549), and an admin may see every page. No fixture user
+             * here is an admin.
+             */
+            public static function is_admin(): bool
+            {
+                return false;
+            }
         }
     }
 }
