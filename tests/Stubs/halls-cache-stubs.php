@@ -1,6 +1,7 @@
 <?php
 /**
- * Stubs for HallsListCacheHeadersTest (§F-27).
+ * Stubs for HallsListCacheHeadersTest (§F-27) and HallDetailCacheHeadersTest
+ * (F-666); groups-discovery-cache-stubs.php loads this file too.
  *
  * ⚠⚠ SUBPROCESS-ONLY. This declares `\BCC\Trust\Core\Plugin` and
  * `\WP_REST_Request` / `\WP_REST_Response`, and shadows
@@ -18,6 +19,7 @@
  * Fixture ($GLOBALS['__bcc_halls_cache']):
  *   viewer_id => int   what get_current_user_id() returns
  *   calls     => list<int>  viewer ids the service was asked about
+ *   slugs     => list<string>  slugs getHall() was asked about
  */
 
 declare(strict_types=1);
@@ -128,6 +130,31 @@ namespace BCC\Trust\Core {
                                 ? ['is_member' => true, 'is_primary' => true, 'joined_at' => '2026-11-01 10:00:00']
                                 : null,
                         ]],
+                    ];
+                }
+
+                /**
+                 * The detail payload (F-666), shaped the same way: it
+                 * carries `viewer_membership`. Any slug but `cosmos-hall`
+                 * is unknown, which the real service answers with null.
+                 *
+                 * @return array<string, mixed>|null
+                 */
+                public function getHall(int $viewerId, string $slug): ?array
+                {
+                    $GLOBALS['__bcc_halls_cache']['calls'][] = $viewerId;
+                    $GLOBALS['__bcc_halls_cache']['slugs'][] = $slug;
+
+                    if ($slug !== 'cosmos-hall') {
+                        return null;
+                    }
+
+                    return [
+                        'id'                => 1138,
+                        'slug'              => 'cosmos-hall',
+                        'viewer_membership' => $viewerId > 0
+                            ? ['is_member' => true, 'is_primary' => true, 'joined_at' => '2026-11-01 10:00:00']
+                            : null,
                     ];
                 }
             };
