@@ -18,8 +18,8 @@ if (!defined('ABSPATH')) {
 // CosmwasmDiscoveryWorker. Every one was reachable only from the withdrawn
 // CosmWasm routes and their render family; none is referenced any more.
 //
-// The six that remain are the capability control plane and manual intake,
-// which is the whole of what this page still does.
+// The remaining dependencies serve chain settings, contract lookup and
+// explicit community confirmation through the existing domain services.
 use BCC\Trust\Onchain\Admin\Views\NftCapabilityEditorPanel;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Services\NftDiscoveryControlPlaneSnapshot;
@@ -74,9 +74,9 @@ use BCC\Trust\Core\Security\TransactionManager;
  * route-and-chain-scoped nonce. It does NOT write provider readiness,
  * which is observed from configuration and never edited here.
  *
- * What it still cannot do is START WORK. Granting product support or the
- * manual permission authorises a later operator action; neither one runs
- * anything, and no control on this page spends a provider request.
+ * Changing a capability never starts work. The separate contract lookup
+ * submits one identifier to the canonical intake service; collection review
+ * and an explicit confirmation then request and attempt community creation.
  *
  * A consequence worth stating plainly, because an operator will meet it
  * first: both capability columns are `DEFAULT 0` with no backfill, so on a
@@ -90,8 +90,7 @@ use BCC\Trust\Core\Security\TransactionManager;
  * AJAX route that reaches a discovery entry point. Chain-wide discovery was
  * retired deliberately and S8 deleted its implementation outright, so there
  * is no longer a class here to name; the only sanctioned way in is
- * admin-post + capability + POST-only + a route-and-chain-scoped nonce,
- * which is what this file implements and what its tests pin.
+ * admin-post + capability + POST-only + a route-and-target-scoped nonce.
  */
 class NftDiscoveryPage
 {
@@ -1373,6 +1372,9 @@ class NftDiscoveryPage
             ? trim(sanitize_text_field((string) $_POST['bcc_nftd_identifier']))
             : '';
 
+        // A new lookup must never leave a different collection available to confirm.
+        delete_transient(self::PREVIEW_PREFIX . get_current_user_id());
+
         try {
             $result = (new ManualCollectionIntakeService())->add(
                 $family,
@@ -1410,14 +1412,17 @@ class NftDiscoveryPage
             return false;
         }
 
-        return set_transient(self::PREVIEW_PREFIX . get_current_user_id(), [
+        $preview = [
             'id' => $collectionId,
             'family' => $family,
             'chain' => (int) ($row->chain_id ?? 0),
             'identifier' => (string) ($row->canonical_identifier ?? ''),
             'name' => (string) ($row->collection_name ?? ''),
             'image' => (string) ($row->image_url ?? ''),
-        ], self::PREVIEW_TTL);
+        ];
+        $key = self::PREVIEW_PREFIX . get_current_user_id();
+        return set_transient($key, $preview, self::PREVIEW_TTL)
+            || get_transient($key) === $preview;
     }
 
     /** Read current data and require the same identity the operator reviewed. */
@@ -1465,43 +1470,43 @@ class NftDiscoveryPage
 
     private static function create_reviewed_community(int $collectionId, string $family): string
     {
-            $row = self::collection_preview($family);
-            if ($row === null || (int) ($row->id ?? 0) !== $collectionId) {
-                return 'preview_expired';
-            }
+        $row = self::collection_preview($family);
+        if ($row === null || (int) ($row->id ?? 0) !== $collectionId) {
+            return 'preview_expired';
+        }
 
-            $operator = get_current_user_id();
-            if (trim((string) ($row->collection_name ?? '')) === '') {
-                $rawName = $_POST['collection_name'] ?? null;
-                $name = CollectionMetadataRules::sanitizeName(is_string($rawName) ? wp_unslash($rawName) : null);
-                if ($name === null) {
-                    return 'name_required';
-                }
-                TransactionManager::run(static function () use ($collectionId, $name, $operator): void {
-                    if (!CollectionRepository::applyEnrichment($collectionId, ['collection_name' => $name])
-                        || AuditLogger::logChecked('admin_nftd_collection_named', $collectionId, [], 'collection', $operator) === null) {
-                        throw new \RuntimeException('Collection name could not be recorded.');
-                    }
-                });
-                // A retry must review the name just saved rather than the old empty value.
-                if (!self::remember_collection_preview($collectionId, $family)) {
-                    return 'preview_unavailable';
-                }
+        $operator = get_current_user_id();
+        if (trim((string) ($row->collection_name ?? '')) === '') {
+            $rawName = $_POST['collection_name'] ?? null;
+            $name = CollectionMetadataRules::sanitizeName(is_string($rawName) ? wp_unslash($rawName) : null);
+            if ($name === null) {
+                return 'name_required';
             }
+            TransactionManager::run(static function () use ($collectionId, $name, $operator): void {
+                if (!CollectionRepository::applyEnrichment($collectionId, ['collection_name' => $name])
+                    || AuditLogger::logChecked('admin_nftd_collection_named', $collectionId, [], 'collection', $operator) === null) {
+                    throw new \RuntimeException('Collection name could not be recorded.');
+                }
+            });
+            // A retry must review the name just saved rather than the old empty value.
+            if (!self::remember_collection_preview($collectionId, $family)) {
+                return 'preview_unavailable';
+            }
+        }
 
-            $requests = new CommunityRequestService();
-            $verified = $requests->applyVerification([$collectionId], [], $operator);
-            if (!$verified['ok']) {
-                return 'community_failed';
-            }
-            $request = $requests->request($collectionId, $operator);
-            if (!$request['ok']) {
-                return 'community_failed';
-            }
-            if ($request['status'] === 'exists') {
-                return 'community_exists';
-            }
-            $provisioned = (new GatedGroupProvisioningService())->provisionOne($collectionId);
+        $requests = new CommunityRequestService();
+        $verified = $requests->applyVerification([$collectionId], [], $operator);
+        if (!$verified['ok']) {
+            return 'community_failed';
+        }
+        $request = $requests->request($collectionId, $operator);
+        if (!$request['ok']) {
+            return 'community_failed';
+        }
+        if ($request['status'] === 'exists') {
+            return 'community_exists';
+        }
+        $provisioned = (new GatedGroupProvisioningService())->provisionOne($collectionId);
 
         return match ($provisioned['status']) {
             'created' => 'community_created',
@@ -1523,7 +1528,7 @@ class NftDiscoveryPage
             return;
         }
 
-        $name = (string) ($row->collection_name ?? '');
+        $name = trim((string) ($row->collection_name ?? ''));
         $image = CollectionMetadataRules::sanitizeImageUrl($row->image_url ?? null);
         $collectionId = (int) ($row->id ?? 0);
         ?>

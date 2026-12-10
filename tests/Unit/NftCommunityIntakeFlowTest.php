@@ -76,6 +76,67 @@ final class NftCommunityIntakeFlowTest extends TestCase
         self::assertSame('community_exists', $this->submit()['bcc_nftadd']);
     }
 
+    public function testRepeatedConfirmationStopsAtTheExistingCommunity(): void
+    {
+        self::assertSame('community_created', $this->submit()['bcc_nftadd']);
+        \NftCommunityIntakeSpy::$calls = [];
+        \NftCommunityIntakeSpy::$requestStatus = 'exists';
+        self::assertSame('community_exists', $this->submit()['bcc_nftadd']);
+        self::assertSame(['verify', 'request'], array_column(\NftCommunityIntakeSpy::$calls, 0));
+    }
+
+    public function testAnUnchangedPreviewIsStillRememberedWhenWordPressReturnsFalse(): void
+    {
+        \NftCommunityIntakeSpy::$transientUnchanged = true;
+        $method = new \ReflectionMethod(NftDiscoveryPage::class, 'remember_collection_preview');
+        self::assertTrue($method->invoke(null, 41, 'evm'));
+    }
+
+    public function testARefusedLookupClearsThePreviousCollectionPreview(): void
+    {
+        \NftCommunityIntakeSpy::$addResult = ['ok' => false, 'reason' => 'identifier_invalid'];
+        $_POST = ['family' => 'evm', 'chain_id' => '3', 'bcc_nftd_identifier' => 'invalid'];
+        \BccAdminTestState::$validNonceAction = 'bcc_nftd_add_collection_3';
+        try {
+            NftDiscoveryPage::handle_add_collection();
+            self::fail('Lookup must return to the same admin page.');
+        } catch (\BccAdminRedirect $redirect) {
+            self::assertSame('identifier_invalid', $redirect->args['bcc_nftadd']);
+            self::assertSame([], \NftCommunityIntakeSpy::$transients);
+        }
+    }
+
+    public function testAnExactDuplicateResumesReviewWithoutCreatingAnything(): void
+    {
+        \NftCommunityIntakeSpy::$addResult = ['ok' => false, 'reason' => 'duplicate_canonical_identity', 'duplicate_of' => 41];
+        $_POST = ['family' => 'evm', 'chain_id' => '3', 'bcc_nftd_identifier' => 'same contract'];
+        \BccAdminTestState::$validNonceAction = 'bcc_nftd_add_collection_3';
+        try {
+            NftDiscoveryPage::handle_add_collection();
+            self::fail('Lookup must redirect to review.');
+        } catch (\BccAdminRedirect $redirect) {
+            self::assertSame('review', $redirect->args['bcc_nftadd']);
+            self::assertNotEmpty(\NftCommunityIntakeSpy::$transients);
+            self::assertSame([], \NftCommunityIntakeSpy::$calls);
+        }
+    }
+
+    public function testCapabilityMethodAndCollectionNonceAreRequiredBeforeCreation(): void
+    {
+        foreach (['capability', 'method', 'nonce'] as $gate) {
+            \BccAdminTestState::$can = $gate !== 'capability';
+            $_SERVER['REQUEST_METHOD'] = $gate === 'method' ? 'GET' : 'POST';
+            \BccAdminTestState::$validNonceAction = $gate === 'nonce' ? 'bcc_nftd_add_collection_3' : 'bcc_nftd_create_community_41';
+            try {
+                NftDiscoveryPage::handle_create_community();
+                self::fail('The invalid request must stop at its gate.');
+            } catch (\BccAdminDie $error) {
+                self::assertSame($gate === 'method' ? 405 : 403, $error->status);
+            }
+            self::assertSame([], \NftCommunityIntakeSpy::$calls);
+        }
+    }
+
     public function testFailedProvisioningKeepsThePreviewForRetryOnTheSamePage(): void
     {
         \NftCommunityIntakeSpy::$provisionStatus = 'failed';
@@ -119,6 +180,16 @@ final class NftCommunityIntakeFlowTest extends TestCase
         $this->rememberPreview();
         self::assertSame('name_required', $this->submit()['bcc_nftadd']);
         self::assertSame([], \NftCommunityIntakeSpy::$calls);
+    }
+
+    public function testAWhitespaceNameShowsTheMissingNameField(): void
+    {
+        \NftCommunityIntakeSpy::$row->collection_name = '   ';
+        $this->rememberPreview();
+        ob_start();
+        (new \ReflectionMethod(NftDiscoveryPage::class, 'render_collection_preview'))->invoke(null, 'evm');
+        $html = (string) ob_get_clean();
+        self::assertStringContainsString('name="collection_name"', $html);
     }
 
     public function testThePreviewEscapesMetadataAndLinksTheImageWithoutFetchingIt(): void

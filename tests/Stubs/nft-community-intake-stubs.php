@@ -15,10 +15,16 @@ namespace {
         public static string $provisionStatus = 'created';
         public static bool $enrichmentOk = true;
         public static bool $throwRead = false;
+        public static bool $transientUnchanged = false;
+        public static string $requestStatus = 'requested';
+        public static array $addResult = ['ok' => true, 'collection_id' => 41];
     }
 
     function set_transient(string $key, mixed $value, int $ttl = 0): bool
     {
+        if (NftCommunityIntakeSpy::$transientUnchanged && (NftCommunityIntakeSpy::$transients[$key] ?? null) === $value) {
+            return false;
+        }
         NftCommunityIntakeSpy::$transients[$key] = $value;
         return true;
     }
@@ -71,6 +77,15 @@ namespace BCC\Trust\Onchain\Repositories {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    final class ManualCollectionIntakeService
+    {
+        public const REFUSED_WRITE_FAILED = 'write_failed';
+        public function add(string $family, int $chain, string $identifier, int $operator): array
+        {
+            return \NftCommunityIntakeSpy::$addResult;
+        }
+    }
+
     final class CommunityRequestService
     {
         public function applyVerification(array $verify, array $unverify, int $operator): array
@@ -82,7 +97,7 @@ namespace BCC\Trust\Onchain\Services {
         public function request(int $id, int $operator): array
         {
             \NftCommunityIntakeSpy::$calls[] = ['request', $id, $operator];
-            return ['ok' => \NftCommunityIntakeSpy::$requestOk, 'status' => 'requested'];
+            return ['ok' => \NftCommunityIntakeSpy::$requestOk, 'status' => \NftCommunityIntakeSpy::$requestStatus];
         }
     }
 
