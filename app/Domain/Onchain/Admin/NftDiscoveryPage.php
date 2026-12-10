@@ -1643,14 +1643,9 @@ class NftDiscoveryPage
         ?>
         <section class="bcc-panel bcc-intake-panel" aria-labelledby="bcc-nftd-create-title">
         <h2 id="bcc-nftd-create-title">Create an NFT community</h2>
-        <p>Look up the contract to review its name and image when available, then confirm.
-            Lookup alone leaves the
-            collection <strong>unverified</strong> and creates <strong>no community</strong>.
-        </p>
+        <p>Choose a chain and enter the collection contract.</p>
 
-        <?php if ($allValidated): ?>
-            <p class="description">The contract is checked against the selected chain before it is added.</p>
-        <?php elseif (!$noneValidated): ?>
+        <?php if (!$allValidated && !$noneValidated): ?>
             <p style="max-width:60em;padding:8px 12px;background:var(--bcc-warning-bg);border-left:4px solid var(--bcc-highlight);">
                 <strong>Validation differs by chain here.</strong>
                 <?php echo (int) $validatedCount; ?> of <?php echo count($eligible); ?>
@@ -1658,7 +1653,7 @@ class NftDiscoveryPage
                 the rest accept the identifier on shape alone. On EVM only the approved
                 launch chains are validated.
             </p>
-        <?php else: ?>
+        <?php elseif ($noneValidated): ?>
             <p style="max-width:60em;padding:8px 12px;background:var(--bcc-warning-bg);border-left:4px solid var(--bcc-highlight);">
                 <strong>Not validated on the chains listed here.</strong> Nothing below proves the
                 address is an NFT contract — no chain in this list has a validation driver
@@ -1722,6 +1717,9 @@ class NftDiscoveryPage
                 <button type="submit" class="button button-primary">Look up collection</button>
             </form>
         <?php endif; ?>
+        <p class="description">Review the collection name and image when available, then confirm.
+            Lookup alone leaves the collection <strong>unverified</strong> and creates
+            <strong>no community</strong>.</p>
         <details class="bcc-help">
             <summary>How collection lookup works</summary>
             <p>Manual intake is the only way a collection is added. The chain you pick is
