@@ -120,14 +120,15 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         public function testALinkThatNoLongerProvesTheOperatorRevokes(): void
         {
             // The claim's wallet is still linked, but it is not the operator's
-            // account (the operator address changed underneath it).
+            // account (the operator address changed underneath it). F-648: now
+            // returns 'operator_address_mismatch' (chain-side, rings staff).
             $claim = self::validatorClaim(1, 9, self::OTHER_ACCOUNT);
             TestSweep::$rows    = [$claim];
             TestSweep::$wallets = [5 => [self::wallet(self::OTHER_ACCOUNT)]];
 
             (new TestSweep())->sweep();
 
-            self::assertSame([[1, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([[1, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
         }
 
         public function testAGoneValidatorRowRevokes(): void
@@ -207,7 +208,11 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], TestSweep::$bells);
         }
 
-        /** The wallet side is the claimant's: a linked wallet that does not decode still revokes. */
+        /**
+         * The wallet side is the claimant's: a linked wallet that does not decode
+         * still revokes. F-648: it is a data fault, not a chain-side change, so
+         * the reason stays `wallet_link_gone` and no staff bell rings.
+         */
         public function testALinkedWalletThatDoesNotDecodeStillRevokes(): void
         {
             TestSweep::$rows    = [self::validatorClaim(1, 9, 'cosmos1notdecodable')];
@@ -233,7 +238,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], $GLOBALS['__warnings']);
         }
 
-        /** Only Cosmos has a decode step: another family's mismatch still revokes. */
+        /** Only Cosmos has a decode step: another family's mismatch still revokes, as a mismatch. */
         public function testANonCosmosOperatorMismatchStillRevokes(): void
         {
             $claim                   = self::validatorClaim(1, 9, '0xabc');
@@ -245,7 +250,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             (new TestSweep())->sweep();
 
-            self::assertSame([[1, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([[1, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
             self::assertSame([], $GLOBALS['__warnings']);
         }
 
@@ -253,6 +258,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
          * The decode rule is matchValidator's own: a padded, mixed-case stored
          * operator decodes (trimmed and folded), so it keeps the claimant's
          * validator and revokes another's. Neither reads as undecodable.
+         * F-648: when operator decodes but wallet doesn't match, the reason is
+         * now 'operator_address_mismatch' (chain-side, rings staff).
          */
         public function testThePaddedMixedCaseOperatorFollowsTheClaimTimeRule(): void
         {
@@ -267,8 +274,39 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $stats = (new TestSweep())->sweep();
 
             self::assertSame(1, $stats['kept']);
-            self::assertSame([[2, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([[2, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
             self::assertSame([], $GLOBALS['__warnings']);
+        }
+
+        /** F-648: report mode only audits a mismatch; it revokes nothing and rings nothing. */
+        public function testReportModeOnlyAuditsAnOperatorMismatch(): void
+        {
+            $claim                   = self::validatorClaim(1);
+            $claim->operator_address = self::OTHER_ACCOUNT;
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet()]]; // only ACCOUNT, not OTHER_ACCOUNT
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
+            self::assertSame([], TestSweep::$revoked);
+            self::assertSame([], TestSweep::$bells);
+        }
+
+        /** F-648: in enforce mode the mismatch reason reaches both the revoke and the member's notice. */
+        public function testEnforceModeRevokesAMismatchWithItsOwnReason(): void
+        {
+            $claim                   = self::validatorClaim(1);
+            $claim->operator_address = self::OTHER_ACCOUNT;
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet()]];
+            TestSweep::$enforce = true;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['revoked']);
+            self::assertSame([[1, 'operator_address_mismatch']], TestSweep::$revoked);
+            self::assertSame([[5, 1, 'Iqlusion', 'operator_address_mismatch']], TestSweep::$bells);
         }
 
         // ── claims no linked wallet proved ──────────────────────────────────

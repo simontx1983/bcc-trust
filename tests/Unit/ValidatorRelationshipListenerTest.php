@@ -91,7 +91,7 @@ final class ValidatorRelationshipListenerTest extends TestCase
      * The registration asks for as many arguments as the listener declares.
      *
      * Asserted as an EQUALITY against reflection, not only against the
-     * literal 7: a parameter added to the listener without bumping the
+     * literal 8: a parameter added to the listener without bumping the
      * count would otherwise leave the new one permanently at its default,
      * which is the same silent failure in a new coat.
      */
@@ -102,7 +102,7 @@ final class ValidatorRelationshipListenerTest extends TestCase
 
         self::assertSame([NotificationDispatcher::class, 'onRelationshipChangedHook'], $registration['callback']);
         self::assertSame(10, $registration['priority']);
-        self::assertSame(7, $registration['accepted']);
+        self::assertSame(8, $registration['accepted']);
         self::assertSame(
             $listener->getNumberOfParameters(),
             $registration['accepted'],
@@ -138,6 +138,27 @@ final class ValidatorRelationshipListenerTest extends TestCase
     public function testFiringTheHookWithASystemKindRingsNobody(): void
     {
         do_action(self::HOOK, 'owner_revoked', self::PAGE, self::MEMBER, null, self::LINK, [], 'system');
+
+        self::assertSame([], self::bells());
+    }
+
+    /** F-648: the eighth argument, the reason, reaches the dispatcher through the registration. */
+    public function testFiringTheHookWithAChainSideReasonRingsAdministrators(): void
+    {
+        foreach (['owner_key_changed', 'validator_row_gone', 'operator_address_mismatch'] as $reason) {
+            $GLOBALS['__bcc_mna']['bells'] = [];
+
+            do_action(self::HOOK, 'owner_revoked', self::PAGE, self::MEMBER, null, self::LINK, [], 'system', $reason);
+
+            self::assertSame([self::STAFF, self::ADMIN2], array_column(self::bells(), 0), $reason);
+        }
+    }
+
+    public function testAnUnrecognisedReasonRingsNobody(): void
+    {
+        self::assertNull(NotificationDispatcher::normaliseReason('not_a_reason'));
+
+        do_action(self::HOOK, 'owner_revoked', self::PAGE, self::MEMBER, null, self::LINK, [], 'system', 'not_a_reason');
 
         self::assertSame([], self::bells());
     }
