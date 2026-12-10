@@ -29,6 +29,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Core\Repositories\UserMetaRepository;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -190,19 +192,30 @@ final class NotificationPrefs
      */
     public static function readAll(int $userId): array
     {
+        $keys = ['email_digest', 'push_master'];
+        foreach (self::BELL_TYPES as $type) {
+            $keys[] = 'bell_' . $type;
+        }
+        foreach (self::PUSH_TYPES as $type) {
+            $keys[] = 'push_event_' . $type;
+        }
+        // ONE batched guarded read (F-489), chunked by core's MAX_KEYS, in
+        // place of one read per flag.
+        $flags = self::flags($userId, $keys);
+
         $bell = [];
         foreach (self::BELL_TYPES as $type) {
-            $bell[$type] = self::flag($userId, 'bell_' . $type);
+            $bell[$type] = $flags['bell_' . $type] ?? false;
         }
         $pushEvents = [];
         foreach (self::PUSH_TYPES as $type) {
-            $pushEvents[$type] = self::flag($userId, 'push_event_' . $type);
+            $pushEvents[$type] = $flags['push_event_' . $type] ?? false;
         }
         return [
-            'email_digest'   => self::flag($userId, 'email_digest'),
+            'email_digest'   => $flags['email_digest'] ?? false,
             'bell'           => $bell,
             'push'           => [
-                'enabled' => self::flag($userId, 'push_master'),
+                'enabled' => $flags['push_master'] ?? false,
                 'events'  => $pushEvents,
             ],
             'push_available' => self::pushAvailable(),
@@ -403,19 +416,53 @@ final class NotificationPrefs
 
     /**
      * Read one flag, applying the per-flag default when no meta row exists.
+     * F-489: a flag that cannot be READ is false (no bell, no push, no
+     * digest), never its "on" default. {@see flags()}
      */
     private static function flag(int $userId, string $key): bool
     {
+        return self::flags($userId, [$key])[$key] ?? false;
+    }
+
+    /**
+     * Read several flags in as few guarded reads as possible: one
+     * UserMetaRepository call per MAX_KEYS keys (bcc-core's ProbesReads,
+     * never get_user_meta()), so readAll() is a handful of queries, not one
+     * per flag. An absent row applies the per-flag default; a stored row
+     * holds "1" / "0" (the first row when a key is duplicated, as
+     * get_user_meta(..., true) answered).
+     *
+     * UNKNOWN (a chunk that cannot be trusted) is CLOSED for the keys in it:
+     * false, whatever the default, so a bell, a push or a digest is never
+     * sent on a preference nobody could read. Nothing is written.
+     *
+     * @param  list<string> $keys
+     * @return array<string, bool>
+     */
+    private static function flags(int $userId, array $keys): array
+    {
+        $out = [];
         if ($userId <= 0) {
-            return self::defaultFor($key);
+            foreach ($keys as $key) {
+                $out[$key] = self::defaultFor($key);
+            }
+            return $out;
         }
-        // get_user_meta returns "" when the row is absent — distinct from
-        // an explicit "0" write. Apply the default only on absence.
-        $raw = get_user_meta($userId, self::META_PREFIX . $key, true);
-        if ($raw === '' || $raw === false || $raw === null) {
-            return self::defaultFor($key);
+
+        foreach (array_chunk($keys, UserMetaRepository::MAX_KEYS) as $chunk) {
+            $metaKeys = array_map(static fn (string $key): string => self::META_PREFIX . $key, $chunk);
+            $values   = UserMetaRepository::firstValuesOrUnknown([$userId], $metaKeys);
+            foreach ($chunk as $key) {
+                if ($values === null) {
+                    $out[$key] = false;
+                    continue;
+                }
+                $raw       = $values[$userId][self::META_PREFIX . $key] ?? '';
+                $out[$key] = $raw === '' ? self::defaultFor($key) : filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+            }
         }
-        return filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+
+        return $out;
     }
 
     private static function writeFlag(int $userId, string $key, bool $value): void

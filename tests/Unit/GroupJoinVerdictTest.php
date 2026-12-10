@@ -74,7 +74,7 @@ final class GroupJoinVerdictTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private function fields(GroupContext $ctx, string|null|false $status, int $trustMin = 0, ?bool $holder = null, int $viewer = self::VIEWER): array
+    private function fields(GroupContext $ctx, string|null|false $status, ?int $trustMin = 0, ?bool $holder = null, int $viewer = self::VIEWER): array
     {
         return $this->groups->listJoinFields($ctx, $viewer, $status, $trustMin, null, $holder);
     }
@@ -88,6 +88,16 @@ final class GroupJoinVerdictTest extends TestCase
         self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $f['can_join']);
         self::assertSame('unavailable', $f['can_request_join']['reason_code']);
         self::assertNull($f['viewer_membership_status']);
+    }
+
+    /** F-477: a trust minimum that could not be read is `unavailable` on every list card; 0 stays "no minimum". */
+    public function testAnUnreadableTrustMinimumIsUnavailableNeverAGuessedJoin(): void
+    {
+        $f = $this->fields(self::ctx(PeepSoPrivacy::Open), null, null);
+
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $f['can_join']);
+        self::assertSame('none', $f['viewer_membership_status'], 'the membership read itself succeeded');
+        self::assertTrue($this->fields(self::ctx(PeepSoPrivacy::Open), null, 0)['can_join']['allowed'], '0 is no minimum: Join');
     }
 
     public function testAHolderGroupOnAListIsVerifiedOnJoin(): void

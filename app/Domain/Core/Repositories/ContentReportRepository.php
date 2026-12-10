@@ -16,6 +16,8 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -23,6 +25,8 @@ if (!defined('ABSPATH')) {
 
 final class ContentReportRepository
 {
+    use GuardsReadFailures;
+
     /**
      * Insert a new report row. Returns the inserted id, or 0 when the
      * UNIQUE constraint blocked a duplicate (reporter already filed a
@@ -625,29 +629,43 @@ final class ContentReportRepository
     }
 
     /**
-     * Count of distinct reporters who've filed against a target with
-     * status=0 (pending). Drives Phase C's auto-hide threshold.
-     */
-    /**
      * Does any report against this target sit at STATUS 1
      * (resolved-action_taken)? The R1 Apprentice-confirmation predicate
      * consults exactly this — pending reports (status 0) deliberately
      * do not count (raw accusations never block Rank).
+     *
+     * F-489: tri-state. Null when the read did not run (a VERIFIED read,
+     * {@see GuardsReadFailures::runReadVar()}: query()'s own return and
+     * last_error), never a "0" the caller would read as "nothing upheld".
+     * The predicate leaves the confirmation pending on null and re-checks
+     * next sweep.
      */
-    public function hasUpheldForTarget(string $targetKind, int $targetId): bool
+    public function hasUpheldForTargetOrUnknown(string $targetKind, int $targetId): ?bool
     {
         global $wpdb;
         $table = TableRegistry::contentReports();
 
-        return (int) $wpdb->get_var($wpdb->prepare(
+        $sql = (string) $wpdb->prepare(
             "SELECT COUNT(*) FROM {$table}
               WHERE target_kind = %s AND target_id = %d AND status = 1
               LIMIT 1",
             $targetKind,
             $targetId
-        )) > 0;
+        );
+
+        try {
+            $count = self::runReadVar($sql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+
+        return (int) $count > 0;
     }
 
+    /**
+     * Count of pending (status=0) reports against a target: the auto-hide
+     * threshold's cheap pre-filter and the queue's "has more" flag.
+     */
     public function countPendingForTarget(string $targetKind, int $targetId): int
     {
         if ($targetId <= 0 || $targetKind === '') {

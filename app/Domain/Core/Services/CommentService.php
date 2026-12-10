@@ -34,6 +34,7 @@ use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoCommentWriter;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
@@ -124,12 +125,25 @@ final class CommentService
      * Null when neither applies (or PeepSo is not loaded; the write then
      * runs and refuses on its own, as before).
      *
+     * F-482: a `peepso_disable_comments` row that cannot be READ is not
+     * "comments on": `bcc_unavailable` (503), retryable, no throttle slot
+     * spent, nothing written.
+     *
      * @return array{error: string, message: string}|null
      */
     private static function permanentCommentRefusal(int $parentPostId, int $ownerId, int $authorId): ?array
     {
-        if (!empty(get_post_meta($parentPostId, 'peepso_disable_comments', true))) {
-            return ['error' => 'bcc_forbidden', 'message' => 'Comments are turned off for this post.'];
+        // Through bcc-core's guarded post-meta read (ProbesReads, never
+        // get_post_meta()). Any row that is non-empty and not '0' turns
+        // comments off (PeepSo's own truthiness; the strictest duplicate wins).
+        $setting = PostMetaRepository::valuesOrUnknown([$parentPostId], ['peepso_disable_comments']);
+        if ($setting === null) {
+            return ['error' => 'bcc_unavailable', 'message' => 'Could not check this post\'s comment settings. Try again.'];
+        }
+        foreach ($setting[$parentPostId]['peepso_disable_comments'] ?? [] as $value) {
+            if ($value !== '' && $value !== '0') {
+                return ['error' => 'bcc_forbidden', 'message' => 'Comments are turned off for this post.'];
+            }
         }
         if (class_exists('PeepSo')
             && $ownerId > 0

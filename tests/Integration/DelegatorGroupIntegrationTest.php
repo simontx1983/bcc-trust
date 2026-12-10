@@ -1977,10 +1977,13 @@ final class DelegatorGroupIntegrationTest extends TestCase
         $twenty = $wpdb->queryCount;
         self::assertCount(20, $groups);
 
-        // The harness's meta shim reads the database six times per group where
-        // WordPress reads the cache update_meta_cache() warmed. Net of that,
-        // twenty cards and one card run the same statements.
-        self::assertSame($oneCard - 6, $twenty - 6 * 20);
+        // F-477: four flat statements however many cards — the reverse lookup,
+        // the gate configs, the stored minimums and the group rows — every one
+        // a bcc-core batched repository read, none the meta cache (the old
+        // per-card get_post_meta() was a cache hit only because the config
+        // read warmed it). Nothing is per card, so no shim allowance is netted.
+        self::assertSame(4, $oneCard, 'reverse lookup, gate configs, stored minimums, group rows');
+        self::assertSame($oneCard, $twenty, 'twenty cards run the same statements as one');
 
         $wpdb->resetQueryCount();
         foreach ($pageIds as $page) {

@@ -113,11 +113,13 @@ class ApprenticeReadinessService
                 (int) $row->content_act_id
             );
 
-            if ($voidReason === self::SUSPENSION_UNKNOWN) {
-                // Suspension could not be read: neither void nor award.
-                // The row stays pending and the next sweep re-checks.
-                \BCC\Core\Log\Logger::warning('[bcc-trust] apprentice confirmation deferred: suspension state unknown', [
+            if ($voidReason === self::SUSPENSION_UNKNOWN || $voidReason === self::REPORTS_UNKNOWN) {
+                // Suspension or upheld-report state could not be read:
+                // neither void nor award. The row stays pending and the next
+                // sweep re-checks.
+                \BCC\Core\Log\Logger::warning('[bcc-trust] apprentice confirmation deferred: state unknown', [
                     'user_id' => $userId,
+                    'state'   => $voidReason,
                 ]);
                 continue;
             }
@@ -165,9 +167,17 @@ class ApprenticeReadinessService
         }
 
         // Condition 4: a report resolved WITH ACTION (status=1). Reports
-        // key feed items by activity id.
-        if ($actId > 0 && $this->reports->hasUpheldForTarget('feed_item', $actId)) {
-            return 'report_upheld';
+        // key feed items by activity id. Tri-state (F-489): an UNKNOWN read
+        // is neither "upheld" (a void is persisted) nor "clear" (an award is
+        // permanent); the row stays pending for the next sweep.
+        if ($actId > 0) {
+            $upheld = $this->reports->hasUpheldForTargetOrUnknown('feed_item', $actId);
+            if ($upheld === null) {
+                return self::REPORTS_UNKNOWN;
+            }
+            if ($upheld) {
+                return 'report_upheld';
+            }
         }
 
         // Condition 5: formal findings — Phase 8 machinery; none exist yet.
@@ -187,8 +197,9 @@ class ApprenticeReadinessService
         return null;
     }
 
-    /** confirmationBlocker() sentinel: leave the row pending, retry next sweep. Never persisted. */
+    /** confirmationBlocker() sentinels: leave the row pending, retry next sweep. Never persisted. */
     private const SUSPENSION_UNKNOWN = 'suspension_unknown';
+    private const REPORTS_UNKNOWN    = 'reports_unknown';
 
     /**
      * §5.1 readiness snapshot for the /me/progression New Member view.

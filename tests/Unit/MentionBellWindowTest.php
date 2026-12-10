@@ -227,4 +227,25 @@ final class MentionBellWindowTest extends TestCase
         self::assertSame([], self::bells());
         self::assertSame([], $GLOBALS['__bcc_mna']['deleted']);
     }
+
+    /**
+     * F-489: the bell preference is read through bcc-core's guarded user-meta
+     * read (NotificationPrefs over UserMetaRepository). A preference nobody
+     * could read is MUTED, never its "on" default: no bell, and like a bell
+     * turned off, nothing is released.
+     */
+    public function testAnUnreadableBellPreferenceRingsNoBell(): void
+    {
+        \BCC\Core\Repositories\UserMetaRepository::$unreadableKeys['bcc_notif_pref_bell_bcc_mention'] = true;
+        $this->post($this->dispatcher(), self::MEMBER);
+
+        self::assertSame([], self::bells(), 'muted on an unreadable preference');
+        self::assertSame([], $GLOBALS['__bcc_mna']['deleted']);
+
+        // Readable again (and absent): the default "on" rings as before.
+        \BCC\Core\Repositories\UserMetaRepository::$unreadableKeys = [];
+        $GLOBALS['__bcc_mna']['now'] = self::T0 + 400;
+        $this->post($this->dispatcher(), self::MEMBER);
+        self::assertSame([[self::MEMBER, self::AUTHOR]], self::bells());
+    }
 }

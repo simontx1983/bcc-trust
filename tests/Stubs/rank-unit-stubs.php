@@ -119,8 +119,10 @@ namespace {
 namespace BCC\Trust\Tests\Stubs {
     /**
      * Query-recording $wpdb fake for the real (final)
-     * ContentReportRepository: `get_var` returns the configured
-     * upheld-report count and records every SQL string.
+     * ContentReportRepository: the upheld check is a VERIFIED read
+     * (GuardsReadFailures::runRead: query() + last_error + last_result), so
+     * `query` answers the configured upheld-report count as one row and
+     * records every SQL string; `$fail = true` makes the read not run.
      */
     final class FakeReportWpdb
     {
@@ -131,10 +133,30 @@ namespace BCC\Trust\Tests\Stubs {
 
         public int $upheldCount = 0;
 
+        /** F-489: the read did not run (a driver error), as wpdb reports it. */
+        public bool $fail = false;
+
+        public string $last_error = '';
+
+        /** @var list<object>|null */
+        public ?array $last_result = null;
+
         public function prepare(string $sql, mixed ...$args): string
         {
             unset($args);
             return $sql;
+        }
+
+        public function query(string $sql): int|false
+        {
+            $this->queries[] = $sql;
+            if ($this->fail) {
+                $this->last_error  = 'forced read failure';
+                $this->last_result = null;
+                return false;
+            }
+            $this->last_result = [(object) ['count' => (string) $this->upheldCount]];
+            return 1;
         }
 
         public function get_var(string $sql): string

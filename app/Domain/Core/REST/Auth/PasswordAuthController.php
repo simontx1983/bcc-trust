@@ -20,6 +20,7 @@
 namespace BCC\Trust\Core\REST\Auth;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\IpResolver;
@@ -579,7 +580,23 @@ final class PasswordAuthController
         // '1' = verified → allow.
         // Wallet-signup users start at '0' too, but sign in with their wallet;
         // their password is a random 64-char value they never see.
-        $emailVerified = (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true);
+        //
+        // F-481: read through bcc-core's guarded user-meta read (ProbesReads,
+        // never get_user_meta()). A flag that cannot be read is neither
+        // "verified" nor "legacy": the sign-in answers a retryable 503 and
+        // mints nothing. Fresh (no memo): a sign-in decides from the table.
+        $verifiedRead = UserMetaRepository::firstValuesOrUnknown([$userId], [AuthSupport::META_EMAIL_VERIFIED], true);
+        if ($verifiedRead === null) {
+            Logger::warning('[PasswordAuthController] email-verification flag unreadable; sign-in refused', [
+                'user_id' => $userId,
+            ]);
+            return ApiResponse::error(
+                'bcc_unavailable',
+                'We couldn\'t check your account just now. Please try again.',
+                503
+            );
+        }
+        $emailVerified = $verifiedRead[$userId][AuthSupport::META_EMAIL_VERIFIED] ?? '';
         if ($emailVerified === '0') {
             return ApiResponse::error(
                 'bcc_email_not_verified',

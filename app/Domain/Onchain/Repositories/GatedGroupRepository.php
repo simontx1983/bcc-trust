@@ -28,6 +28,7 @@
 
 namespace BCC\Trust\Onchain\Repositories;
 
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Onchain\ValueObjects\GatedGroupConfig;
 
 if (!defined('ABSPATH')) {
@@ -437,31 +438,120 @@ final class GatedGroupRepository {
     }
 
     /**
-     * Read the gate config for a group. Returns null if not a holders group.
-     * Uses WP's post-meta cache (call update_meta_cache for batches first).
+     * The meta keys one gate config is built from, read in ONE call.
+     *
+     * @var list<string>
+     */
+    private const GATE_META_KEYS = [
+        self::META_KIND,
+        self::META_CHAIN_ID,
+        self::META_CONTRACT,
+        self::META_MIN_BAL,
+        self::META_COLLECTION,
+    ];
+
+    /**
+     * Read the gate config for a group. Null when it is not a holders group
+     * (or its config is incomplete) AND when the read cannot be trusted:
+     * every caller of this shape treats null as "no gate to apply", which
+     * grants nothing. A caller that must tell the two apart (the eviction
+     * hook's permanent rejoin block, F-487) asks
+     * {@see isHoldersGroupOrUnknown()}.
+     *
+     * One probed read through bcc-core's PostMetaRepository (ProbesReads),
+     * never get_post_meta(): WP's post-meta cache is not consulted, so a
+     * failed load can neither be cached nor served.
      */
     public static function getGateConfig(int $groupId): ?GatedGroupConfig {
         if ($groupId <= 0) {
             return null;
         }
+        $configs = self::findManyByGroupIdsOrUnknown([$groupId]);
 
-        $kind = (string) get_post_meta($groupId, self::META_KIND, true);
-        if ($kind !== self::KIND_HOLDERS) {
+        return $configs[$groupId] ?? null;
+    }
+
+    /**
+     * F-487: is this group a holders group? Tri-state: null when the read
+     * cannot be trusted, so a caller whose CLOSED answer is "treat it as
+     * gated" (the eviction hook recording a rejoin block) can do that
+     * instead of reading "not gated". Any kind row saying 'holders' counts.
+     */
+    public static function isHoldersGroupOrUnknown(int $groupId): ?bool {
+        if ($groupId <= 0) {
+            return false;
+        }
+        $rows = PostMetaRepository::valuesOrUnknown([$groupId], [self::META_KIND]);
+        if ($rows === null) {
             return null;
         }
 
-        $chainId  = (int) get_post_meta($groupId, self::META_CHAIN_ID, true);
-        $contract = (string) get_post_meta($groupId, self::META_CONTRACT, true);
+        return in_array(self::KIND_HOLDERS, $rows[$groupId][self::META_KIND] ?? [], true);
+    }
+
+    /**
+     * Gate configs for a set of groups from ONE probed read per chunk of
+     * PostMetaRepository::BATCH_MAX ids; null when any chunk cannot be
+     * trusted. A group that is not a holders group, or whose config is
+     * incomplete, is absent.
+     *
+     * @param  int[] $groupIds
+     * @return array<int, GatedGroupConfig>|null map keyed by group_id
+     */
+    public static function findManyByGroupIdsOrUnknown(array $groupIds): ?array {
+        $ids = [];
+        foreach ($groupIds as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $map = [];
+        foreach (array_chunk(array_values($ids), PostMetaRepository::BATCH_MAX) as $chunk) {
+            $rows = PostMetaRepository::valuesOrUnknown($chunk, self::GATE_META_KEYS);
+            if ($rows === null) {
+                return null;
+            }
+            foreach ($chunk as $groupId) {
+                $cfg = self::configFromRows($groupId, $rows[$groupId] ?? []);
+                if ($cfg !== null) {
+                    $map[$groupId] = $cfg;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * One group's config from its stored rows: the FIRST row of each key
+     * (lowest meta_id), what get_post_meta(..., true) answered before.
+     *
+     * @param array<string, list<string>> $rows meta key => stored values
+     */
+    private static function configFromRows(int $groupId, array $rows): ?GatedGroupConfig {
+        $first = static fn (string $key): string => $rows[$key][0] ?? '';
+
+        if ($first(self::META_KIND) !== self::KIND_HOLDERS) {
+            return null;
+        }
+
+        $chainId  = (int) $first(self::META_CHAIN_ID);
+        $contract = $first(self::META_CONTRACT);
         if ($chainId <= 0 || $contract === '') {
             return null;
         }
 
-        $minBalance = (int) get_post_meta($groupId, self::META_MIN_BAL, true);
+        $minBalance = (int) $first(self::META_MIN_BAL);
         if ($minBalance < 1) {
             $minBalance = 1;
         }
 
-        $collectionMeta = get_post_meta($groupId, self::META_COLLECTION, true);
+        $collectionMeta = $first(self::META_COLLECTION);
         $collectionId   = $collectionMeta !== '' ? (int) $collectionMeta : null;
 
         // PR 5b: the stored meta value is returned BYTE-EXACT. It used to be
@@ -484,7 +574,7 @@ final class GatedGroupRepository {
 
     /**
      * All gated groups, hydrated to GatedGroupConfig. One SELECT for IDs,
-     * one update_meta_cache, then per-group hydration off the warm cache.
+     * then one probed meta read per BATCH_MAX chunk ({@see findManyByGroupIds()}).
      *
      * @return list<GatedGroupConfig>
      */
@@ -498,33 +588,19 @@ final class GatedGroupRepository {
     }
 
     /**
-     * Bulk-fetch GatedGroupConfig for a caller-supplied set of group_ids.
-     * One `update_meta_cache` warms post_meta for the whole batch; each
-     * subsequent `getGateConfig` call hits the warm cache instead of the
-     * DB. Non-holder group_ids in the input set are silently dropped.
-     *
-     * Used by the Profile Groups Tab + Holder-Groups REST surface to
-     * resolve viewer eligibility across N gated groups in one DB
-     * round-trip rather than N.
+     * Bulk-fetch GatedGroupConfig for a caller-supplied set of group_ids in
+     * ONE probed read per BATCH_MAX chunk. Non-holder group_ids are dropped,
+     * and so is EVERY id when the read cannot be trusted: this shape serves
+     * the enrichment and eligibility surfaces (Profile Groups tab, the
+     * Holder-Groups list, discovery), where "no config" grants nothing. A
+     * caller that must act on the unknown reads
+     * {@see findManyByGroupIdsOrUnknown()}.
      *
      * @param int[] $groupIds
      * @return array<int, GatedGroupConfig> map keyed by group_id
      */
     public static function findManyByGroupIds(array $groupIds): array {
-        if ($groupIds === []) {
-            return [];
-        }
-
-        update_meta_cache('post', $groupIds);
-
-        $map = [];
-        foreach ($groupIds as $groupId) {
-            $cfg = self::getGateConfig($groupId);
-            if ($cfg !== null) {
-                $map[$cfg->groupId] = $cfg;
-            }
-        }
-        return $map;
+        return self::findManyByGroupIdsOrUnknown($groupIds) ?? [];
     }
 
     /**

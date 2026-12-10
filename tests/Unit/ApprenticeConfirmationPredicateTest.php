@@ -223,6 +223,27 @@ final class ApprenticeConfirmationPredicateTest extends TestCase
     }
 
     /**
+     * F-489: the upheld check is a VERIFIED read. A read that did not run is
+     * neither "upheld" (a void is persisted) nor "clear" (an award is
+     * permanent): the row is neither voided nor awarded, and stays pending
+     * for the next sweep.
+     */
+    public function testAnUnreadableReportStateLeavesTheConfirmationPending(): void
+    {
+        [$service, $pending, $state] = $this->service();
+        $wpdb = self::$wpdb;
+        self::assertNotNull($wpdb);
+        $wpdb->upheldCount = 1; // would void, if the read were trusted
+        $wpdb->fail        = true;
+
+        self::assertSame(0, $service->runConfirmationSweep());
+        self::assertSame([], $state->awarded, 'not awarded');
+        self::assertSame([], $pending->resolved, 'not voided: still pending');
+        self::assertNotContains('bcc_rank_awarded', RankUnitWpFakes::firedHooks());
+        self::assertCount(1, $wpdb->queries, 'the upheld read ran once and was not trusted');
+    }
+
+    /**
      * An UNKNOWN suspension (it could not be read) is NOT a suspension. A
      * void is persisted, so a DB blip must not void a legitimate
      * confirmation: the row is neither voided nor awarded, and stays pending

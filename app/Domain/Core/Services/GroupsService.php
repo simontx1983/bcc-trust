@@ -47,6 +47,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\GroupPostPolicyRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\Repositories\TrustGateMinRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\Support\PublicAllPolicy;
@@ -210,15 +211,18 @@ final class GroupsService
             $validatorStats = $this->resolveValidatorEnrichment($ctx);
         }
 
-        // BCC trust-gate read. Meta value is the canonical threshold
-        // (25/50/75) the create flow locked at the moment of creation.
-        // Plain-group only — NFT/Hall groups use other gate paths.
+        // BCC trust-gate read (F-477): the canonical threshold (25/50/75)
+        // the create flow locked at creation, through the ONE guarded reader
+        // every surface shares. Plain-group only — NFT/Hall/delegator groups
+        // use other gate paths. Null = the minimum could not be read: the
+        // join verdict answers `unavailable` and the wire shows no minimum,
+        // never a guessed "none" with a Join button beside it.
         $trustGateMin = 0;
         if ($ctx->type !== GroupType::Nft
             && $ctx->type !== GroupType::Hall
             && $ctx->type !== GroupType::Validator
         ) {
-            $trustGateMin = (int) get_post_meta($groupId, '_bcc_trust_gate_min', true);
+            $trustGateMin = TrustGateMinRepository::forGroup($groupId);
         }
 
         $permissions = $this->buildPermissions(
@@ -292,7 +296,7 @@ final class GroupsService
         $hallFacts    = $ctx->type === GroupType::Hall
             ? (HallCardFacts::forHalls([$groupId], [$groupId => $chainTag])[$groupId] ?? null)
             : null;
-        $trustMinWire = $trustGateMin > 0 ? $trustGateMin : null;
+        $trustMinWire = $trustGateMin !== null && $trustGateMin > 0 ? $trustGateMin : null;
 
         // §4.4 card convergence (additive): the full community Card,
         // composed from the data already resolved above — zero extra
@@ -825,6 +829,7 @@ final class GroupsService
      * source of truth for the per-kind copy) and adds the read-feed
      * branch the detail page needs (Halls discovery doesn't carry one).
      *
+     * @param int|null $trustGateMin 0 = no minimum; null = it could not be read (F-477)
      * @return array{
      *   can_join: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
      *   can_leave: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
@@ -837,7 +842,7 @@ final class GroupsService
         bool $isMember,
         ?bool $isNftHolder,
         bool $isOwner = false,
-        int $trustGateMin = 0,
+        ?int $trustGateMin = 0,
         ?string $validatorMinStakeDisplay = null,
         bool $isBanned = false
     ): array {
@@ -853,6 +858,7 @@ final class GroupsService
     }
 
     /**
+     * @param int|null $trustGateMin 0 = no minimum; null = it could not be read (F-477)
      * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
      */
     private function resolveCanJoin(
@@ -860,7 +866,7 @@ final class GroupsService
         int $viewerId,
         bool $isMember,
         ?bool $isNftHolder,
-        int $trustGateMin = 0,
+        ?int $trustGateMin = 0,
         ?string $validatorMinStakeDisplay = null,
         bool $isBanned = false
     ): array {
@@ -952,6 +958,13 @@ final class GroupsService
         // the storage layer (the gate is purely a BCC-layer concept).
         // Same threshold semantics as MyGroupsEndpoint::postJoin so
         // the FE hint and the server reject can't drift.
+        //
+        // F-477: a minimum that could not be read (TrustGateMinRepository)
+        // is `unavailable`, the reason code a failed membership or score
+        // read already answers, never a guessed "no minimum" Join.
+        if ($trustGateMin === null) {
+            return ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'];
+        }
         if ($trustGateMin > 0) {
             // Memoized per request: a list of trust-gated groups reads the
             // viewer's score once, not once per item.
@@ -1023,6 +1036,7 @@ final class GroupsService
      * the group page answers the same, and only the join door does the
      * live check (F-359).
      *
+     * @param int|null $trustGateMin 0 = no minimum; null = it could not be read, `unavailable` (F-477)
      * @return array{
      *   can_join: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
      *   can_request_join: array{allowed: bool, unlock_hint: string|null, reason_code: string|null},
@@ -1033,7 +1047,7 @@ final class GroupsService
         GroupContext $ctx,
         int $viewerId,
         string|null|false $rawStatus,
-        int $trustGateMin = 0,
+        ?int $trustGateMin = 0,
         ?string $validatorMinStakeDisplay = null,
         ?bool $nftHolder = null
     ): array {

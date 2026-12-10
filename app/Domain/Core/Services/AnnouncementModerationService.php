@@ -35,6 +35,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -78,7 +79,12 @@ final class AnnouncementModerationService
         return $post instanceof \WP_Post && $post->post_type === AnnouncementPostType::POST_TYPE;
     }
 
-    /** Is the notice currently taken down? */
+    /**
+     * Is the notice currently taken down? CLOSED: a marker that cannot be
+     * read answers "taken down" ({@see isTakenDown()}). The writes in this
+     * class ask {@see isTakenDownOrUnknown()} instead, so they never claim
+     * a state they could not read.
+     */
     public function isHidden(int $announcementId): bool
     {
         return self::isTakenDown($announcementId);
@@ -91,16 +97,42 @@ final class AnnouncementModerationService
      * {@see AnnouncementVisibility::publicPredicateSql()}: any non-empty
      * marker is a takedown.
      *
+     * F-489: CLOSED. A marker that cannot be read is a takedown, so an edit,
+     * a pin or a public read refuses rather than treats the notice as up.
+     *
      * @phpstan-impure
      */
     public static function isTakenDown(int $announcementId): bool
     {
+        return self::isTakenDownOrUnknown($announcementId) ?? true;
+    }
+
+    /**
+     * The marker as a tri-state: true taken down, false up, null when the
+     * read cannot be trusted. Through bcc-core's PostMetaRepository
+     * (ProbesReads, never get_post_meta()), so a failed load is neither
+     * cached nor read as "no marker". For the callers that must not act on
+     * an unknown state: hide() and restore() refuse, the deferred bell is
+     * skipped and logged.
+     *
+     * @phpstan-impure
+     */
+    public static function isTakenDownOrUnknown(int $announcementId): ?bool
+    {
         if ($announcementId <= 0) {
             return false;
         }
-        $v = get_post_meta($announcementId, AnnouncementVisibility::META_MODERATION_HIDDEN_AT, true);
+        $rows = PostMetaRepository::valuesOrUnknown([$announcementId], [AnnouncementVisibility::META_MODERATION_HIDDEN_AT]);
+        if ($rows === null) {
+            return null;
+        }
+        foreach ($rows[$announcementId][AnnouncementVisibility::META_MODERATION_HIDDEN_AT] ?? [] as $value) {
+            if (trim($value) !== '') {
+                return true;
+            }
+        }
 
-        return is_scalar($v) && trim((string) $v) !== '';
+        return false;
     }
 
     /** The notice's projected feed activity, or 0 when it has none. */
@@ -120,7 +152,16 @@ final class AnnouncementModerationService
         if (!self::isAnnouncement($announcementId)) {
             return false;
         }
-        if ($this->isHidden($announcementId)) {
+        $hidden = self::isTakenDownOrUnknown($announcementId);
+        if ($hidden === null) {
+            // F-489: an unreadable marker is not "already hidden". Refuse
+            // rather than report a takedown nobody can confirm.
+            Logger::error('[AnnouncementModerationService] takedown marker unreadable; hide refused', [
+                'announcement_id' => $announcementId,
+            ]);
+            return false;
+        }
+        if ($hidden) {
             return true;
         }
 
@@ -164,7 +205,16 @@ final class AnnouncementModerationService
         if (!self::isAnnouncement($announcementId)) {
             return false;
         }
-        if (!$this->isHidden($announcementId)) {
+        $hidden = self::isTakenDownOrUnknown($announcementId);
+        if ($hidden === null) {
+            // F-489: an unreadable marker is not "not hidden". Refuse rather
+            // than report a restore nobody can confirm.
+            Logger::error('[AnnouncementModerationService] takedown marker unreadable; restore refused', [
+                'announcement_id' => $announcementId,
+            ]);
+            return false;
+        }
+        if (!$hidden) {
             return true;
         }
 
@@ -258,7 +308,16 @@ final class AnnouncementModerationService
             return false;
         }
 
-        $isHidden = $this->isHidden($announcementId);
+        $isHidden = self::isTakenDownOrUnknown($announcementId);
+        if ($isHidden === null) {
+            // F-489: fails closed like an unreadable notice: no bell on a
+            // state nobody could read; a later delivery re-checks.
+            Logger::warning('[AnnouncementModerationService] deferred moderation bell skipped: takedown marker unreadable', [
+                'announcement_id' => $announcementId,
+                'hidden'          => $hidden,
+            ]);
+            return false;
+        }
         $last     = (string) get_post_meta($announcementId, self::META_LAST_NOTICE, true);
 
         $warranted = $hidden
