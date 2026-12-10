@@ -41,6 +41,10 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
                 "A different wallet now holds the owner key of Example Validator, so the verified badge was removed. Claim again from the wallet that holds it."],
             'owner key, unnamed' => ['', 'owner_key_changed',
                 "A different wallet now holds the owner key of this validator, so the verified badge was removed. Claim again from the wallet that holds it."],
+            'operator mismatch, named' => ['Iqlusion', 'operator_address_mismatch',
+                "We couldn't confirm you still control the wallet behind your Iqlusion claim, so the verified badge was removed. Reconnect the wallet and claim again to restore it."],
+            'operator mismatch, unnamed' => ['', 'operator_address_mismatch',
+                "We couldn't confirm you still control the wallet behind your claim, so the verified badge was removed. Reconnect the wallet and claim again to restore it."],
         ];
     }
 
@@ -52,12 +56,12 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
 
     public function testNoMessageEverReadsYourThisClaimOrCarriesANudge(): void
     {
-        foreach (['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'owner_key_changed'] as $reason) {
-            $text = NotificationDispatcher::claimBadgeRemovedMessage('', $reason);
-            self::assertStringNotContainsString('your this', $text);
-            self::assertStringNotContainsString('%s', $text);
-            // The cadence-pressure guard's patterns (scripts/cadence-pressure-guard.sh).
-            self::assertDoesNotMatchRegularExpression("/haven['’]?t|\\bstreak\\b|you should|days since/i", $text);
+        foreach ([‘wallet_link_gone’, ‘validator_row_gone’, ‘no_longer_holder’, ‘no_longer_owner’, ‘owner_key_changed’, ‘operator_address_mismatch’] as $reason) {
+            $text = NotificationDispatcher::claimBadgeRemovedMessage(‘’, $reason);
+            self::assertStringNotContainsString(‘your this’, $text);
+            self::assertStringNotContainsString(‘%s’, $text);
+            // The cadence-pressure guard’s patterns (scripts/cadence-pressure-guard.sh).
+            self::assertDoesNotMatchRegularExpression("/haven[‘’]?t|\\bstreak\\b|you should|days since/i", $text);
         }
     }
 }

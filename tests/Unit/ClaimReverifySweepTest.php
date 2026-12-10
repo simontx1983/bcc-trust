@@ -253,6 +253,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
          * The decode rule is matchValidator's own: a padded, mixed-case stored
          * operator decodes (trimmed and folded), so it keeps the claimant's
          * validator and revokes another's. Neither reads as undecodable.
+         * F-648: when operator decodes but wallet doesn't match, the reason is
+         * now 'operator_address_mismatch' (chain-side, rings staff).
          */
         public function testThePaddedMixedCaseOperatorFollowsTheClaimTimeRule(): void
         {
@@ -267,8 +269,21 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $stats = (new TestSweep())->sweep();
 
             self::assertSame(1, $stats['kept']);
-            self::assertSame([[2, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([[2, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
             self::assertSame([], $GLOBALS['__warnings']);
+        }
+
+        /** F-648: a valid operator address no wallet now proves revokes with chain-side reason. */
+        public function testOperatorAddressMismatchRingsStaff(): void
+        {
+            $claim                   = self::validatorClaim(1);
+            $claim->operator_address = self::OTHER_ACCOUNT;
+            TestSweep::$rows    = [$claim];
+            TestSweep::$wallets = [5 => [self::wallet()]]; // only ACCOUNT, not OTHER_ACCOUNT
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'operator_address_mismatch']], TestSweep::$wouldRevoke);
         }
 
         // ── claims no linked wallet proved ──────────────────────────────────

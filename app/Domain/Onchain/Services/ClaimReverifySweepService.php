@@ -261,7 +261,7 @@ class ClaimReverifySweepService
                 ]);
                 return [self::UNKNOWN, 'operator_address_undecodable'];
             }
-            return [self::REVOKE, 'wallet_link_gone'];
+            return [self::REVOKE, 'operator_address_mismatch'];
         }
 
         return [self::KEEP, ''];

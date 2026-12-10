@@ -1965,30 +1965,26 @@ final class NotificationDispatcher
      *     for a member's own unlink or account deletion. A member ending
      *     their own claim is their own action, so there is nothing to
      *     report.
-     *   - `system` — nobody here. The weekly re-verify sweep already tells
-     *     the member through {@see self::onClaimBadgeRemoved()}, which its
-     *     own docblock records as sent by the sweep ALONE so that other
-     *     revoke callers do not ring it. Ringing here too would give one
-     *     revoke two differently worded bells, which is a product change
-     *     rather than a fix. The CLI break-glass is silent for the same
-     *     reason.
+     *   - `system` — chain-side sweep ends (three reasons only) ring staff.
+     *     Other system ends (member self-actions: wallet_link_gone,
+     *     wallet_unlinked, account_deleted) ring nobody. The weekly re-verify
+     *     sweep already tells the member through {@see
+     *     self::onClaimBadgeRemoved()}, which its own docblock records as sent
+     *     by the sweep ALONE so that other revoke callers do not ring it.
+     *     Ringing both would give one revoke two differently worded bells,
+     *     which is a product change rather than a fix. The CLI break-glass is
+     *     silent for the same reason (member self-action, reason
+     *     wallet_unlinked or account_deleted).
      *
-     *     ⚠⚠ A KNOWN GAP THIS DOES NOT CLOSE. The sweep's reasons
-     *     (`owner_key_changed`, `validator_row_gone`, `wallet_link_gone`)
-     *     ARE the chain-side changes the 12-08 ruling says staff should
-     *     hear about, and they reach this method as `system`. Nothing is
-     *     taken away by the line above — this whole path announced nothing
-     *     before F-644, so a sweep-driven end rang no administrator either
-     *     — but the staff bell the ruling calls for is still missing for
-     *     one. Adding it is its own change, and today the only staff-side
-     *     signal for such a revoke is the
-     *     `solana_vote_authority.owner_key_changed` degradation counter,
-     *     which feeds the health page and not a bell.
+     *     F-648 closes the missing staff bell for chain-side sweep ends. The
+     *     three reasons (`owner_key_changed`, `validator_row_gone`,
+     *     `operator_address_mismatch`) are distinct events requiring operator
+     *     attention per the 12-08 ruling.
      *
      * @param list<int> $replaced
      * @param 'member'|'staff'|'system'|null $actorKind who ended it; null means a staff path
      */
-    public function onValidatorRelationshipChanged(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null): void
+    public function onValidatorRelationshipChanged(string $action, int $pageId, int $subjectUserId, ?int $actorId, int $linkId, array $replaced = [], ?string $actorKind = null, ?string $reason = null): void
     {
         $adminType = match ($action) {
             'owner_linked'         => NotificationType::VALIDATOR_OWNER_LINKED,
@@ -1999,9 +1995,12 @@ final class NotificationDispatcher
         if ($adminType === null || $pageId <= 0 || $subjectUserId <= 0) {
             return;
         }
-        // A system end is already accounted for elsewhere, so it rings
-        // nothing here — see the audience rule in the docblock.
+        // Chain-side sweep ends (system actor, one of three reasons) ring
+        // administrators. Other system ends (member self-actions) ring nobody.
         if ($actorKind === 'system') {
+            if ($action === 'owner_revoked' && in_array($reason, self::STAFF_HEARS_SYSTEM_END, true)) {
+                $this->ringSystemEnd($reason, $pageId, $subjectUserId);
+            }
             return;
         }
         $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
@@ -2067,6 +2066,59 @@ final class NotificationDispatcher
                 'user_id'  => $userId,
                 'claim_id' => $claimId,
                 'error'    => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /** F-648: reasons that ring administrators on a system-initiated sweep end. */
+    private const STAFF_HEARS_SYSTEM_END = ['owner_key_changed', 'validator_row_gone', 'operator_address_mismatch'];
+
+    /** F-648: ring all administrators for a chain-side sweep end. */
+    private function ringSystemEnd(?string $reason, int $pageId, int $subjectUserId): void
+    {
+        try {
+            $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+
+            $text = match ($reason) {
+                'owner_key_changed'        => "The chain re-check ended the verified owner of {$title}: a different wallet now holds its owner key.",
+                'validator_row_gone'       => "The chain re-check ended the verified owner of {$title}: the validator is no longer in our records.",
+                'operator_address_mismatch' => "The chain re-check ended the verified owner of {$title}: the owner's wallet no longer matches the validator's address.",
+                default                    => null,
+            };
+            if ($text === null || mb_strlen($text) > 200) {
+                return;
+            }
+
+            foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
+                // Skip the subject admin to avoid deduplication with the
+                // member bell they already received from the sweep.
+                if ($adminId === $subjectUserId) {
+                    continue;
+                }
+                try {
+                    $this->dispatch(
+                        self::resolveSystemSenderId(),
+                        $adminId,
+                        mb_substr($text, 0, 200),
+                        NotificationType::VALIDATOR_OWNER_REVOKED,
+                        $pageId,
+                        0
+                    );
+                } catch (\Throwable $e) {
+                    Logger::warning('[NotificationDispatcher] sweep-end staff bell failed', [
+                        'page_id'  => $pageId,
+                        'admin_id' => $adminId,
+                        'reason'   => $reason,
+                        'error'    => $e->getMessage(),
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] sweep-end staff bell wrapper failed', [
+                'page_id' => $pageId,
+                'reason'  => $reason,
+                'error'   => $e->getMessage(),
             ]);
         }
     }
