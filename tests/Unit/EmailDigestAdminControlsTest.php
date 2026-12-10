@@ -426,6 +426,30 @@ final class EmailDigestAdminControlsTest extends TestCase
         self::assertSame('1', get_user_meta(1, 'bcc_notif_pref_email_digest', true));
     }
 
+    /**
+     * F-649 scope fence: the write went through but the read-back could not
+     * be trusted. That is still "not confirmed", so still 503 — never a
+     * success page for a preference nobody could verify.
+     */
+    public function testUnsubscribeReportsFailureIfTheSavedFlagCannotBeReadBack(): void
+    {
+        self::member(1);
+        $expiry  = time() + 60;
+        $request = new \WP_REST_Request([
+            'uid' => 1,
+            'exp' => $expiry,
+            'sig' => hash_hmac('sha256', '1|' . $expiry, wp_salt('auth')),
+        ]);
+
+        foreach (['__dg_gate_fail', '__dg_gate_bail'] as $fault) {
+            $GLOBALS[$fault] = true;
+            self::assertSame(503, (new DigestUnsubscribeEndpoint())->handle($request)->status, $fault);
+            $GLOBALS[$fault] = false;
+        }
+
+        self::assertSame(200, (new DigestUnsubscribeEndpoint())->handle($request)->status, 'readable again: confirmed');
+    }
+
     public function testConflictingPreferencesDoNotConfirmConsentOrUnsubscribe(): void
     {
         self::member(1);
