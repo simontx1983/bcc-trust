@@ -385,8 +385,22 @@ final class DigestService
         // member. It comes BEFORE the window claim below on purpose: a
         // member who is no longer opted in must not spend their window, or
         // opting back in the same week would find it already used.
-        if (!$test && !NotificationPrefs::isEmailDigestEnabled($userId)) {
-            return self::RESULT_EXCLUDED;
+        if (!$test) {
+            $optIn = NotificationPrefs::isEmailDigestEnabledOrUnknown($userId);
+            if ($optIn === null) {
+                // F-649: undecidable, so do not send — and not as the
+                // member's own choice. Counted as FAILED, as the ledger
+                // below is: a preference that cannot be read needs an
+                // operator, and Failed is the column they look at. The
+                // window is not spent, so the next run can still mail them.
+                Logger::warning('[DigestService] opt-in could not be read; skipping member', [
+                    'user_id' => $userId,
+                ]);
+                return self::RESULT_FAILED;
+            }
+            if ($optIn === false) {
+                return self::RESULT_EXCLUDED;
+            }
         }
 
         // F-618: claim this member's window AFTER composing, never before.
