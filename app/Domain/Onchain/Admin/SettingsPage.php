@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Admin;
 
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 use BCC\Trust\Core\Admin\AdminMenus;
 
 use BCC\Trust\Onchain\Support\NftDriverRegistry;
@@ -608,11 +609,11 @@ class SettingsPage
                         $failures = (int) ($health['consecutive_failures'] ?? 0);
                         $lastFail = isset($health['last_failure']) ? human_time_diff((int) $health['last_failure']) . ' ago' : '—';
 
-                        $statusColor = match ($status) {
-                            'healthy'      => '#00a32a',
-                            'intermittent' => '#dba617',
-                            'degraded'     => '#d63638',
-                            default        => '#666',
+                        $statusTone = match ($status) {
+                            'healthy'      => AdminUi::OK,
+                            'intermittent' => AdminUi::WARN,
+                            'degraded'     => AdminUi::BAD,
+                            default        => AdminUi::MUTED,
                         };
 
                         $breakerOpen = $failures >= OnchainCircuitBreaker::FAILURE_THRESHOLD && isset($health['last_failure'])
@@ -620,8 +621,8 @@ class SettingsPage
                     ?>
                     <tr>
                         <td><strong><?php echo esc_html(ucfirst($chain)); ?></strong></td>
-                        <td style="color:<?php echo esc_attr($statusColor); ?>;font-weight:600">
-                            <?php echo esc_html(ucfirst($status)); ?>
+                        <td>
+                            <?php echo AdminUi::badge(ucfirst($status), $statusTone); ?>
                         </td>
                         <td><?php echo esc_html($lastOk); ?></td>
                         <td><?php echo $failures; ?></td>
@@ -716,7 +717,7 @@ class SettingsPage
         <h2>API Budget</h2>
         <p>
             Enrichment API calls this cycle:
-            <strong style="color:<?php echo esc_attr($budgetColor); ?>">
+            <strong>
                 <?php echo $apiCallsUsed; ?> / <?php echo $maxCalls; ?>
             </strong>
             (<?php echo $budgetPct; ?>%)

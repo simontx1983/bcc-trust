@@ -230,7 +230,6 @@ function bcc_trust_render_verified_tab() {
                     </tr>
                 <?php else: ?>
                     <?php foreach ($verified_users as $user):
-                        $impact_color = $user->net_impact >= 0 ? '#4caf50' : '#f44336';
                         $impact_sign  = $user->net_impact >= 0 ? '+' : '';
                         
                         // Determine quality badge
@@ -301,14 +300,14 @@ function bcc_trust_render_verified_tab() {
                                             <?php echo $user->quality_score; ?>
                                         </div>
                                     </div>
-                                    <span style="color: <?php echo esc_attr($quality_color); ?>; font-weight: bold;">
+                                    <span style="font-weight: bold;">
                                         <?php echo esc_html($quality_badge); ?>
                                     </span>
                                 </div>
                             </td>
                             <td>
                                 <div style="text-align: center;">
-                                    <span style="font-weight: bold; color: <?php echo esc_attr($impact_color); ?>; font-size: 18px;">
+                                    <span style="font-weight: bold; font-size: 18px;">
                                         <?php echo esc_html($impact_sign . number_format($user->net_impact, 1)); ?>
                                     </span>
                                     <br>

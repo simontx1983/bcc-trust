@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Admin\Views;
 
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 use BCC\Trust\Onchain\Admin\AdminActionSupport;
 use BCC\Trust\Onchain\Admin\SettingsPage;
 use BCC\Trust\Onchain\REST\HeliusWebhookEndpoint;
@@ -231,9 +232,9 @@ final class NftIndexerStatusView
     private static function renderHealthSummary(array $summary): void
     {
         $statusColors = [
-            NftIndexerHealthSnapshot::STATUS_GREEN  => ['bg' => '#e7f5ec', 'border' => '#46b450', 'label' => 'HEALTHY'],
-            NftIndexerHealthSnapshot::STATUS_YELLOW => ['bg' => '#fff8e5', 'border' => '#f0b849', 'label' => 'ATTENTION'],
-            NftIndexerHealthSnapshot::STATUS_RED    => ['bg' => '#fbeaea', 'border' => '#dc3232', 'label' => 'ACTION REQUIRED'],
+            NftIndexerHealthSnapshot::STATUS_GREEN  => ['bg' => '#e7f5ec', 'border' => '#46b450', 'label' => 'HEALTHY', 'tone' => AdminUi::OK],
+            NftIndexerHealthSnapshot::STATUS_YELLOW => ['bg' => '#fff8e5', 'border' => '#f0b849', 'label' => 'ATTENTION', 'tone' => AdminUi::WARN],
+            NftIndexerHealthSnapshot::STATUS_RED    => ['bg' => '#fbeaea', 'border' => '#dc3232', 'label' => 'ACTION REQUIRED', 'tone' => AdminUi::BAD],
         ];
         $palette = $statusColors[$summary['status']] ?? $statusColors[NftIndexerHealthSnapshot::STATUS_RED];
 
@@ -252,14 +253,7 @@ final class NftIndexerStatusView
             max-width:1100px;
         ">
             <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
-                <strong style="
-                    background:<?php echo esc_attr($palette['border']); ?>;
-                    color:#fff;
-                    padding:4px 10px;
-                    border-radius:2px;
-                    font-size:12px;
-                    letter-spacing:0.08em;
-                "><?php echo esc_html($palette['label']); ?></strong>
+                <?php echo AdminUi::badge($palette['label'], $palette['tone']); ?>
 
                 <span><strong>Active chains:</strong>
                     <?php echo (int) $summary['active_chains_count']; ?> / <?php echo (int) $summary['total_evm_chains_count']; ?>

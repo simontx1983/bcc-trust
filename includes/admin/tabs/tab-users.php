@@ -67,7 +67,7 @@ function bcc_trust_render_users_tab() {
                             </div>
                         </td>
                         <td>
-                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_level ?? 'unknown'), (string) ($u->risk_label ?? 'Unknown')); ?>
+                            <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_label ?? 'Unknown'), (string) ($u->risk_label ?? 'Unknown')); ?>
                         </td>
                         <td><?php echo isset( $u->reputation_score ) ? round( $u->reputation_score, 1 ) : '—'; ?></td>
                         <td>

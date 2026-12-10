@@ -148,17 +148,13 @@ function bcc_trust_render_ecosystem_tab() {
 
     // Trajectory framing for timeout rate.
     $timeoutLabel = '—';
-    $timeoutColor = '#666';
     if ( $timeoutPct !== null ) {
         if ( $timeoutPct < 8.0 ) {
             $timeoutLabel = 'low';
-            $timeoutColor = '#4caf50';
         } elseif ( $timeoutPct <= 25.0 ) {
             $timeoutLabel = 'within band';
-            $timeoutColor = '#607d8b';
         } else {
             $timeoutLabel = 'investigate';
-            $timeoutColor = '#ff9800';
         }
     }
     ?>
@@ -193,10 +189,10 @@ function bcc_trust_render_ecosystem_tab() {
 
             <p style="margin:0 0 8px;">
                 Timeout rate:
-                <strong style="color:<?php echo esc_attr( $timeoutColor ); ?>;">
+                <strong>
                     <?php echo $timeoutPct !== null ? esc_html( (string) $timeoutPct ) . '%' : '—'; ?>
                 </strong>
-                <span style="color:<?php echo esc_attr( $timeoutColor ); ?>;font-size:13px;">
+                <span style="font-size:13px;">
                     (<?php echo esc_html( $timeoutLabel ); ?>)
                 </span>
             </p>
@@ -314,13 +310,10 @@ function bcc_trust_render_ecosystem_tab() {
     $authors  = (int) $fd['distinct_authors'];
     $byKind   = $fd['by_kind'];
 
-    $domColor = '#4caf50';
     $domLabel = 'green';
     if ( $top10Pct > 40.0 ) {
-        $domColor = '#f44336';
         $domLabel = 'investigate — power-poster graph emerging';
     } elseif ( $top10Pct > 25.0 ) {
-        $domColor = '#ff9800';
         $domLabel = 'monitor';
     }
     ?>
@@ -335,11 +328,11 @@ function bcc_trust_render_ecosystem_tab() {
             </p>
             <p style="margin:8px 0 0;">
                 Top 10 authors produced
-                <strong style="color:<?php echo esc_attr( $domColor ); ?>;">
+                <strong>
                     <?php echo esc_html( (string) $top10Pct ); ?>%
                 </strong>
                 of posts
-                <span style="color:<?php echo esc_attr( $domColor ); ?>;font-size:13px;">
+                <span style="font-size:13px;">
                     (<?php echo esc_html( $domLabel ); ?>)
                 </span>
             </p>

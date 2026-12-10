@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Admin;
 
 use BCC\Trust\Core\Admin\AdminMenus;
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -1115,9 +1116,7 @@ class NftDiscoveryPage
         $refusals = is_array($op['endpoint_refusals'] ?? null) ? $op['endpoint_refusals'] : [];
         ?>
         <td style="vertical-align:top;">
-            <span style="font-weight:600;color:<?php echo esc_attr(self::status_colour($status)); ?>;">
-                <?php echo esc_html(self::status_label($status)); ?>
-            </span>
+            <?php echo AdminUi::badge(self::status_label($status), self::status_tone($status)); ?>
             <div style="font-size:12px;color:var(--bcc-text-muted);margin-top:2px;">
                 <?php echo esc_html(self::reason_sentence($status, $reason)); ?>
             </div>
@@ -1128,9 +1127,7 @@ class NftDiscoveryPage
                         <?php $isReady = in_array($driver, $ready, true); ?>
                         <div>
                             <code><?php echo esc_html($driver); ?></code>
-                            <span style="color:<?php echo $isReady ? '#00a32a' : '#d63638'; ?>;">
-                                <?php echo $isReady ? '✓' : '✗'; ?>
-                            </span>
+                            <?php echo AdminUi::badge($isReady ? '✓' : '✗', $isReady ? AdminUi::OK : AdminUi::BAD); ?>
                         </div>
                     <?php endforeach; ?>
                 </div>
@@ -1217,20 +1214,20 @@ class NftDiscoveryPage
         return 'Unknown';
     }
 
-    /** PURE. Colour is a hint; the words carry the meaning. */
-    private static function status_colour(string $status): string
+    /** PURE. Shared presentation tone; the words carry the meaning. */
+    private static function status_tone(string $status): string
     {
         switch ($status) {
             case NftChainCapability::OP_READY:
-                return '#00a32a';
+                return AdminUi::OK;
             case NftChainCapability::OP_PROVIDER_UNAVAILABLE:
             case NftChainCapability::OP_DISABLED:
-                return '#dba617';
+                return AdminUi::WARN;
             case NftChainCapability::OP_UNKNOWN:
-                return '#d63638';
+                return AdminUi::BAD;
         }
 
-        return '#646970';
+        return AdminUi::MUTED;
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Admin\Views;
 
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 use BCC\Trust\Onchain\Admin\NftDiscoveryPage;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Support\NftChainCapability;
@@ -414,9 +415,7 @@ final class NftCapabilityEditorPanel
                         <td><code><?php echo esc_html($key); ?></code></td>
                         <td><?php self::printOverrideState($state, $priority, $default); ?></td>
                         <td>
-                            <span style="color:<?php echo $ready ? '#00a32a' : '#d63638'; ?>;">
-                                <?php echo $ready ? '✓ configured' : '✗ not configured'; ?>
-                            </span>
+                            <?php echo AdminUi::badge($ready ? '✓ configured' : '✗ not configured', $ready ? AdminUi::OK : AdminUi::BAD); ?>
                         </td>
                         <td>
                             <?php self::renderDriverControls(

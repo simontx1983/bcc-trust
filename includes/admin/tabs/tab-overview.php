@@ -75,30 +75,27 @@ function bcc_trust_render_overview_tab() {
         <h2 style="margin-top:0;">Today's Activity Summary</h2>
         <div class="bcc-stat-grid" style="display:grid;gap:16px;text-align:center;">
             <?php
-            // ⚠ The colour is a CLAIM. Green on "New High-Fraud" asserts that
-            // nobody crossed the threshold today, which only the number's
-            // provenance can justify — so when the read failed every tile
-            // goes neutral grey and the value becomes an em dash. There is no
-            // branch here that can paint an unread number green.
+            // Unread figures stay unknown: a failed read shows an em dash,
+            // never a fabricated zero or an all-clear assertion.
             $summary_stats = $today_ok
                 ? [
-                    [ 'label' => 'New High-Fraud', 'value' => $today_fraud,         'color' => $today_fraud > 0         ? '#f44336' : '#4caf50' ],
-                    [ 'label' => 'Suspensions',    'value' => $today_suspensions,   'color' => $today_suspensions > 0   ? '#ff9800' : '#4caf50' ],
-                    [ 'label' => 'Verifications',  'value' => $today_verifications, 'color' => $today_verifications > 0 ? '#4caf50' : '#999' ],
-                    [ 'label' => 'Votes Cast',     'value' => $today_votes,         'color' => '#2196f3' ],
-                    [ 'label' => 'Admin Actions',  'value' => $today_admin_actions, 'color' => '#9c27b0' ],
+                    [ 'label' => 'New High-Fraud', 'value' => $today_fraud ],
+                    [ 'label' => 'Suspensions',    'value' => $today_suspensions ],
+                    [ 'label' => 'Verifications',  'value' => $today_verifications ],
+                    [ 'label' => 'Votes Cast',     'value' => $today_votes ],
+                    [ 'label' => 'Admin Actions',  'value' => $today_admin_actions ],
                 ]
                 : [
-                    [ 'label' => 'New High-Fraud', 'value' => '—', 'color' => '#646970' ],
-                    [ 'label' => 'Suspensions',    'value' => '—', 'color' => '#646970' ],
-                    [ 'label' => 'Verifications',  'value' => '—', 'color' => '#646970' ],
-                    [ 'label' => 'Votes Cast',     'value' => '—', 'color' => '#646970' ],
-                    [ 'label' => 'Admin Actions',  'value' => '—', 'color' => '#646970' ],
+                    [ 'label' => 'New High-Fraud', 'value' => '—' ],
+                    [ 'label' => 'Suspensions',    'value' => '—' ],
+                    [ 'label' => 'Verifications',  'value' => '—' ],
+                    [ 'label' => 'Votes Cast',     'value' => '—' ],
+                    [ 'label' => 'Admin Actions',  'value' => '—' ],
                 ];
             foreach ( $summary_stats as $s ):
             ?>
                 <div>
-                    <div style="font-size:32px;font-weight:bold;color:<?php echo esc_attr($s['color']); ?>;"><?php echo esc_html($s['value']); ?></div>
+                    <div style="font-size:32px;font-weight:bold;"><?php echo esc_html($s['value']); ?></div>
                     <div style="font-size:12px;color:var(--bcc-text-secondary);"><?php echo esc_html( $s['label'] ); ?></div>
                 </div>
             <?php endforeach; ?>

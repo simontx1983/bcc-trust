@@ -1053,7 +1053,7 @@ final class VerifyCollectionsPage
         };
         ?>
         <div style="margin-top:6px;padding:6px 8px;border-left:3px solid <?php echo esc_attr($colour); ?>;background:var(--bcc-bg-raised);max-width:32em;">
-            <div style="font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:<?php echo esc_attr($colour); ?>;">
+            <div style="font-size:12px;text-transform:uppercase;letter-spacing:.04em;">
                 Collection description — <?php echo esc_html($label); ?>
             </div>
             <div style="font-size:12px;color:var(--bcc-text-strong);margin-top:2px;">

@@ -77,7 +77,7 @@ function bcc_trust_render_devices_tab() {
                                 <div style="width:60px;height:8px;background:var(--bcc-bg-code);border-radius:4px;overflow:hidden;">
                                     <div style="width:<?php echo esc_attr(intval($d->automation_score)); ?>%;height:100%;background:<?php echo esc_attr($d->automation_color ?? '#4caf50'); ?>;border-radius:4px;"></div>
                                 </div>
-                                <strong style="color:<?php echo esc_attr($d->automation_color ?? '#333'); ?>;"><?php echo intval($d->automation_score); ?>%</strong>
+                                <strong><?php echo intval($d->automation_score); ?>%</strong>
                                 <?php if ( $d->automation_score >= $thresholds['high'] ): ?>
                                     <span style="color:var(--bcc-danger);font-size:12px;font-weight:bold;">HIGH</span>
                                 <?php elseif ( $d->automation_score >= $thresholds['medium'] ): ?>
