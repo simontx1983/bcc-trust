@@ -468,7 +468,7 @@ final class NftCapabilityEditorPanel
                 <?php wp_nonce_field(
                     $enableAction . '_' . $chainId . '_' . $operation . '_' . $driverKey
                 ); ?>
-                <label style="font-size:11px;">
+                <label style="font-size:12px;">
                     priority
                     <input type="number" name="priority" min="<?php echo (int) NftCapabilityEditor::PRIORITY_MIN; ?>"
                            max="<?php echo (int) NftCapabilityEditor::PRIORITY_MAX; ?>" step="1"
@@ -671,20 +671,20 @@ final class NftCapabilityEditorPanel
         switch ($state) {
             case NftChainCapability::OVERRIDE_STATE_DISABLED:
                 echo '<span style="color:var(--bcc-danger);font-weight:600;">Disabled</span>'
-                    . '<div style="font-size:11px;color:var(--bcc-text-muted);">an override row switches it off</div>';
+                    . '<div style="font-size:12px;color:var(--bcc-text-muted);">an override row switches it off</div>';
 
                 return;
 
             case NftChainCapability::OVERRIDE_STATE_ENABLED:
                 echo '<span style="color:var(--bcc-success);font-weight:600;">Enabled</span>'
-                    . '<div style="font-size:11px;color:var(--bcc-text-muted);">priority ' . (int) $priority
+                    . '<div style="font-size:12px;color:var(--bcc-text-muted);">priority ' . (int) $priority
                     . ' (code default ' . (int) $default . ')</div>';
 
                 return;
         }
 
         echo '<span style="color:var(--bcc-text-muted);font-weight:600;">Code default</span>'
-            . '<div style="font-size:11px;color:var(--bcc-text-muted);">no override row · priority '
+            . '<div style="font-size:12px;color:var(--bcc-text-muted);">no override row · priority '
             . (int) $default . '</div>';
     }
 

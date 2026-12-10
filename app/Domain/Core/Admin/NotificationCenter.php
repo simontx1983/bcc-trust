@@ -303,7 +303,7 @@ final class NotificationCenter
 
         $items = self::aggregate();
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>BCC Notifications</h1>';
         echo '<p style="color:var(--bcc-text-secondary);">Operational health notices from the BCC plugins. '
             . 'Critical setup failures (missing encryption key, missing dependencies) '
@@ -345,7 +345,7 @@ final class NotificationCenter
                 printf(
                     '<div class="notice notice-%1$s" style="margin:8px 0;padding:12px;">'
                     . '<p style="margin:0 0 4px 0;"><strong>%2$s</strong> '
-                    . '<code style="font-size:11px;color:var(--bcc-text-secondary);">%3$s</code></p>'
+                    . '<code style="font-size:12px;color:var(--bcc-text-secondary);">%3$s</code></p>'
                     . '<p style="margin:0;">%4$s%5$s</p>'
                     . '</div>',
                     esc_attr($level),

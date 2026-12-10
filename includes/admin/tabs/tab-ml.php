@@ -22,7 +22,7 @@ function bcc_trust_render_ml_tab() {
         <h2>Pattern Summary (Last 30 Days)</h2>
         <div style="display:flex;flex-wrap:wrap;gap:12px;">
             <?php foreach ( $pattern_counts as $pc ): ?>
-                <div style="background:var(--bcc-bg-raised);border-radius:6px;padding:12px 20px;text-align:center;">
+                <div class="bcc-stat-card" style="background:var(--bcc-bg-raised);border-radius:6px;padding:12px 20px;text-align:center;">
                     <div style="font-size:24px;font-weight:bold;color:var(--bcc-accent);"><?php echo intval($pc->count); ?></div>
                     <div style="font-size:12px;color:var(--bcc-text-secondary);"><?php echo esc_html( $pc->pattern_type ); ?></div>
                 </div>
@@ -91,11 +91,11 @@ function bcc_trust_render_ml_tab() {
                             <?php else: ?>—<?php endif; ?>
                         </td>
                         <td>
-                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($sev_color); ?>;color:#fff;font-size:11px;">
+                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($sev_color); ?>;color:#fff;font-size:12px;">
                                 <?php echo esc_html( ucfirst( $severity ) ); ?>
                             </span>
                         </td>
-                        <td style="font-size:11px;color:var(--bcc-text-secondary);max-width:200px;white-space:normal;">
+                        <td style="font-size:12px;color:var(--bcc-text-secondary);max-width:200px;white-space:normal;">
                             <?php echo esc_html( $p->details ?? '' ); ?>
                         </td>
                         <td>

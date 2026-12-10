@@ -288,7 +288,7 @@ function bcc_trust_render_ecosystem_tab() {
                                 <td style="padding:3px 0;text-align:right;">
                                     <strong>+<?php echo (int) $g['gained']; ?></strong>
                                     <?php if ( $flagCelebrity ): ?>
-                                        <span style="color:var(--bcc-warning);font-size:11px;margin-left:6px;">monitor</span>
+                                        <span style="color:var(--bcc-warning);font-size:12px;margin-left:6px;">monitor</span>
                                     <?php endif; ?>
                                 </td>
                             </tr>

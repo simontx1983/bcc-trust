@@ -36,7 +36,7 @@ function bcc_trust_render_fingerprint_moderation( $fingerprint ) {
         : ( $user_count >= $ring_min_size ? '#ff9800' : '#ccd0d4' );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>Device Fingerprint Investigation
             <?php if ( $is_whitelisted ): ?>
                 <span style="background:var(--bcc-success);color:#fff;font-size:13px;padding:3px 10px;border-radius:3px;margin-left:8px;">✓ Whitelisted</span>

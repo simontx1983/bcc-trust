@@ -33,7 +33,7 @@ function bcc_trust_render_dashboard() {
         wp_die(__('Sorry, you are not allowed to access this page.'));
     }
 
-    echo '<div class="wrap bcc-admin-wrap">';
+    echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
     echo '<h1>Trust Analytics</h1>';
 
     // Load the view which contains all the tab rendering

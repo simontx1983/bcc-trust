@@ -73,7 +73,7 @@ function bcc_trust_render_overview_tab() {
 
     <div class="bcc-panel" style="border-left:5px solid <?php echo $today_ok ? '#2196f3' : '#d63638'; ?>;">
         <h2 style="margin-top:0;">Today's Activity Summary</h2>
-        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:16px;text-align:center;">
+        <div class="bcc-stat-grid" style="display:grid;gap:16px;text-align:center;">
             <?php
             // ⚠ The colour is a CLAIM. Green on "New High-Fraud" asserts that
             // nobody crossed the threshold today, which only the number's
@@ -111,7 +111,7 @@ function bcc_trust_render_overview_tab() {
     </div>
 
     <!-- ── Headline stats ───────────────────────────────────────── -->
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:20px;">
+    <div class="bcc-stat-grid" style="display:grid;gap:16px;margin-bottom:20px;">
         <?php
         $headline = [
             [ 'label' => 'Total Votes',        'value' => number_format( $counts['total_votes'] ),        'icon' => '🗳' ],
@@ -137,7 +137,7 @@ function bcc_trust_render_overview_tab() {
         <?php endforeach; ?>
     </div>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:20px;">
+    <div class="bcc-dashboard-grid" style="display:grid;gap:20px;">
 
         <!-- ── User risk distribution ─── -->
         <div class="bcc-panel">

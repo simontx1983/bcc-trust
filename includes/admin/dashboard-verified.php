@@ -117,7 +117,7 @@ function bcc_trust_render_verified_tab() {
     $recent_verifications = $summary['recent_verifications'];
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h2>✓ Verified Users</h2>
 
         <?php if ( ! $panel_ok ) : ?>
@@ -136,26 +136,26 @@ function bcc_trust_render_verified_tab() {
         <?php endif; ?>
 
         <!-- Summary Stats with Config Context -->
-        <div class="stats-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin: 20px 0;">
-            <div class="stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px; border-left: 4px solid var(--bcc-success);">
+        <div class="stats-grid bcc-stat-grid" style="display: grid;  gap: 20px; margin: 20px 0;">
+            <div class="stat-card bcc-stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px; border-left: 4px solid var(--bcc-success);">
                 <h3 style="margin:0 0 5px 0; font-size:14px; color:var(--bcc-text-secondary);">Total Verified</h3>
                 <div class="stat-value" style="font-size: 32px; font-weight: bold;"><?php echo esc_html($verified_num($total_verified)); ?></div>
                 <small><?php echo esc_html($verified_num($recent_verifications)); ?> in last 30 days</small>
             </div>
 
-            <div class="stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
+            <div class="stat-card bcc-stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
                 <h3 style="margin:0 0 5px 0; font-size:14px; color:var(--bcc-text-secondary);">Avg Net Impact</h3>
                 <div class="stat-value" style="font-size: 32px; font-weight: bold;"><?php echo esc_html($verified_dec($avg_net_impact)); ?></div>
                 <small>Trust Boost - Fraud Reduction</small>
             </div>
 
-            <div class="stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
+            <div class="stat-card bcc-stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
                 <h3 style="margin:0 0 5px 0; font-size:14px; color:var(--bcc-text-secondary);">High Quality</h3>
                 <div class="stat-value" style="font-size: 32px; font-weight: bold;"><?php echo esc_html($verified_num($high_quality_count)); ?></div>
                 <small>100+ GitHub followers</small>
             </div>
 
-            <div class="stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
+            <div class="stat-card bcc-stat-card" style="background: var(--bcc-bg-card); padding: 20px; border: 1px solid var(--bcc-border); border-radius: 5px;">
                 <h3 style="margin:0 0 5px 0; font-size:14px; color:var(--bcc-text-secondary);">Trust Boost Tiers</h3>
                 <div class="stat-value" style="font-size: 14px;">
                     <span style="color:var(--bcc-success);">Elite: <?php echo intval($trustBoostElite); ?>%</span> |
@@ -328,7 +328,7 @@ function bcc_trust_render_verified_tab() {
                                     <a href="<?php echo esc_url(admin_url('admin.php?page=bcc-trust-moderation&user_id=' . intval($user->user_id))); ?>" class="button button-small">View User</a>
                                     <a href="https://github.com/<?php echo esc_attr($user->github_username); ?>" class="button button-small" target="_blank">GitHub Profile</a>
                                     <?php if ($user->fraud_score > $fraudMedium): ?>
-                                        <span style="color:var(--bcc-danger); font-size:11px;">⚠️ Review needed</span>
+                                        <span style="color:var(--bcc-danger); font-size:12px;">⚠️ Review needed</span>
                                     <?php endif; ?>
                                 </div>
                             </td>

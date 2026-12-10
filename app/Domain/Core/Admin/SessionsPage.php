@@ -81,15 +81,17 @@ final class SessionsPage
             wp_die(esc_html__('Sorry, you are not allowed to access this page.'));
         }
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>BCC Audit Log</h1>';
+        echo '<p class="bcc-page-lead">Review authentication and wallet activity.</p>';
 
         echo '<nav class="nav-tab-wrapper">';
         foreach ([self::TAB_SESSIONS => 'Sessions', self::TAB_WALLETS => 'Wallets'] as $key => $label) {
             printf(
-                '<a href="%s" class="nav-tab%s">%s</a>',
+                '<a href="%s" class="nav-tab%s"%s>%s</a>',
                 esc_url(add_query_arg(['page' => self::PAGE_SLUG, 'tab' => $key], admin_url('admin.php'))),
                 $key === $tab ? ' nav-tab-active' : '',
+                $key === $tab ? ' aria-current="page"' : '',
                 esc_html($label)
             );
         }
@@ -263,7 +265,7 @@ final class SessionsPage
                 esc_html($userName !== '' ? $userName : '(user removed)'),
                 $userId
             );
-            echo '<td><code style="font-size:11px;">' . esc_html($ip) . '</code></td>';
+            echo '<td><code style="font-size:12px;">' . esc_html($ip) . '</code></td>';
             echo '</tr>';
         }
 

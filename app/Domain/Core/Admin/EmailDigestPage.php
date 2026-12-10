@@ -149,7 +149,7 @@ final class EmailDigestPage
 
         $s = DigestSettings::get();
 
-        echo '<div class="wrap"><h1>Email Digest</h1>';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin"><h1>Email Digest</h1>';
         echo '<p>The weekly email of unread BCC notifications. It goes only to members who turned it on '
             . 'in their notification settings, and every email has a one-click unsubscribe. '
             . 'Suspended and banned members are skipped.</p>';

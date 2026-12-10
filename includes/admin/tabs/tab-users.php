@@ -76,7 +76,7 @@ function bcc_trust_render_users_tab() {
                             <?php if ( ! empty( $u->user_tier ) ):
                                 $t = \BCC\Trust\Core\Support\Formatting::tierInfo( strtolower( $u->user_tier ) );
                             ?>
-                                <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($t['color']); ?>;color:#fff;font-size:11px;">
+                                <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($t['color']); ?>;color:#fff;font-size:12px;">
                                     <?php echo esc_html( ucfirst( $u->user_tier ) ); ?>
                                 </span>
                             <?php else: ?>—<?php endif; ?>

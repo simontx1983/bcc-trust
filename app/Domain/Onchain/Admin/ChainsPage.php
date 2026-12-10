@@ -304,8 +304,9 @@ class ChainsPage
             $activeTab = 'validators';
         }
         ?>
-        <div class="wrap">
+        <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>Chains</h1>
+            <p class="bcc-page-lead">Manage chain identity, validator refreshes, and community halls.</p>
 
             <?php if ($notice !== null): ?>
                 <div class="notice notice-<?php echo esc_attr($notice['type']); ?> is-dismissible">
@@ -332,15 +333,18 @@ class ChainsPage
 
             <nav class="nav-tab-wrapper" style="margin-bottom:16px">
                 <a href="<?php echo esc_url(add_query_arg('subtab', 'validators')); ?>"
-                   class="nav-tab <?php echo $activeTab === 'validators' ? 'nav-tab-active' : ''; ?>">
+                   class="nav-tab <?php echo $activeTab === 'validators' ? 'nav-tab-active' : ''; ?>"
+                   <?php echo $activeTab === 'validators' ? 'aria-current="page"' : ''; ?>>
                     Validators
                 </a>
                 <a href="<?php echo esc_url(add_query_arg('subtab', 'identity')); ?>"
-                   class="nav-tab <?php echo $activeTab === 'identity' ? 'nav-tab-active' : ''; ?>">
+                   class="nav-tab <?php echo $activeTab === 'identity' ? 'nav-tab-active' : ''; ?>"
+                   <?php echo $activeTab === 'identity' ? 'aria-current="page"' : ''; ?>>
                     Identity
                 </a>
                 <a href="<?php echo esc_url(add_query_arg('subtab', 'halls')); ?>"
-                   class="nav-tab <?php echo $activeTab === 'halls' ? 'nav-tab-active' : ''; ?>">
+                   class="nav-tab <?php echo $activeTab === 'halls' ? 'nav-tab-active' : ''; ?>"
+                   <?php echo $activeTab === 'halls' ? 'aria-current="page"' : ''; ?>>
                     Halls
                 </a>
             </nav>
@@ -419,7 +423,7 @@ class ChainsPage
                                 data-action="bcc_chain_refresh">
                             Refresh
                         </button>
-                        <span class="bcc-chain-status" style="margin-left:8px;font-size:12px;"></span>
+                        <span class="bcc-chain-status" role="status" aria-live="polite" aria-atomic="true"></span>
                         <?php else: ?>
                         <span style="color:var(--bcc-text-muted);font-size:12px;">—</span>
                         <?php endif; ?>
@@ -433,7 +437,7 @@ class ChainsPage
             <button class="button button-primary"
                     id="bcc-refresh-all"
                     onclick="return confirm('Refresh validators for ALL chains? This fans out per-chain API calls (Alchemy / Helius / Subscan / etc.), can take 1-3 minutes, and consumes provider quota. Confirm only if you actually want a full refresh — for one chain, use the per-row Refresh button instead.');">Refresh All Chains</button>
-            <span id="bcc-refresh-all-status" style="margin-left:12px;font-size:13px;"></span>
+            <span id="bcc-refresh-all-status" class="bcc-refresh-all-status" role="status" aria-live="polite" aria-atomic="true"></span>
         </p>
         <?php
     }
@@ -875,7 +879,7 @@ class ChainsPage
                     </button>
                 </form>
             <?php endforeach; ?>
-            <span style="color:var(--bcc-text-muted);font-size:11px;margin-left:auto;">
+            <span style="color:var(--bcc-text-muted);font-size:12px;margin-left:auto;">
                 Clears the &ldquo;Chain data is stale&rdquo; notice via <code>OnchainCircuitBreaker::recordSuccess</code> on the chains that respond.
             </span>
         </div>
@@ -1133,14 +1137,14 @@ class ChainsPage
                 ?>
                 <?php if ($choices !== []): ?>
                     <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"
-                          style="display:flex;gap:8px;align-items:center;margin:0 0 8px">
+                          class="bcc-toolbar">
                         <?php wp_nonce_field(self::ACTION_ENDPOINT_REVIEW, 'bcc_chain_endpoint_review_nonce'); ?>
                         <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_ENDPOINT_REVIEW); ?>">
                         <input type="hidden" name="chain_id" value="<?php echo (int) $chain->id; ?>">
-                        <label style="min-width:120px">
+                        <label for="bcc-chain-endpoint-<?php echo (int) $chain->id; ?>">
                             <code><?php echo esc_html($slug); ?></code>
                         </label>
-                        <select name="target_url" required>
+                        <select name="target_url" id="bcc-chain-endpoint-<?php echo (int) $chain->id; ?>" required>
                             <option value="">Choose an approved endpoint&hellip;</option>
                             <?php foreach ($choices as $url => $role): ?>
                                 <option value="<?php echo esc_attr($url); ?>">
@@ -1520,22 +1524,22 @@ class ChainsPage
             $iconUrl = is_string($chain->icon_url) ? $chain->icon_url : '';
         ?>
         <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"
-              style="margin:0 0 12px 0;padding:12px;background:var(--bcc-bg-card);border:1px solid var(--bcc-border-strong);max-width:1100px;">
+              class="bcc-panel bcc-chain-identity">
             <?php wp_nonce_field(self::ACTION_IDENTITY_SAVE, 'bcc_chain_identity_nonce'); ?>
             <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_IDENTITY_SAVE); ?>">
             <input type="hidden" name="chain_id" value="<?php echo esc_attr((string) $cid); ?>">
-            <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;">
-                <div style="min-width:150px;">
+            <div class="bcc-form-grid">
+                <div class="bcc-field">
                     <strong><?php echo esc_html($chain->name); ?></strong><br>
                     <code><?php echo esc_html($chain->slug); ?></code>
                 </div>
-                <div style="flex:1 1 320px;min-width:280px;">
-                    <label style="display:block;font-weight:600;margin-bottom:4px;">About this chain</label>
-                    <textarea name="description" rows="3" style="width:100%;"
+                <div class="bcc-field">
+                    <label for="bcc-chain-description-<?php echo $cid; ?>">About this chain</label>
+                    <textarea name="description" id="bcc-chain-description-<?php echo $cid; ?>" rows="3"
                               placeholder="Short description shown on this chain's Hall…"><?php echo esc_textarea($chain->description ?? ''); ?></textarea>
                 </div>
-                <div style="flex:0 0 240px;">
-                    <label for="<?php echo esc_attr($iconId); ?>" style="display:block;font-weight:600;margin-bottom:4px;">Icon URL</label>
+                <div class="bcc-field">
+                    <label for="<?php echo esc_attr($iconId); ?>">Icon URL</label>
                     <input type="url" id="<?php echo esc_attr($iconId); ?>" name="icon_url" style="width:100%;"
                            value="<?php echo esc_attr($iconUrl); ?>" placeholder="https://…">
                     <?php /* The button stays hidden unless enqueue_assets() loaded the media modal; the picker script reveals it. */ ?>
@@ -1548,11 +1552,11 @@ class ChainsPage
                                 data-title="Choose a chain icon"
                                 data-button="Use this image">Choose image</button>
                     </div>
-                    <label style="display:block;font-weight:600;margin:8px 0 4px;">Color</label>
-                    <input type="text" name="color" style="width:100px;" maxlength="7"
+                    <label for="bcc-chain-color-<?php echo $cid; ?>">Color</label>
+                    <input type="text" name="color" id="bcc-chain-color-<?php echo $cid; ?>" style="max-width:140px;" maxlength="7"
                            value="<?php echo esc_attr($chain->color ?? ''); ?>" placeholder="#RRGGBB">
                 </div>
-                <div style="flex:0 0 auto;align-self:center;">
+                <div class="bcc-form-actions">
                     <button type="submit" class="button button-primary">Save</button>
                 </div>
             </div>

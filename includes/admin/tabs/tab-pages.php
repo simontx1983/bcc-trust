@@ -200,7 +200,7 @@ function bcc_trust_render_all_pages_tab() {
                             <?php endif; ?>
                         </td>
                         <td>
-                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($tier_info['color']); ?>;color:#fff;font-size:11px;">
+                            <span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr($tier_info['color']); ?>;color:#fff;font-size:12px;">
                                 <?php echo esc_html( $tier_info['label'] ); ?>
                             </span>
                         </td>

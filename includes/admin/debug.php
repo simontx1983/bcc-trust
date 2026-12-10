@@ -135,7 +135,7 @@ function bcc_trust_render_debug_page() {
 
     $data = $pageId ? TrustDebugService::getPageDebugData($pageId) : null;
 
-    echo '<div class="wrap bcc-admin-wrap">';
+    echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
     echo '<h1>' . esc_html__('Trust Debug', 'bcc-trust') . '</h1>';
 
     // ── Search form ─────────────────────────────────────────────────────
@@ -179,7 +179,7 @@ function bcc_trust_render_debug_page() {
     $fraudNonce = wp_create_nonce('bcc_trust_debug_fraud');
     $voteNonce  = wp_create_nonce('bcc_trust_debug_votes');
 
-    echo '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px;">';
+    echo '<div class="bcc-dashboard-grid" style="display:grid;gap:16px;margin-top:12px;">';
 
     // ── SCORE CARD ──────────────────────────────────────────────────────
     echo '<div class="card" style="max-width:none;">';
@@ -277,7 +277,7 @@ function bcc_trust_render_debug_page() {
 
     // ── VERIFICATIONS ───────────────────────────────────────────────────
     $ver = $data['verifications'];
-    echo '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px;">';
+    echo '<div class="bcc-dashboard-grid" style="display:grid;gap:16px;margin-top:16px;">';
     echo '<div class="card" style="max-width:none;">';
     echo '<h2>' . esc_html__('Verifications', 'bcc-trust') . '</h2>';
     echo '<table class="widefat striped" style="border:none;">';

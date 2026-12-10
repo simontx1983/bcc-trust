@@ -21,7 +21,7 @@ function bcc_trust_render_fraud_tab() {
     };
     ?>
 
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:20px;">
+    <div class="bcc-stat-grid" style="display:grid;gap:16px;margin-bottom:20px;">
         <div class="bcc-panel" style="text-align:center;border-left:5px solid var(--bcc-danger);">
             <div style="font-size:32px;font-weight:bold;color:var(--bcc-danger);"><?php echo esc_html( $fraud_num( $data['critical_count'] ) ); ?></div>
             <div style="font-size:13px;color:var(--bcc-text-secondary);">Critical Risk Users</div>

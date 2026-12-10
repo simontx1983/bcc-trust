@@ -73,10 +73,11 @@ class SettingsPage
             $tab = 'validator';
         }
         ?>
-        <div class="wrap">
+        <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>BCC Signals &amp; Indexer</h1>
+            <p class="bcc-page-lead">Inspect indexer health and manage chain processing settings.</p>
 
-            <h2 class="nav-tab-wrapper">
+            <nav class="nav-tab-wrapper" aria-label="Signals and indexer sections">
                 <?php foreach (self::TABS as $key => $label):
                     $url = add_query_arg(
                         ['page' => self::PAGE_SLUG, 'tab' => $key],
@@ -84,11 +85,12 @@ class SettingsPage
                     );
                     $cls = 'nav-tab' . ($tab === $key ? ' nav-tab-active' : '');
                 ?>
-                    <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($cls); ?>">
+                    <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($cls); ?>"
+                       <?php echo $tab === $key ? 'aria-current="page"' : ''; ?>>
                         <?php echo esc_html($label); ?>
                     </a>
                 <?php endforeach; ?>
-            </h2>
+            </nav>
 
             <?php
             switch ($tab) {

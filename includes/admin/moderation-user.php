@@ -41,7 +41,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
     $fingerprints       = $repo->getUserFingerprints( $user_id );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>Moderate: <?php echo esc_html( $user->display_name ?: $user->user_login ); ?></h1>
 
         <p>
@@ -75,7 +75,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
         <!-- ══ FRAUD ANALYSIS SUMMARY ══════════════════════ -->
         <div class="bcc-panel" style="border-left:5px solid <?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $user_info->risk_level ) ); ?>;">
             <h2>Fraud Analysis</h2>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:20px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:20px;">
 
                 <?php bcc_trust_stat_card( 'Fraud Score', function() use ( $user_info, $fraud_critical, $fraud_high ) { ?>
                     <div style="display:flex;align-items:center;gap:10px;">
@@ -128,7 +128,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
         <!-- ══ ACTIVITY STATISTICS ══════════════════════════ -->
         <div class="bcc-panel">
             <h2>Activity Statistics</h2>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:15px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:15px;">
                 <?php
                 $stats = [
                     'Votes Cast'         => number_format( $user_info->votes_cast ),
@@ -140,8 +140,8 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 ];
                 foreach ( $stats as $label => $val ):
                 ?>
-                    <div style="background:var(--bcc-bg-raised);padding:15px;text-align:center;border-radius:4px;">
-                        <div style="font-size:11px;color:var(--bcc-text-secondary);margin-bottom:4px;"><?php echo esc_html( $label ); ?></div>
+                    <div class="bcc-stat-card" style="background:var(--bcc-bg-raised);padding:15px;text-align:center;border-radius:4px;">
+                        <div style="font-size:12px;color:var(--bcc-text-secondary);margin-bottom:4px;"><?php echo esc_html( $label ); ?></div>
                         <div style="font-size:22px;font-weight:bold;color:var(--bcc-accent);"><?php echo esc_html( $val ); ?></div>
                     </div>
                 <?php endforeach; ?>
@@ -476,7 +476,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                         <tr>
                             <td>
                                 <code><?php echo esc_html( $ip_str ); ?></code>
-                                <?php if ( $whitelisted ): ?> <span style="color:var(--bcc-success);font-size:11px;">✓ Whitelisted</span><?php endif; ?>
+                                <?php if ( $whitelisted ): ?> <span style="color:var(--bcc-success);font-size:12px;">✓ Whitelisted</span><?php endif; ?>
                             </td>
                             <td><?php echo intval( $ip_row->count ); ?></td>
                             <td><?php echo esc_html( $ip_row->last_seen ); ?></td>
@@ -513,7 +513,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                             <td>
                                 <?php echo esc_html( $act->action ); ?>
                                 <?php if ( strpos( $act->action, 'admin_' ) === 0 ): ?>
-                                    <span style="background:var(--bcc-accent);color:#fff;font-size:10px;padding:1px 4px;border-radius:3px;margin-left:4px;">ADMIN</span>
+                                    <span style="background:var(--bcc-accent);color:#fff;font-size:12px;padding:1px 4px;border-radius:3px;margin-left:4px;">ADMIN</span>
                                 <?php endif; ?>
                             </td>
                             <td>
@@ -544,7 +544,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
 // ──────────────────────────────────────────────────────────────
 
 function bcc_trust_stat_card( $title, $content_cb ) {
-    echo '<div style="background:var(--bcc-bg-raised);padding:15px;border-radius:4px;">';
+    echo '<div class="bcc-stat-card" style="background:var(--bcc-bg-raised);padding:15px;border-radius:4px;">';
     echo '<div style="font-size:12px;color:var(--bcc-text-secondary);margin-bottom:8px;">' . esc_html( $title ) . '</div>';
     call_user_func( $content_cb );
     echo '</div>';

@@ -134,7 +134,7 @@ final class WalletAuditPage
                 : 'font-weight:bold;color:var(--bcc-accent);';
 
             echo '<tr>';
-            printf('<td><strong>%s</strong> <code style="font-size:11px;color:var(--bcc-text-secondary);">%s</code></td>',
+            printf('<td><strong>%s</strong> <code style="font-size:12px;color:var(--bcc-text-secondary);">%s</code></td>',
                 esc_html($name), esc_html($slug));
             echo '<td><code>' . esc_html($chainType) . '</code></td>';
             echo '<td>' . $activeBadge . '</td>';
@@ -179,7 +179,7 @@ final class WalletAuditPage
             echo '<tr>';
             echo '<td><code style="font-size:12px;">' . esc_html($when) . '</code></td>';
             printf(
-                '<td><span style="display:inline-block;padding:2px 8px;background:%1$s;color:#fff;border-radius:3px;font-size:11px;font-weight:bold;">%2$s</span></td>',
+                '<td><span style="display:inline-block;padding:2px 8px;background:%1$s;color:#fff;border-radius:3px;font-size:12px;font-weight:bold;">%2$s</span></td>',
                 esc_attr($actionColor),
                 esc_html($action)
             );
@@ -189,7 +189,7 @@ final class WalletAuditPage
                 $userId
             );
             echo '<td>' . esc_html($targetId > 0 ? (string) $targetId : '—') . '</td>';
-            echo '<td><code style="font-size:11px;">' . esc_html($ip) . '</code></td>';
+            echo '<td><code style="font-size:12px;">' . esc_html($ip) . '</code></td>';
             echo '</tr>';
         }
 

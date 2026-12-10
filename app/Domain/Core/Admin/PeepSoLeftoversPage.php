@@ -85,7 +85,7 @@ final class PeepSoLeftoversPage
             return;
         }
 
-        echo '<div class="wrap"><h1>PeepSo leftovers</h1>';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin"><h1>PeepSo leftovers</h1>';
         echo '<p>Data left behind by add-ons that were removed from this site. This page only reads: '
             . 'nothing is removed until you run one add-on below and type its id to confirm. '
             . '<strong>Dropping a table cannot be undone — take a database backup first.</strong></p>';

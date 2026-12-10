@@ -16,13 +16,13 @@ if (!defined('ABSPATH')) {
 add_action('admin_enqueue_scripts', 'bcc_trust_enqueue_admin');
 
 function bcc_trust_enqueue_admin($hook) {
-    // Pages built on the Forge component classes (.bcc-admin-wrap). The
-    // palette itself comes from bcc-core's shared bcc-admin.css, which
-    // loads on every ?page=bcc-* screen.
-    $trust_pages = ['bcc-trust-dashboard', 'bcc-trust-moderation', 'bcc-trust-debug'];
+    // Shared Paper components come from bcc-core. Trust's compatibility
+    // layer is restricted to its own registered pages, including aliases.
+    $legacy_pages = ['bcc-trust-dashboard', 'bcc-trust-moderation', 'bcc-trust-debug'];
+    $trust_pages = \BCC\Trust\Core\Admin\AdminMenus::pageSlugs();
     $current_page = isset($_GET['page']) ? sanitize_key($_GET['page']) : '';
 
-    if (!in_array($current_page, $trust_pages)) {
+    if (!in_array($current_page, $trust_pages, true)) {
         return;
     }
 
@@ -36,15 +36,20 @@ function bcc_trust_enqueue_admin($hook) {
     // bcc-trust/v1 stats routes — dashboard tabs render server-side.
 
     // ======================================================
-    // Admin Dashboard CSS — Forge design system
+    // Trust admin component compatibility
     // ======================================================
     if (file_exists($css_path . 'admin-dashboard.css')) {
         wp_enqueue_style(
             'bcc-trust-admin-dashboard',
             $css_dir . 'admin-dashboard.css',
             [],
-            BCC_TRUST_VERSION
+            (string) (filemtime($css_path . 'admin-dashboard.css') ?: BCC_TRUST_VERSION)
         );
+    }
+
+    // Existing legacy interaction code stays on the same three screens.
+    if (!in_array($current_page, $legacy_pages, true)) {
+        return;
     }
 
     // ======================================================
@@ -62,7 +67,7 @@ function bcc_trust_enqueue_admin($hook) {
             'bcc-trust-admin',
             $js_dir . 'admin.js',
             $dependencies,
-            BCC_TRUST_VERSION,
+            (string) (filemtime($js_path . 'admin.js') ?: BCC_TRUST_VERSION),
             true
         );
 

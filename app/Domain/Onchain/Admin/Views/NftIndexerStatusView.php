@@ -156,7 +156,7 @@ final class NftIndexerStatusView
                             // accumulate. Pure presentation of the same `deltas`
                             // the snapshot reads; no recomputation here.
                             if ($progSamples === 0) {
-                                echo '<span style="color:var(--bcc-text-muted);font-size:11px;">no data</span>';
+                                echo '<span style="color:var(--bcc-text-muted);font-size:12px;">no data</span>';
                             } else {
                                 $glyphs = [];
                                 foreach ($progDeltas as $d) {
@@ -166,7 +166,7 @@ final class NftIndexerStatusView
                                 }
                                 echo '<span style="font-family:monospace;">' . implode(' ', $glyphs) . '</span>';
                                 if ($progSamples < ChainCheckpointRepository::MAX_PROGRESSION_ENTRIES) {
-                                    echo '<span style="color:var(--bcc-text-muted);font-size:10px;margin-left:6px;">(' . (int) $progSamples . '/' . (int) ChainCheckpointRepository::MAX_PROGRESSION_ENTRIES . ')</span>';
+                                    echo '<span style="color:var(--bcc-text-muted);font-size:12px;margin-left:6px;">(' . (int) $progSamples . '/' . (int) ChainCheckpointRepository::MAX_PROGRESSION_ENTRIES . ')</span>';
                                 }
                             }
                             ?>
@@ -257,7 +257,7 @@ final class NftIndexerStatusView
                     color:#fff;
                     padding:4px 10px;
                     border-radius:2px;
-                    font-size:11px;
+                    font-size:12px;
                     letter-spacing:0.08em;
                 "><?php echo esc_html($palette['label']); ?></strong>
 

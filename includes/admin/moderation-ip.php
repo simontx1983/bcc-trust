@@ -32,7 +32,7 @@ function bcc_trust_render_ip_moderation( $ip ) {
     $is_whitelisted = \BCC\Trust\Core\Plugin::instance()->moderationService()->isIpWhitelisted( $ip );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>IP Investigation: <code><?php echo esc_html( $ip ); ?></code>
             <?php if ( $is_whitelisted ): ?>
                 <span style="background:var(--bcc-success);color:#fff;font-size:13px;padding:3px 10px;border-radius:3px;margin-left:8px;">✓ Whitelisted</span>
@@ -65,7 +65,7 @@ function bcc_trust_render_ip_moderation( $ip ) {
         <!-- ── Summary stats ──────────────────────────────── -->
         <div class="bcc-panel">
             <h2>IP Summary</h2>
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:20px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:20px;">
                 <?php foreach ( [
                     'Total Activities' => count( $activities ),
                     'Unique Users'     => count( $users ),
@@ -127,9 +127,9 @@ function bcc_trust_render_ip_moderation( $ip ) {
                                     </div>
                                     <?php echo intval($fp->max_automation); ?>%
                                     <?php if ( $fp->max_automation >= $automation_high ): ?>
-                                        <span style="color:var(--bcc-danger);font-size:11px;">HIGH</span>
+                                        <span style="color:var(--bcc-danger);font-size:12px;">HIGH</span>
                                     <?php elseif ( $fp->max_automation >= $automation_medium ): ?>
-                                        <span style="color:var(--bcc-warning);font-size:11px;">MED</span>
+                                        <span style="color:var(--bcc-warning);font-size:12px;">MED</span>
                                     <?php endif; ?>
                                 </div>
                             </td>

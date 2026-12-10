@@ -297,7 +297,7 @@ function bcc_trust_render_moderation(): void {
     // ── Tab navigation ──────────────────────────────────────────
     $base_url = admin_url( 'admin.php?page=bcc-trust-moderation' );
     ?>
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1 class="wp-heading-inline">Trust Moderation</h1>
         <nav class="nav-tab-wrapper" style="margin-bottom:15px;">
             <a href="<?php echo esc_url( add_query_arg( 'tab', 'users', $base_url ) ); ?>"
