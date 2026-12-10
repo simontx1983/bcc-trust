@@ -36,10 +36,10 @@ function bcc_trust_render_fingerprint_moderation( $fingerprint ) {
         : ( $user_count >= $ring_min_size ? '#ff9800' : '#ccd0d4' );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>Device Fingerprint Investigation
             <?php if ( $is_whitelisted ): ?>
-                <span style="background:var(--bcc-success);color:#fff;font-size:13px;padding:3px 10px;border-radius:3px;margin-left:8px;">✓ Whitelisted</span>
+                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('✓ Whitelisted', \BCC\Trust\Core\Admin\AdminUiCompat::OK); ?>
             <?php endif; ?>
         </h1>
 
@@ -125,8 +125,8 @@ function bcc_trust_render_fingerprint_moderation( $fingerprint ) {
                                     </a>
                                 <?php else: ?>Unknown<?php endif; ?>
                             </td>
-                            <td><span style="color:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::scoreColor( $r->fraud_score ?: 0 ) ); ?>;font-weight:bold;"><?php echo intval($r->fraud_score ?: 0); ?></span></td>
-                            <td><span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $r->risk_level ?: 'unknown' ) ); ?>;color:#fff;"><?php echo esc_html( ucfirst( $r->risk_level ?: 'Unknown' ) ); ?></span></td>
+                            <td><span style="font-weight:bold;"><?php echo intval($r->fraud_score ?: 0); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($r->risk_level ?: 'unknown'), (string) (ucfirst( $r->risk_level ?: 'Unknown' ))); ?></td>
                             <td>
                                 <div style="display:flex;align-items:center;gap:6px;">
                                     <div style="width:50px;height:6px;background:var(--bcc-bg-code);border-radius:3px;overflow:hidden;">

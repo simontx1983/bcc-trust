@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\ListRenderWorld;
+use BCC\Trust\Core\Support\FraudClassification;
+use BCC\Trust\Tests\Support\CoreSibling;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -79,6 +82,36 @@ final class ListTabsReadFailureRenderTest extends TestCase
         ] as $fn) {
             self::assertStringNotContainsString('could not be read', $this->render($fn), $fn);
         }
+    }
+
+    /** @return iterable<string, array{int, string, string, string}> */
+    public static function contradictoryRiskPresentation(): iterable
+    {
+        yield 'current critical, stored minimal' => [BCC_TRUST_FRAUD_CRITICAL, 'minimal', 'Critical', 'bad'];
+        yield 'current minimal, stored critical' => [0, 'critical', 'Minimal', 'ok'];
+        yield 'current medium, stored unknown' => [BCC_TRUST_FRAUD_MEDIUM, 'unknown', 'Medium', 'warn'];
+    }
+
+    #[DataProvider('contradictoryRiskPresentation')]
+    public function testRiskBadgeToneFollowsTheCurrentClassification(
+        int $score,
+        string $storedRisk,
+        string $label,
+        string $tone
+    ): void {
+        require_once CoreSibling::require('src/Admin/AdminUi.php');
+        $user = ListRenderWorld::$users['users'][0];
+        $user->fraud_score = $score;
+        $user->risk_level = $storedRisk;
+        // Match the production repository's existing presentation enrichment.
+        $user->risk_label = FraudClassification::label($score);
+        $user->risk_color = FraudClassification::color($score);
+
+        self::assertStringContainsString(
+            '<span class="bcc-badge bcc-badge--' . $tone . '">' . $label . '</span>',
+            $this->render('bcc_trust_render_users_tab'),
+            'The current classification label and tone must agree, even when the stored level differs.'
+        );
     }
 
     public function testAGenuineEmptyListStillShowsItsEmptyState(): void

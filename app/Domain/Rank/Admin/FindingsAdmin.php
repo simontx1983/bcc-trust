@@ -73,7 +73,7 @@ class FindingsAdmin
         $table = new FindingsListTable();
         $table->prepare_items();
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>' . esc_html__('Rank Findings', 'bcc-trust') . '</h1>';
 
         self::render_notices();
@@ -163,7 +163,7 @@ class FindingsAdmin
         $finding = $plugin->findingsRepository()->getById($finding_id);
 
         if ($finding === null) {
-            echo '<div class="wrap"><h1>' . esc_html__('Finding Not Found', 'bcc-trust') . '</h1></div>';
+            echo '<div class="wrap bcc-admin-wrap bcc-trust-admin"><h1>' . esc_html__('Finding Not Found', 'bcc-trust') . '</h1></div>';
             return;
         }
 
@@ -171,7 +171,7 @@ class FindingsAdmin
         $subject  = get_userdata((int) $finding->subject_user_id);
         $issuer   = get_userdata((int) $finding->issued_by);
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         printf(
             '<h1><a href="%s">← %s</a> &nbsp; %s #%d</h1>',
             esc_url($back_url),
@@ -182,7 +182,7 @@ class FindingsAdmin
 
         self::render_notices();
 
-        echo '<div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:16px;">';
+        echo '<div class="bcc-dashboard-grid" style="display:grid;gap:20px;margin-top:16px;">';
 
         // ── Left column: finding record ─────────────────────────────
         echo '<div>';

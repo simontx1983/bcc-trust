@@ -32,10 +32,10 @@ function bcc_trust_render_ip_moderation( $ip ) {
     $is_whitelisted = \BCC\Trust\Core\Plugin::instance()->moderationService()->isIpWhitelisted( $ip );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>IP Investigation: <code><?php echo esc_html( $ip ); ?></code>
             <?php if ( $is_whitelisted ): ?>
-                <span style="background:var(--bcc-success);color:#fff;font-size:13px;padding:3px 10px;border-radius:3px;margin-left:8px;">✓ Whitelisted</span>
+                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('✓ Whitelisted', \BCC\Trust\Core\Admin\AdminUiCompat::OK); ?>
             <?php endif; ?>
         </h1>
 
@@ -65,7 +65,7 @@ function bcc_trust_render_ip_moderation( $ip ) {
         <!-- ── Summary stats ──────────────────────────────── -->
         <div class="bcc-panel">
             <h2>IP Summary</h2>
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:20px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:20px;">
                 <?php foreach ( [
                     'Total Activities' => count( $activities ),
                     'Unique Users'     => count( $users ),
@@ -94,8 +94,8 @@ function bcc_trust_render_ip_moderation( $ip ) {
                         <tr>
                             <td><strong><?php echo esc_html( $u->display_name ?: $u->user_login ); ?></strong><br><small>ID: <?php echo intval($u->user_id); ?></small></td>
                             <td><?php echo intval($u->activity_count); ?></td>
-                            <td><span style="color:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::scoreColor( $u->fraud_score ?: 0 ) ); ?>;font-weight:bold;"><?php echo intval($u->fraud_score ?: 0); ?></span></td>
-                            <td><span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $u->risk_level ?: 'unknown' ) ); ?>;color:#fff;"><?php echo esc_html( ucfirst( $u->risk_level ?: 'Unknown' ) ); ?></span></td>
+                            <td><span style="font-weight:bold;"><?php echo intval($u->fraud_score ?: 0); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($u->risk_level ?: 'unknown'), (string) (ucfirst( $u->risk_level ?: 'Unknown' ))); ?></td>
                             <td><?php echo $u->is_suspended ? '✓' : '✗'; ?></td>
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $u->last_seen ) ) ); ?></td>
                             <td><a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&user_id=' . $u->user_id ) ); ?>" class="button button-small">View</a></td>
@@ -127,13 +127,13 @@ function bcc_trust_render_ip_moderation( $ip ) {
                                     </div>
                                     <?php echo intval($fp->max_automation); ?>%
                                     <?php if ( $fp->max_automation >= $automation_high ): ?>
-                                        <span style="color:var(--bcc-danger);font-size:11px;">HIGH</span>
+                                        <span style="color:var(--bcc-danger);font-size:12px;">HIGH</span>
                                     <?php elseif ( $fp->max_automation >= $automation_medium ): ?>
-                                        <span style="color:var(--bcc-warning);font-size:11px;">MED</span>
+                                        <span style="color:var(--bcc-warning);font-size:12px;">MED</span>
                                     <?php endif; ?>
                                 </div>
                             </td>
-                            <td><span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $fp->risk_level ) ); ?>;color:#fff;"><?php echo esc_html( $fp->risk_level ?: 'unknown' ); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($fp->risk_level), (string) ($fp->risk_level ?: 'unknown')); ?></td>
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $fp->last_seen ) ) ); ?></td>
                             <td><a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&fingerprint=' . urlencode( $fp->fingerprint ) ) ); ?>" class="button button-small">Investigate</a></td>
                         </tr>

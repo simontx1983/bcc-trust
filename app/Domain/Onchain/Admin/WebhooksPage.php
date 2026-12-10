@@ -79,7 +79,7 @@ final class WebhooksPage
             wp_die(esc_html__('Sorry, you are not allowed to access this page.'));
         }
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>Webhooks</h1>';
 
         if (isset($_GET['cleared'])) {
@@ -202,7 +202,7 @@ final class WebhooksPage
 
             echo '<tr style="' . esc_attr($rowBg) . '">';
             printf(
-                '<td><code style="font-size:12px;">%s</code> <span style="color:var(--bcc-text-muted);font-size:11px;">(%s)</span></td>',
+                '<td><code style="font-size:12px;">%s</code> <span style="color:var(--bcc-text-muted);font-size:12px;">(%s)</span></td>',
                 esc_html(gmdate('Y-m-d H:i:s', $when)),
                 esc_html(AdminUi::relative($when))
             );

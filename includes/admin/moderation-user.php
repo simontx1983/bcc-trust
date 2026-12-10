@@ -41,7 +41,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
     $fingerprints       = $repo->getUserFingerprints( $user_id );
     ?>
 
-    <div class="wrap bcc-admin-wrap">
+    <div class="wrap bcc-admin-wrap bcc-trust-admin">
         <h1>Moderate: <?php echo esc_html( $user->display_name ?: $user->user_login ); ?></h1>
 
         <p>
@@ -64,9 +64,12 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 <tr>
                     <th>Status</th>
                     <td>
-                        <span style="background:<?php echo esc_attr( $user_info->is_suspended ? '#f44336' : '#4caf50' ); ?>;color:#fff;padding:3px 8px;border-radius:3px;">
-                            <?php echo $user_info->is_suspended ? 'Suspended' : 'Active'; ?>
-                        </span>
+                        <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge(
+                            $user_info->is_suspended ? 'Suspended' : 'Active',
+                            $user_info->is_suspended
+                                ? \BCC\Trust\Core\Admin\AdminUiCompat::BAD
+                                : \BCC\Trust\Core\Admin\AdminUiCompat::OK
+                        ); ?>
                     </td>
                 </tr>
             </table>
@@ -75,7 +78,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
         <!-- ══ FRAUD ANALYSIS SUMMARY ══════════════════════ -->
         <div class="bcc-panel" style="border-left:5px solid <?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $user_info->risk_level ) ); ?>;">
             <h2>Fraud Analysis</h2>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:20px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:20px;">
 
                 <?php bcc_trust_stat_card( 'Fraud Score', function() use ( $user_info, $fraud_critical, $fraud_high ) { ?>
                     <div style="display:flex;align-items:center;gap:10px;">
@@ -92,9 +95,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 <?php } ); ?>
 
                 <?php bcc_trust_stat_card( 'Risk Level', function() use ( $user_info ) { ?>
-                    <span style="font-size:20px;font-weight:bold;padding:5px 12px;border-radius:5px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $user_info->risk_level ) ); ?>;color:#fff;">
-                        <?php echo esc_html( ucfirst( $user_info->risk_level ?: 'Unknown' ) ); ?>
-                    </span>
+                    <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($user_info->risk_level), (string) (ucfirst( $user_info->risk_level ?: 'Unknown' ))); ?>
                 <?php } ); ?>
 
                 <?php bcc_trust_stat_card( 'Trust Rank', function() use ( $user_info ) { ?>
@@ -128,7 +129,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
         <!-- ══ ACTIVITY STATISTICS ══════════════════════════ -->
         <div class="bcc-panel">
             <h2>Activity Statistics</h2>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:15px;">
+            <div class="bcc-stat-grid" style="display:grid;gap:15px;">
                 <?php
                 $stats = [
                     'Votes Cast'         => number_format( $user_info->votes_cast ),
@@ -140,8 +141,8 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 ];
                 foreach ( $stats as $label => $val ):
                 ?>
-                    <div style="background:var(--bcc-bg-raised);padding:15px;text-align:center;border-radius:4px;">
-                        <div style="font-size:11px;color:var(--bcc-text-secondary);margin-bottom:4px;"><?php echo esc_html( $label ); ?></div>
+                    <div class="bcc-stat-card" style="background:var(--bcc-bg-raised);padding:15px;text-align:center;border-radius:4px;">
+                        <div style="font-size:12px;color:var(--bcc-text-secondary);margin-bottom:4px;"><?php echo esc_html( $label ); ?></div>
                         <div style="font-size:22px;font-weight:bold;color:var(--bcc-accent);"><?php echo esc_html( $val ); ?></div>
                     </div>
                 <?php endforeach; ?>
@@ -169,7 +170,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                             <option value="spam">Spam</option>
                         </select>
                         <input type="text" name="suspend_notes" placeholder="Optional notes…" style="width:200px;">
-                        <button name="suspend_user" class="button" style="background:var(--bcc-danger);border-color:var(--bcc-danger);color:#fff;"
+                        <button name="suspend_user" class="button bcc-btn-danger"
                                 onclick="return confirm('Suspend this user?');">Suspend User</button>
                     <?php endif; ?>
                 </form>
@@ -247,7 +248,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                     </tr>
                 </table>
                 <p>
-                    <button name="override_score" class="button" style="background:var(--bcc-highlight);border-color:var(--bcc-highlight);color:#fff;">Apply Score Override</button>
+                    <button name="override_score" class="button bcc-btn-warning">Apply Score Override</button>
                 </p>
             </form>
 
@@ -341,7 +342,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                         <tr>
                             <td><?php echo esc_html( $fa->analyzed_at ); ?></td>
                             <td><strong><?php echo intval( $fa->fraud_score ); ?></strong></td>
-                            <td><span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $fa->risk_level ) ); ?>;color:#fff;"><?php echo esc_html( ucfirst( $fa->risk_level ?: 'unknown' ) ); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($fa->risk_level), (string) (ucfirst( $fa->risk_level ?: 'unknown' ))); ?></td>
                             <td><?php echo intval( round( $fa->confidence * 100 ) ); ?>%</td>
                             <td><?php
                                 // A trigger name in a column headed "Triggers", inside a
@@ -389,7 +390,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                     <?php echo intval( $fp->automation_score ); ?>%
                                 </div>
                             </td>
-                            <td><span style="padding:2px 6px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::riskColor( $fp->risk_level ) ); ?>;color:#fff;"><?php echo esc_html( $fp->risk_level ?: 'unknown' ); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::riskBadge((string) ($fp->risk_level), (string) ($fp->risk_level ?: 'unknown')); ?></td>
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $fp->first_seen ) ) ); ?></td>
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $fp->last_seen ) ) ); ?></td>
                             <td><a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&fingerprint=' . urlencode( $fp->fingerprint ) ) ); ?>" class="button button-small">Investigate</a></td>
@@ -427,7 +428,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                 <?php endif; ?>
                             </td>
                             <td><strong><?php echo esc_html( number_format( $pg->total_score, 1 ) ); ?></strong></td>
-                            <td><span style="padding:3px 8px;border-radius:3px;background:<?php echo esc_attr( \BCC\Trust\Core\Support\Formatting::tierColor( $pg->reputation_tier ) ); ?>;color:#fff;"><?php echo esc_html( $pg->reputation_tier ); ?></span></td>
+                            <td><?php echo \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) ($pg->reputation_tier), (string) ($pg->reputation_tier)); ?></td>
                             <td><?php echo esc_html( number_format( $pg->vote_count ) ); ?></td>
                             <td><?php echo esc_html( number_format( $pg->endorsement_count ) ); ?></td>
                             <td><a href="<?php echo esc_url( get_permalink( $pg->page_id ) ); ?>" class="button button-small" target="_blank">View</a></td>
@@ -476,7 +477,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                         <tr>
                             <td>
                                 <code><?php echo esc_html( $ip_str ); ?></code>
-                                <?php if ( $whitelisted ): ?> <span style="color:var(--bcc-success);font-size:11px;">✓ Whitelisted</span><?php endif; ?>
+                                <?php if ( $whitelisted ): ?> <span style="color:var(--bcc-success);font-size:12px;">✓ Whitelisted</span><?php endif; ?>
                             </td>
                             <td><?php echo intval( $ip_row->count ); ?></td>
                             <td><?php echo esc_html( $ip_row->last_seen ); ?></td>
@@ -513,7 +514,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                             <td>
                                 <?php echo esc_html( $act->action ); ?>
                                 <?php if ( strpos( $act->action, 'admin_' ) === 0 ): ?>
-                                    <span style="background:var(--bcc-accent);color:#fff;font-size:10px;padding:1px 4px;border-radius:3px;margin-left:4px;">ADMIN</span>
+                                    <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('ADMIN', \BCC\Trust\Core\Admin\AdminUiCompat::INFO); ?>
                                 <?php endif; ?>
                             </td>
                             <td>
@@ -544,7 +545,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
 // ──────────────────────────────────────────────────────────────
 
 function bcc_trust_stat_card( $title, $content_cb ) {
-    echo '<div style="background:var(--bcc-bg-raised);padding:15px;border-radius:4px;">';
+    echo '<div class="bcc-stat-card" style="background:var(--bcc-bg-raised);padding:15px;border-radius:4px;">';
     echo '<div style="font-size:12px;color:var(--bcc-text-secondary);margin-bottom:8px;">' . esc_html( $title ) . '</div>';
     call_user_func( $content_cb );
     echo '</div>';

@@ -134,7 +134,7 @@ final class WalletAuditPage
                 : 'font-weight:bold;color:var(--bcc-accent);';
 
             echo '<tr>';
-            printf('<td><strong>%s</strong> <code style="font-size:11px;color:var(--bcc-text-secondary);">%s</code></td>',
+            printf('<td><strong>%s</strong> <code style="font-size:12px;color:var(--bcc-text-secondary);">%s</code></td>',
                 esc_html($name), esc_html($slug));
             echo '<td><code>' . esc_html($chainType) . '</code></td>';
             echo '<td>' . $activeBadge . '</td>';
@@ -173,23 +173,19 @@ final class WalletAuditPage
             $ip       = (string) ($row->ip_address  ?? '');
             $when     = (string) ($row->created_at  ?? '');
 
-            $actionColor = str_starts_with($action, 'wallet_unlinked') ? '#dba617'
-                : (str_starts_with($action, 'wallet_linked') ? '#46b450' : '#2271b1');
+            $actionTone = str_starts_with($action, 'wallet_unlinked') ? AdminUiCompat::WARN
+                : (str_starts_with($action, 'wallet_linked') ? AdminUiCompat::OK : AdminUiCompat::INFO);
 
             echo '<tr>';
             echo '<td><code style="font-size:12px;">' . esc_html($when) . '</code></td>';
-            printf(
-                '<td><span style="display:inline-block;padding:2px 8px;background:%1$s;color:#fff;border-radius:3px;font-size:11px;font-weight:bold;">%2$s</span></td>',
-                esc_attr($actionColor),
-                esc_html($action)
-            );
+            echo '<td>' . AdminUiCompat::badge($action, $actionTone) . '</td>';
             printf(
                 '<td>%s <span style="color:var(--bcc-text-muted);">#%d</span></td>',
                 esc_html($userName !== '' ? $userName : '(user removed)'),
                 $userId
             );
             echo '<td>' . esc_html($targetId > 0 ? (string) $targetId : '—') . '</td>';
-            echo '<td><code style="font-size:11px;">' . esc_html($ip) . '</code></td>';
+            echo '<td><code style="font-size:12px;">' . esc_html($ip) . '</code></td>';
             echo '</tr>';
         }
 

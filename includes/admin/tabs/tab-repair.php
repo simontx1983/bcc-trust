@@ -136,7 +136,7 @@ function bcc_trust_render_repair_tab() {
         <h2>Repair Tools</h2>
         <p>Each action is irreversible. Review diagnostics above before running.</p>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
+        <div class="bcc-dashboard-grid" style="display:grid;gap:20px;">
 
             <div style="border:1px solid var(--bcc-border);border-radius:6px;padding:16px;">
                 <h3 style="margin-top:0;">Fix Page Owners</h3>
@@ -184,7 +184,7 @@ function bcc_trust_render_repair_tab() {
                 <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
                     <?php wp_nonce_field( 'bcc_trust_admin_action' ); ?>
                     <input type="hidden" name="action" value="bcc_trust_complete_page_repair">
-                    <button type="submit" class="button" style="background:var(--bcc-highlight);color:#fff;border-color:var(--bcc-highlight);"
+                    <button type="submit" class="button bcc-btn-warning"
                             onclick="return confirm('Run complete page repair? This may take several minutes.');">
                         Run Complete Repair
                     </button>

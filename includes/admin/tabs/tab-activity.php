@@ -76,7 +76,7 @@ function bcc_trust_render_activity_tab() {
                         <td style="font-size:12px;"><?php echo esc_html( $a->created_at ); ?></td>
                         <td>
                             <?php if ( $is_admin_action ): ?>
-                                <span style="background:var(--bcc-tier-elite);color:#fff;font-size:11px;padding:1px 5px;border-radius:3px;margin-right:4px;">ADMIN</span>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge('ADMIN', \BCC\Trust\Core\Admin\AdminUiCompat::INFO); ?>
                             <?php endif; ?>
                             <?php echo esc_html( $a->action ); ?>
                         </td>
@@ -96,7 +96,7 @@ function bcc_trust_render_activity_tab() {
                                 <?php echo esc_html( ( $a->target_type ?? 'item' ) . ' #' . $a->target_id ); ?>
                             <?php else: ?>—<?php endif; ?>
                         </td>
-                        <td style="font-size:11px;">
+                        <td style="font-size:12px;">
                             <?php if ( ! empty( $a->ip_address ) ):
                                 $ip = @inet_ntop( $a->ip_address );
                                 if ( $ip ):
@@ -104,7 +104,7 @@ function bcc_trust_render_activity_tab() {
                                 <a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&ip=' . urlencode( $ip ) ) ); ?>"><?php echo esc_html( $ip ); ?></a>
                             <?php endif; endif; ?>
                         </td>
-                        <td style="font-size:11px;color:var(--bcc-text-secondary);"><?php echo esc_html( $a->details ?? '' ); ?></td>
+                        <td style="font-size:12px;color:var(--bcc-text-secondary);"><?php echo esc_html( $a->details ?? '' ); ?></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>

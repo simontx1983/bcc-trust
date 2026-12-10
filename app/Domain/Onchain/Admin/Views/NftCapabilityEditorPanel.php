@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Admin\Views;
 
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 use BCC\Trust\Onchain\Admin\NftDiscoveryPage;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Support\NftChainCapability;
@@ -414,9 +415,7 @@ final class NftCapabilityEditorPanel
                         <td><code><?php echo esc_html($key); ?></code></td>
                         <td><?php self::printOverrideState($state, $priority, $default); ?></td>
                         <td>
-                            <span style="color:<?php echo $ready ? '#00a32a' : '#d63638'; ?>;">
-                                <?php echo $ready ? '✓ configured' : '✗ not configured'; ?>
-                            </span>
+                            <?php echo AdminUi::badge($ready ? '✓ configured' : '✗ not configured', $ready ? AdminUi::OK : AdminUi::BAD); ?>
                         </td>
                         <td>
                             <?php self::renderDriverControls(
@@ -468,7 +467,7 @@ final class NftCapabilityEditorPanel
                 <?php wp_nonce_field(
                     $enableAction . '_' . $chainId . '_' . $operation . '_' . $driverKey
                 ); ?>
-                <label style="font-size:11px;">
+                <label style="font-size:12px;">
                     priority
                     <input type="number" name="priority" min="<?php echo (int) NftCapabilityEditor::PRIORITY_MIN; ?>"
                            max="<?php echo (int) NftCapabilityEditor::PRIORITY_MAX; ?>" step="1"
@@ -671,20 +670,20 @@ final class NftCapabilityEditorPanel
         switch ($state) {
             case NftChainCapability::OVERRIDE_STATE_DISABLED:
                 echo '<span style="color:var(--bcc-danger);font-weight:600;">Disabled</span>'
-                    . '<div style="font-size:11px;color:var(--bcc-text-muted);">an override row switches it off</div>';
+                    . '<div style="font-size:12px;color:var(--bcc-text-muted);">an override row switches it off</div>';
 
                 return;
 
             case NftChainCapability::OVERRIDE_STATE_ENABLED:
                 echo '<span style="color:var(--bcc-success);font-weight:600;">Enabled</span>'
-                    . '<div style="font-size:11px;color:var(--bcc-text-muted);">priority ' . (int) $priority
+                    . '<div style="font-size:12px;color:var(--bcc-text-muted);">priority ' . (int) $priority
                     . ' (code default ' . (int) $default . ')</div>';
 
                 return;
         }
 
         echo '<span style="color:var(--bcc-text-muted);font-weight:600;">Code default</span>'
-            . '<div style="font-size:11px;color:var(--bcc-text-muted);">no override row · priority '
+            . '<div style="font-size:12px;color:var(--bcc-text-muted);">no override row · priority '
             . (int) $default . '</div>';
     }
 

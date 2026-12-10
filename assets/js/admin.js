@@ -124,7 +124,7 @@
 
             // Advanced search toggle
             $('#advanced-search-toggle').on('click', function() {
-                $('#advanced-search-fields').slideToggle();
+                $('#advanced-search-fields').toggle();
             });
         }
 

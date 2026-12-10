@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Admin;
 
 use BCC\Trust\Core\Admin\AdminMenus;
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -676,10 +677,10 @@ class NftDiscoveryPage
         // nothing left to describe. A stale URL carrying `bcc_run` now reads
         // as an ordinary page load.
         ?>
-        <div class="wrap">
+        <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>NFT Discovery</h1>
 
-            <p>Choose the chain and enter the collection contract. Review the collection, then
+            <p class="bcc-page-lead">Choose the chain and enter the collection contract. Review the collection, then
                 confirm to create its holder community.</p>
 
             <?php if ($notice !== null): ?>
@@ -688,13 +689,14 @@ class NftDiscoveryPage
                 </div>
             <?php endif; ?>
 
-            <nav class="nav-tab-wrapper" style="margin-bottom:16px">
+            <nav class="nav-tab-wrapper" aria-label="NFT chain family">
                 <?php foreach (NftDiscoveryControlPlaneSnapshot::FAMILIES as $key): ?>
                     <a href="<?php echo esc_url(add_query_arg(
                         ['page' => self::PAGE_SLUG, 'family' => $key],
                         admin_url('admin.php')
                     )); ?>"
-                       class="nav-tab <?php echo $family === $key ? 'nav-tab-active' : ''; ?>">
+                       class="nav-tab <?php echo $family === $key ? 'nav-tab-active' : ''; ?>"
+                       <?php echo $family === $key ? 'aria-current="page"' : ''; ?>>
                         <?php echo esc_html(NftDiscoveryControlPlaneSnapshot::familyLabel($key)); ?>
                     </a>
                 <?php endforeach; ?>
@@ -708,7 +710,8 @@ class NftDiscoveryPage
             self::render_add_collection($family, $snapshot['chains']);
             ?>
 
-            <h2>Chain settings</h2>
+            <details class="bcc-help" <?php echo $selected !== null ? 'open' : ''; ?>>
+            <summary>Chain settings and capabilities</summary>
             <p>These settings control which chains can accept a collection. Changing a setting
                 does not look up contracts or create communities.</p>
             <?php self::render_capability_matrix(
@@ -716,6 +719,7 @@ class NftDiscoveryPage
                 $selected === null ? null : (int) ($selected['chain_id'] ?? 0)
             ); ?>
             <?php NftCapabilityEditorPanel::render($snapshot, $selected); ?>
+            </details>
 
             <?php
             // ── S4: BOTH ENUMERATION BRANCHES ARE GONE ──────────────────
@@ -735,7 +739,10 @@ class NftDiscoveryPage
             // per-family labels and validation copy, which is where an
             // operator learns what a given chain will and will not check.
             ?>
-            <?php self::render_wallet_refresh_method($snapshot); ?>
+            <details class="bcc-help">
+                <summary>Wallet refresh reference</summary>
+                <?php self::render_wallet_refresh_method($snapshot); ?>
+            </details>
         </div>
         <?php
     }
@@ -1061,19 +1068,19 @@ class NftDiscoveryPage
             <td>
                 <strong><?php echo esc_html($name); ?></strong><br>
                 <code><?php echo esc_html($slug); ?></code>
-                <span style="color:var(--bcc-text-muted);font-size:11px;">#<?php echo $chainId; ?></span>
+                <span style="color:var(--bcc-text-muted);font-size:12px;">#<?php echo $chainId; ?></span>
                 <?php if (($chain['is_active'] ?? true) !== true): ?>
-                    <div style="color:var(--bcc-warning);font-size:11px;">deactivated</div>
+                    <div style="color:var(--bcc-warning);font-size:12px;">deactivated</div>
                 <?php endif; ?>
                 <?php if (($chain['is_testnet'] ?? false) === true): ?>
-                    <div style="color:var(--bcc-text-muted);font-size:11px;">testnet</div>
+                    <div style="color:var(--bcc-text-muted);font-size:12px;">testnet</div>
                 <?php endif; ?>
                 <?php if ($chainId > 0): ?>
                     <div style="margin-top:6px;">
                         <?php if ($isOpen): ?>
-                            <strong style="font-size:11px;color:var(--bcc-accent);">editing below</strong>
+                            <strong style="font-size:12px;color:var(--bcc-accent);">editing below</strong>
                         <?php else: ?>
-                            <a style="font-size:11px;" href="<?php echo esc_url(add_query_arg(
+                            <a style="font-size:12px;" href="<?php echo esc_url(add_query_arg(
                                 ['page' => self::PAGE_SLUG, 'family' => $family, 'chain' => $chainId],
                                 admin_url('admin.php')
                             )); ?>">Edit capability</a>
@@ -1109,29 +1116,25 @@ class NftDiscoveryPage
         $refusals = is_array($op['endpoint_refusals'] ?? null) ? $op['endpoint_refusals'] : [];
         ?>
         <td style="vertical-align:top;">
-            <span style="font-weight:600;color:<?php echo esc_attr(self::status_colour($status)); ?>;">
-                <?php echo esc_html(self::status_label($status)); ?>
-            </span>
-            <div style="font-size:11px;color:var(--bcc-text-muted);margin-top:2px;">
+            <?php echo AdminUi::badge(self::status_label($status), self::status_tone($status)); ?>
+            <div style="font-size:12px;color:var(--bcc-text-muted);margin-top:2px;">
                 <?php echo esc_html(self::reason_sentence($status, $reason)); ?>
             </div>
 
             <?php if ($drivers !== []): ?>
-                <div style="font-size:11px;margin-top:4px;">
+                <div style="font-size:12px;margin-top:4px;">
                     <?php foreach ($drivers as $driver): ?>
                         <?php $isReady = in_array($driver, $ready, true); ?>
                         <div>
                             <code><?php echo esc_html($driver); ?></code>
-                            <span style="color:<?php echo $isReady ? '#00a32a' : '#d63638'; ?>;">
-                                <?php echo $isReady ? '✓' : '✗'; ?>
-                            </span>
+                            <?php echo AdminUi::badge($isReady ? '✓' : '✗', $isReady ? AdminUi::OK : AdminUi::BAD); ?>
                         </div>
                     <?php endforeach; ?>
                 </div>
             <?php endif; ?>
 
             <?php foreach ($refusals as $driver => $refusal): ?>
-                <div style="font-size:11px;color:var(--bcc-danger);margin-top:4px;">
+                <div style="font-size:12px;color:var(--bcc-danger);margin-top:4px;">
                     <?php
                     // ⚠ `endpoint_display` is `scheme://host` — `endpointRefusal()`
                     // re-describes it on the way out and never exports the
@@ -1211,20 +1214,20 @@ class NftDiscoveryPage
         return 'Unknown';
     }
 
-    /** PURE. Colour is a hint; the words carry the meaning. */
-    private static function status_colour(string $status): string
+    /** PURE. Shared presentation tone; the words carry the meaning. */
+    private static function status_tone(string $status): string
     {
         switch ($status) {
             case NftChainCapability::OP_READY:
-                return '#00a32a';
+                return AdminUi::OK;
             case NftChainCapability::OP_PROVIDER_UNAVAILABLE:
             case NftChainCapability::OP_DISABLED:
-                return '#dba617';
+                return AdminUi::WARN;
             case NftChainCapability::OP_UNKNOWN:
-                return '#d63638';
+                return AdminUi::BAD;
         }
 
-        return '#646970';
+        return AdminUi::MUTED;
     }
 
     /**
@@ -1532,8 +1535,8 @@ class NftDiscoveryPage
         $image = CollectionMetadataRules::sanitizeImageUrl($row->image_url ?? null);
         $collectionId = (int) ($row->id ?? 0);
         ?>
-        <section style="padding:16px;margin:16px 0;border:1px solid var(--bcc-border-strong);background:var(--bcc-bg-card);">
-            <h2>Review collection</h2>
+        <section class="bcc-panel bcc-intake-panel" aria-labelledby="bcc-nftd-review-title">
+            <h2 id="bcc-nftd-review-title">Review collection</h2>
             <p><strong><?php echo esc_html($name !== '' ? $name : 'Collection name unavailable'); ?></strong><br>
                 <?php echo esc_html((string) ($row->chain_name ?? '')); ?><br>
                 <code><?php echo esc_html((string) ($row->contract_address ?? '')); ?></code></p>
@@ -1635,26 +1638,11 @@ class NftDiscoveryPage
         $noneValidated = $validatedCount === 0;
 
         ?>
-        <h2 style="margin-top:16px;">Create an NFT community</h2>
-        <p style="color:var(--bcc-text-muted);max-width:60em;">
-            Manual intake is the only way a collection is added. The chain you
-            pick is authoritative: the form is bound to it, and a submission whose
-            chain does not belong to this family is refused.
-            The lookup checks the contract and loads the collection name and image when available.
-            Review them here, then confirm to create the community. Lookup alone leaves the
-            collection <strong>unverified</strong> and creates <strong>no community</strong>.
-        </p>
+        <section class="bcc-panel bcc-intake-panel" aria-labelledby="bcc-nftd-create-title">
+        <h2 id="bcc-nftd-create-title">Create an NFT community</h2>
+        <p>Choose a chain and enter the collection contract.</p>
 
-        <?php if ($allValidated): ?>
-            <p style="color:var(--bcc-text-muted);max-width:60em;">
-                The submitted contract is <strong>checked against the chain</strong> before the
-                row is written — a CW-721 <code>contract_info</code> probe on Cosmos, an
-                ERC-165 <code>supportsInterface</code> call on EVM, or a verified
-                collection-group lookup on Solana. A contract that does not answer is
-                refused as <em>could not confirm</em>, which is not the same as
-                <em>not an NFT collection</em>, and nothing is written either way.
-            </p>
-        <?php elseif (!$noneValidated): ?>
+        <?php if (!$allValidated && !$noneValidated): ?>
             <p style="max-width:60em;padding:8px 12px;background:var(--bcc-warning-bg);border-left:4px solid var(--bcc-highlight);">
                 <strong>Validation differs by chain here.</strong>
                 <?php echo (int) $validatedCount; ?> of <?php echo count($eligible); ?>
@@ -1662,7 +1650,7 @@ class NftDiscoveryPage
                 the rest accept the identifier on shape alone. On EVM only the approved
                 launch chains are validated.
             </p>
-        <?php else: ?>
+        <?php elseif ($noneValidated): ?>
             <p style="max-width:60em;padding:8px 12px;background:var(--bcc-warning-bg);border-left:4px solid var(--bcc-highlight);">
                 <strong>Not validated on the chains listed here.</strong> Nothing below proves the
                 address is an NFT contract — no chain in this list has a validation driver
@@ -1679,14 +1667,13 @@ class NftDiscoveryPage
             </p>
         <?php else: ?>
             <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"
-                  style="margin:8px 0 24px 0;padding:12px;background:var(--bcc-bg-card);border:1px solid var(--bcc-border-strong);border-radius:4px;display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+                  class="bcc-form-grid bcc-intake-form">
                 <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_ADD_COLLECTION); ?>">
                 <input type="hidden" name="family" value="<?php echo esc_attr($family); ?>">
 
-                <label style="display:flex;flex-direction:column;font-size:12px;">
+                <label class="bcc-field">
                     Chain
                     <select name="chain_id" id="bcc-nftd-add-chain" required
-                            style="min-width:200px;"
                             onchange="(function(s){var f=s.form;var n=f.querySelector('input[name=_wpnonce]');if(n){n.value=s.options[s.selectedIndex].dataset.nonce||'';}})(this)">
                         <?php foreach ($eligible as $row): ?>
                             <option value="<?php echo (int) $row['chain_id']; ?>"
@@ -1713,7 +1700,7 @@ class NftDiscoveryPage
                 <input type="hidden" name="_wpnonce"
                        value="<?php echo esc_attr(wp_create_nonce(self::ACTION_ADD_COLLECTION . '_' . (int) $eligible[0]['chain_id'])); ?>">
 
-                <label style="display:flex;flex-direction:column;font-size:12px;flex:1;min-width:300px;">
+                <label class="bcc-field">
                     <?php echo esc_html(self::identifier_label($family)); ?>
                     <input type="text"
                            name="bcc_nftd_identifier"
@@ -1721,12 +1708,30 @@ class NftDiscoveryPage
                            spellcheck="false"
                            autocomplete="off"
                            placeholder="<?php echo esc_attr(self::identifier_placeholder($family)); ?>"
-                           style="font-family:monospace;font-size:12px;">
+                           class="bcc-mono">
                 </label>
 
                 <button type="submit" class="button button-primary">Look up collection</button>
             </form>
         <?php endif; ?>
+        <p class="description">Review the collection name and image when available, then confirm.
+            Lookup alone leaves the collection <strong>unverified</strong> and creates
+            <strong>no community</strong>.</p>
+        <details class="bcc-help">
+            <summary>How collection lookup works</summary>
+            <p>Manual intake is the only way a collection is added. The chain you pick is
+                authoritative: the form is bound to it, and a submission whose chain does not
+                belong to this family is refused.</p>
+            <?php if ($allValidated): ?>
+                <p>The submitted contract is <strong>checked against the chain</strong> before the
+                    row is written — a CW-721 <code>contract_info</code> probe on Cosmos, an
+                    ERC-165 <code>supportsInterface</code> call on EVM, or a verified
+                    collection-group lookup on Solana. A contract that does not answer is
+                    refused as <em>could not confirm</em>, which is not the same as
+                    <em>not an NFT collection</em>, and nothing is written either way.</p>
+            <?php endif; ?>
+        </details>
+        </section>
         <?php
     }
 

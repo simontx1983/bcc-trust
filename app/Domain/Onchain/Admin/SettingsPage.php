@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Admin;
 
+use BCC\Trust\Core\Admin\AdminUiCompat as AdminUi;
 use BCC\Trust\Core\Admin\AdminMenus;
 
 use BCC\Trust\Onchain\Support\NftDriverRegistry;
@@ -73,10 +74,11 @@ class SettingsPage
             $tab = 'validator';
         }
         ?>
-        <div class="wrap">
+        <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>BCC Signals &amp; Indexer</h1>
+            <p class="bcc-page-lead">Inspect indexer health and manage chain processing settings.</p>
 
-            <h2 class="nav-tab-wrapper">
+            <nav class="nav-tab-wrapper" aria-label="Signals and indexer sections">
                 <?php foreach (self::TABS as $key => $label):
                     $url = add_query_arg(
                         ['page' => self::PAGE_SLUG, 'tab' => $key],
@@ -84,11 +86,12 @@ class SettingsPage
                     );
                     $cls = 'nav-tab' . ($tab === $key ? ' nav-tab-active' : '');
                 ?>
-                    <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($cls); ?>">
+                    <a href="<?php echo esc_url($url); ?>" class="<?php echo esc_attr($cls); ?>"
+                       <?php echo $tab === $key ? 'aria-current="page"' : ''; ?>>
                         <?php echo esc_html($label); ?>
                     </a>
                 <?php endforeach; ?>
-            </h2>
+            </nav>
 
             <?php
             switch ($tab) {
@@ -606,11 +609,11 @@ class SettingsPage
                         $failures = (int) ($health['consecutive_failures'] ?? 0);
                         $lastFail = isset($health['last_failure']) ? human_time_diff((int) $health['last_failure']) . ' ago' : '—';
 
-                        $statusColor = match ($status) {
-                            'healthy'      => '#00a32a',
-                            'intermittent' => '#dba617',
-                            'degraded'     => '#d63638',
-                            default        => '#666',
+                        $statusTone = match ($status) {
+                            'healthy'      => AdminUi::OK,
+                            'intermittent' => AdminUi::WARN,
+                            'degraded'     => AdminUi::BAD,
+                            default        => AdminUi::MUTED,
                         };
 
                         $breakerOpen = $failures >= OnchainCircuitBreaker::FAILURE_THRESHOLD && isset($health['last_failure'])
@@ -618,8 +621,8 @@ class SettingsPage
                     ?>
                     <tr>
                         <td><strong><?php echo esc_html(ucfirst($chain)); ?></strong></td>
-                        <td style="color:<?php echo esc_attr($statusColor); ?>;font-weight:600">
-                            <?php echo esc_html(ucfirst($status)); ?>
+                        <td>
+                            <?php echo AdminUi::badge(ucfirst($status), $statusTone); ?>
                         </td>
                         <td><?php echo esc_html($lastOk); ?></td>
                         <td><?php echo $failures; ?></td>
@@ -714,7 +717,7 @@ class SettingsPage
         <h2>API Budget</h2>
         <p>
             Enrichment API calls this cycle:
-            <strong style="color:<?php echo esc_attr($budgetColor); ?>">
+            <strong>
                 <?php echo $apiCallsUsed; ?> / <?php echo $maxCalls; ?>
             </strong>
             (<?php echo $budgetPct; ?>%)

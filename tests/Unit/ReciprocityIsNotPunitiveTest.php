@@ -330,6 +330,7 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         // could be added to an un-analysed file without anyone deciding to.
         self::assertSame(
             [
+                'BCC\Trust\Core\Admin\AdminUiCompat',
                 'BCC\Trust\Core\Plugin',
                 'BCC\Trust\Core\Support\Formatting',
                 'BCC\Trust\Core\Support\ReciprocityObservation',

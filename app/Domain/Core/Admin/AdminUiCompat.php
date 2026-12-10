@@ -38,6 +38,34 @@ final class AdminUiCompat
         return esc_html($label);
     }
 
+    /** Keep legacy risk labels on the shared, readable status palette. */
+    public static function riskBadge(string $risk, string $label = ''): string
+    {
+        $tone = match (strtolower($risk)) {
+            'critical', 'high' => self::BAD,
+            'medium' => self::WARN,
+            'low' => self::INFO,
+            'minimal' => self::OK,
+            default => self::MUTED,
+        };
+
+        return self::badge($label !== '' ? $label : ucfirst($risk ?: 'Unknown'), $tone);
+    }
+
+    /** Tier names remain server-authored; this selects presentation only. */
+    public static function tierBadge(string $tier, string $label = ''): string
+    {
+        $tone = match (strtolower($tier)) {
+            'elite' => self::INFO,
+            'trusted' => self::OK,
+            'caution' => self::WARN,
+            'risky' => self::BAD,
+            default => self::MUTED,
+        };
+
+        return self::badge($label !== '' ? $label : ucfirst($tier), $tone);
+    }
+
     /** Plain text ("in 5m" / "5m ago" / "never"); callers escape it. */
     public static function relative(int $timestamp, ?int $now = null): string
     {

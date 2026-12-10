@@ -201,7 +201,7 @@ final class HolderGroupsPage
             wp_die(esc_html__('Sorry, you are not allowed to access this page.'));
         }
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>Holder Groups</h1>';
 
         self::renderResultNotices();

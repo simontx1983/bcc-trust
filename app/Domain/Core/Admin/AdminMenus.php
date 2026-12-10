@@ -148,4 +148,21 @@ final class AdminMenus
         $orders[self::ONCHAIN]    = self::ONCHAIN_ORDER;
         return $orders;
     }
+
+    /**
+     * Trust-owned screens, including registered legacy and developer aliases.
+     * Asset loading uses the same menu inventory without styling core pages.
+     *
+     * @return list<string>
+     */
+    public static function pageSlugs(): array
+    {
+        return array_merge(
+            self::MODERATION_ORDER,
+            self::ONCHAIN_ORDER,
+            self::devPages([]),
+            self::hiddenPages([]),
+            [SessionsPage::PAGE_SLUG, EmailDigestPage::PAGE_SLUG]
+        );
+    }
 }

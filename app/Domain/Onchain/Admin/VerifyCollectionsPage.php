@@ -1053,18 +1053,18 @@ final class VerifyCollectionsPage
         };
         ?>
         <div style="margin-top:6px;padding:6px 8px;border-left:3px solid <?php echo esc_attr($colour); ?>;background:var(--bcc-bg-raised);max-width:32em;">
-            <div style="font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:<?php echo esc_attr($colour); ?>;">
+            <div style="font-size:12px;text-transform:uppercase;letter-spacing:.04em;">
                 Collection description — <?php echo esc_html($label); ?>
             </div>
             <div style="font-size:12px;color:var(--bcc-text-strong);margin-top:2px;">
                 <?php echo esc_html($text); ?>
             </div>
             <?php if (is_string($source) && trim($source) !== ''): ?>
-                <div style="font-size:11px;color:var(--bcc-text-muted);margin-top:2px;">
+                <div style="font-size:12px;color:var(--bcc-text-muted);margin-top:2px;">
                     Imported from <code><?php echo esc_html($source); ?></code>
                 </div>
             <?php endif; ?>
-            <div style="font-size:11px;color:var(--bcc-text-muted);margin-top:2px;">
+            <div style="font-size:12px;color:var(--bcc-text-muted);margin-top:2px;">
                 Stored for review only. It is <strong>not published anywhere</strong> and is never the
                 community&rsquo;s description.
             </div>
@@ -1160,7 +1160,7 @@ final class VerifyCollectionsPage
 
         if ($checked) {
             printf(
-                '<div style="color:var(--bcc-text-muted);font-size:11px;" title="%s">%s</div>',
+                '<div style="color:var(--bcc-text-muted);font-size:12px;" title="%s">%s</div>',
                 esc_attr('When a metadata read was last ATTEMPTED — not when it last succeeded.'),
                 // ⚠ `mysql2date()` returns int|string|false, so the cast is
                 // load-bearing: a false would otherwise reach esc_html().
@@ -1625,7 +1625,7 @@ final class VerifyCollectionsPage
             $error = $e;
         }
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
 
         if ($error !== null) {
             printf('<h1>%s</h1>', esc_html__('Collection could not be loaded', 'bcc-trust'));
@@ -1684,7 +1684,7 @@ final class VerifyCollectionsPage
             __('Canonical identifier', 'bcc-trust') => is_string($canonical) && $canonical !== ''
                 ? self::detailMono($canonical)
                     . ($canonical !== $contract
-                        ? '<div style="color:var(--bcc-text-muted);font-size:11px;">'
+                        ? '<div style="color:var(--bcc-text-muted);font-size:12px;">'
                             . esc_html__('Differs from the contract address above — the canonical form is what identity comparisons use.', 'bcc-trust')
                             . '</div>'
                         : '')
@@ -1773,7 +1773,7 @@ final class VerifyCollectionsPage
     private static function renderDetailSection(string $heading, array $rows): void
     {
         printf('<h2>%s</h2>', esc_html($heading));
-        echo '<dl style="display:grid;grid-template-columns:minmax(160px,220px) 1fr;gap:6px 16px;margin:0 0 20px 0;">';
+        echo '<dl class="bcc-collection-summary">';
         foreach ($rows as $label => $value) {
             printf('<dt style="font-weight:600;color:var(--bcc-text-strong);">%s</dt>', esc_html((string) $label));
             printf(
@@ -2044,7 +2044,7 @@ final class VerifyCollectionsPage
         $hidden = $rule === NftSpamContractRepository::RULE_DENY;
 
         if ($hidden) {
-            echo '<p><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;color:#fff;background:var(--bcc-danger);">'
+            echo '<p><span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;color:#fff;background:var(--bcc-danger);">'
                 . esc_html__('HIDDEN', 'bcc-trust')
                 . '</span> '
                 . esc_html__('A deny rule on this contract keeps it out of the lists, and survives rediscovery.', 'bcc-trust')
@@ -2282,9 +2282,14 @@ final class VerifyCollectionsPage
             }
         }
         ?>
-        <div class="wrap">
+        <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>Verify Collections</h1>
 
+            <p class="bcc-page-lead">Review collection identities, manage verification, and process requested communities.</p>
+            <p class="bcc-form-actions"><a class="button button-primary" href="<?php echo esc_url(add_query_arg(['page' => 'bcc-onchain-nft-discovery'], admin_url('admin.php'))); ?>">Create an NFT community</a></p>
+
+            <details class="bcc-help">
+            <summary>Verification and community creation</summary>
             <p><strong>Verification and community creation are two separate
             decisions.</strong> Marking a collection <strong>On-Chain Verified</strong>
             says its identity is sound — it does <em>not</em> create a community.
@@ -2293,6 +2298,7 @@ final class VerifyCollectionsPage
             <em>Process requested communities</em> to run it now. Holders see
             "you qualify" suggestions; joining is explicit
             (suggest-don't-auto-join).</p>
+            </details>
 
             <?php foreach ($notices as $notice): ?>
                 <div class="notice notice-<?php echo esc_attr($notice['type']); ?> is-dismissible">
@@ -2312,7 +2318,7 @@ final class VerifyCollectionsPage
                 $tabBaseArgs['token_standard'] = $selectedTokenStandard;
             }
             ?>
-            <h2 class="nav-tab-wrapper" style="margin-bottom:16px;">
+            <nav class="nav-tab-wrapper" aria-label="Collection state">
                 <?php foreach (CollectionStateClassifier::tabs() as $tabKey):
                     $tabUrl = add_query_arg(
                         $tabBaseArgs + ['vstate' => $tabKey],
@@ -2320,7 +2326,8 @@ final class VerifyCollectionsPage
                     );
                     ?>
                     <a href="<?php echo esc_url($tabUrl); ?>"
-                       class="nav-tab <?php echo $vstate === $tabKey ? 'nav-tab-active' : ''; ?>">
+                       class="nav-tab <?php echo $vstate === $tabKey ? 'nav-tab-active' : ''; ?>"
+                       <?php echo $vstate === $tabKey ? 'aria-current="page"' : ''; ?>>
                         <?php echo esc_html(CollectionStateClassifier::tabLabel($tabKey)); ?>
                         <span class="count">(<?php
                             // A count we could not compute is shown as "—",
@@ -2333,7 +2340,7 @@ final class VerifyCollectionsPage
                         ?>)</span>
                     </a>
                 <?php endforeach; ?>
-            </h2>
+            </nav>
 
             <?php if (!$countsAvailable): ?>
                 <div class="notice notice-warning">
@@ -2375,17 +2382,6 @@ final class VerifyCollectionsPage
                     <em>Not calculated</em>.
                 </p>
             <?php endif; ?>
-
-            <div style="margin:0 0 16px 0;border:1px solid var(--bcc-border-strong);border-radius:4px;padding:8px 12px;background:var(--bcc-bg-card);">
-                <strong>Adding a collection has moved.</strong>
-                <p style="color:var(--bcc-text-muted);margin:6px 0 0 0;">
-                    Manual intake now lives in the NFT Discovery control plane, where the
-                    chain is selected explicitly and the form is bound to it. This page had
-                    two different add forms with different validation and different
-                    provenance labelling; they are now one.
-                    <a href="<?php echo esc_url(add_query_arg(['page' => 'bcc-onchain-nft-discovery'], admin_url('admin.php'))); ?>">Open NFT Discovery</a>
-                </p>
-            </div>
 
             <?php if ($pillChains !== []): ?>
                 <div style="margin:0 0 10px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2433,11 +2429,11 @@ final class VerifyCollectionsPage
             <?php endif; ?>
 
 
-            <form method="get" action="" style="margin:0 0 12px 0;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <form method="get" action="" class="bcc-toolbar" aria-label="Filter collections">
                 <input type="hidden" name="page" value="<?php echo esc_attr(self::PAGE_SLUG); ?>">
                 <input type="hidden" name="vstate" value="<?php echo esc_attr($vstate); ?>">
-                <span>
-                    <label for="bcc-vc-chain-filter" style="margin-right:6px;">
+                <span class="bcc-field">
+                    <label for="bcc-vc-chain-filter">
                         <strong>Chain:</strong>
                     </label>
                     <select name="chain" id="bcc-vc-chain-filter">
@@ -2452,8 +2448,8 @@ final class VerifyCollectionsPage
                     </select>
                 </span>
                 <?php if ($availableStandards !== []): ?>
-                    <span>
-                        <label for="bcc-vc-token-filter" style="margin-right:6px;">
+                    <span class="bcc-field">
+                        <label for="bcc-vc-token-filter">
                             <strong>Token standard:</strong>
                         </label>
                         <select name="token_standard" id="bcc-vc-token-filter">
@@ -2467,8 +2463,8 @@ final class VerifyCollectionsPage
                         </select>
                     </span>
                 <?php endif; ?>
-                <span>
-                    <label for="bcc-vc-search" style="margin-right:6px;">
+                <span class="bcc-field">
+                    <label for="bcc-vc-search">
                         <strong>Search:</strong>
                     </label>
                     <input type="search"
@@ -2476,7 +2472,7 @@ final class VerifyCollectionsPage
                            id="bcc-vc-search"
                            value="<?php echo esc_attr($searchTerm); ?>"
                            placeholder="Name, contract or identifier"
-                           style="min-width:260px;"
+                           class="regular-text"
                            spellcheck="false"
                            autocomplete="off">
                 </span>
@@ -2545,7 +2541,7 @@ final class VerifyCollectionsPage
                     <input type="hidden" name="s" value="<?php echo esc_attr($searchTerm); ?>">
                 <?php endif; ?>
 
-                <p class="submit" style="margin:0 0 12px 0;">
+                <p class="submit bcc-form-actions">
                     <button type="submit"
                             class="button button-primary"
                             name="action"
@@ -2567,7 +2563,9 @@ final class VerifyCollectionsPage
                             )); ?>);">Process requested communities</button>
                 </p>
 
-                <table class="widefat striped">
+                <p class="bcc-table-hint" id="bcc-vc-table-hint">Scroll the table to see all collection details and actions.</p>
+                <div class="bcc-table-region" role="region" aria-label="Collections" aria-describedby="bcc-vc-table-hint" tabindex="0">
+                <table class="widefat striped bcc-collection-table">
                     <thead>
                         <tr>
                             <th style="width:90px;">Verified</th>
@@ -2698,7 +2696,7 @@ final class VerifyCollectionsPage
                                                name="verified[<?php echo $rowId; ?>]"
                                                value="1"
                                                <?php checked($rowVerified); ?>>
-                                        <span class="bcc-vc-toggle-status" style="font-size:11px;color:var(--bcc-text-muted);"></span>
+                                        <span class="bcc-vc-toggle-status" role="status" aria-live="polite" aria-atomic="true"></span>
                                     </label>
                                 </td>
                                 <td>
@@ -2714,7 +2712,7 @@ final class VerifyCollectionsPage
                                         <span aria-hidden="true" style="display:inline-block;width:40px;height:40px;border-radius:4px;background:var(--bcc-bg-raised, #f0f0f1);vertical-align:middle;"></span>
                                         <a href="<?php echo esc_url($imageHref); ?>"
                                            target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"
-                                           style="font-size:11px;margin-left:4px;">open image &#8599;</a>
+                                           style="font-size:12px;margin-left:4px;">open image &#8599;</a>
                                     <?php endif; ?>
                                 </td>
                                 <td>
@@ -2742,7 +2740,7 @@ final class VerifyCollectionsPage
                                     ?>
                                     <?php if ($tokenStandard !== ''): ?>
                                         <br>
-                                        <span style="color:var(--bcc-text-muted);font-size:11px;"><?php echo esc_html($tokenStandard); ?></span>
+                                        <span style="color:var(--bcc-text-muted);font-size:12px;"><?php echo esc_html($tokenStandard); ?></span>
                                     <?php endif; ?>
                                     <?php
                                     // DECISION 17's reader. Rendered inside the
@@ -2788,13 +2786,13 @@ final class VerifyCollectionsPage
                                         'discovery' => ['Discovered', '#646970', 'Seen by the holdings transfer indexer — not curated, not reviewed.'],
                                     ][$source] ?? ['Discovered', '#646970', 'Unrecognised source value — treat as unreviewed.'];
                                     ?>
-                                    <span title="<?php echo esc_attr($badge[2]); ?>" style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;color:#fff;background:<?php echo esc_attr($badge[1]); ?>;">
+                                    <span title="<?php echo esc_attr($badge[2]); ?>" style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;color:#fff;background:<?php echo esc_attr($badge[1]); ?>;">
                                         <?php echo esc_html($badge[0]); ?>
                                     </span>
                                 </td>
                                 <td><code><?php echo esc_html($row->chain_slug); ?></code></td>
                                 <td>
-                                    <code style="font-size:11px;"><?php echo esc_html($row->contract_address); ?></code>
+                                    <code style="font-size:12px;"><?php echo esc_html($row->contract_address); ?></code>
                                     <?php
                                     // V2 Phase 2: per-row CW-721 sanity-check button. Only
                                     // shown on cosmos-typed rows because the test validates
@@ -2809,7 +2807,7 @@ final class VerifyCollectionsPage
                                         <button type="submit"
                                                 form="vc-a-test-<?php echo (int) $row->id; ?>"
                                                 class="button button-small"
-                                                style="margin-top:4px;font-size:11px;"
+                                                style="margin-top:4px;font-size:12px;"
                                                 title="Run CW-721 contract_info — confirms the contract is a real CW-721 NFT before flipping is_verified.">
                                             Test CW-721
                                         </button>
@@ -3037,7 +3035,7 @@ final class VerifyCollectionsPage
                                     $isHidden = (int) ($row->is_hidden ?? 0) === 1;
                                     ?>
                                     <?php if ($isHidden): ?>
-                                        <span style="display:inline-block;margin-bottom:4px;padding:1px 8px;border-radius:10px;font-size:11px;color:#fff;background:var(--bcc-danger);">HIDDEN</span>
+                                        <span style="display:inline-block;margin-bottom:4px;padding:1px 8px;border-radius:10px;font-size:12px;color:#fff;background:var(--bcc-danger);">HIDDEN</span>
                                     <?php endif; ?>
                                     <?php
                                     // VC-B1: the button reaches its own form
@@ -3067,8 +3065,9 @@ final class VerifyCollectionsPage
                         <?php endforeach; endif; ?>
                     </tbody>
                 </table>
+                </div>
 
-                <p class="submit">
+                <p class="submit bcc-form-actions">
                     <button type="submit"
                             class="button"
                             name="action"
@@ -3172,22 +3171,21 @@ final class VerifyCollectionsPage
                     var status = row && row.querySelector('.bcc-vc-toggle-status');
                     if (!id) { return; }
                     cb.disabled = true;
-                    if (status) { status.textContent = 'saving…'; status.style.color = '#999'; }
+                    if (status) { status.textContent = 'Saving…'; status.style.color = 'var(--bcc-text-secondary)'; }
                     post(ACTION_TOGGLE, id, cb.checked ? 'verify' : 'unverify', { verify: cb.checked ? '1' : '0' })
                         .then(function (resp) {
                             cb.disabled = false;
                             if (resp && resp.success) {
-                                if (status) { status.textContent = '✓'; status.style.color = '#00a32a'; }
-                                setTimeout(function () { if (status) { status.textContent = ''; } }, 1500);
+                                if (status) { status.textContent = 'Saved'; status.style.color = 'var(--bcc-success)'; }
                             } else {
                                 cb.checked = !cb.checked; // revert
-                                if (status) { status.textContent = '✗'; status.style.color = '#d63638'; }
+                                if (status) { status.textContent = 'Not saved. Try again.'; status.style.color = 'var(--bcc-danger)'; }
                             }
                         })
                         .catch(function () {
                             cb.disabled = false;
                             cb.checked = !cb.checked;
-                            if (status) { status.textContent = '✗'; status.style.color = '#d63638'; }
+                            if (status) { status.textContent = 'Not saved. Try again.'; status.style.color = 'var(--bcc-danger)'; }
                         });
                 });
             });

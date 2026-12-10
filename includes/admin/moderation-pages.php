@@ -184,9 +184,7 @@ function bcc_trust_render_page_list() {
                             </td>
 
                             <td>
-                                <span style="padding:2px 8px;border-radius:3px;background:<?php echo esc_attr( $tier_info['color'] ); ?>;color:#fff;font-size:0.85em;">
-                                    <?php echo esc_html( $tier_info['label'] ); ?>
-                                </span>
+                                <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::tierBadge((string) ($tier_info['label']), (string) ($tier_info['label'])); ?>
                             </td>
 
                             <td>

@@ -67,7 +67,7 @@ class DisputeAdmin
         $table = new DisputeListTable();
         $table->prepare_items();
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>' . esc_html__('Disputes', 'bcc-disputes') . '</h1>';
         $table->views();
         echo '<form method="get">';
@@ -87,7 +87,7 @@ class DisputeAdmin
         $dispute = DisputeAdminRepository::getDisputeDetailForAdmin($dispute_id);
 
         if (!$dispute) {
-            echo '<div class="wrap"><h1>' . esc_html__('Dispute Not Found', 'bcc-disputes') . '</h1></div>';
+            echo '<div class="wrap bcc-admin-wrap bcc-trust-admin"><h1>' . esc_html__('Dispute Not Found', 'bcc-disputes') . '</h1></div>';
             return;
         }
 
@@ -102,7 +102,7 @@ class DisputeAdmin
         $back_url = admin_url('admin.php?page=bcc-disputes');
         $is_open  = $dispute->status === 'reviewing';
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
 
         // Header
         printf(
@@ -140,7 +140,7 @@ class DisputeAdmin
                . '</p></div>';
         }
 
-        echo '<div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:16px;">';
+        echo '<div class="bcc-dashboard-grid" style="display:grid;gap:20px;margin-top:16px;">';
 
         // ── Left column: Dispute info ───────────────────────────────────────
 
@@ -375,7 +375,7 @@ class DisputeAdmin
         $table = new ReportListTable();
         $table->prepare_items();
 
-        echo '<div class="wrap">';
+        echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
         echo '<h1>' . esc_html__('User Reports', 'bcc-disputes') . '</h1>';
 
         if (isset($_GET['report_updated'])) {
