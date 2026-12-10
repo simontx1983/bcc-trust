@@ -2316,7 +2316,8 @@ final class CollectionRepository
 
         // Identity fields (preserve-once via COALESCE).
         if ($name !== null) {
-            $setClauses[] = 'collection_name = COALESCE(collection_name, %s)';
+            // Legacy empty names are absent too; an established name remains authoritative.
+            $setClauses[] = "collection_name = CASE WHEN TRIM(COALESCE(collection_name, '')) = '' THEN %s ELSE collection_name END";
             $params[]     = $name;
         }
         if ($image !== null) {

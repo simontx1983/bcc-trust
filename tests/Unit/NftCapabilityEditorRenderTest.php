@@ -558,8 +558,8 @@ final class NftCapabilityEditorRenderTest extends TestCase
     // ═══════════════════════════════════════════════════════════════════
 
     /**
-     * The PR 3 line claiming the page "cannot grant" capability is gone,
-     * and what replaced it is the set of things that are still true.
+     * Contract lookup is first; chain configuration still explains that
+     * settings alone do not contact providers or create communities.
      */
     public function testTheCopyExplainsTheBoundaryWithoutClaimingItCannotEdit(): void
     {
@@ -570,21 +570,18 @@ final class NftCapabilityEditorRenderTest extends TestCase
         $this->assertStringNotContainsString('it cannot grant it', $html);
 
         foreach ([
-            'Nothing on this page starts work',
-            'does not start a discovery',
-            'only allows an administrator to start one later',
-            'can never add a capability',
-            'observed here, never edited',
-            // ⚠ Was 'separate, explicit action', which described the CosmWasm
-            // BACKFILL — the page's one provider-spending control. S4
-            // withdrew that route, so the promise named something that can no
-            // longer appear. Re-pointed rather than dropped: the inventory
-            // keeps six entries, and the replacement is the stronger claim
-            // that is now true of the whole page.
-            'spends a provider request',
+            'enter the collection contract',
+            'confirm to create its holder community',
+            'does not look up contracts or create communities',
+            'Lookup alone leaves the',
         ] as $promise) {
             $this->assertStringContainsString($promise, $html, 'the operator copy must state: ' . $promise);
         }
+        $intake = strpos($html, 'Create an NFT community');
+        $settings = strpos($html, 'Capability by chain');
+        self::assertNotFalse($intake);
+        self::assertNotFalse($settings);
+        self::assertLessThan($settings, $intake, 'contract entry belongs above chain configuration');
     }
 
     /**

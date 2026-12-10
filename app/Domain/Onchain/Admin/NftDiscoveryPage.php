@@ -18,14 +18,20 @@ if (!defined('ABSPATH')) {
 // CosmwasmDiscoveryWorker. Every one was reachable only from the withdrawn
 // CosmWasm routes and their render family; none is referenced any more.
 //
-// The six that remain are the capability control plane and manual intake,
-// which is the whole of what this page still does.
+// The remaining dependencies serve chain settings, contract lookup and
+// explicit community confirmation through the existing domain services.
 use BCC\Trust\Onchain\Admin\Views\NftCapabilityEditorPanel;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Services\NftDiscoveryControlPlaneSnapshot;
 use BCC\Trust\Onchain\Support\NftChainCapability;
 use BCC\Trust\Onchain\Support\NftDriverRegistry;
 use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
+use BCC\Trust\Onchain\Services\CommunityRequestService;
+use BCC\Trust\Onchain\Services\GatedGroupProvisioningService;
+use BCC\Trust\Onchain\Repositories\CollectionRepository;
+use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
+use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Security\TransactionManager;
 
 /**
  * Admin page: NFT Discovery — the per-chain control plane.
@@ -68,9 +74,9 @@ use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
  * route-and-chain-scoped nonce. It does NOT write provider readiness,
  * which is observed from configuration and never edited here.
  *
- * What it still cannot do is START WORK. Granting product support or the
- * manual permission authorises a later operator action; neither one runs
- * anything, and no control on this page spends a provider request.
+ * Changing a capability never starts work. The separate contract lookup
+ * submits one identifier to the canonical intake service; collection review
+ * and an explicit confirmation then request and attempt community creation.
  *
  * A consequence worth stating plainly, because an operator will meet it
  * first: both capability columns are `DEFAULT 0` with no backfill, so on a
@@ -84,8 +90,7 @@ use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
  * AJAX route that reaches a discovery entry point. Chain-wide discovery was
  * retired deliberately and S8 deleted its implementation outright, so there
  * is no longer a class here to name; the only sanctioned way in is
- * admin-post + capability + POST-only + a route-and-chain-scoped nonce,
- * which is what this file implements and what its tests pin.
+ * admin-post + capability + POST-only + a route-and-target-scoped nonce.
  */
 class NftDiscoveryPage
 {
@@ -152,6 +157,11 @@ class NftDiscoveryPage
      * one chain cannot be replayed against another.
      */
     public const ACTION_ADD_COLLECTION = 'bcc_nftd_add_collection';
+    public const ACTION_CREATE_COMMUNITY = 'bcc_nftd_create_community';
+
+    /** A preview belongs to the administrator who looked up the contract. */
+    private const PREVIEW_PREFIX = 'bcc_nftd_preview_';
+    private const PREVIEW_TTL = 3600;
 
     public static function register_actions(): void
     {
@@ -164,6 +174,7 @@ class NftDiscoveryPage
         add_action('admin_post_' . self::ACTION_CAP_DRIVER_INHERIT,  [self::class, 'handle_cap_driver_inherit']);
         add_action('admin_post_' . self::ACTION_CAP_STALE_REMOVE,    [self::class, 'handle_cap_stale_remove']);
         add_action('admin_post_' . self::ACTION_ADD_COLLECTION,      [self::class, 'handle_add_collection']);
+        add_action('admin_post_' . self::ACTION_CREATE_COMMUNITY,    [self::class, 'handle_create_community']);
 
         // ── S4: THE SIX COSMWASM ROUTES ARE GONE, NOT FROZEN ────────────
         //
@@ -668,22 +679,8 @@ class NftDiscoveryPage
         <div class="wrap">
             <h1>NFT Discovery</h1>
 
-            <p style="max-width:900px;">
-                What each chain can actually do for NFTs, which driver would do it, and — when it
-                cannot — exactly which permission, driver or credential is missing. Select a chain
-                to edit the two permissions BCC controls and to narrow or reorder the drivers the
-                code already offers.
-            </p>
-
-            <p style="max-width:900px;color:var(--bcc-text-muted);">
-                <strong>Nothing on this page starts work.</strong> Granting product support does not
-                start a discovery. Granting the manual permission does not start a discovery — it
-                only allows an administrator to start one later. A driver override can narrow or
-                reorder what the code already declares; it can never add a capability the build does
-                not have. Provider readiness is observed here, never edited. No control on this
-                page spends a provider request. Nothing here verifies a collection or creates a
-                community.
-            </p>
+            <p>Choose the chain and enter the collection contract. Review the collection, then
+                confirm to create its holder community.</p>
 
             <?php if ($notice !== null): ?>
                 <div class="notice notice-<?php echo esc_attr($notice['type']); ?> is-dismissible">
@@ -703,22 +700,22 @@ class NftDiscoveryPage
                 <?php endforeach; ?>
             </nav>
 
+            <?php
+            self::add_result_notice(
+                isset($_GET['bcc_nftadd']) ? sanitize_key((string) $_GET['bcc_nftadd']) : ''
+            );
+            self::render_collection_preview($family);
+            self::render_add_collection($family, $snapshot['chains']);
+            ?>
+
+            <h2>Chain settings</h2>
+            <p>These settings control which chains can accept a collection. Changing a setting
+                does not look up contracts or create communities.</p>
             <?php self::render_capability_matrix(
                 $snapshot,
                 $selected === null ? null : (int) ($selected['chain_id'] ?? 0)
             ); ?>
-
             <?php NftCapabilityEditorPanel::render($snapshot, $selected); ?>
-
-            <?php
-            // PR 6: the one manual intake form, chain-locked to this family.
-            // Rendered AFTER the capability editor deliberately — when it is
-            // refused, the control that fixes it is the thing directly above.
-            self::add_result_notice(
-                isset($_GET['bcc_nftadd']) ? sanitize_key((string) $_GET['bcc_nftadd']) : ''
-            );
-            self::render_add_collection($family, $snapshot['chains']);
-            ?>
 
             <?php
             // ── S4: BOTH ENUMERATION BRANCHES ARE GONE ──────────────────
@@ -1375,6 +1372,9 @@ class NftDiscoveryPage
             ? trim(sanitize_text_field((string) $_POST['bcc_nftd_identifier']))
             : '';
 
+        // A new lookup must never leave a different collection available to confirm.
+        delete_transient(self::PREVIEW_PREFIX . get_current_user_id());
+
         try {
             $result = (new ManualCollectionIntakeService())->add(
                 $family,
@@ -1387,11 +1387,174 @@ class NftDiscoveryPage
             self::redirect_add(ManualCollectionIntakeService::REFUSED_WRITE_FAILED);
         }
 
-        self::redirect_add(
-            $result['ok'] === true
-                ? 'added'
-                : (string) ($result['reason'] ?? ManualCollectionIntakeService::REFUSED_WRITE_FAILED)
-        );
+        $collectionId = $result['ok'] === true
+            ? (int) ($result['collection_id'] ?? 0)
+            : (int) ($result['duplicate_of'] ?? 0);
+
+        if ($collectionId > 0) {
+            try {
+                $remembered = self::remember_collection_preview($collectionId, $family);
+            } catch (\Throwable $e) {
+                AdminActionSupport::failure($e, 'admin_nftd_preview_failed', 'collection', $collectionId);
+                $remembered = false;
+            }
+            self::redirect_add($remembered ? 'review' : 'preview_unavailable');
+        }
+
+        self::redirect_add((string) ($result['reason'] ?? ManualCollectionIntakeService::REFUSED_WRITE_FAILED));
+    }
+
+    /** Remember identity and displayed metadata, never a permission to create. */
+    private static function remember_collection_preview(int $collectionId, string $family): bool
+    {
+        $row = CollectionRepository::findForAdminDetail($collectionId);
+        if ($row === null || (string) ($row->chain_type ?? '') !== $family) {
+            return false;
+        }
+
+        $preview = [
+            'id' => $collectionId,
+            'family' => $family,
+            'chain' => (int) ($row->chain_id ?? 0),
+            'identifier' => (string) ($row->canonical_identifier ?? ''),
+            'name' => (string) ($row->collection_name ?? ''),
+            'image' => (string) ($row->image_url ?? ''),
+        ];
+        $key = self::PREVIEW_PREFIX . get_current_user_id();
+        return set_transient($key, $preview, self::PREVIEW_TTL)
+            || get_transient($key) === $preview;
+    }
+
+    /** Read current data and require the same identity the operator reviewed. */
+    private static function collection_preview(string $family): ?object
+    {
+        $preview = get_transient(self::PREVIEW_PREFIX . get_current_user_id());
+        if (!is_array($preview) || ($preview['family'] ?? null) !== $family
+            || !is_int($preview['id'] ?? null) || $preview['id'] <= 0) {
+            return null;
+        }
+
+        $row = CollectionRepository::findForAdminDetail($preview['id']);
+        if ($row === null || (int) ($row->id ?? 0) !== $preview['id']
+            || (string) ($row->chain_type ?? '') !== $family
+            || (int) ($row->chain_id ?? 0) !== ($preview['chain'] ?? null)
+            || (string) ($row->canonical_identifier ?? '') !== ($preview['identifier'] ?? null)
+            || (string) ($row->collection_name ?? '') !== ($preview['name'] ?? null)
+            || (string) ($row->image_url ?? '') !== ($preview['image'] ?? null)) {
+            return null;
+        }
+
+        return $row;
+    }
+
+    public static function handle_create_community(): void
+    {
+        AdminActionSupport::requireCapability();
+        AdminActionSupport::requirePost();
+        $rawId = $_POST['collection_id'] ?? null;
+        if (!is_string($rawId) || preg_match('/^[1-9][0-9]{0,9}$/D', $rawId) !== 1) {
+            wp_die('A collection is required.', '', ['response' => 400]);
+        }
+        $collectionId = (int) $rawId;
+        AdminActionSupport::requireNonce(self::ACTION_CREATE_COMMUNITY . '_' . $collectionId);
+        $family = self::current_family();
+
+        try {
+            $outcome = self::create_reviewed_community($collectionId, $family);
+        } catch (\Throwable $e) {
+            AdminActionSupport::failure($e, 'admin_nftd_community_failed', 'collection', $collectionId);
+            $outcome = 'community_failed';
+        }
+        self::redirect_add($outcome);
+    }
+
+    private static function create_reviewed_community(int $collectionId, string $family): string
+    {
+        $row = self::collection_preview($family);
+        if ($row === null || (int) ($row->id ?? 0) !== $collectionId) {
+            return 'preview_expired';
+        }
+
+        $operator = get_current_user_id();
+        if (trim((string) ($row->collection_name ?? '')) === '') {
+            $rawName = $_POST['collection_name'] ?? null;
+            $name = CollectionMetadataRules::sanitizeName(is_string($rawName) ? wp_unslash($rawName) : null);
+            if ($name === null) {
+                return 'name_required';
+            }
+            TransactionManager::run(static function () use ($collectionId, $name, $operator): void {
+                if (!CollectionRepository::applyEnrichment($collectionId, ['collection_name' => $name])
+                    || AuditLogger::logChecked('admin_nftd_collection_named', $collectionId, [], 'collection', $operator) === null) {
+                    throw new \RuntimeException('Collection name could not be recorded.');
+                }
+            });
+            // A retry must review the name just saved rather than the old empty value.
+            if (!self::remember_collection_preview($collectionId, $family)) {
+                return 'preview_unavailable';
+            }
+        }
+
+        $requests = new CommunityRequestService();
+        $verified = $requests->applyVerification([$collectionId], [], $operator);
+        if (!$verified['ok']) {
+            return 'community_failed';
+        }
+        $request = $requests->request($collectionId, $operator);
+        if (!$request['ok']) {
+            return 'community_failed';
+        }
+        if ($request['status'] === 'exists') {
+            return 'community_exists';
+        }
+        $provisioned = (new GatedGroupProvisioningService())->provisionOne($collectionId);
+
+        return match ($provisioned['status']) {
+            'created' => 'community_created',
+            'exists' => 'community_exists',
+            'busy' => 'community_pending',
+            default => 'community_failed',
+        };
+    }
+
+    private static function render_collection_preview(string $family): void
+    {
+        try {
+            $row = self::collection_preview($family);
+        } catch (\Throwable $e) {
+            echo '<div class="notice notice-error"><p>The collection preview could not be read. Look up the contract again to retry.</p></div>';
+            return;
+        }
+        if ($row === null) {
+            return;
+        }
+
+        $name = trim((string) ($row->collection_name ?? ''));
+        $image = CollectionMetadataRules::sanitizeImageUrl($row->image_url ?? null);
+        $collectionId = (int) ($row->id ?? 0);
+        ?>
+        <section style="padding:16px;margin:16px 0;border:1px solid var(--bcc-border-strong);background:var(--bcc-bg-card);">
+            <h2>Review collection</h2>
+            <p><strong><?php echo esc_html($name !== '' ? $name : 'Collection name unavailable'); ?></strong><br>
+                <?php echo esc_html((string) ($row->chain_name ?? '')); ?><br>
+                <code><?php echo esc_html((string) ($row->contract_address ?? '')); ?></code></p>
+            <?php if ($image !== null): ?>
+                <p><a href="<?php echo esc_url($image); ?>" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">View collection image</a></p>
+            <?php else: ?>
+                <p>No collection image was available. You can still create the community.</p>
+            <?php endif; ?>
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_CREATE_COMMUNITY); ?>">
+                <input type="hidden" name="collection_id" value="<?php echo $collectionId; ?>">
+                <input type="hidden" name="family" value="<?php echo esc_attr($family); ?>">
+                <?php wp_nonce_field(self::ACTION_CREATE_COMMUNITY . '_' . $collectionId); ?>
+                <?php if ($name === ''): ?>
+                    <p><label>Collection name <input name="collection_name" type="text" required maxlength="200"></label></p>
+                <?php endif; ?>
+                <p>Confirm that this is the collection you intended. This verifies the collection and creates its holder community.</p>
+                <button type="submit" class="button button-primary">Confirm and create community</button>
+            </form>
+        </section>
+        <?php
     }
 
     private static function redirect_add(string $result): never
@@ -1472,14 +1635,14 @@ class NftDiscoveryPage
         $noneValidated = $validatedCount === 0;
 
         ?>
-        <h2 style="margin-top:32px;">Add a collection</h2>
+        <h2 style="margin-top:16px;">Create an NFT community</h2>
         <p style="color:var(--bcc-text-muted);max-width:60em;">
             Manual intake is the only way a collection is added. The chain you
             pick is authoritative: the form is bound to it, and a submission whose
             chain does not belong to this family is refused.
-            The new row lands <strong>unverified</strong>, with <strong>no community</strong>,
-            and enabling neither. Verifying it later is a separate decision, and so is
-            requesting its community.
+            The lookup checks the contract and loads the collection name and image when available.
+            Review them here, then confirm to create the community. Lookup alone leaves the
+            collection <strong>unverified</strong> and creates <strong>no community</strong>.
         </p>
 
         <?php if ($allValidated): ?>
@@ -1561,7 +1724,7 @@ class NftDiscoveryPage
                            style="font-family:monospace;font-size:12px;">
                 </label>
 
-                <button type="submit" class="button button-primary">Add collection</button>
+                <button type="submit" class="button button-primary">Look up collection</button>
             </form>
         <?php endif; ?>
         <?php
@@ -1599,6 +1762,22 @@ class NftDiscoveryPage
     private static function add_result_notice(string $result): void
     {
         if ($result === '') {
+            return;
+        }
+
+        $flowMessages = [
+            'review' => ['info', 'Collection found. Review its details below, then confirm to create the community.'],
+            'community_created' => ['success', 'The holder community was created.'],
+            'community_exists' => ['success', 'This collection already has a holder community. No duplicate was created.'],
+            'community_pending' => ['info', 'Community creation is already running. Its request is saved; you can retry here.'],
+            'community_failed' => ['error', 'The community could not be confirmed as created. Review the collection below and retry; an existing community will be reused.'],
+            'preview_expired' => ['warning', 'The collection preview expired or changed. Look up the contract again before confirming.'],
+            'preview_unavailable' => ['error', 'The collection was saved, but its preview could not be loaded. Look up the contract again to retry.'],
+            'name_required' => ['warning', 'Enter the collection name below, then confirm to create the community.'],
+        ];
+        if (isset($flowMessages[$result])) {
+            [$type, $message] = $flowMessages[$result];
+            echo '<div class="notice notice-' . esc_attr($type) . '"><p>' . esc_html($message) . '</p></div>';
             return;
         }
 
