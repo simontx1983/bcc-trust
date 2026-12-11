@@ -226,6 +226,16 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function setVerifiedBulk(array $verify, array $unverify): int
             {
                 self::$bulkCalls[] = ['verify' => $verify, 'unverify' => $unverify];
+                foreach ($verify as $id) {
+                    if (isset(self::$rows[$id])) {
+                        self::$rows[$id]->is_verified = 1;
+                    }
+                }
+                foreach ($unverify as $id) {
+                    if (isset(self::$rows[$id])) {
+                        self::$rows[$id]->is_verified = 0;
+                    }
+                }
                 return self::$bulkChanged;
             }
 
@@ -295,7 +305,7 @@ namespace BCC\Trust\Onchain\Repositories {
                 $out = [];
                 foreach ($ids as $id) {
                     if (isset(self::$rows[$id])) {
-                        $out[$id] = self::$rows[$id];
+                        $out[$id] = clone self::$rows[$id];
                     }
                 }
                 return $out;
@@ -450,6 +460,9 @@ namespace BCC\Trust\Onchain\Repositories {
                 return (object) [
                     'id'                        => (string) $collectionId,
                     'is_verified'               => (string) ((int) ($row->is_verified ?? 0)),
+                    'is_hidden'                 => (int) (NftSpamContractRepository::getRuleOrThrow(
+                        (int) ($row->chain_id ?? 0), (string) ($row->contract_address ?? '')
+                    ) === NftSpamContractRepository::RULE_DENY),
                     'canonical_identifier'      => $row->canonical_identifier ?? null,
                     'collection_name'           => $row->collection_name ?? null,
                     'chain_id'                  => (string) ((int) ($row->chain_id ?? 0)),
@@ -546,7 +559,7 @@ namespace BCC\Trust\Onchain\Repositories {
                     // own query and must stay readable when the per-row read
                     // is not. See buildProvisioningRow().
                     $built = self::buildProvisioningRow((int) $id);
-                    if ($built !== null) {
+                    if ($built !== null && $built->is_hidden === 0) {
                         $out[] = $built;
                     }
                 }
@@ -570,6 +583,8 @@ namespace BCC\Trust\Onchain\Repositories {
                     'stateWrites'  => count(self::$stateWrites),
                     'withdrawals'  => count(self::$withdrawals),
                     'provisioning' => self::$provisioning,
+                    'rows'         => array_map(static fn (object $row): object => clone $row, self::$rows),
+                    'rules'        => NftSpamContractRepository::$rules,
                     // PR E: the description review transition is a WRITE, so a
                     // rolled-back transaction must undo it here too. Without
                     // this the double would report a rollback while still
@@ -589,6 +604,8 @@ namespace BCC\Trust\Onchain\Repositories {
                 /** @var array<int, array{state: string, at: string|null, by: int|null, code: string|null}> $prior */
                 $prior              = $mark['provisioning'];
                 self::$provisioning = $prior;
+                self::$rows = $mark['rows'];
+                NftSpamContractRepository::$rules = $mark['rules'];
 
                 self::$descriptionTransitions = array_slice(
                     self::$descriptionTransitions,

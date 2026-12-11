@@ -261,7 +261,8 @@ final class VerifyCollectionsFormWiringTest extends TestCase
                 $this->assertStringContainsString('discovery will no longer treat it as eligible', $text);
                 // …and that it is not the same thing as Remove.
                 $this->assertStringContainsString('Reversible with Unhide', $text);
-                $this->assertStringContainsString('not the same as Remove', $text);
+                $this->assertStringContainsString('kept in Hidden for later approval', $text);
+                $this->assertStringContainsString('Pending community creation is cancelled', $text);
             } else {
                 $this->assertStringContainsString('platform-wide ALLOW rule', $text);
                 $this->assertStringContainsString('lifting the deny decision', $text);
@@ -362,9 +363,8 @@ final class VerifyCollectionsFormWiringTest extends TestCase
             $this->assertSame(1, $matches, "form=\"{$target}\" must resolve to exactly one form.");
         }
 
-        // 3 Remove + 1 Test CW-721 (only row 7 is cosmos)
-        // + 3 hide-or-unhide (VC-B1, exactly one direction per row).
-        $this->assertSame(7, $referenced);
+        // 1 Test CW-721 + 3 hide-or-unhide. Review has no Remove control.
+        $this->assertSame(4, $referenced);
     }
 
     public function testButtonsAreWiredToTheirOwnRowNotAnother(): void
