@@ -89,6 +89,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-type CollectionProvisioningRow object{
  *     id: string,
  *     is_verified: string,
+ *     is_hidden: string|int,
  *     canonical_identifier: string|null,
  *     collection_name: string|null,
  *     chain_id: string,
@@ -2852,6 +2853,7 @@ final class CollectionRepository
 
         $table  = self::table();
         $chains = ChainRepository::table();
+        $hidden = CollectionStateClassifier::sqlIsHidden();
         $limit  = max(1, min(200, $limit));
         $afterId = max(0, $afterId);
 
@@ -2864,6 +2866,7 @@ final class CollectionRepository
                FROM {$table} c
                JOIN {$chains} ch ON ch.id = c.chain_id
               WHERE c.provisioning_state = %s
+                AND NOT ({$hidden})
                 AND c.id > %d
               ORDER BY c.id ASC
               LIMIT %d",
@@ -2933,13 +2936,15 @@ final class CollectionRepository
             $suffix = ' FOR UPDATE';
         }
 
+        $hidden = CollectionStateClassifier::sqlIsHidden();
         /** @var CollectionProvisioningRow|null $row */
         $row = $wpdb->get_row($wpdb->prepare(
             "SELECT id, is_verified, canonical_identifier, collection_name, chain_id,
                     provisioning_state, provisioning_requested_at,
-                    provisioning_requested_by, provisioning_failure_code
-               FROM {$table}
-              WHERE id = %d" . $suffix,
+                    provisioning_requested_by, provisioning_failure_code,
+                    ({$hidden}) AS is_hidden
+               FROM {$table} c
+              WHERE c.id = %d" . $suffix,
             $collectionId
         ));
 

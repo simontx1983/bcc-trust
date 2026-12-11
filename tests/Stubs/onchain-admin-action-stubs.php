@@ -745,6 +745,19 @@ namespace BCC\Trust\Onchain\Repositories {
             public static bool $addResult = true;
             public static bool $removeResult = true;
             public static ?\Throwable $addThrows = null;
+            /** @var array<string, string> chain|lowercase contract => authoritative rule */
+            public static array $rules = [];
+            public static ?\Throwable $readThrows = null;
+
+            public static function getRuleOrThrow(int $chainId, string $contract): ?string
+            {
+                if (self::$readThrows !== null) {
+                    throw self::$readThrows;
+                }
+                return self::$rules[$chainId . '|' . strtolower($contract)] ?? null;
+            }
+
+            public static function flushCache(): void {}
 
             public static function addRule(int $chainId, string $contract, string $rule, string $reason = ''): bool
             {
@@ -752,6 +765,9 @@ namespace BCC\Trust\Onchain\Repositories {
                     throw self::$addThrows;
                 }
                 self::$added[] = compact('chainId', 'contract', 'rule', 'reason');
+                if (self::$addResult) {
+                    self::$rules[$chainId . '|' . strtolower($contract)] = $rule;
+                }
                 return self::$addResult;
             }
 
@@ -768,6 +784,8 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$addResult = true;
                 self::$removeResult = true;
                 self::$addThrows = null;
+                self::$rules = [];
+                self::$readThrows = null;
             }
         }
     }

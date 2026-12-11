@@ -1119,6 +1119,17 @@ namespace BCC\Trust\Onchain\Repositories {
                 return $out;
             }
 
+            /** @return array{row: object|null, available: bool} */
+            public static function readProvisioningRow(int $collectionId, bool $forUpdate = false): array
+            {
+                $source = self::$adminRows[$collectionId] ?? null;
+                $row = $source === null ? null : clone $source;
+                if ($row !== null) {
+                    $row->provisioning_state = 'none';
+                }
+                return ['row' => $row, 'available' => true];
+            }
+
             /** @param array<int, array<string, mixed>> $collections */
             public static function bulkUpsert(array $collections, int $ttlSeconds = 0): int
             {

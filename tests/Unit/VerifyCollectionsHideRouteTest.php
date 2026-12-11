@@ -45,6 +45,8 @@ final class VerifyCollectionsHideRouteTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/verify-collections-stubs.php';
+        require_once __DIR__ . '/../Stubs/vc-delete-lock-stub.php';
+        \BCC\Core\DB\AdvisoryLock::reset();
 
         \BccAdminTestState::reset();
         \BccTransientStore::reset();

@@ -2,14 +2,10 @@
 /**
  * Admin "Verify Collections" page.
  *
- * Submenu under bcc-trust-dashboard. Lists collections from
- * wp_bcc_onchain_collections (paginated, ordered by holder count) with
- * an `is_verified` checkbox per row. Submitting the form persists the
- * flag changes, then the daily provisioning sweep auto-creates a
- * closed PeepSo group for each newly-verified collection.
- *
- * "Provision now" button triggers GatedGroupProvisioningService::provisionAll
- * immediately for admin testing without waiting for cron.
+ * Reviews collections from existing discovery feeds. Approve records
+ * verification and explicit intent, then creates the holder community.
+ * Hide retains the collection for later review and withdraws pending intent.
+ * Verification by itself never creates a community.
  *
  * @package BCC\Trust\Onchain\Admin
  */
@@ -431,7 +427,7 @@ final class VerifyCollectionsPage
     }
 
     /**
-     * Record an administrator's request for a holder community.
+     * Approve a collection and immediately create its holder community.
      *
      * Also the RETRY path for a failed provisioning — same route, same
      * nonce, same guards.
@@ -447,7 +443,13 @@ final class VerifyCollectionsPage
         $collectionId = self::requireCollectionIdShape();
         AdminActionSupport::requireNonce(self::ACTION_REQUEST_COMMUNITY . '_' . $collectionId);
 
-        self::finish(self::handleCommunityIntent($collectionId, true), 'request');
+        try {
+            $notices = self::approveCommunity($collectionId);
+        } catch (\Throwable $e) {
+            $ref = AdminActionSupport::failure($e, 'admin_vc_approval_failed', 'collection', $collectionId);
+            $notices = [['type' => 'error', 'message' => AdminActionSupport::failureMessage($ref)]];
+        }
+        self::finish($notices, 'approve');
     }
 
     /** Withdraw a PENDING request. Never touches a provisioned community. */
@@ -459,7 +461,7 @@ final class VerifyCollectionsPage
         $collectionId = self::requireCollectionIdShape();
         AdminActionSupport::requireNonce(self::ACTION_WITHDRAW_REQUEST . '_' . $collectionId);
 
-        self::finish(self::handleCommunityIntent($collectionId, false), 'withdraw');
+        self::finish(self::withdrawCommunityRequest($collectionId), 'withdraw');
     }
 
     public static function handleDeletePost(): void
@@ -837,37 +839,59 @@ final class VerifyCollectionsPage
             </form>
             <?php
             endif;
+            if ($intent === ProvisioningState::REQUESTED
+                || ($intent === ProvisioningState::PROVISIONED && $isHidden)):
+            ?>
+            <form id="vc-approve-<?php echo $rowId; ?>" method="post"
+                  action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:none;">
+                <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_REQUEST_COMMUNITY); ?>">
+                <input type="hidden" name="collection_id" value="<?php echo $rowId; ?>">
+                <?php wp_nonce_field(self::ACTION_REQUEST_COMMUNITY . '_' . $rowId); ?>
+                <?php self::renderReturnContext($page, $chain, $tokenStandard, $tab); ?>
+            </form>
+            <?php endif;
         }
     }
 
     /**
      * The per-row community-intent button, as it appears inside the big form.
      *
-     * Returns silently for a `provisioned` row: no button at all is the
-     * honest rendering, because neither action is available.
+     * A visible provisioned row has no creation action. A hidden one may
+     * be approved again to restore the existing community without duplication.
      */
-    public static function renderIntentButton(int $rowId, string $intent): void
+    public static function renderIntentButton(int $rowId, string $intent, bool $hidden = false): void
     {
         switch ($intent) {
             case ProvisioningState::NONE:
                 ?>
                 <button type="submit" form="vc-intent-<?php echo (int) $rowId; ?>"
-                        class="button button-small button-primary">Request community</button>
+                        class="button button-small button-primary">Approve</button>
                 <?php
                 break;
 
             case ProvisioningState::FAILED:
                 ?>
                 <button type="submit" form="vc-intent-<?php echo (int) $rowId; ?>"
-                        class="button button-small">Retry request</button>
+                        class="button button-small button-primary">Retry approval</button>
                 <?php
                 break;
 
             case ProvisioningState::REQUESTED:
                 ?>
+                <button type="submit" form="vc-approve-<?php echo (int) $rowId; ?>"
+                        class="button button-small button-primary">Approve</button>
                 <button type="submit" form="vc-intent-<?php echo (int) $rowId; ?>"
                         class="button button-small">Withdraw request</button>
                 <?php
+                break;
+
+            case ProvisioningState::PROVISIONED:
+                if ($hidden) {
+                    ?>
+                    <button type="submit" form="vc-approve-<?php echo (int) $rowId; ?>"
+                            class="button button-small button-primary">Approve</button>
+                    <?php
+                }
                 break;
 
             default:
@@ -894,11 +918,6 @@ final class VerifyCollectionsPage
             </button>
             <?php
         }
-        ?>
-        <button type="submit" form="vc-a-del-<?php echo (int) $rowId; ?>" class="button button-small button-link-delete">
-            Remove
-        </button>
-        <?php
     }
 
     /**
@@ -1190,13 +1209,14 @@ final class VerifyCollectionsPage
                 . 'This applies a platform-wide DENY rule to the contract. The collection is removed from every '
                 . 'user-facing surface, and discovery will no longer treat it as eligible or visible — so it stays '
                 . 'hidden even if wallets holding it link later.' . "\n\n"
-                . 'Reversible with Unhide. This is not the same as Remove, which only deletes the row.';
+                . 'The row is kept in Hidden for later approval. Pending community creation is cancelled. '
+                . 'Existing discovery feeds reuse this collection rather than creating it again. Reversible with Unhide or Approve.';
 
         $title = $isHidden
             ? 'Apply a platform-wide ALLOW rule to this contract and lift the deny decision. The collection may '
                 . 'become visible again where it otherwise qualifies. This does not verify it or create its community.'
             : 'Apply a platform-wide DENY rule to this contract: hidden from users everywhere and never treated '
-                . 'as eligible by discovery. Reversible, unlike Remove.';
+                . 'as eligible by discovery. Retained in Hidden for later approval; pending creation is cancelled.';
         ?>
         <button type="submit"
                 form="<?php echo esc_attr($formId); ?>"
@@ -1430,7 +1450,7 @@ final class VerifyCollectionsPage
             // whole point of PR 6 is that this click no longer creates a
             // community, and an operator who believes otherwise will wait
             // for one that never arrives.
-            ? 'Marked verified. Verification alone does not create a community — use "Request community".'
+            ? 'Marked verified. Use "Approve" to create its community.'
             : 'Marked unverified.';
 
         if (!$verify && $result['withdrawn'] > 0) {
@@ -1494,7 +1514,7 @@ final class VerifyCollectionsPage
         // repository already wrote.
         if ($result['status'] === 'unavailable') {
             wp_send_json_error([
-                'message' => 'The collection could not be read just now, so nothing was attempted. '
+                'message' => 'The collection and its hidden state could not be read just now, so nothing was attempted. '
                     . 'No community was created and no state was changed. Please try again.',
             ]);
         }
@@ -2285,7 +2305,7 @@ final class VerifyCollectionsPage
         <div class="wrap bcc-admin-wrap bcc-trust-admin">
             <h1>Verify Collections</h1>
 
-            <p class="bcc-page-lead">Review collection identities, manage verification, and process requested communities.</p>
+            <p class="bcc-page-lead">Approve a discovered collection to create its community, or hide it for later review.</p>
             <p class="bcc-form-actions"><a class="button button-primary" href="<?php echo esc_url(add_query_arg(['page' => 'bcc-onchain-nft-discovery'], admin_url('admin.php'))); ?>">Create an NFT community</a></p>
 
             <details class="bcc-help">
@@ -2293,9 +2313,10 @@ final class VerifyCollectionsPage
             <p><strong>Verification and community creation are two separate
             decisions.</strong> Marking a collection <strong>On-Chain Verified</strong>
             says its identity is sound — it does <em>not</em> create a community.
-            To create one, use <em>Request community</em> on the row; the daily
-            sweep creates requested communities, or use
-            <em>Process requested communities</em> to run it now. Holders see
+            Use <em>Approve</em> on a collection to verify it and create its
+            community in one action. <em>Hide</em> retains the collection in
+            the Hidden tab for later approval and cancels pending creation.
+            Existing discovery feeds reuse the retained collection. Holders see
             "you qualify" suggestions; joining is explicit
             (suggest-don't-auto-join).</p>
             </details>
@@ -2368,9 +2389,9 @@ final class VerifyCollectionsPage
 
             <?php if ($vstate === CollectionStateClassifier::TAB_HIDDEN_BY_OPERATOR): ?>
                 <p style="margin:-6px 0 12px 0;color:var(--bcc-text-muted);font-size:12px;">
-                    Collections an operator has hidden with a platform-wide DENY rule.
-                    This records an operator decision — it is not a claim that the
-                    collection is a scam, and nothing in the database records one.
+                    Collections kept for later review. Hiding retains their identity
+                    and history; existing discovery feeds do not create another row.
+                    Approve a collection here when it is ready for a community.
                 </p>
             <?php endif; ?>
 
@@ -2664,7 +2685,7 @@ final class VerifyCollectionsPage
                                     // page is broken.
                                     switch ($vstate) {
                                         case CollectionStateClassifier::TAB_VERIFIED_WITH_COMMUNITY:
-                                            echo 'No verified collections with a community yet. Verify a collection, then use Request community.';
+                                            echo 'No approved collections with a community yet. Approve a discovered collection to create one.';
                                             break;
                                         case CollectionStateClassifier::TAB_NEEDS_ATTENTION:
                                             echo 'Nothing needs attention. Every collection is either healthy, hidden, or awaiting review.';
@@ -2956,11 +2977,6 @@ final class VerifyCollectionsPage
                                     } elseif ($rowState === ProvisioningState::REQUESTED) {
                                         echo '<span style="color:var(--bcc-accent);">Requested &mdash; awaiting creation</span>';
                                         ?>
-                                        <button type="button"
-                                                class="button button-small bcc-vc-create-community"
-                                                title="Create the requested community now, instead of waiting for the daily sweep.">
-                                            Create now
-                                        </button>
                                         <?php
                                     } elseif ($rowState === ProvisioningState::FAILED) {
                                         $code = (string) ($row->provisioning_failure_code ?? '');
@@ -3051,15 +3067,8 @@ final class VerifyCollectionsPage
                                     // so this costs no query.
                                     $rowIntent = (string) ($row->provisioning_state ?? ProvisioningState::NONE);
                                     $vcIntentById[$rowId] = $rowIntent;
-                                    self::renderIntentButton($rowId, $rowIntent);
+                                    self::renderIntentButton($rowId, $rowIntent, $isHidden);
                                     ?>
-                                    <button type="submit"
-                                            form="vc-a-del-<?php echo $rowId; ?>"
-                                            class="button button-small button-link-delete"
-                                            style="color:var(--bcc-danger);"
-                                            onclick="return confirm('Remove this collection from the list? This deletes the row only — rediscovery can bring it back. Use Hide to keep it away permanently. A collection with a live community can\'t be removed until its community is gone.');">
-                                        Remove
-                                    </button>
                                 </td>
                             </tr>
                         <?php endforeach; endif; ?>
@@ -3316,6 +3325,20 @@ final class VerifyCollectionsPage
      */
     private static function handleHideToggle(int $collectionId, bool $hide): array
     {
+        $locked = GatedGroupProvisioningService::withCollectionLock(
+            $collectionId,
+            static fn (): array => self::applyHideToggleLocked($collectionId, $hide)
+        );
+        if (!$locked['acquired'] || $locked['result'] === null) {
+            return [['type' => 'error', 'message' =>
+                'This collection is being updated. Nothing was hidden or restored. Try again in a moment.']];
+        }
+        return $locked['result'];
+    }
+
+    /** @return list<array{type: string, message: string}> */
+    private static function applyHideToggleLocked(int $collectionId, bool $hide): array
+    {
         // THE LOOKUP CONTRACT. `findManyByIds()` ends
         // `$map[(int) $row->id] = $row` — a MAP KEYED BY COLLECTION ID,
         // not a positional list. The original `$rows[0]` therefore
@@ -3364,12 +3387,50 @@ final class VerifyCollectionsPage
             ? \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::RULE_DENY
             : \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::RULE_ALLOW;
 
-        $ok = \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::addRule(
-            $chainId,
-            $contract,
-            $rule,
-            sprintf('operator %s via Verify Collections', $hide ? 'hide' : 'unhide')
-        );
+        $pending = $hide ? CollectionRepository::readProvisioningRow($collectionId) : null;
+        if ($pending !== null && (!$pending['available'] || $pending['row'] === null)) {
+            return [['type' => 'error', 'message' => 'The community request could not be read. '
+                . 'Hide was not applied; please try again.']];
+        }
+
+        $refused = false;
+        $withdrawalRefused = false;
+        try {
+            $ok = TransactionManager::run(static function () use (
+                $collectionId, $hide, $pending, $chainId, $contract, $rule, &$refused, &$withdrawalRefused
+            ): bool {
+                if ($pending !== null && $pending['row'] !== null) {
+                    if (in_array((string) $pending['row']->provisioning_state,
+                        [ProvisioningState::REQUESTED, ProvisioningState::FAILED], true)) {
+                        $withdrawn = OnchainPlugin::instance()->communityRequestService()
+                            ->withdraw($collectionId, get_current_user_id());
+                        if (!$withdrawn['ok']) {
+                            $refused = true;
+                            $withdrawalRefused = true;
+                            throw new \RuntimeException('The pending community request could not be withdrawn.');
+                        }
+                    }
+                }
+                if (!\BCC\Trust\Onchain\Repositories\NftSpamContractRepository::addRule(
+                    $chainId, $contract, $rule,
+                    sprintf('operator %s via Verify Collections', $hide ? 'hide' : 'unhide')
+                )) {
+                    $refused = true;
+                    throw new \RuntimeException('The collection visibility rule could not be recorded.');
+                }
+                return true;
+            });
+        } catch (\Throwable $e) {
+            if (!$refused) {
+                throw $e;
+            }
+            $ok = false;
+        }
+
+        if ($withdrawalRefused) {
+            return [['type' => 'error', 'message' => 'The pending community request could not be withdrawn. '
+                . 'Hide was not applied; please try again.']];
+        }
 
         if (!$ok) {
             // The rule did not land, so the cached flag is deliberately NOT
@@ -3446,7 +3507,7 @@ final class VerifyCollectionsPage
         return [[
             'type'    => 'success',
             'message' => sprintf(
-                '%s "%s" %s users (%s rule on the contract).',
+                '%s "%s" %s users (%s rule on the contract). The collection is retained for later review.',
                 $hide ? 'Hid' : 'Restored',
                 $name,
                 $hide ? 'from' : 'for',
@@ -3883,14 +3944,90 @@ final class VerifyCollectionsPage
      *
      * @return list<array{type: string, message: string}>
      */
-    private static function handleCommunityIntent(int $collectionId, bool $request): array
+    private static function approveCommunity(int $collectionId): array
+    {
+        $rows = CollectionRepository::findManyByIds([$collectionId]);
+        $row = $rows[$collectionId] ?? null;
+        if ($row === null || (int) $row->id !== $collectionId) {
+            return [['type' => 'error', 'message' => 'The collection could not be found. Refresh the review list.']];
+        }
+        if (trim((string) ($row->collection_name ?? '')) === '') {
+            return [['type' => 'error', 'message' => 'A collection name is required before approval. '
+                . 'Open Create an NFT community, look up the contract and enter its name, then approve it.']];
+        }
+
+        // Clearing a retained Hide decision, verification and recorded intent
+        // commit together. The creator still owns its existing per-row lock.
+        $refused = false;
+        $preparation = GatedGroupProvisioningService::withCollectionLock(
+            $collectionId,
+            static function () use ($collectionId, $row, &$refused): array {
+                try {
+                    return TransactionManager::run(static function () use ($collectionId, $row, &$refused): array {
+                        $operator = get_current_user_id();
+                        $chainId = (int) $row->chain_id;
+                        $contract = (string) $row->contract_address;
+                        \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::flushCache();
+                        $rule = \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::getRuleOrThrow($chainId, $contract);
+                        if ($rule === \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::RULE_DENY) {
+                            if (!\BCC\Trust\Onchain\Repositories\NftSpamContractRepository::addRule(
+                                $chainId, $contract,
+                                \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::RULE_ALLOW,
+                                'operator approval via Verify Collections'
+                            ) || AuditLogger::logChecked('admin_vc_unhide_applied', $collectionId, [], 'collection', $operator) === null) {
+                                $refused = true;
+                                throw new \RuntimeException('The retained hide decision could not be cleared.');
+                            }
+                        }
+                        $requests = OnchainPlugin::instance()->communityRequestService();
+                        if (!$requests->applyVerification([$collectionId], [], $operator)['ok']) {
+                            $refused = true;
+                            throw new \RuntimeException('Collection verification could not be recorded.');
+                        }
+                        $request = $requests->request($collectionId, $operator);
+                        if (!$request['ok']) {
+                            $refused = true;
+                            throw new \RuntimeException('Community approval could not be recorded.');
+                        }
+                        return $request;
+                    });
+                } catch (\Throwable $e) {
+                    if (!$refused) {
+                        throw $e;
+                    }
+                    return ['ok' => false, 'status' => 'refused'];
+                }
+            }
+        );
+        if (!$preparation['acquired'] || $preparation['result'] === null) {
+            return [['type' => 'warning', 'message' => 'Another operation is updating this collection. Please try approval again in a moment.']];
+        }
+        $request = $preparation['result'];
+        if (!$request['ok']) {
+            return [['type' => 'error', 'message' => 'Approval could not be recorded. Check the collection identity and try again.']];
+        }
+        if ($request['status'] === 'exists') {
+            return [['type' => 'info', 'message' => 'This collection already has a community.']];
+        }
+        $result = OnchainPlugin::instance()->gatedGroupProvisioningService()->provisionOne($collectionId);
+        return [[
+            'type' => match ($result['status']) {
+                'created' => 'success',
+                'exists' => 'info',
+                'busy', 'unconfirmed' => 'warning',
+                default => 'error',
+            },
+            'message' => $result['message'],
+        ]];
+    }
+
+    /** @return list<array{type: string, message: string}> */
+    private static function withdrawCommunityRequest(int $collectionId): array
     {
         $service  = OnchainPlugin::instance()->communityRequestService();
         $operator = get_current_user_id();
 
-        $result = $request
-            ? $service->request($collectionId, $operator)
-            : $service->withdraw($collectionId, $operator);
+        $result = $service->withdraw($collectionId, $operator);
 
         if (!$result['ok']) {
             return [[
@@ -3900,13 +4037,6 @@ final class VerifyCollectionsPage
         }
 
         switch ($result['status']) {
-            case 'requested':
-                return [['type' => 'success', 'message' =>
-                    'Community requested. The daily provisioning sweep will create it, or you can run "Process requested communities" now.']];
-            case 'already_requested':
-                return [['type' => 'info', 'message' => 'A community was already requested for this collection.']];
-            case 'exists':
-                return [['type' => 'info', 'message' => 'This collection already has a community.']];
             case 'withdrawn':
                 return [['type' => 'success', 'message' => 'Community request withdrawn. Nothing was created or deleted.']];
             case 'nothing_pending':

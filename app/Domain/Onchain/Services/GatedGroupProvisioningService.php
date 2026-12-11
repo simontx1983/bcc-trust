@@ -564,6 +564,33 @@ final class GatedGroupProvisioningService {
         string $name,
         object $row
     ): array {
+        // A hide or withdrawal can finish while this run waits for the lock.
+        // The locked read includes the authoritative moderation predicate.
+        $fresh = CollectionRepository::readProvisioningRow($collectionId);
+        if (!$fresh['available'] || ($fresh['row'] !== null && !isset($fresh['row']->is_hidden))) {
+            return [
+                'status' => 'unavailable', 'group_id' => 0,
+                'message' => 'The collection and its hidden state could not be read. Please retry.',
+                'error' => self::ERROR_ROW_UNREADABLE, 'failure_code' => null,
+                'failure_record' => self::RECORD_NOT_APPLICABLE,
+                'failure_recorded' => false, 'audit_degraded' => false,
+            ];
+        }
+        $current = $fresh['row'];
+        if ($current === null || !in_array($current->is_hidden, [0, '0'], true)
+            || (int) $current->chain_id !== $chainId
+            || $current->canonical_identifier !== $row->canonical_identifier
+            || trim((string) $current->collection_name) !== $name
+        ) {
+            return [
+                'status' => 'skipped', 'group_id' => 0,
+                'message' => 'The collection is hidden or its approval changed. Review it before trying again.',
+                'failure_record' => self::RECORD_NOT_APPLICABLE,
+                'failure_recorded' => false, 'audit_degraded' => false,
+            ];
+        }
+        $row = $current;
+
         // ── Gate 4: idempotency ─────────────────────────────────────────
         // Only a PUBLISHED holder group counts (PR 6 tightened this lookup),
         // so a trashed or compensated group cannot masquerade as an existing
@@ -578,6 +605,16 @@ final class GatedGroupProvisioningService {
                 $canonical,
                 $row
             );
+        }
+
+        if ((string) $row->provisioning_state !== ProvisioningState::REQUESTED
+            || (int) $row->is_verified !== 1) {
+            return [
+                'status' => 'skipped', 'group_id' => 0,
+                'message' => 'The collection approval was withdrawn. No community was created.',
+                'failure_record' => self::RECORD_NOT_APPLICABLE,
+                'failure_recorded' => false, 'audit_degraded' => false,
+            ];
         }
 
         // ── Gate 5: the OWNER is the administrator who asked ────────────

@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
+use BCC\Trust\Onchain\Repositories\NftSpamContractRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -135,6 +136,54 @@ final class CollectionUpsertCanonicalKeyIntegrationTest extends TestCase
             (string) $this->row()->wallet_link_id,
             'wallet_link_id must stay with the first writer — last-writer-wins would thrash every 4h'
         );
+    }
+
+    #[Group('mariadb')]
+    public function testHiddenCollectionKeepsItsIdentityAcrossWalletAndIndexerFeeds(): void
+    {
+        $created = CollectionRepository::upsert($this->payload('Retained Candidate'), self::WALLET_A);
+        self::assertGreaterThan(0, $created['id']);
+        self::assertTrue(NftSpamContractRepository::addRule($this->chainId, self::CONTRACT, 'deny', 'fixture review'));
+        try {
+            $refreshed = CollectionRepository::upsert($this->payload('Refreshed Candidate'), self::WALLET_B);
+            self::assertSame($created['id'], $refreshed['id']);
+            CollectionRepository::ensureExistsBatch([[
+                'chain_id' => $this->chainId,
+                'contract_address' => self::CONTRACT,
+                'token_standard' => 'CW-721',
+            ]]);
+            self::assertSame((string) $created['id'], (string) $this->row()->id);
+            self::assertSame('deny', NftSpamContractRepository::getRuleOrThrow($this->chainId, self::CONTRACT));
+            self::assertSame('0', (string) $this->row()->is_verified);
+            self::assertSame('none', (string) $this->row()->provisioning_state);
+        } finally {
+            NftSpamContractRepository::removeRule($this->chainId, self::CONTRACT);
+        }
+    }
+
+    #[Group('mariadb')]
+    public function testHiddenRequestedCollectionIsExcludedUntilItsDecisionIsLifted(): void
+    {
+        $created = CollectionRepository::upsert($this->payload('Queued Candidate'), self::WALLET_A);
+        $id = $created['id'];
+        self::assertTrue(CollectionRepository::setVerified($id, true));
+        self::assertTrue(CollectionRepository::setProvisioningState($id, 'none', 'requested', 7, '2026-09-01 00:00:00'));
+        self::assertTrue(NftSpamContractRepository::addRule($this->chainId, self::CONTRACT, 'deny', 'fixture review'));
+        try {
+            $read = CollectionRepository::readProvisioningRow($id);
+            self::assertTrue($read['available']);
+            self::assertSame(1, (int) $read['row']->is_hidden);
+            $hiddenQueue = CollectionRepository::listRequested();
+            self::assertTrue($hiddenQueue['available']);
+            self::assertSame([], $hiddenQueue['rows']);
+
+            self::assertTrue(NftSpamContractRepository::removeRule($this->chainId, self::CONTRACT));
+            $visibleQueue = CollectionRepository::listRequested();
+            self::assertTrue($visibleQueue['available']);
+            self::assertSame([$id], array_map(static fn (object $row): int => (int) $row->id, $visibleQueue['rows']));
+        } finally {
+            NftSpamContractRepository::removeRule($this->chainId, self::CONTRACT);
+        }
     }
 
     /** Operator decisions and curation survive an automated wallet refresh. */

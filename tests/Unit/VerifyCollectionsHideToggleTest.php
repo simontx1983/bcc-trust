@@ -65,6 +65,7 @@ final class VerifyCollectionsHideToggleTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/cosmwasm-discovery-stubs.php';
+        require_once __DIR__ . '/../Stubs/collection-hide-transaction-stub.php';
 
         CosmwasmCodeFamilyRepository::reset();
         CosmwasmContractRepository::reset();
