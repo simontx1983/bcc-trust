@@ -241,6 +241,7 @@ final class VerifyCollectionsRenderIsolationTest extends TestCase
     {
         $html = $this->render();
         self::assertStringNotContainsString('.bcc-vc-create-community', $html);
+        self::assertStringNotContainsString('class="bcc-vc-community"', $html);
         self::assertStringNotContainsString('var ACTION_PROVISION', $html);
         foreach ([101, 102, 103, 104] as $id) {
             self::assertStringNotContainsString(wp_create_nonce(VerifyCollectionsPage::AJAX_ACTION_PROVISION . '_' . $id), $html);
