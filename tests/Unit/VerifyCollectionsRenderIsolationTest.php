@@ -222,6 +222,52 @@ final class VerifyCollectionsRenderIsolationTest extends TestCase
         self::assertSame([101, 102, 103, 104], $ids);
     }
 
+    public function testRuntimeRenderContainsNoOrphanDeleteForm(): void
+    {
+        $html = $this->render();
+        $doc = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $doc->loadHTML('<?xml encoding="UTF-8">' . $html);
+        libxml_clear_errors();
+        $xpath = new \DOMXPath($doc);
+        self::assertSame(0, $xpath->query('//form[starts-with(@id,"vc-a-del-")]')->length);
+        self::assertSame(0, $xpath->query('//input[@name="action"][@value="' . VerifyCollectionsPage::ACTION_DELETE . '"]')->length);
+        foreach ([101, 102, 103, 104] as $id) {
+            self::assertStringNotContainsString(wp_create_nonce(VerifyCollectionsPage::ACTION_DELETE . '_' . $id), $html);
+        }
+    }
+
+    public function testRuntimeRenderKeepsLiveVerificationAndProbeWithoutUnusedInlineCreation(): void
+    {
+        $html = $this->render();
+        self::assertStringNotContainsString('.bcc-vc-create-community', $html);
+        self::assertStringNotContainsString('var ACTION_PROVISION', $html);
+        foreach ([101, 102, 103, 104] as $id) {
+            self::assertStringNotContainsString(wp_create_nonce(VerifyCollectionsPage::AJAX_ACTION_PROVISION . '_' . $id), $html);
+            self::assertStringContainsString(wp_create_nonce(VerifyCollectionsPage::AJAX_ACTION_TOGGLE . '_' . $id . '_1'), $html);
+            self::assertStringContainsString(wp_create_nonce(VerifyCollectionsPage::AJAX_ACTION_TOGGLE . '_' . $id . '_0'), $html);
+        }
+        self::assertStringContainsString("post(ACTION_TOGGLE, id, cb.checked ? 'verify' : 'unverify'", $html);
+        $doc = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $doc->loadHTML('<?xml encoding="UTF-8">' . $html);
+        libxml_clear_errors();
+        $xpath = new \DOMXPath($doc);
+        self::assertSame(4, $xpath->query('//input[contains(@class,"bcc-vc-verify")]')->length);
+        $probe = $xpath->query('//button[starts-with(@form,"vc-a-test-")]');
+        self::assertSame(1, $probe->length, 'only the Cosmos row offers the read-only probe');
+        $button = $probe->item(0);
+        self::assertInstanceOf(\DOMElement::class, $button);
+        self::assertSame('vc-a-test-101', $button->getAttribute('form'));
+        self::assertSame('margin-top:4px;font-size:12px;', $button->getAttribute('style'));
+        self::assertSame('Run CW-721 contract_info — confirms the contract is a real CW-721 NFT before flipping is_verified.', $button->getAttribute('title'));
+        $form = $xpath->query('//form[@id="vc-a-test-101"]');
+        self::assertSame(1, $form->length);
+        self::assertSame(1, $xpath->query('//form[@id="vc-a-test-101"]//input[@name="_wpnonce"][@value="' . wp_create_nonce(VerifyCollectionsPage::ACTION_TESTQUERY . '_101') . '"]')->length);
+        self::assertSame(1, $xpath->query('//button[@value="' . VerifyCollectionsPage::ACTION_PROVISION . '"]')->length,
+            'the requested-community maintenance control remains live');
+    }
+
     /**
      * The queue ranks by what is KNOWN. The indexed holder sorts first; every
      * row without an indexed count — Not calculated, None indexed or
