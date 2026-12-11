@@ -8,6 +8,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\NftSpamContractRepository;
 use BCC\Trust\Onchain\Services\CollectionStateClassifier;
 use BCC\Trust\Onchain\ValueObjects\ProvisioningState;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -469,6 +470,7 @@ final class CollectionStateTabsIntegrationTest extends TestCase
 
     // ── The provisioning queue, against real data ──────────────────────
 
+    #[Group('mariadb')]
     public function testTheQueueReturnsOnlyRequestedRowsAndDrainsViaItsCursor(): void
     {
         $wpdb  = $GLOBALS['wpdb'];
@@ -480,6 +482,10 @@ final class CollectionStateTabsIntegrationTest extends TestCase
             7
         )));
         self::assertCount(7, $ids);
+        $visible = array_values(array_filter($ids, static fn (int $id): bool => !self::$truth[$id]['h']));
+        $hidden = array_values(array_filter($ids, static fn (int $id): bool => self::$truth[$id]['h']));
+        self::assertGreaterThan(3, count($visible), 'the visible requests must span more than one page');
+        self::assertCount(3, $hidden, 'the fixture must include hidden pending requests');
 
         foreach ($ids as $id) {
             $wpdb->query($wpdb->prepare(
@@ -495,22 +501,41 @@ final class CollectionStateTabsIntegrationTest extends TestCase
         // Drain in pages of 3 — the cursor has to advance or this loops.
         $seen   = [];
         $cursor = 0;
+        $pages = 0;
+        $drained = false;
         for ($pass = 0; $pass < 10; $pass++) {
             $queue = CollectionRepository::listRequested($cursor, 3);
             self::assertTrue($queue['available'], 'the queue read must succeed against a live database');
             $rows = $queue['rows'];
+            self::assertLessThanOrEqual(3, count($rows), 'each read must respect the page bound');
             if ($rows === []) {
+                $drained = true;
                 break;
             }
+            $pages++;
+            $previousCursor = $cursor;
             foreach ($rows as $row) {
                 $seen[] = (int) $row->id;
                 $cursor = max($cursor, (int) $row->id);
                 self::assertSame(ProvisioningState::REQUESTED, (string) $row->provisioning_state);
+                self::assertFalse(self::$truth[(int) $row->id]['h'], 'a hidden request must not enter the queue');
             }
+            self::assertGreaterThan($previousCursor, $cursor, 'each populated page must advance the cursor');
         }
 
         sort($seen);
-        self::assertSame($ids, $seen, 'the queue must drain completely and return only requested rows');
+        self::assertTrue($drained, 'the cursor must reach the end of the queue');
+        self::assertGreaterThan(1, $pages, 'the test must drain more than one populated page');
+        self::assertSame($visible, $seen, 'the queue must drain every visible requested row and no hidden row');
+        foreach ($hidden as $id) {
+            self::assertNotContains($id, $seen);
+            $retained = CollectionRepository::readProvisioningRow($id);
+            self::assertTrue($retained['available']);
+            self::assertNotNull($retained['row'], 'hiding must retain the collection');
+            self::assertSame($id, (int) $retained['row']->id);
+            self::assertSame(ProvisioningState::REQUESTED, (string) $retained['row']->provisioning_state);
+            self::assertSame(1, (int) $retained['row']->is_hidden);
+        }
 
         // Reset so the tab tests above stay valid if re-run.
         $wpdb->query($wpdb->prepare(
