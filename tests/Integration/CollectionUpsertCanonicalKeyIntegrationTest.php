@@ -138,6 +138,7 @@ final class CollectionUpsertCanonicalKeyIntegrationTest extends TestCase
         );
     }
 
+    #[Group('mariadb')]
     public function testHiddenCollectionKeepsItsIdentityAcrossWalletAndIndexerFeeds(): void
     {
         $created = CollectionRepository::upsert($this->payload('Retained Candidate'), self::WALLET_A);
@@ -160,6 +161,7 @@ final class CollectionUpsertCanonicalKeyIntegrationTest extends TestCase
         }
     }
 
+    #[Group('mariadb')]
     public function testHiddenRequestedCollectionIsExcludedUntilItsDecisionIsLifted(): void
     {
         $created = CollectionRepository::upsert($this->payload('Queued Candidate'), self::WALLET_A);
