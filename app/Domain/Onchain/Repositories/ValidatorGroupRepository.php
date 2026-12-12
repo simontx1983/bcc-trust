@@ -198,13 +198,67 @@ final class ValidatorGroupRepository {
         $idList = array_slice(array_map('strval', array_keys($ids)), 0, self::MAX_VALIDATOR_LOOKUP);
 
         global $wpdb;
-        $placeholders = implode(',', array_fill(0, count($idList), '%s'));
 
         // Only a published community counts, the same rule the revoke sweep
         // walks by: a trashed group must not block a new one with a 409 or
         // put a dead link on the card.
         /** @var list<object{validator_id: numeric-string, group_id: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
+        $rows = $wpdb->get_results(self::groupsForValidatorsSql($idList, count($idList)));
+
+        $out = [];
+        foreach ($rows ?: [] as $row) {
+            $out[(int) $row->validator_id] = (int) $row->group_id;
+        }
+        return $out;
+    }
+
+    /**
+     * Same published-group/MIN selection, for a mutation's at-most32 bindings.
+     * Confirmed absence is []; malformed/foreign/overflow/unknown throws.
+     *
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     * @throws RepositoryReadFailure
+     */
+    public static function findGroupIdsForValidatorsStrict(array $validatorIds): array
+    {
+        if (count($validatorIds) > 32 || array_filter($validatorIds, static fn(mixed $id): bool => self::reservationPositiveId($id) !== $id) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group lookup exceeds its binding scope.');
+        }
+        $ids = array_values(array_unique($validatorIds));
+        if ($ids === []) {
+            return [];
+        }
+        $sql = self::groupsForValidatorsSql(array_map('strval', $ids), count($ids) + 1);
+        if ($sql === null || $sql === '') {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group SQL unavailable.');
+        }
+        global $wpdb;
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > count($ids)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group rows unreadable or over bound.');
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $validator = self::reservationPositiveId($data['validator_id'] ?? null);
+            $group = self::reservationPositiveId($data['group_id'] ?? null);
+            if ($validator === null || $group === null || !in_array($validator, $ids, true) || isset($out[$validator])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group projection is malformed or foreign.');
+            }
+            $out[$validator] = $group;
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private static function groupsForValidatorsSql(array $idList, int $limit): ?string
+    {
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($idList), '%s'));
+        return $wpdb->prepare(
             "SELECT pm_validator.meta_value AS validator_id, MIN(pm_validator.post_id) AS group_id
                FROM {$wpdb->postmeta} pm_validator
          INNER JOIN {$wpdb->postmeta} pm_kind ON pm_kind.post_id = pm_validator.post_id
@@ -217,14 +271,8 @@ final class ValidatorGroupRepository {
                 AND p.post_status = %s
               GROUP BY pm_validator.meta_value
               LIMIT %d",
-            ...[self::META_VALIDATOR_ID, ...$idList, self::META_KIND, self::KIND_DELEGATORS, 'peepso-group', 'publish', count($idList)]
-        ));
-
-        $out = [];
-        foreach ($rows ?: [] as $row) {
-            $out[(int) $row->validator_id] = (int) $row->group_id;
-        }
-        return $out;
+            ...[self::META_VALIDATOR_ID, ...$idList, self::META_KIND, self::KIND_DELEGATORS, 'peepso-group', 'publish', $limit]
+        );
     }
 
     /**
@@ -391,12 +439,55 @@ final class ValidatorGroupRepository {
         foreach (array_chunk(array_keys($ids), PostMetaRepository::BATCH_MAX) as $chunk) {
             $rows = PostMetaRepository::valuesOrUnknown($chunk, [self::META_MIN_STAKE]);
             foreach ($chunk as $groupId) {
-                $raw            = $rows === null ? '' : trim((string) ($rows[$groupId][self::META_MIN_STAKE][0] ?? ''));
-                $out[$groupId] = (is_numeric($raw) && (float) $raw > 0.0) ? $raw : '1';
+                $raw = $rows === null ? '' : (string) ($rows[$groupId][self::META_MIN_STAKE][0] ?? '');
+                $out[$groupId] = self::normalizeStoredMinStake($raw) ?? '1';
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Every stored value for a mutation. [] alone is confirmed absence;
+     * unknown/malformed/overflow throws, never the display default.
+     * The service applies its existing comparison normalizer to each value.
+     *
+     * @return list<string>
+     * @throws RepositoryReadFailure
+     */
+    public static function readMinStakeValuesStrict(int $groupId): array
+    {
+        if ($groupId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Minimum requires a positive group.');
+        }
+        global $wpdb;
+        $rows = PostMetaRepository::valuesOrUnknown([$groupId], [self::META_MIN_STAKE]);
+        if ($rows === null || !is_array($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is unreadable.');
+        }
+        // The shared legacy reader normalizes row values. A mutation must
+        // additionally prove its immediate raw projection before using that
+        // normalized map, so malformed IDs/types cannot become valid data.
+        foreach ($wpdb->last_result as $row) {
+            if (!is_object($row) || self::reservationPositiveId($row->post_id ?? null) !== $groupId
+                || ($row->meta_key ?? null) !== self::META_MIN_STAKE || !is_string($row->meta_value ?? null)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum projection is malformed or foreign.');
+            }
+        }
+        $values = $rows[$groupId][self::META_MIN_STAKE] ?? [];
+        foreach ($values as $value) {
+            if (self::normalizeStoredMinStake($value) === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is malformed.');
+            }
+        }
+        return $values;
+    }
+
+    /** The existing stored-value recognition, without a display fallback. */
+    public static function normalizeStoredMinStake(string $raw): ?string
+    {
+        $trimmed = trim($raw);
+        return is_numeric($trimmed) && (float) $trimmed > 0.0 ? $trimmed : null;
     }
 
     /**

@@ -386,9 +386,6 @@ final class ValidatorRepository
         }
 
         global $wpdb;
-        $table   = self::table();
-        $wallets = WalletRepository::table();
-        $chains  = ChainRepository::table();
 
         /**
          * @var list<object{
@@ -398,19 +395,7 @@ final class ValidatorRepository
          *     operator_address: string
          * }> $rows
          */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT v.id AS validator_id,
-                    c.slug AS chain_slug,
-                    c.name AS chain_name,
-                    v.operator_address AS operator_address
-               FROM {$table} v
-               JOIN {$wallets} w ON w.id = v.wallet_link_id
-               JOIN {$chains}  c ON c.id = v.chain_id
-              WHERE w.post_id = %d
-              ORDER BY c.name ASC
-              LIMIT 32",
-            $pageId
-        ));
+        $rows = $wpdb->get_results(self::pageBindingRowsSql($pageId, true, false));
 
         if (empty($rows)) {
             // Fallback: placeholder pages bind to a single validator via
@@ -423,19 +408,7 @@ final class ValidatorRepository
              *     operator_address: string
              * }> $rows
              */
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT v.id AS validator_id,
-                        c.slug AS chain_slug,
-                        c.name AS chain_name,
-                        v.operator_address AS operator_address
-                   FROM {$wpdb->postmeta} pm
-                   JOIN {$table} v  ON v.id = CAST(pm.meta_value AS UNSIGNED)
-                   JOIN {$chains} c ON c.id = v.chain_id
-                  WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                    AND pm.post_id  = %d
-                  LIMIT 1",
-                $pageId
-            ));
+            $rows = $wpdb->get_results(self::pageBindingRowsSql($pageId, false, false));
         }
 
         $out = [];
@@ -448,6 +421,74 @@ final class ValidatorRepository
             ];
         }
         return $out;
+    }
+
+    /**
+     * Same wallet-first binding set for community mutations, with unknown
+     * kept distinct from confirmed empty. A full extra sentinel refuses
+     * overflow/ambiguous fallback rather than selecting an unseen winner.
+     *
+     * @return list<object{validator_id:int,chain_slug:string,chain_name:string,operator_address:string}>
+     * @throws RepositoryReadFailure
+     */
+    public static function findAllByPageIdStrict(int $pageId): array
+    {
+        if ($pageId <= 0) {
+            return [];
+        }
+        $rows = self::strictPageBindingRows(self::pageBindingRowsSql($pageId, true, true), 32);
+        if ($rows === []) {
+            $rows = self::strictPageBindingRows(self::pageBindingRowsSql($pageId, false, true), 1);
+        }
+        $out = [];
+        $seen = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $id = self::brandingId($data['validator_id'] ?? null);
+            if (isset($seen[$id])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Duplicate validator binding row.');
+            }
+            $slug = $data['chain_slug'] ?? null;
+            $name = $data['chain_name'] ?? null;
+            $operator = $data['operator_address'] ?? null;
+            if (!is_string($slug) || !is_string($name) || !is_string($operator)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Malformed validator binding projection.');
+            }
+            $seen[$id] = true;
+            $out[] = (object) ['validator_id' => $id, 'chain_slug' => $slug, 'chain_name' => $name, 'operator_address' => $operator];
+        }
+        return $out;
+    }
+
+    /** The exact projection/predicates/order shared by legacy and strict reads. */
+    private static function pageBindingRowsSql(int $pageId, bool $wallet, bool $strict): ?string
+    {
+        global $wpdb;
+        $table = self::table();
+        $chains = ChainRepository::table();
+        $limit = $wallet ? ($strict ? 33 : 32) : ($strict ? 2 : 1);
+        $select = 'SELECT v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name, v.operator_address AS operator_address';
+        if ($wallet) {
+            $wallets = WalletRepository::table();
+            return $wpdb->prepare($select . " FROM {$table} v JOIN {$wallets} w ON w.id = v.wallet_link_id"
+                . " JOIN {$chains} c ON c.id = v.chain_id WHERE w.post_id = %d ORDER BY c.name ASC LIMIT {$limit}", $pageId);
+        }
+        return $wpdb->prepare($select . " FROM {$wpdb->postmeta} pm JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)"
+            . " JOIN {$chains} c ON c.id = v.chain_id WHERE pm.meta_key = '_bcc_onchain_validator_id' AND pm.post_id = %d LIMIT {$limit}", $pageId);
+    }
+
+    /** @return list<object> */
+    private static function strictPageBindingRows(?string $sql, int $maximum): array
+    {
+        if ($sql === null || $sql === '') {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator binding SQL unavailable.');
+        }
+        global $wpdb;
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > $maximum) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator binding rows unreadable or over bound.');
+        }
+        return $rows;
     }
 
     /**

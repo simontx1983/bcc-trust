@@ -6,6 +6,7 @@ namespace {
     if (!defined('ABSPATH')) { define('ABSPATH', sys_get_temp_dir() . '/'); }
     final class StrictBrandingWpdb
     {
+        public string $posts = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';
         public mixed $last_result = [];
