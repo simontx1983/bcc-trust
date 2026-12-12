@@ -567,12 +567,20 @@ final class HolderGroupsEndpoint
                 );
 
             case JoinResult::CODE_NOT_ELIGIBLE:
-                $hint = $this->buildNotEligibleHint($groupId, $result->minBalance ?? 1);
+                // The requirement is sent as data too (F-669, private
+                // tracker), so the frontend can word it without reading
+                // `error.message`. One read feeds both.
+                $minBalance     = max(1, $result->minBalance ?? 1);
+                $collectionName = $this->gateCollectionName($groupId);
                 return ApiResponse::error(
                     'bcc_permission_denied',
-                    $hint,
+                    $this->buildNotEligibleHint($collectionName, $minBalance),
                     403,
-                    ['reason_code' => 'not_eligible']
+                    [
+                        'reason_code'     => 'not_eligible',
+                        'min_balance'     => $minBalance,
+                        'collection_name' => $collectionName,
+                    ]
                 );
 
             case JoinResult::CODE_CHAIN_UNSUPPORTED:
@@ -625,18 +633,21 @@ final class HolderGroupsEndpoint
         );
     }
 
-    private function buildNotEligibleHint(int $groupId, int $minBalance): string
+    /** The gated collection's name, or null when none is linked or named. */
+    private function gateCollectionName(int $groupId): ?string
     {
         $config = GatedGroupRepository::getGateConfig($groupId);
-        $name   = null;
-        if ($config !== null && $config->collectionId !== null) {
-            $collections = CollectionRepository::findManyByIds([$config->collectionId]);
-            $row = $collections[$config->collectionId] ?? null;
-            if ($row !== null && !empty($row->collection_name)) {
-                $name = (string) $row->collection_name;
-            }
+        if ($config === null || $config->collectionId === null) {
+            return null;
         }
+        $collections = CollectionRepository::findManyByIds([$config->collectionId]);
+        $row = $collections[$config->collectionId] ?? null;
 
+        return $row !== null && !empty($row->collection_name) ? (string) $row->collection_name : null;
+    }
+
+    private function buildNotEligibleHint(?string $name, int $minBalance): string
+    {
         if ($minBalance > 1) {
             return $name !== null
                 ? sprintf('Hold at least %d %s NFTs to join this community.', $minBalance, $name)
