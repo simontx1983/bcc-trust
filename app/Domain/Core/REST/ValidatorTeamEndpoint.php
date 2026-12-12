@@ -228,6 +228,7 @@ final class ValidatorTeamEndpoint
             }
             if ($write) {
                 Reads::page($actor, $page);
+                Reads::authorizeMember($actor, $page);
             }
             return $handler($actor, $page);
         }, $write);

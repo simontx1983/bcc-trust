@@ -20,7 +20,8 @@ final class ValidatorTeamEndpointTest extends TestCase
         require_once __DIR__ . '/../Stubs/validator-team-endpoint-stubs.php';
         require_once __DIR__ . '/../../app/Domain/Core/REST/ValidatorTeamEndpoint.php';
         $GLOBALS['team_endpoint'] = ['actor' => 7, 'routes' => [], 'starts' => [], 'writes' => [], 'reads' => [],
-            'page_calls' => [], 'page_failure' => null, 'rate_calls' => [], 'rate_ok' => true, 'fail_after_write' => false,
+            'page_calls' => [], 'page_failure' => null, 'authorization_calls' => [], 'member_allowed' => true, 'binding_calls' => [],
+            'rate_calls' => [], 'rate_ok' => true, 'fail_after_write' => false,
             'member' => ['membership_id' => 40, 'page_id' => 10, 'user_id' => 22, 'role' => 'administrator'],
             'step_result' => ['ok' => true, 'step_up_id' => 'opaque-grant', 'expires_in' => 600, 'resend_after' => 0],
             'write_result' => ['ok' => true, 'membership_id' => 40, 'event_id' => 80]];
@@ -151,6 +152,7 @@ final class ValidatorTeamEndpointTest extends TestCase
         self::assertSame(200, $endpoint->accept($this->request())->get_status());
         self::assertSame(['declined' => true], $endpoint->decline($this->request())->get_data()['data']);
         self::assertSame([['accept', 7, 40], ['decline', 7, 40]], $GLOBALS['team_endpoint']['writes']);
+        self::assertSame([], $GLOBALS['team_endpoint']['authorization_calls']);
     }
 
     public function testCollectionsUseOnlyCurrentUserAndStrictBoundedCursorWithoutWriteBucket(): void
@@ -210,5 +212,22 @@ final class ValidatorTeamEndpointTest extends TestCase
             ['membership_not_found', 404, 'bcc_not_found', null], ['invite_not_possible', 409, 'bcc_conflict', 'invite_not_possible'],
             ['revert_stale', 409, 'bcc_conflict', 'revert_stale'], ['not_revertable', 409, 'bcc_conflict', 'not_revertable'],
             ['unavailable', 503, 'bcc_unavailable', null], ['private_unknown_failure', 503, 'bcc_unavailable', null]];
+    }
+
+    #[DataProvider('memberWrites')]
+    public function testTeamWriteAuthorizationIsConsistentBeforeTargetLookup(string $method, int $membershipId): void
+    {
+        $GLOBALS['team_endpoint']['member_allowed'] = false;
+        $request = $this->request(['current_password' => 'password'], ['membershipId' => (string) $membershipId]);
+        $this->assertError((new ValidatorTeamEndpoint())->$method($request), 403, 'bcc_forbidden');
+        self::assertSame([[7, 10]], $GLOBALS['team_endpoint']['authorization_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['binding_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['starts']);
+        self::assertSame([], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    public static function memberWrites(): array
+    {
+        return [['remove', 40], ['remove', 99], ['reconfirm', 40], ['reconfirm', 99]];
     }
 }

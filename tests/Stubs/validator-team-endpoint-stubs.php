@@ -55,6 +55,13 @@ namespace BCC\Trust\Core\Services {
             return ['page_id' => $page, 'title' => 'Example', 'slug' => 'example'];
         }
         public static function team(int $actor, int $page): array { $GLOBALS['team_endpoint']['reads'][] = ['team', $actor, $page]; return ['items' => []]; }
+        public static function authorizeMember(int $actor, int $page): void
+        {
+            $GLOBALS['team_endpoint']['authorization_calls'][] = [$actor, $page];
+            if (!$GLOBALS['team_endpoint']['member_allowed']) {
+                throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('forbidden', 403);
+            }
+        }
         public static function permissions(int $actor, int $page): array
         {
             self::resultGate();
@@ -63,6 +70,7 @@ namespace BCC\Trust\Core\Services {
         }
         public static function binding(int $page, int $id): array
         {
+            $GLOBALS['team_endpoint']['binding_calls'][] = [$page, $id];
             $member = $GLOBALS['team_endpoint']['member'];
             if ($member === null || $member['page_id'] !== $page || $member['membership_id'] !== $id) {
                 throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('membership_not_found', 404);

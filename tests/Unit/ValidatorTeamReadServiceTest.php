@@ -256,4 +256,20 @@ final class ValidatorTeamReadServiceTest extends TestCase
         try { ValidatorTeamReadService::team(7, 10); }
         finally { self::assertSame([], $GLOBALS['team_reads']['user_calls']); }
     }
+
+    public function testMemberPreflightRequiresALiveRole(): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => null, 'reconfirmed' => false];
+        $this->expectException(RelationshipRefusal::class);
+        $this->expectExceptionMessage('forbidden');
+        ValidatorTeamReadService::authorizeMember(7, 10);
+    }
+
+    public function testMemberPreflightRequiresCurrentEligibility(): void
+    {
+        $GLOBALS['team_reads']['eligible'] = false;
+        $this->expectException(RelationshipRefusal::class);
+        $this->expectExceptionMessage('forbidden');
+        ValidatorTeamReadService::authorizeMember(7, 10);
+    }
 }

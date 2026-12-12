@@ -77,6 +77,12 @@ final class ValidatorTeamReadService
         return $pages[$pageId];
     }
 
+    /** Live member preflight; the writer rechecks action policy under its locks. */
+    public static function authorizeMember(int $viewerId, int $pageId): void
+    {
+        self::place($viewerId, $pageId);
+    }
+
     /** @return TeamView */
     public static function team(int $viewerId, int $pageId): array
     {
