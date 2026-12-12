@@ -75,6 +75,8 @@ use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Support\KeysetCursor;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 
 if (!defined('ABSPATH')) {
@@ -89,6 +91,7 @@ if (!defined('ABSPATH')) {
  *     post_content: string,
  *     post_status: string,
  *     post_author: int|numeric-string,
+ *     post_parent: int|numeric-string,
  *     post_date_gmt: string,
  *     post_modified_gmt: string,
  *     is_pinned: int|numeric-string,
@@ -323,6 +326,32 @@ final class AnnouncementRepository
             return ['rows' => [], 'has_more' => false];
         }
 
+        return $this->listForAuthor($pageId, $operatorId, $statuses, $limit, $cursor);
+    }
+
+    /**
+     * Private rows for the actual authorized actor, never another author's
+     * drafts. Context is invocation-only and comes from the live page gate.
+     * @param list<string> $statuses
+     * @return Page
+     * @throws RepositoryException
+     */
+    public function listForActor(int $pageId, PagePowerContext $context, array $statuses, int $limit, ?string $cursor): array
+    {
+        if (!self::contextAllowsActor($pageId, $context)) {
+            return ['rows' => [], 'has_more' => false];
+        }
+        return $this->listForAuthor($pageId, $context->actorId, $statuses, $limit, $cursor);
+    }
+
+    /**
+     * One bounded SQL builder for owner and team author scopes.
+     * @param list<string> $statuses
+     * @return Page
+     * @throws RepositoryException
+     */
+    private function listForAuthor(int $pageId, int $authorId, array $statuses, int $limit, ?string $cursor): array
+    {
         $wanted = self::ownerStatuses($statuses);
         if ($wanted === []) {
             return ['rows' => [], 'has_more' => false];
@@ -335,14 +364,14 @@ final class AnnouncementRepository
         // error check lives in exactly one place.
         $limit  = self::clampLimit($limit);
         $fetch  = $limit + 1;
-        $params = [AnnouncementPostType::POST_TYPE, $pageId, $operatorId];
+        $params = [AnnouncementPostType::POST_TYPE, $pageId, $authorId];
 
         $where = [
             'p.post_type = %s',
             'p.post_parent = %d',
             'p.post_author = %d',
             // ⚠ NOT the public predicate — this read exists to return rows
-            // the public predicate refuses. The ownership binding above is
+            // the public predicate refuses. The author binding above is
             // what replaces it.
             AnnouncementVisibility::notArchivedSql($this->metaTable, 'p'),
         ];
@@ -467,10 +496,8 @@ final class AnnouncementRepository
      *     check on the row, not an authorization input — it can only
      *     narrow.
      *
-     * ⚠ No `post_status` filter. The owner may read their own row in any
-     * state, including a `blocked` one they cannot yet be shown as blocked
-     * (see {@see self::ownerStatuses()}). Withholding it would hide an
-     * operator's own content from them.
+     * Accepted announcement states remain readable, including blocked rows.
+     * Native auto-draft preparation is excluded until attribution is ready.
      *
      * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
      *
@@ -492,17 +519,43 @@ final class AnnouncementRepository
             return null;
         }
 
+        return $this->findForAuthor($pageId, $operatorId, $announcementId);
+    }
+
+    /**
+     * Actual-actor detail/readback after the live page-power gate. Native
+     * preparation rows remain unavailable even through the owner fallback.
+     * @throws RepositoryException
+     */
+    public function findForActor(int $pageId, PagePowerContext $context, int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0 || !self::contextAllowsActor($pageId, $context)) {
+            return null;
+        }
+        return $this->findForAuthor($pageId, $context->actorId, $announcementId);
+    }
+
+    /** @throws RepositoryException */
+    private function findForAuthor(int $pageId, int $authorId, int $announcementId): ?\stdClass
+    {
         $where = [
             'p.post_type = %s',
             'p.post_parent = %d',
             'p.ID = %d',
             'p.post_author = %d',
+            "p.post_status <> 'auto-draft'",
         ];
 
         return $this->findOne(
             $where,
-            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $operatorId]
+            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $authorId]
         );
+    }
+
+    private static function contextAllowsActor(int $pageId, PagePowerContext $context): bool
+    {
+        return $pageId > 0 && $context->pageId === $pageId && $context->actorId > 0
+            && $context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
     }
 
     /**
@@ -971,6 +1024,7 @@ final class AnnouncementRepository
                 p.post_content,
                 p.post_status,
                 p.post_author,
+                p.post_parent,
                 p.post_date_gmt,
                 p.post_modified_gmt,
                 ' . self::PINNED_EXPR . ' AS is_pinned,
