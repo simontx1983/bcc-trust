@@ -133,7 +133,7 @@ final class ValidatorTeamReadService
         $ids = [];
         foreach ($members as $member) {
             $ids[] = $member['user_id'];
-            if ($member['invited_by'] !== null) {
+            if (!$member['added_by_staff'] && $member['invited_by'] !== null) {
                 $ids[] = $member['invited_by'];
             }
         }
@@ -220,7 +220,7 @@ final class ValidatorTeamReadService
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'membership_result_changed');
         }
         $ids = [$member['user_id']];
-        if ($member['invited_by'] !== null) {
+        if (!$member['added_by_staff'] && $member['invited_by'] !== null) {
             $ids[] = $member['invited_by'];
         }
         return self::membershipDto($member, self::settings($pageId), self::users($ids, $viewerId));
@@ -235,7 +235,7 @@ final class ValidatorTeamReadService
         $pages = self::visiblePages(array_column($rows, 'page_id'), $viewerId);
         $ids = [];
         foreach ($rows as $row) {
-            if (isset($pages[$row['page_id']]) && $row['invited_by'] !== null) {
+            if (isset($pages[$row['page_id']]) && !$row['added_by_staff'] && $row['invited_by'] !== null) {
                 $ids[] = $row['invited_by'];
             }
         }
@@ -246,7 +246,7 @@ final class ValidatorTeamReadService
                 continue;
             }
             $items[] = ['membership_id' => $row['membership_id'], 'page' => $pages[$row['page_id']], 'role' => $row['role'],
-                'invited_by' => $row['invited_by'] === null ? null : ($users[$row['invited_by']] ?? null),
+                'invited_by' => $row['added_by_staff'] || $row['invited_by'] === null ? null : ($users[$row['invited_by']] ?? null),
                 'added_by_staff' => $row['added_by_staff'], 'invited_at' => self::iso($row['invited_at']),
                 'expires_at' => self::iso($row['expires_at'])];
         }
@@ -340,7 +340,7 @@ final class ValidatorTeamReadService
         }
         return ['membership_id' => $member['membership_id'], 'user' => $user, 'role' => $member['role'],
             'status' => $member['status'] === 'invited' ? 'pending' : 'active',
-            'added_by' => $member['invited_by'] === null ? null : ($users[$member['invited_by']] ?? null),
+            'added_by' => $member['added_by_staff'] || $member['invited_by'] === null ? null : ($users[$member['invited_by']] ?? null),
             'added_by_staff' => $member['added_by_staff'], 'invited_at' => self::iso($member['created_at']),
             'expires_at' => self::nullableIso($member['invite_expires_at']), 'accepted_at' => self::nullableIso($member['accepted_at']),
             'show_publicly' => $member['show_publicly'],

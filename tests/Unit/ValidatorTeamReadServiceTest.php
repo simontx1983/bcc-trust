@@ -77,6 +77,64 @@ final class ValidatorTeamReadServiceTest extends TestCase
         self::assertFalse($view['can']['invite_administrator']['allowed']);
     }
 
+    public function testStaffAddedTeamMemberKeepsGenericAttributionWithoutFetchingStaffIdentity(): void
+    {
+        $this->staffAddedMember();
+        $view = ValidatorTeamReadService::team(7, 10);
+        self::assertTrue($view['items'][0]['added_by_staff']);
+        self::assertNull($view['items'][0]['added_by']);
+        self::assertSame([[22]], $GLOBALS['team_reads']['user_calls']);
+        self::assertSame([[22]], $GLOBALS['team_reads']['privacy_prime']);
+        self::assertSame([[22]], $GLOBALS['team_reads']['cache_users']);
+    }
+
+    public function testStaffAddedMembershipReadbackIsGenericAndNormalInviterStillHasAReference(): void
+    {
+        $this->staffAddedMember();
+        $member = ValidatorTeamReadService::membership(7, 10, 40);
+        self::assertTrue($member['added_by_staff']);
+        self::assertNull($member['added_by']);
+        self::assertSame([[22]], $GLOBALS['team_reads']['user_calls']);
+        $GLOBALS['team_reads']['members'][0]['added_by_staff'] = false;
+        $member = ValidatorTeamReadService::membership(7, 10, 40);
+        self::assertSame(8, $member['added_by']['user_id']);
+        self::assertSame([22, 8], $GLOBALS['team_reads']['user_calls'][1]);
+    }
+
+    public function testStaffInvitesKeepGenericAttributionWithoutFetchingStaffIdentity(): void
+    {
+        $this->staffAddedMember();
+        $GLOBALS['team_reads']['invites'] = [['membership_id' => 40, 'page_id' => 10, 'role' => 'representative',
+            'invited_by' => 8, 'added_by_staff' => true, 'invited_at' => '2026-01-01 00:00:00', 'expires_at' => '2026-01-08 00:00:00']];
+        $view = ValidatorTeamReadService::invites(22, 0, 25);
+        self::assertTrue($view['items'][0]['added_by_staff']);
+        self::assertNull($view['items'][0]['invited_by']);
+        self::assertSame([], $GLOBALS['team_reads']['user_calls']);
+        self::assertSame([], $GLOBALS['team_reads']['privacy_prime']);
+        self::assertSame([], $GLOBALS['team_reads']['cache_users']);
+    }
+
+    public function testStaffAccountCanStillAppearAsAnIndependentTeamSubject(): void
+    {
+        $this->staffAddedMember();
+        $GLOBALS['team_reads']['members'][] = self::member(41, 8, 'representative', 'active');
+        $view = ValidatorTeamReadService::team(7, 10);
+        self::assertNull($view['items'][0]['added_by']);
+        self::assertSame(8, $view['items'][1]['user']['user_id']);
+        self::assertSame(7, $view['items'][1]['added_by']['user_id']);
+        self::assertSame([[22, 8, 7]], $GLOBALS['team_reads']['user_calls']);
+    }
+
+    private function staffAddedMember(): void
+    {
+        // The canonical staff producer retains the actual actor in invited_by.
+        $member = self::member(40, 22, 'administrator', 'active');
+        $member['invited_by'] = 8;
+        $member['added_by_staff'] = true;
+        $GLOBALS['team_reads']['members'] = [$member];
+        $GLOBALS['team_reads']['users'][8] = ['handle' => 'staff-account', 'display_name' => 'Staff account', 'user_login' => 'staff-login'];
+    }
+
     public function testPendingOnlyViewerDoesNotGetAReadGrant(): void
     {
         $GLOBALS['team_reads']['place'] = ['role' => null, 'reconfirmed' => false];
