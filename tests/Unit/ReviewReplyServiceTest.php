@@ -194,6 +194,90 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertCount(1, \ReplyWorld::$published);
     }
 
+    public function testATeamReplyUsesThePageIdentityAndOnlyAnAdmittedFourFieldByline(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'team response https://example.test/info');
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'administrator';
+        $service = self::service();
+        $bundle = $service->forReviews(self::OWNER, self::rows(self::VOTE))[self::VOTE];
+        $wire = $service->withAuthor($bundle['reply'], self::OWNER, []);
+        self::assertSame('page', $wire['author_kind']);
+        self::assertSame(self::VALIDATOR_PAGE, $wire['page']['id']);
+        self::assertSame('representative', $wire['posted_by']['role'], 'the recorded role survives a later role change');
+        self::assertSame(['user_id', 'handle', 'display_name', 'avatar_url'], array_keys($wire['posted_by']['user']));
+        self::assertSame(self::STRANGER, $wire['posted_by']['user']['user_id']);
+        foreach (['author', 'author_id', 'page_id', 'page_identity', 'poster_identity', 'as_page', 'email', 'wallets'] as $key) {
+            self::assertArrayNotHasKey($key, $wire);
+        }
+        self::assertSame(1, \ReplyWorld::$identityBatchCalls);
+        self::assertSame(1, \ReplyWorld::$posterBatchCalls, 'one poster batch is reused by the wire mapper');
+        self::assertSame([], ReviewReplyService::replyAuthorIds([self::VOTE => $bundle]), 'team posters are already batched separately, not prefetched again as primary authors');
+        self::assertSame(0, \ReplyWorld::$directIdentityReads, 'a list never falls back to the full Card');
+    }
+
+    public function testASharedTeamReplyKeepsTheRoleButNeverReadsThePersonalSummaryOrUnsafeLinks(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        \ReplyWorld::$teamSettings = ['representative' => ['links_unrestricted' => true]];
+        self::service()->create(self::STRANGER, self::VOTE, 'team https://example.test/info');
+        $service = self::service();
+        $reply = $service->forReviews(0, self::rows(self::VOTE))[self::VOTE]['reply'];
+        $wire = $service->withAuthor($reply, 0, []);
+        self::assertSame('page', $wire['author_kind']);
+        self::assertNull($wire['posted_by']['user']);
+        self::assertSame('representative', $wire['posted_by']['role']);
+        self::assertSame([['url' => 'https://example.test/info', 'interstitial' => true]], $wire['body_links']);
+        self::assertSame(0, \ReplyWorld::$summaryReads);
+    }
+
+    public function testAMissingTeamPageIdentityHidesTheReplyWithoutFreeingItsSlotOrUsingAFullCardFallback(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'team');
+        \ReplyWorld::$identityUnavailable = true;
+        $bundle = self::service()->forReviews(self::OPERATOR, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        self::assertSame('already_replied', $bundle['can_reply']['reason_code']);
+        self::assertSame(0, \ReplyWorld::$directIdentityReads);
+    }
+
+    public function testAStaleTeamReplyRetainsItsPageIdentityWithoutAnyCurrentAuthorGrant(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'stale team');
+        unset(\ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER]);
+        $service = self::service();
+        $bundle = $service->forReviews(self::STRANGER, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        $wire = $service->withAuthor($bundle['viewer_stale_reply'], self::STRANGER, []);
+        self::assertSame('page', $wire['author_kind']);
+        self::assertSame(self::VALIDATOR_PAGE, $wire['page']['id']);
+        self::assertFalse($wire['permissions']['can_edit']['allowed']);
+        self::assertTrue($wire['permissions']['can_delete']['allowed']);
+        self::assertSame(0, \ReplyWorld::$directIdentityReads);
+    }
+
+    public function testACorruptOlderAttributionCannotBeIgnoredWhenSelectingANewerReply(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'older team');
+        unset(\ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER]);
+        self::service()->create(self::OPERATOR, self::VOTE, 'new owner');
+        \ReplyWorld::$replies[self::VOTE][0]['attribution']['actor_user_id'] = self::OWNER;
+        $bundle = self::service()->forReviews(self::OPERATOR, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        self::assertNull($bundle['viewer_stale_reply']);
+        self::assertSame('unavailable', $bundle['can_reply']['reason_code']);
+        self::assertSame('bcc_unavailable', self::code(self::service()->update(self::OPERATOR, self::VOTE, 'edit')));
+        self::assertSame('new owner', \ReplyWorld::$replies[self::VOTE][1]['body']);
+    }
+
     public function testATeamBodyEditKeepsItsOriginalRoleAndRestampsOnlyTheBodyPolicy(): void
     {
         $this->onValidatorPage(self::OPERATOR);
@@ -614,6 +698,25 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertSame([], ReviewReplyService::replyAuthorIds($bundles), 'its author is never prefetched');
         self::assertSame('not_author', $bundles[self::VOTE]['reply']['permissions']['can_edit']['reason_code']);
         self::assertSame('not_author', $bundles[self::VOTE]['reply']['permissions']['can_delete']['reason_code']);
+    }
+
+    public function testAHiddenTeamPosterKeepsTheRecordedRoleWithoutHydratingTheirPersonalIdentity(): void
+    {
+        $this->pageAttributionWorld();
+        self::service()->delete(self::OPERATOR, self::VOTE);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::OWNER] = 'representative';
+        self::service()->create(self::OWNER, self::VOTE, 'the team answers');
+        $GLOBALS['__bcc_profile_access']['levels'][self::OWNER] = 40;
+        unset($GLOBALS['__bcc_fv']['visible'][self::OWNER]);
+        $service = self::service();
+        $reply = $service->forReviews(self::STRANGER, self::rows(self::VOTE), true)[self::VOTE]['reply'];
+        self::assertTrue($reply['as_page']);
+        $wire = $service->withAuthor($reply, self::STRANGER, []);
+        self::assertSame('page', $wire['author_kind']);
+        self::assertSame(self::VALIDATOR_PAGE, $wire['page']['id']);
+        self::assertSame(['user' => null, 'role' => 'representative', 'role_label' => 'Representative'], $wire['posted_by']);
+        self::assertSame(0, \ReplyWorld::$summaryReads);
+        self::assertArrayNotHasKey('author', $wire);
     }
 
     public function testTheMembersTabNeverKeepsAHiddenAuthorsReply(): void
