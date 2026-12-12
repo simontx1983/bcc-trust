@@ -13,6 +13,7 @@ use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\ValidatorContentAttribution as ContentAttribution;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PagePowerAccess;
@@ -655,7 +656,7 @@ final class ReviewReplyService
             try {
                 $page = array_key_exists('page_identity', $reply)
                     ? $reply['page_identity']
-                    : CardReviewsService::pageIdentity('validator', $reply['page_id'] ?? 0, $viewerId);
+                    : self::directTeamPageIdentity($reply['page_id'] ?? 0, $viewerId);
             } catch (RepositoryReadFailure|RelationshipRefusal) {
                 return null;
             }
@@ -698,6 +699,23 @@ final class ReviewReplyService
             'posted_by'   => null,
             'body_links'  => [],
         ];
+    }
+
+    /** The same strict identity producer for one committed mutation result.
+     * Current author powers are deliberately not an identity prerequisite:
+     * a removed author still needs a truthful view of their saved reply.
+     * @return PageIdentity|null
+     */
+    private static function directTeamPageIdentity(int $pageId, int $viewerId): ?array
+    {
+        if ($pageId <= 0) {
+            return null;
+        }
+        $fact = PagePowerReadRepository::validatorPageFacts([$pageId])[$pageId] ?? null;
+        if ($fact === null || !$fact['published']) {
+            return null;
+        }
+        return PageCardPrefetcher::identitiesForPublishedPages([$pageId => $fact['author_id']], $viewerId)[$pageId] ?? null;
     }
 
     /**

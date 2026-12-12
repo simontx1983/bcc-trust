@@ -42,7 +42,6 @@ namespace {
         public static bool $readFailsAfterPublish = false;
         public static bool $lockBusy = false;
         public static bool $identityUnavailable = false;
-        public static bool $directIdentityUnavailable = false;
         public static bool $directIdentityReadFails = false;
         public static bool $posterReadFails = false;
         public static int $identityBatchCalls = 0;
@@ -78,7 +77,6 @@ namespace {
             self::$readFailsAfterPublish = false;
             self::$lockBusy   = false;
             self::$identityUnavailable = false;
-            self::$directIdentityUnavailable = false;
             self::$directIdentityReadFails = false;
             self::$posterReadFails = false;
             self::$identityBatchCalls = 0;
@@ -369,6 +367,7 @@ namespace BCC\Trust\Core\Support {
         public static function identitiesForPublishedPages(array $pages, int $viewerId): array
         {
             ++\ReplyWorld::$identityBatchCalls;
+            if (\ReplyWorld::$directIdentityReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'strict_identity', 'injected'); }
             if (\ReplyWorld::$identityUnavailable) { return []; }
             $out = [];
             foreach ($pages as $id => $_owner) {
@@ -425,9 +424,7 @@ namespace BCC\Trust\Core {
                 public function getCard(string $kind, string $id, int $viewerId): ?array
                 {
                     ++\ReplyWorld::$directIdentityReads;
-                    if (\ReplyWorld::$directIdentityReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'identity', 'injected'); }
-                    return \ReplyWorld::$directIdentityUnavailable ? null : ['id' => (int) $id, 'card_kind' => $kind,
-                        'name' => 'Example validator', 'handle' => 'example-validator', 'crest' => ['image_url' => '']];
+                    throw new \LogicException('A team reply must never use legacy full-Card identity fallback.');
                 }
             };
         }
