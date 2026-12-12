@@ -69,6 +69,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
@@ -103,6 +104,8 @@ if (!defined('ABSPATH')) {
  */
 final class AnnouncementRepository
 {
+    use ProbesReads;
+
     /**
      * §4.32.4 limits. `DEFAULT` when the caller sends none, `MAX` as the
      * clamp — never an unbounded read (§2, and arch-guardrails checks
@@ -436,7 +439,7 @@ final class AnnouncementRepository
                  LIMIT %d';
         $params[] = $fetch;
 
-        return $this->runPage($sql, $params, $limit);
+        return $this->runPage($sql, $params, $limit, $pageId, $authorId);
     }
 
     // ── Single-row reads, for the detail route (§4.32.4) ─────────────────
@@ -476,7 +479,9 @@ final class AnnouncementRepository
 
         return $this->findOne(
             $where,
-            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId]
+            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId],
+            $pageId,
+            $announcementId
         );
     }
 
@@ -548,7 +553,10 @@ final class AnnouncementRepository
 
         return $this->findOne(
             $where,
-            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $authorId]
+            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $authorId],
+            $pageId,
+            $announcementId,
+            $authorId
         );
     }
 
@@ -568,7 +576,7 @@ final class AnnouncementRepository
      * @return \stdClass|null the row as the driver returns it
      * @throws RepositoryException when the read fails
      */
-    private function findOne(array $where, array $params): ?\stdClass
+    private function findOne(array $where, array $params, int $pageId, int $announcementId, ?int $authorId = null): ?\stdClass
     {
         global $wpdb;
 
@@ -582,15 +590,17 @@ final class AnnouncementRepository
         // present as "no such announcement" — the route turns null into a
         // 404, and a 404 caused by a DB fault is indistinguishable from a
         // genuine one.
-        $wpdb->last_error = '';
-        $row = $wpdb->get_row($wpdb->prepare($sql, ...$params));
-
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
+        $rows = self::trustedRows($wpdb->prepare($sql, ...$params));
+        if ($rows === null || !is_array($wpdb->last_result)) {
             throw new RepositoryException('announcement_read_failed');
         }
-
-        return $row instanceof \stdClass ? $row : null;
+        if ($rows === []) {
+            return null;
+        }
+        $row = $rows[0];
+        self::requireProjectedRow($row);
+        self::verifyBinding($row, $pageId, $authorId, $announcementId);
+        return $row;
     }
 
     // ── Batched comment counts (batch-then-shape, never per row) ─────────
@@ -949,7 +959,7 @@ final class AnnouncementRepository
                  LIMIT %d';
         $params[] = $fetch;
 
-        return $this->runPage($sql, $params, $limit);
+        return $this->runPage($sql, $params, $limit, $pageId);
     }
 
     /**
@@ -964,30 +974,66 @@ final class AnnouncementRepository
      * @return Page
      * @throws RepositoryException when the read fails
      */
-    private function runPage(string $sql, array $params, int $limit): array
+    private function runPage(string $sql, array $params, int $limit, int $pageId, ?int $authorId = null): array
     {
         global $wpdb;
 
         // ⚠⚠ FAIL-CLOSED. An errored read must not present as "this
         // validator has no announcements" — an empty bar looks normal, so
         // the failure would be invisible.
-        $wpdb->last_error = '';
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params));
-
-        // Local copy + strlen: PHPStan's wpdb stub narrows last_error to the
-        // literal '' (same note as PageReadModelRepository).
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
+        $rows = self::trustedRows($wpdb->prepare($sql, ...$params));
+        if ($rows === null || !is_array($wpdb->last_result)) {
             throw new RepositoryException('announcement_read_failed');
         }
-
-        $rows    = is_array($rows) ? array_values($rows) : [];
-        $hasMore = count($rows) > $limit;
+        $projected = [];
+        foreach ($rows as $row) {
+            self::requireProjectedRow($row);
+            self::verifyBinding($row, $pageId, $authorId);
+            $projected[] = $row;
+        }
+        $hasMore = count($projected) > $limit;
 
         return [
-            'rows'     => $hasMore ? array_slice($rows, 0, $limit) : $rows,
+            'rows'     => $hasMore ? array_slice($projected, 0, $limit) : $projected,
             'has_more' => $hasMore,
         ];
+    }
+
+    /**
+     * Confirm the canonical SQL projection without replacing its objects or
+     * dropping additional state, moderation and pagination columns.
+     * @phpstan-assert \stdClass&Row $row
+     */
+    private static function requireProjectedRow(mixed $row): void
+    {
+        if (!$row instanceof \stdClass
+            || (!is_int($row->ID ?? null) && (!is_string($row->ID ?? null) || !is_numeric($row->ID)))
+            || !is_string($row->post_title ?? null)
+            || !is_string($row->post_excerpt ?? null)
+            || !is_string($row->post_content ?? null)
+            || !is_string($row->post_status ?? null)
+            || (!is_int($row->post_author ?? null) && (!is_string($row->post_author ?? null) || !is_numeric($row->post_author)))
+            || (!is_int($row->post_parent ?? null) && (!is_string($row->post_parent ?? null) || !is_numeric($row->post_parent)))
+            || !is_string($row->post_date_gmt ?? null)
+            || !is_string($row->post_modified_gmt ?? null)
+            || (!is_int($row->is_pinned ?? null) && (!is_string($row->is_pinned ?? null) || !is_numeric($row->is_pinned)))
+            || !property_exists($row, 'archived_at') || ($row->archived_at !== null && !is_string($row->archived_at))
+            || !property_exists($row, 'comments_enabled') || ($row->comments_enabled !== null && !is_string($row->comments_enabled))
+            || !property_exists($row, 'publish_at') || ($row->publish_at !== null && !is_string($row->publish_at))
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
+    }
+
+    /** @param Row $row */
+    private static function verifyBinding(object $row, int $pageId, ?int $authorId = null, ?int $announcementId = null): void
+    {
+        if ((int) $row->post_parent !== $pageId
+            || ($authorId !== null && (int) $row->post_author !== $authorId)
+            || ($announcementId !== null && (int) $row->ID !== $announcementId)
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
     }
 
     /**

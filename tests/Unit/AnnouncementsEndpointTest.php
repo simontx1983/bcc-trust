@@ -748,8 +748,8 @@ final class AnnouncementsEndpointTest extends TestCase
      * making the 503 unreachable. Counting the pieces is not reaching the
      * answer.
      *
-     * This drives the REAL repository against a `$wpdb` whose reads set
-     * `last_error`, which is exactly what `runPage()` and `findOne()` inspect.
+     * This drives the real repository against a `$wpdb` read failure
+     * through the canonical probe used by both executors.
      * So the throw is the production throw.
      *
      * ⚠ The owner list is absent from this provider on purpose, not by
