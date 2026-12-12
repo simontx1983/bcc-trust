@@ -1154,7 +1154,11 @@ final class AnnouncementCapabilityResolverTest extends TestCase
             static fn (\ReflectionParameter $p): string => $p->getName(),
             (new \ReflectionMethod(Caps::class, 'forRow'))->getParameters()
         );
-        self::assertSame(['decision', 'row', 'viewer', 'featureEnabled'], $params);
+        self::assertSame(['decision', 'row', 'viewer', 'featureEnabled', 'context'], $params);
+        $context = (new \ReflectionMethod(Caps::class, 'forRow'))->getParameters()[4];
+        self::assertSame(PagePowerContext::class, $context->getType()?->getName());
+        self::assertTrue($context->allowsNull());
+        self::assertNull($context->getDefaultValue());
     }
 
     /**
