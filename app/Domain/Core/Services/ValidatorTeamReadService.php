@@ -208,6 +208,37 @@ final class ValidatorTeamReadService
     }
 
     /**
+     * Action scope precedes target lookup and credential binding. This is a
+     * transport preflight; the writer rechecks the same policy under lock.
+     * @return TeamMembership
+     */
+    public static function bindingForAction(int $viewerId, int $pageId, int $membershipId, string $action): array
+    {
+        $place = self::place($viewerId, $pageId);
+        $settings = self::settings($pageId);
+        $mayTarget = static fn (string $role): bool => match ($action) {
+            Teams::ACTION_REMOVE => Policy::mayRemove($place['role'], $role, $settings, $place['reconfirmed']),
+            Teams::ACTION_RECONFIRM => Policy::mayInvite($place['role'], $role, $settings, $place['reconfirmed']),
+            default => throw new \InvalidArgumentException('Unknown team target action.'),
+        };
+        $mayManage = false;
+        foreach (Policy::TEAM_ROLES as $role) {
+            if ($mayTarget($role)) {
+                $mayManage = true;
+                break;
+            }
+        }
+        if (!$mayManage) {
+            throw new RelationshipRefusal('role_not_allowed', 409);
+        }
+        $member = self::binding($pageId, $membershipId);
+        if (!$mayTarget($member['role'])) {
+            throw new RelationshipRefusal('membership_not_found', 404);
+        }
+        return $member;
+    }
+
+    /**
      * Refreshed write result; never used to authorize the preceding write.
      * @return Membership
      */

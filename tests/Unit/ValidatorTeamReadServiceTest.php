@@ -8,6 +8,7 @@ use BCC\Trust\Core\Services\ValidatorTeamReadService;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy as Policy;
 use BCC\Trust\Onchain\Services\RelationshipRefusal;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -22,7 +23,7 @@ final class ValidatorTeamReadServiceTest extends TestCase
         require_once __DIR__ . '/../../app/Domain/Core/Services/ValidatorTeamReadService.php';
         $GLOBALS['team_reads'] = ['hidden' => [], 'hidden_names' => [22], 'pages' => [10 => ['page_id' => 10, 'title' => 'Example', 'slug' => 'example']],
             'validator' => true, 'place' => ['role' => 'operator', 'reconfirmed' => true], 'places' => [], 'place_calls' => [], 'place_failure' => false, 'eligible' => true,
-            'settings' => [], 'members' => [self::member(40, 22, 'administrator', 'active'), self::member(41, 23, 'representative', 'invited')],
+            'settings' => [], 'binding_calls' => [], 'members' => [self::member(40, 22, 'administrator', 'active'), self::member(41, 23, 'representative', 'invited')],
             'events' => [], 'recovery_result' => null, 'revertable_calls' => [], 'privacy_prime' => [], 'cache_users' => [], 'meta_cache' => [], 'user_calls' => [],
             'user_read_failure' => false, 'invites' => [], 'active_teams' => [], 'list_calls' => [],
             'users' => [7 => ['handle' => 'owner', 'display_name' => 'u_owner', 'user_login' => 'u_owner'],
@@ -329,5 +330,80 @@ final class ValidatorTeamReadServiceTest extends TestCase
         $this->expectException(RelationshipRefusal::class);
         $this->expectExceptionMessage('forbidden');
         ValidatorTeamReadService::authorizeMember(7, 10);
+    }
+
+    #[DataProvider('targetActions')]
+    public function testTargetBindingDeniesNoPowerBeforeAnyMembershipRead(string $action): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => 'representative', 'reconfirmed' => true];
+        foreach ([40, 99] as $id) {
+            $this->assertTargetBindingRefusal($id, $action, 'role_not_allowed', 409);
+        }
+        self::assertSame([], $GLOBALS['team_reads']['binding_calls']);
+    }
+
+    #[DataProvider('targetActions')]
+    public function testRepresentativeManagerBindingIncludesPendingRepresentativesOnly(string $action): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => 'representative', 'reconfirmed' => true];
+        $GLOBALS['team_reads']['settings'] = Policy::DEFAULTS;
+        $GLOBALS['team_reads']['settings']['representative']['manage_representatives'] = true;
+        self::assertSame(41, ValidatorTeamReadService::bindingForAction(22, 10, 41, $action)['membership_id']);
+        $this->assertTargetBindingRefusal(40, $action, 'membership_not_found', 404);
+        $this->assertTargetBindingRefusal(99, $action, 'membership_not_found', 404);
+        self::assertSame([41, 40, 99], $GLOBALS['team_reads']['binding_calls']);
+    }
+
+    #[DataProvider('targetActions')]
+    public function testOwnerBindingPreservesBothCanonicalTargetRoles(string $action): void
+    {
+        self::assertSame(40, ValidatorTeamReadService::bindingForAction(7, 10, 40, $action)['membership_id']);
+        self::assertSame(41, ValidatorTeamReadService::bindingForAction(7, 10, 41, $action)['membership_id']);
+    }
+
+    public function testReconfirmBindingUsesCanonicalDominanceAndReconfirmationWhileRemoveStillWorks(): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => 'administrator', 'reconfirmed' => false];
+        $this->assertTargetBindingRefusal(41, 'reconfirm_team_member', 'role_not_allowed', 409);
+        self::assertSame([], $GLOBALS['team_reads']['binding_calls']);
+        self::assertSame(41, ValidatorTeamReadService::bindingForAction(22, 10, 41, 'remove_team_member')['membership_id']);
+        $GLOBALS['team_reads']['place']['reconfirmed'] = true;
+        $GLOBALS['team_reads']['settings'] = Policy::DEFAULTS;
+        $GLOBALS['team_reads']['settings']['administrator']['publish_announcements'] = false;
+        $this->assertTargetBindingRefusal(41, 'reconfirm_team_member', 'role_not_allowed', 409);
+        self::assertSame([41], $GLOBALS['team_reads']['binding_calls']);
+        $GLOBALS['team_reads']['settings']['administrator']['publish_announcements'] = true;
+        self::assertSame(41, ValidatorTeamReadService::bindingForAction(22, 10, 41, 'reconfirm_team_member')['membership_id']);
+    }
+
+    public function testTargetBindingFailsClosedBeforeReadingMembershipWhenSettingsAreUnavailable(): void
+    {
+        $GLOBALS['team_reads']['settings'] = null;
+        $this->expectException(RepositoryReadFailure::class);
+        try { ValidatorTeamReadService::bindingForAction(7, 10, 40, 'remove_team_member'); }
+        finally { self::assertSame([], $GLOBALS['team_reads']['binding_calls']); }
+    }
+
+    public function testTargetBindingCannotBypassLiveMemberAuthority(): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => null, 'reconfirmed' => false];
+        $this->assertTargetBindingRefusal(40, 'remove_team_member', 'forbidden', 403);
+        self::assertSame([], $GLOBALS['team_reads']['binding_calls']);
+    }
+
+    public static function targetActions(): array
+    {
+        return [['remove_team_member'], ['reconfirm_team_member']];
+    }
+
+    private function assertTargetBindingRefusal(int $membershipId, string $action, string $reason, int $status): void
+    {
+        try {
+            ValidatorTeamReadService::bindingForAction(22, 10, $membershipId, $action);
+            self::fail('Expected a canonical target refusal.');
+        } catch (RelationshipRefusal $e) {
+            self::assertSame($reason, $e->reason);
+            self::assertSame($status, $e->status);
+        }
     }
 }

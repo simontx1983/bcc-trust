@@ -107,7 +107,7 @@ final class ValidatorTeamEndpoint
             if ($body !== null && !is_array($body)) {
                 return self::invalid('body');
             }
-            $member = Reads::binding($page, $id);
+            $member = Reads::bindingForAction($actor, $page, $id, Teams::ACTION_REMOVE);
             $step = self::password($body ?? [], $actor, Teams::ACTION_REMOVE, $page, $member['user_id'], $member['role']);
             if ($step instanceof WP_REST_Response) {
                 return $step;
@@ -128,7 +128,7 @@ final class ValidatorTeamEndpoint
             if (!is_array($body)) {
                 return self::invalid('current_password');
             }
-            $member = Reads::binding($page, $id);
+            $member = Reads::bindingForAction($actor, $page, $id, Teams::ACTION_RECONFIRM);
             $step = self::password($body, $actor, Teams::ACTION_RECONFIRM, $page, $member['user_id'], $member['role'], true);
             if ($step instanceof WP_REST_Response) {
                 return $step;

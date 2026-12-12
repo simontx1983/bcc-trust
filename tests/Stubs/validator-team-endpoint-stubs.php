@@ -77,6 +77,18 @@ namespace BCC\Trust\Core\Services {
             }
             return $member;
         }
+        public static function bindingForAction(int $actor, int $page, int $id, string $action): array
+        {
+            $GLOBALS['team_endpoint']['scope_calls'][] = [$actor, $page, $id, $action];
+            if (!$GLOBALS['team_endpoint']['management_allowed']) {
+                throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('role_not_allowed', 409);
+            }
+            $member = self::binding($page, $id);
+            if (!$GLOBALS['team_endpoint']['target_allowed']) {
+                throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('membership_not_found', 404);
+            }
+            return $member;
+        }
         public static function membership(int $actor, int $page, int $id): array { self::resultGate(); return ['membership_id' => $id, 'user' => ['user_id' => 22]]; }
         private static function resultGate(): void
         {

@@ -21,6 +21,7 @@ final class ValidatorTeamEndpointTest extends TestCase
         require_once __DIR__ . '/../../app/Domain/Core/REST/ValidatorTeamEndpoint.php';
         $GLOBALS['team_endpoint'] = ['actor' => 7, 'routes' => [], 'starts' => [], 'writes' => [], 'reads' => [],
             'page_calls' => [], 'page_failure' => null, 'authorization_calls' => [], 'member_allowed' => true, 'binding_calls' => [],
+            'scope_calls' => [], 'management_allowed' => true, 'target_allowed' => true,
             'rate_calls' => [], 'rate_ok' => true, 'fail_after_write' => false,
             'member' => ['membership_id' => 40, 'page_id' => 10, 'user_id' => 22, 'role' => 'administrator'],
             'step_result' => ['ok' => true, 'step_up_id' => 'opaque-grant', 'expires_in' => 600, 'resend_after' => 0],
@@ -222,8 +223,49 @@ final class ValidatorTeamEndpointTest extends TestCase
         $this->assertError((new ValidatorTeamEndpoint())->$method($request), 403, 'bcc_forbidden');
         self::assertSame([[7, 10]], $GLOBALS['team_endpoint']['authorization_calls']);
         self::assertSame([], $GLOBALS['team_endpoint']['binding_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['scope_calls']);
         self::assertSame([], $GLOBALS['team_endpoint']['starts']);
         self::assertSame([], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    #[DataProvider('memberWrites')]
+    public function testNoManagementPowerDeniesBeforeTargetBindingCredentialsAndWriter(string $method, int $membershipId): void
+    {
+        $GLOBALS['team_endpoint']['management_allowed'] = false;
+        $request = $this->request(['current_password' => 'password'], ['membershipId' => (string) $membershipId]);
+        $this->assertError((new ValidatorTeamEndpoint())->$method($request), 409, 'bcc_conflict', 'role_not_allowed');
+        self::assertSame([[7, 10]], $GLOBALS['team_endpoint']['authorization_calls']);
+        self::assertSame([[7, 10, $membershipId, $method . '_team_member']], $GLOBALS['team_endpoint']['scope_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['binding_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['starts']);
+        self::assertSame([], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    #[DataProvider('memberWrites')]
+    public function testTargetOutsideActionScopeUsesMissingResponseBeforeCredentialsOrWriter(string $method, int $membershipId): void
+    {
+        $GLOBALS['team_endpoint']['target_allowed'] = false;
+        $request = $this->request(['current_password' => 'password'], ['membershipId' => (string) $membershipId]);
+        $this->assertError((new ValidatorTeamEndpoint())->$method($request), 404, 'bcc_not_found');
+        self::assertSame([[10, $membershipId]], $GLOBALS['team_endpoint']['binding_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['starts']);
+        self::assertSame([], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    #[DataProvider('targetMethods')]
+    public function testAllowedPendingRepresentativeStillReachesCanonicalWriter(string $method): void
+    {
+        $GLOBALS['team_endpoint']['member']['role'] = 'representative';
+        $GLOBALS['team_endpoint']['member']['status'] = 'invited';
+        $response = (new ValidatorTeamEndpoint())->$method($this->request(['current_password' => 'password']));
+        self::assertSame(200, $response->get_status());
+        self::assertSame([['password', null, 7, $method . '_team_member', 10, 22, 'representative']], $GLOBALS['team_endpoint']['starts']);
+        self::assertSame([[$method, 7, 10, 40, 'opaque-grant']], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    public static function targetMethods(): array
+    {
+        return [['remove'], ['reconfirm']];
     }
 
     public static function memberWrites(): array

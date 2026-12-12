@@ -32,6 +32,7 @@ namespace BCC\Trust\Onchain\Repositories {
         public static function liveTeamMembershipsForPageStrict(int $page, int $now): array { return $GLOBALS['team_reads']['members']; }
         public static function teamMembershipStrict(int $id): ?array
         {
+            $GLOBALS['team_reads']['binding_calls'][] = $id;
             foreach ($GLOBALS['team_reads']['members'] as $member) {
                 if ($member['membership_id'] === $id) { return $member; }
             }
@@ -60,6 +61,8 @@ namespace BCC\Trust\Onchain\Services {
     final class ValidatorLinkTargetCheck { public static function eligible(int $id): bool { return $GLOBALS['team_reads']['eligible']; } }
     final class ValidatorTeamService
     {
+        public const ACTION_REMOVE = 'remove_team_member';
+        public const ACTION_RECONFIRM = 'reconfirm_team_member';
         public static function placeOnPage(int $viewer, int $page): array
         {
             $GLOBALS['team_reads']['place_calls'][] = [$viewer, $page];
