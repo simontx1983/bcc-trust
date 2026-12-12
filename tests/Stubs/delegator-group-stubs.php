@@ -170,19 +170,6 @@ namespace {
         }
     }
 
-    if (!class_exists('PeepSoUser', false)) {
-        final class PeepSoUser
-        {
-            private function __construct(private int $id) {}
-            public static function get_instance(int $id): self { return new self($id); }
-            public function get_user_role(): string
-            {
-                // Unknown native account state must not become a member.
-                return $GLOBALS['__bcc_peepso_roles'][$this->id] ?? '';
-            }
-        }
-    }
-
     /**
      * Writes what PeepSo's constructor writes that the code under test reads
      * back: the post, and the owner's member row.

@@ -93,6 +93,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
             define('BCC_ENCRYPTION_KEY', 'page-claim-integration-test-key');
         }
         require_once dirname(__DIR__) . '/Stubs/delegator-group-stubs.php';
+        require_once dirname(__DIR__) . '/Stubs/delegator-provisioning-account-stubs.php';
         // F-296: the bell reads exclude blocked members, fail-closed.
         $this->ensurePeepSoBlocksTable();
 

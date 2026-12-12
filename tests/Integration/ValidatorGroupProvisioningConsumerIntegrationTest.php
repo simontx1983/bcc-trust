@@ -40,6 +40,7 @@ final class ValidatorGroupProvisioningConsumerIntegrationTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/../Stubs/delegator-group-stubs.php';
+        require_once __DIR__ . '/../Stubs/delegator-provisioning-account-stubs.php';
         global $wpdb;
         $GLOBALS['__bcc_current_user'] = self::ACTOR;
         $GLOBALS['__bcc_actions'] = $GLOBALS['__bcc_hooks'] = $GLOBALS['__bcc_posts'] = $GLOBALS['__bcc_usermeta'] = [];
