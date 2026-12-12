@@ -1501,6 +1501,7 @@ final class Plugin
         \BCC\Trust\Core\REST\MePostAnalyticsEndpoint::register();
         // Operator dashboard: the viewer's verified validator pages (§4)
         \BCC\Trust\Core\REST\MeValidatorPagesEndpoint::register();
+        \BCC\Trust\Core\REST\ValidatorTeamEndpoint::register();
         // Shared operator profile editor and per-validator overrides.
         \BCC\Trust\Onchain\REST\OperatorProfileEndpoint::register();
 
@@ -1964,6 +1965,12 @@ final class Plugin
         \BCC\Trust\Core\REST\AdminValidatorWriteEndpoint::register();
     }
 
+    /** Register post-commit team mail without dropping its optional event identity. */
+    public function registerValidatorTeamListeners(): void
+    {
+        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\AccountSecurityMailer::class, 'validatorTeamChanged'], 10, 8);
+    }
+
     /**
      * Register all async job handlers in one place.
      *
@@ -1975,6 +1982,8 @@ final class Plugin
      */
     public function registerAsyncJobs(): void
     {
+        $this->registerValidatorTeamListeners();
+
         // ── Post-vote pipeline ──────────────────────────────────────────
 
         // Fraud re-analysis (async, delegates to FraudDetector)
