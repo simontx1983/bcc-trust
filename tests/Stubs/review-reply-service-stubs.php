@@ -41,6 +41,11 @@ namespace {
         public static bool $restampFails = false;
         public static bool $readFailsAfterPublish = false;
         public static bool $lockBusy = false;
+        public static bool $identityUnavailable = false;
+        public static bool $directIdentityUnavailable = false;
+        public static int $identityBatchCalls = 0;
+        public static int $directIdentityReads = 0;
+        public static int $summaryReads = 0;
         public static ?\Closure $onPageLock = null;
         /** @var list<string> */
         public static array $locks = [];
@@ -69,6 +74,11 @@ namespace {
             self::$restampFails = false;
             self::$readFailsAfterPublish = false;
             self::$lockBusy   = false;
+            self::$identityUnavailable = false;
+            self::$directIdentityUnavailable = false;
+            self::$identityBatchCalls = 0;
+            self::$directIdentityReads = 0;
+            self::$summaryReads = 0;
             self::$onPageLock = null;
             self::$teamSettings = [];
             self::$livePlaceReads = 0;
@@ -330,6 +340,19 @@ namespace BCC\Trust\Core\Services\Feed {
 }
 
 namespace BCC\Trust\Core\Support {
+    final class PageCardPrefetcher
+    {
+        public static function identitiesForPublishedPages(array $pages, int $viewerId): array
+        {
+            ++\ReplyWorld::$identityBatchCalls;
+            if (\ReplyWorld::$identityUnavailable) { return []; }
+            $out = [];
+            foreach ($pages as $id => $_owner) {
+                $out[$id] = ['id' => $id, 'card_kind' => 'validator', 'name' => 'Example validator', 'handle' => 'example-validator', 'avatar_url' => ''];
+            }
+            return $out;
+        }
+    }
     if (!class_exists(__NAMESPACE__ . '\\PageAccess', false)) {
         final class PageAccess
         {
@@ -346,6 +369,42 @@ namespace BCC\Trust\Core\Support {
                 foreach ($pairs as $pair) { $out[$pair['page_id'] . ':' . $pair['user_id']] = true; }
                 return $out;
             }
+        }
+    }
+}
+
+namespace BCC\Trust\Core {
+    final class Plugin
+    {
+        public static function instance(): self { return new self(); }
+        public function reviewReplyService(): \BCC\Trust\Core\Services\ReviewReplyService
+        {
+            return new \BCC\Trust\Core\Services\ReviewReplyService(
+                new \BCC\Trust\Core\Repositories\VoteRepository(), new \BCC\Trust\Core\Repositories\ReviewReplyRepository(),
+                new \BCC\Trust\Core\Services\Feed\ActivityStreamWriter(), new \BCC\Trust\Core\Services\PageOwnerResolver()
+            );
+        }
+        public function userViewService(): object
+        {
+            return new class {
+                public function getSummary(int $userId, int $viewerId, ?array $prefetched = null): array
+                {
+                    ++\ReplyWorld::$summaryReads;
+                    return ['id' => $userId, 'handle' => 'member-' . $userId, 'display_name' => 'Example member', 'avatar_url' => null,
+                        'email' => 'private@example.invalid', 'wallets' => ['private'], 'rank' => 77];
+                }
+            };
+        }
+        public function cardViewService(): object
+        {
+            return new class {
+                public function getCard(string $kind, string $id, int $viewerId): ?array
+                {
+                    ++\ReplyWorld::$directIdentityReads;
+                    return \ReplyWorld::$directIdentityUnavailable ? null : ['id' => (int) $id, 'card_kind' => $kind,
+                        'name' => 'Example validator', 'handle' => 'example-validator', 'crest' => ['image_url' => '']];
+                }
+            };
         }
     }
 }

@@ -79,6 +79,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-type Flag string
  * @phpstan-type Stat array{key: string, label: string, value: string, raw: int|float|string, format: string}
  * @phpstan-type Permission array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
+ * @phpstan-type PageIdentity array{id:int,card_kind:string,name:string,handle:string,avatar_url:string}
  * @phpstan-type Action array{method: string, href: string, body?: array<string, mixed>, idempotent: bool, requires_auth: bool}
  *
  * The page-card prefetch bundle produced by
@@ -88,6 +89,8 @@ if (!defined('ABSPATH')) {
  * how getSummary treats the MemberSummaryPrefetcher map.
  *
  * @phpstan-type PageCardPrefetch array{
+ *   posts?: array<int,\WP_Post>,
+ *   page_types?: array<int,string>,
  *   read_models?: array<int, PageReadModelRow>,
  *   claimed_pages?: array<int, bool>,
  *   viewer_claims?: array<int, ClaimRow>,
@@ -98,6 +101,7 @@ if (!defined('ABSPATH')) {
  *   attestation_active_counts?: array<int, int>,
  *   attestation_revoked_counts?: array<int, int>,
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
+ *   validator_logos?: array<int,string>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
  *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
@@ -213,6 +217,32 @@ final class CardViewService
     }
 
     /**
+     * Only named identity from a caller's already-admitted published pages.
+     * Unlike the full Card this does not resolve any control or authority.
+     * A missing list fact has no single-page fallback read.
+     *
+     * @phpstan-param PageCardPrefetch $prefetched
+     * @return PageIdentity|null
+     */
+    public function getPageIdentityForList(string $kind, int $pageId, array $prefetched): ?array
+    {
+        $post = $prefetched['posts'][$pageId] ?? null;
+        $storedType = $prefetched['page_types'][$pageId] ?? null;
+        if (!$post instanceof \WP_Post || (int) $post->ID !== $pageId
+            || $post->post_type !== 'peepso-page' || $post->post_status !== 'publish'
+            || $storedType === null || PageTypeMap::kindForStoredPageType($storedType) !== $kind
+            || !array_key_exists('validator_rows', $prefetched)
+            || !array_key_exists('validator_logos', $prefetched)
+            || !array_key_exists('operator_profiles', $prefetched)
+        ) {
+            return null;
+        }
+        return self::pageIdentityFromParts($post, $kind, $prefetched['validator_rows'][$pageId] ?? [],
+            $prefetched['validator_logos'][$pageId] ?? null,
+            $kind === 'validator' ? self::operatorProfileLogoUrl($prefetched['operator_profiles'][$pageId] ?? null) : null);
+    }
+
+    /**
      * `$prefetched` (when non-null) is the shared PageCardPrefetcher
      * bundle; every per-card read below prefers its map and falls back
      * to the existing single-page query when the key is absent — the
@@ -246,12 +276,7 @@ final class CardViewService
             return null;
         }
 
-        $actualPageType = (string) get_post_meta($post->ID, '_bcc_page_type', true);
-        // The default for legacy pages without the meta is 'builder' —
-        // mirror PageReadModelRepository::COLUMNS default.
-        if ($actualPageType === '') {
-            $actualPageType = 'builder';
-        }
+        $actualPageType = PageTypeMap::effectivePageType((string) get_post_meta($post->ID, '_bcc_page_type', true));
         if ($actualPageType !== $expectedPageType) {
             // URL kind doesn't match the page's actual type — return 404
             // rather than serve a mistyped card.
@@ -441,13 +466,8 @@ final class CardViewService
         // directory pays nothing. Only a single-card read falls through to a
         // query, and only for a validator - a project or creator card must
         // not pay for a lookup that cannot apply to it.
-        if ($kind === 'validator') {
-            $moniker = is_array($validatorRows)
-                ? (isset($validatorRows[0]->moniker) ? (string) $validatorRows[0]->moniker : null)
-                : ValidatorRepository::findMonikerByPageId($pageId);
-
-            $name = self::preferMoniker($moniker, $name);
-        }
+        $identity = self::pageIdentityFromParts($post, $kind, $validatorRows, $validatorLogo, $operatorProfileLogo);
+        $name = $identity['name'];
 
         $claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);
 
@@ -565,7 +585,7 @@ final class CardViewService
                 $name,
                 'tier',
                 $rep['reputation_tier'],
-                self::resolvePageAvatarUrl($pageId, $validatorRows, $validatorLogo, $operatorProfileLogo)
+                $identity['avatar_url']
             ),
             'stats'               => self::buildPageStats($trustScore, $rm),
             // Where a message to this entity would GO — the frontend
@@ -2207,6 +2227,25 @@ final class CardViewService
         // uploaded before this size existed.
         $url = wp_get_attachment_image_url($attachmentId, 'medium');
         return is_string($url) && $url !== '' ? $url : null;
+    }
+
+    /**
+     * The same composition for a full Card and an identity-only projection.
+     * Null rows are the existing direct-card mode; list mode supplies a map.
+     *
+     * @param list<ValidatorCardRow>|null $rows
+     * @return PageIdentity
+     */
+    private static function pageIdentityFromParts(\WP_Post $post, string $kind, ?array $rows, ?string $logo, ?string $profileLogo): array
+    {
+        $pageId = (int) $post->ID;
+        $name = (string) $post->post_title;
+        if ($kind === 'validator') {
+            $moniker = $rows !== null ? ($rows[0]->moniker ?? null) : ValidatorRepository::findMonikerByPageId($pageId);
+            $name = self::preferMoniker($moniker, $name);
+        }
+        return ['id' => $pageId, 'card_kind' => $kind, 'name' => $name, 'handle' => (string) $post->post_name,
+            'avatar_url' => self::resolvePageAvatarUrl($pageId, $rows, $logo, $profileLogo)];
     }
 
     /**

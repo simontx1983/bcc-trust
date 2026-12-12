@@ -138,6 +138,8 @@ final class CardReviewsWithReplyTest extends TestCase
             'edited_at'   => null,
             'feed_id'     => 'feed_' . (9100 + self::HIDDEN_AUTHOR),
             'permissions' => $reply['permissions'],
+            'posted_by'   => null,
+            'body_links'  => [],
         ], $item['reply'], 'exactly these keys, in this order');
 
         $keys = self::allKeys($item['reply']);
@@ -147,6 +149,25 @@ final class CardReviewsWithReplyTest extends TestCase
         self::assertNotContains('as_page', $keys, 'the internal marker never reaches the wire');
         self::assertNotContains(self::HIDDEN_AUTHOR, self::allScalars($item['reply']), 'the author id appears nowhere');
         self::assertSame([], Plugin::$withAuthorCalls, 'the person is never even hydrated');
+    }
+
+    public function testAHiddenTeamReplyUsesItsPrefetchedValidatorIdentityAndKeepsItsRole(): void
+    {
+        $reply = self::reply(self::HIDDEN_AUTHOR, 'team response');
+        $reply['as_page'] = true;
+        $reply['page_identity'] = self::page();
+        $reply['posted_by'] = ['user' => ['user_id' => self::HIDDEN_AUTHOR], 'role' => 'representative', 'role_label' => 'Representative'];
+        $reply['body_links'] = [['url' => 'https://example.test/info', 'interstitial' => true]];
+        $bundle = ['reply' => $reply, 'viewer_stale_reply' => null, 'can_reply' => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable']];
+        $item = CardReviewsService::withReply(['id' => 70], $bundle, 503, null);
+        self::assertSame(self::page(), $item['reply']['page']);
+        self::assertSame(['user' => null, 'role' => 'representative', 'role_label' => 'Representative'], $item['reply']['posted_by']);
+        self::assertSame($reply['body_links'], $item['reply']['body_links']);
+        self::assertSame([], Plugin::$withAuthorCalls);
+        self::assertArrayNotHasKey('page_identity', $item['reply']);
+        self::assertNotContains(self::HIDDEN_AUTHOR, self::allScalars($item['reply']));
+        unset($bundle['reply']['page_identity']);
+        self::assertNull(CardReviewsService::withReply(['id' => 70], $bundle, 503, null, self::page())['reply'], 'missing team identity never falls back to a separately supplied page');
     }
 
     public function testAReplyMarkedAsPageIsNotShownWithoutThePage(): void

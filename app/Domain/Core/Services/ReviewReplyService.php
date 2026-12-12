@@ -9,6 +9,7 @@ use BCC\Trust\Core\Repositories\ReviewReplyRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\Feed\ActivityStreamWriter;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Core\Support\ValidatorContentAttribution as ContentAttribution;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
@@ -54,7 +55,13 @@ if (!defined('ABSPATH')) {
  * ActivityStreamWriter::publishReviewReply().
  * @phpstan-type PowerProjection array{pages:array<int,int>,published_pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
  * @phpstan-import-type PostedBy from ContentAttribution
- * @phpstan-type ReplyView array{id:int,body:string,author_id:int,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,as_page?:true,page_id?:int,posted_by?:PostedBy|null,body_links?:list<array{url:string,interstitial:bool}>}
+ * @phpstan-import-type PageIdentity from CardViewService
+ * @phpstan-type ReplyView array{id:int,body:string,author_id:int,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,as_page?:true,page_id?:int,page_identity?:PageIdentity|null,posted_by?:PostedBy|null,body_links?:list<array{url:string,interstitial:bool}>}
+ * @phpstan-type MemberReplyWire array{id:int,body:string,author_kind:'member',author:array<string,mixed>,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,posted_by:null,body_links:list<array{url:string,interstitial:bool}>}
+ * @phpstan-type PageReplyWire array{id:int,body:string,author_kind:'page',page:PageIdentity,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,posted_by:PostedBy|null,body_links:list<array{url:string,interstitial:bool}>}
+ * @phpstan-type ReplyWire MemberReplyWire|PageReplyWire
+ * @phpstan-type ReplyFailure array{error:string,message:string,data?:array{reason:'result_unavailable',committed:true}}
+ * @phpstan-type MutationResult array{reply:ReplyView}|array{deleted:true}|ReplyFailure
  */
 final class ReviewReplyService
 {
@@ -141,6 +148,7 @@ final class ReviewReplyService
                     $pairs[$pageId . ':' . $viewerId] = ['page_id' => $pageId, 'user_id' => $viewerId];
                 }
                 foreach ($byVote[$review['id']] ?? [] as $candidate) {
+                    self::assertAttributionFor($candidate, $pageId);
                     if ($candidate['author_id'] > 0) {
                         $pairs[$pageId . ':' . $candidate['author_id']] = ['page_id' => $pageId, 'user_id' => $candidate['author_id']];
                     }
@@ -210,6 +218,32 @@ final class ReviewReplyService
             }
         }
 
+        // Team bodies stand under the validator's identity. Reuse the same
+        // invocation's confirmed publication facts, even for a stale author
+        // who has no current power context. Missing identity never selects a
+        // personal byline or frees the page's already-occupied reply slot.
+        $teamPages = [];
+        foreach ($out as $bundle) {
+            foreach ([$bundle['reply'], $bundle['viewer_stale_reply']] as $reply) {
+                if ($reply !== null && ($reply['posted_by'] ?? null) !== null && isset($reply['page_id'])) {
+                    $teamPages[$reply['page_id']] = true;
+                }
+            }
+        }
+        if ($teamPages !== []) {
+            $identities = PageCardPrefetcher::identitiesForPublishedPages(
+                array_intersect_key($facts['published_pages'] ?? [], $teamPages), $viewerId
+            );
+            foreach ($out as $voteId => $bundle) {
+                foreach (['reply', 'viewer_stale_reply'] as $key) {
+                    $reply = $bundle[$key];
+                    if ($reply !== null && ($reply['posted_by'] ?? null) !== null) {
+                        $identity = $identities[$reply['page_id'] ?? 0] ?? null;
+                        $out[$voteId][$key] = $identity === null ? null : $reply + ['page_identity' => $identity];
+                    }
+                }
+            }
+        }
         return $out;
     }
 
@@ -334,7 +368,7 @@ final class ReviewReplyService
     // ── writes ───────────────────────────────────────────────────────────
 
     /**
-     * @return array{reply: ReplyView}|array{error: string, message: string}
+     * @return array{reply: ReplyView}|ReplyFailure
      */
     public function create(int $viewerId, int $voteId, string $body): array
     {
@@ -457,7 +491,7 @@ final class ReviewReplyService
      * The author edits their reply — only while they still answer for the
      * page (hand-over rule) and only while it is not moderation-hidden.
      *
-     * @return array{reply: ReplyView}|array{error: string, message: string}
+     * @return array{reply: ReplyView}|ReplyFailure
      */
     public function update(int $viewerId, int $voteId, string $body): array
     {
@@ -498,7 +532,7 @@ final class ReviewReplyService
         }
     }
 
-    /** @return array{reply: ReplyView}|array{error:string,message:string} */
+    /** @return array{reply: ReplyView}|ReplyFailure */
     private function updateInPage(int $viewerId, int $voteId, int $pageId, string $clean, ?PagePowerContext $context = null): array
     {
         $reply = $this->replies->findForVoteByAuthor($voteId, $viewerId);
@@ -553,7 +587,7 @@ final class ReviewReplyService
      * and answers exactly like no reply. Not gated on suspension: removing
      * one's own words is never the abuse a suspension exists to stop.
      *
-     * @return array{deleted: true}|array{error: string, message: string}
+     * @return array{deleted: true}|ReplyFailure
      */
     public function delete(int $viewerId, int $voteId): array
     {
@@ -576,19 +610,49 @@ final class ReviewReplyService
     }
 
     /**
-     * The wire shape of a reply: `author_id` replaced by `author`, the SAME
+     * The wire shape of a reply: legacy `author_id` replaced by `author`, the SAME
      * member-summary shape the review rows carry as their `author` (so a
      * Reviews list renders both with one component). Returns null when the
      * author no longer exists, as a review row whose author vanished is
      * skipped rather than shown faceless. `author_kind` is `member`; see
-     * asPage() for the other kind.
+     * asPage() for validator team content, whose page identity stays primary
+     * and whose separately admitted poster is limited to four safe keys.
      *
      * @param ReplyView $reply
      * @param array<string, mixed>|null $prefetched a MemberSummaryPrefetcher bundle on list paths
-     * @return array{id: int, body: string, author_kind: 'member', author: array<string, mixed>, posted_at: string, edited_at: string|null, feed_id: string, permissions: array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>}|null
+     * @return ReplyWire|null
      */
     public function withAuthor(array $reply, int $viewerId, ?array $prefetched): ?array
     {
+        $postedBy = $reply['posted_by'] ?? null;
+        if ($postedBy !== null) {
+            $postedBy['user'] = null;
+            try {
+                $page = array_key_exists('page_identity', $reply)
+                    ? $reply['page_identity']
+                    : CardReviewsService::pageIdentity('validator', $reply['page_id'] ?? 0, $viewerId);
+            } catch (RepositoryReadFailure|RelationshipRefusal) {
+                return null;
+            }
+            if ($page === null) {
+                return null;
+            }
+            // Shared/hidden-by-profile-level output never asks for or copies
+            // a member identity. The role is the immutable recorded role.
+            if ($viewerId > 0 && !isset($reply['as_page'])) {
+                $author = \BCC\Trust\Core\Plugin::instance()->userViewService()->getSummary($reply['author_id'], $viewerId, $prefetched);
+                if ($author !== null && $author['id'] === $reply['author_id']) {
+                    $postedBy['user'] = ContentAttribution::userRef($author);
+                }
+            } else {
+                $postedBy['user'] = null;
+                if ($viewerId <= 0) {
+                    $reply['body_links'] = array_map(static fn (array $link): array => ['url' => $link['url'], 'interstitial' => true], $reply['body_links'] ?? []);
+                }
+            }
+            $reply['posted_by'] = $postedBy;
+            return self::asPage($reply, $page);
+        }
         $author = \BCC\Trust\Core\Plugin::instance()->userViewService()->getSummary($reply['author_id'], $viewerId, $prefetched);
         if ($author === null) {
             return null;
@@ -603,6 +667,8 @@ final class ReviewReplyService
             'edited_at'   => $reply['edited_at'],
             'feed_id'     => $reply['feed_id'],
             'permissions' => $reply['permissions'],
+            'posted_by'   => null,
+            'body_links'  => [],
         ];
     }
 
@@ -610,18 +676,21 @@ final class ReviewReplyService
      * The wire shape of a reply shown as the PAGE's response (forReviews()
      * with $pageMayAnswer): the page in place of the person.
      *
-     * ⚠ NAMED KEYS ONLY. Nothing of the author is copied: no `author`, no
-     * id, handle, name, avatar or anything else of theirs. `permissions`
-     * were computed server-side for this viewer, who is never the author
-     * (the author's own view always sees themselves), so edit and delete
-     * are `not_author`. `feed_id` is the report target, which names no one.
+     * Named keys only. No primary personal author is copied. Team content
+     * keeps its recorded role and an independently admitted posted_by.user;
+     * hidden-as-page output always clears that optional personal reference.
+     * Permissions remain the server's decision for the actual viewer.
      *
      * @param ReplyView $reply
      * @param array{id: int, card_kind: string, name: string, handle: string, avatar_url: string} $page the reviewed page, as its Card shows it
-     * @return array{id: int, body: string, author_kind: 'page', page: array{id: int, card_kind: string, name: string, handle: string, avatar_url: string}, posted_at: string, edited_at: string|null, feed_id: string, permissions: array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>}
+     * @return PageReplyWire
      */
     public static function asPage(array $reply, array $page): array
     {
+        $postedBy = $reply['posted_by'] ?? null;
+        if ($postedBy !== null && isset($reply['as_page'])) {
+            $postedBy['user'] = null;
+        }
         return [
             'id'          => $reply['id'],
             'body'        => $reply['body'],
@@ -637,6 +706,8 @@ final class ReviewReplyService
             'edited_at'   => $reply['edited_at'],
             'feed_id'     => $reply['feed_id'],
             'permissions' => $reply['permissions'],
+            'posted_by'   => $postedBy,
+            'body_links'  => $reply['body_links'] ?? [],
         ];
     }
 
@@ -653,6 +724,9 @@ final class ReviewReplyService
      */
     private function currentReply(array $replies, int $pageId, ?array $facts = null): ?array
     {
+        foreach ($replies as $row) {
+            self::assertAttributionFor($row, $pageId);
+        }
         if ($facts !== null ? isset($facts['pages'][$pageId]) : PagePowerAccess::isValidatorPage($pageId)) {
             // Stable creation order, not edited_at: an earlier actor rejoining
             // cannot displace the later page answer. Hidden rows keep the slot.
@@ -678,9 +752,7 @@ final class ReviewReplyService
     private function rowAnswersFor(array $row, int $pageId, ?array $facts = null): bool
     {
         $snapshot = $row['attribution'] ?? null;
-        if ($snapshot !== null && ($snapshot['actor_user_id'] !== $row['author_id'] || $snapshot['page_id'] !== $pageId)) {
-            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reply attribution is unavailable.');
-        }
+        self::assertAttributionFor($row, $pageId);
         $validator = $facts !== null ? isset($facts['pages'][$pageId]) : PagePowerAccess::isValidatorPage($pageId);
         if (!$validator) {
             return $snapshot === null && $this->answersForNonValidator($pageId, $row['author_id']);
@@ -693,6 +765,17 @@ final class ReviewReplyService
             return $context->role === PageClaimRolePolicy::ROLE_OPERATOR;
         }
         return $snapshot['owner_user_id'] === $context->ownerUserId;
+    }
+
+    /**
+     * @param array{author_id:int,attribution?:array{actor_user_id:int,page_id:int}|null} $row
+     */
+    private static function assertAttributionFor(array $row, int $pageId): void
+    {
+        $snapshot = $row['attribution'] ?? null;
+        if ($snapshot !== null && ($snapshot['actor_user_id'] !== $row['author_id'] || $snapshot['page_id'] !== $pageId)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reply attribution is unavailable.');
+        }
     }
 
     /**
@@ -779,7 +862,7 @@ final class ReviewReplyService
     {
         $snapshot = $row['attribution'] ?? null;
         $permissions = self::permissionsFor($row, $viewerId, $stale);
-        if ($snapshot !== null && $snapshot['role'] !== null
+        if ($viewerId > 0 && $row['author_id'] === $viewerId && $snapshot !== null && $snapshot['role'] !== null
             && ($context === null || !$context->may(PageClaimRolePolicy::POWER_REPLY_REVIEWS)
                 || $context->ownerUserId !== $snapshot['owner_user_id'])
         ) {
@@ -797,7 +880,7 @@ final class ReviewReplyService
             'feed_id'     => 'feed_' . $row['act_id'],
             'permissions' => $permissions,
             'posted_by'   => ContentAttribution::postedBy($snapshot),
-            'body_links'  => ContentAttribution::bodyLinks($row['body'], $snapshot, $context),
+            'body_links'  => ContentAttribution::bodyLinks($row['body'], $snapshot, $viewerId > 0 ? $context : null),
         ] + ($snapshot !== null && $snapshot['role'] !== null ? [
             'page_id' => $snapshot['page_id'],
         ] : []);
@@ -869,7 +952,7 @@ final class ReviewReplyService
     }
 
     /** @return array{error:string,message:string,data:array{reason:'result_unavailable',committed:true}} */
-    private static function savedUnavailable(): array
+    public static function savedUnavailable(): array
     {
         return [
             'error' => 'bcc_unavailable',
