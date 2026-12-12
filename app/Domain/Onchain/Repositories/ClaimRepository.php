@@ -2036,6 +2036,39 @@ class ClaimRepository {
     }
 
     /**
+     * Recovery candidates, including ended memberships, in one bounded
+     * page-scoped read. Missing or no-longer-team rows remain absent so the
+     * caller refuses a stale inverse; a read failure never becomes absence.
+     *
+     * @param list<int> $membershipIds
+     * @return list<TeamMembership>
+     * @throws RepositoryReadFailure
+     */
+    public static function teamMembershipsByIdsStrict(int $pageId, array $membershipIds): array
+    {
+        if (count($membershipIds) > ValidatorRelationshipLogRepository::MAX_PAGE) {
+            throw new \InvalidArgumentException('Too many team recovery memberships.');
+        }
+        $ids = array_values(array_unique(array_filter($membershipIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === [] || $pageId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $rows = self::runRead($wpdb->prepare(
+            'SELECT ' . self::TEAM_COLUMNS . " FROM {$table}
+             WHERE entity_type = 'page' AND entity_id = %d AND id IN ({$placeholders}) AND {$roleSql}
+             ORDER BY id ASC LIMIT %d",
+            $pageId,
+            ...[...$ids, ...$roleArgs, count($ids)]
+        ), __FUNCTION__, true);
+
+        return array_map(self::teamMembership(...), $rows);
+    }
+
+    /**
      * The user's own team membership on a page (any status), locked FOR
      * UPDATE inside the caller's run. Null when their row is not a team row.
      *
