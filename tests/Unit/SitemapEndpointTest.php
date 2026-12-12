@@ -66,7 +66,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
     /**
      * F-518: the HTTP contract of the public index.
      *
-     *   - three literal routes, anonymous, with the documented defaults;
+     *   - four literal routes (announcements: F-678), anonymous, with the documented defaults;
      *   - `after` / `limit` out of range → 400 `bcc_invalid_request`, and
      *     nothing is read (refused, never clamped);
      *   - throttled → 429, nothing read;
@@ -97,7 +97,8 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             }
             require_once dirname(__DIR__) . '/Stubs/cards-search-throttle-stubs.php';
             require_once dirname(__DIR__) . '/Stubs/sitemap-endpoint-stubs.php';
-            $GLOBALS['__bcc_sitemap_meta'] = [];
+            $GLOBALS['__bcc_sitemap_meta']    = [];
+            $GLOBALS['__bcc_sitemap_options'] = [\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION => '1'];
             \BCC\Core\Repositories\UserMetaRepository::$unreadable = [];
             // core's REAL privacy rules and open-groups read, before first use
             // (the suite would otherwise autoload the group-privacy double).
@@ -110,6 +111,8 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             $GLOBALS['wpdb'] = $this->wpdb;
             SitemapEndpoint::register();
         }
+
+        private const PATHS = ['/sitemap/members', '/sitemap/pages', '/sitemap/groups', '/sitemap/announcements'];
 
         /** @return array<string, mixed> the route args registered for $path */
         private static function route(string $path): array
@@ -131,9 +134,9 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             return $callback(new \WP_REST_Request($params));
         }
 
-        public function testThreeAnonymousRoutesWithTheDocumentedDefaults(): void
+        public function testFourAnonymousRoutesWithTheDocumentedDefaults(): void
         {
-            foreach (['/sitemap/members', '/sitemap/pages', '/sitemap/groups'] as $path) {
+            foreach (self::PATHS as $path) {
                 $args = self::route($path);
                 self::assertSame('GET', $args['methods']);
                 self::assertSame('__return_true', $args['permission_callback']);
@@ -141,7 +144,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
                 self::assertSame(500, $args['args']['limit']['default']);
                 self::assertSame(1000, $args['args']['limit']['maximum']);
             }
-            self::assertCount(3, $GLOBALS['__bcc_cst']['routes']);
+            self::assertCount(4, $GLOBALS['__bcc_cst']['routes']);
         }
 
         /** @return iterable<string, array{0: array<string, mixed>}> */
@@ -161,7 +164,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
         #[\PHPUnit\Framework\Attributes\DataProvider('refusedParams')]
         public function testOutOfRangeParamsAre400AndReadNothing(array $params): void
         {
-            foreach (['/sitemap/members', '/sitemap/pages', '/sitemap/groups'] as $path) {
+            foreach (self::PATHS as $path) {
                 $resp = self::call($path, $params);
                 self::assertSame(400, $resp->get_status(), $path);
                 self::assertSame('bcc_invalid_request', $resp->get_data()['error']['code'] ?? null);
@@ -185,7 +188,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
         {
             $this->wpdb->fail = true;
 
-            foreach (['/sitemap/members', '/sitemap/pages', '/sitemap/groups'] as $path) {
+            foreach (self::PATHS as $path) {
                 $resp = self::call($path);
                 self::assertSame(503, $resp->get_status(), $path);
                 self::assertSame('bcc_unavailable', $resp->get_data()['error']['code'] ?? null, $path);
@@ -196,7 +199,7 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
 
         public function testAnEmptyAnswerIsAPublicCacheableEnvelope(): void
         {
-            foreach (['/sitemap/members', '/sitemap/pages', '/sitemap/groups'] as $path) {
+            foreach (self::PATHS as $path) {
                 $resp = self::call($path);
                 self::assertSame(200, $resp->get_status(), $path);
                 self::assertSame(['items' => [], 'next_after' => null], $resp->get_data()['data'] ?? null, $path);
@@ -209,11 +212,14 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
         {
             self::call('/sitemap/members', ['after' => '42', 'limit' => '7']);
             self::call('/sitemap/pages', ['after' => '43', 'limit' => '8']);
+            self::call('/sitemap/announcements', ['after' => '44', 'limit' => '9']);
 
             self::assertStringContainsString('wp_users.ID > 42', $this->wpdb->queries[0]);
             self::assertStringContainsString('LIMIT 7', $this->wpdb->queries[0]);
             self::assertStringContainsString('p.ID > 43', $this->wpdb->queries[1]);
             self::assertStringContainsString('LIMIT 8', $this->wpdb->queries[1]);
+            self::assertStringContainsString('a.ID > 44', $this->wpdb->queries[2]);
+            self::assertStringContainsString('LIMIT 9', $this->wpdb->queries[2]);
         }
 
         /**
@@ -300,9 +306,125 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             self::assertSame(9, $page['next_after'] ?? null);
         }
 
+        // ── F-678: announcements and updated_at ─────────────────────────
+
+        /**
+         * The announcement SQL reuses the ONE public predicate, byte for byte,
+         * and the pages section's own listable clause on the parent page,
+         * plus the validator page type: an announcement is listed exactly
+         * when its page is listed at /v/{slug}.
+         */
+        public function testTheAnnouncementSqlReusesThePublicPredicateAndThePageListableClause(): void
+        {
+            self::call('/sitemap/pages');
+            self::call('/sitemap/announcements');
+            [$pagesSql, $annSql] = $this->wpdb->queries;
+
+            self::assertStringContainsString(
+                (string) preg_replace('/\s+/', ' ', \BCC\Trust\Core\Announcements\AnnouncementVisibility::publicPredicateSql('wp_postmeta', 'a')),
+                $annSql,
+                'the announcement public predicate, not a parallel one'
+            );
+            self::assertStringContainsString('INNER JOIN wp_posts pg ON pg.ID = a.post_parent', $annSql);
+
+            $listable = static fn (string $alias): string => (string) preg_replace('/\s+/', ' ', "{$alias}.post_type = 'peepso-page'"
+                . " AND {$alias}.post_status = 'publish'"
+                . " AND {$alias}.post_name <> ''"
+                . ' AND ' . \BCC\Core\Repositories\PeepSoPageRepository::listablePageSql($alias . '.ID'));
+            self::assertStringContainsString($listable('p'), $pagesSql, 'the pages section lists by the clause');
+            self::assertStringContainsString($listable('pg'), $annSql, 'and the parent page must pass the same clause');
+            self::assertMatchesRegularExpression("/pt\\.post_id = pg\\.ID .*LIMIT 1\\) = 'validator'/", $annSql, 'a validator page');
+        }
+
+        public function testWithTheFeatureOffTheAnnouncementSectionIsEmptyAndReadsNothing(): void
+        {
+            $GLOBALS['__bcc_sitemap_options'] = [];
+            $this->wpdb->rows = [(object) ['id' => '11', 'page_slug' => 'val-page', 'updated_gmt' => '2026-03-04 05:06:07']];
+
+            $resp = self::call('/sitemap/announcements');
+
+            self::assertSame(200, $resp->get_status());
+            self::assertSame(['items' => [], 'next_after' => null], $resp->get_data()['data'] ?? null);
+            self::assertSame([], $this->wpdb->queries);
+        }
+
+        public function testAnnouncementsCarryTheirPermalinkAndUpdatedAt(): void
+        {
+            $this->wpdb->rows = [
+                (object) ['id' => '11', 'page_slug' => 'val-page', 'updated_gmt' => '2026-03-04 05:06:07'],
+                (object) ['id' => '12', 'page_slug' => 'val-page', 'updated_gmt' => '0000-00-00 00:00:00'],
+            ];
+
+            $full = self::call('/sitemap/announcements', ['after' => '0', 'limit' => '10'])->get_data()['data'] ?? null;
+            self::assertSame(
+                [
+                    'items' => [
+                        ['path' => '/v/val-page/a/11', 'updated_at' => '2026-03-04T05:06:07Z'],
+                        ['path' => '/v/val-page/a/12'],
+                    ],
+                    'next_after' => null,
+                ],
+                $full,
+                'a zero timestamp carries no key rather than an invented date'
+            );
+
+            $page = self::call('/sitemap/announcements', ['after' => '0', 'limit' => '2'])->get_data()['data'] ?? null;
+            self::assertSame(12, $page['next_after'] ?? null);
+        }
+
+        public function testAFailedAnnouncementReadIs503(): void
+        {
+            $this->wpdb->fail = true;
+
+            $resp = self::call('/sitemap/announcements');
+
+            self::assertSame(503, $resp->get_status());
+            self::assertSame('no-store', $resp->get_headers()['Cache-Control'] ?? null);
+        }
+
+        public function testPagesCarryUpdatedAtAndMembersNone(): void
+        {
+            $this->wpdb->rows = [
+                (object) ['id' => '7', 'slug' => 'val-page', 'page_type' => 'validator', 'updated_gmt' => '2026-01-02 03:04:05'],
+            ];
+            self::assertSame(
+                [['path' => '/v/val-page', 'updated_at' => '2026-01-02T03:04:05Z']],
+                self::call('/sitemap/pages')->get_data()['data']['items'] ?? null
+            );
+
+            $this->wpdb->rows = [(object) ['id' => '5', 'updated_gmt' => '2026-01-02 03:04:05']];
+            $GLOBALS['__bcc_sitemap_meta'] = [5 => ['bcc_handle' => 'good-one']];
+            self::assertSame(
+                [['path' => '/u/good-one']],
+                self::call('/sitemap/members')->get_data()['data']['items'] ?? null,
+                'members carry no updated_at: no trustworthy profile-change time exists'
+            );
+        }
+
+        /** The groups timestamp is a second read; its failure fails the page. */
+        public function testTheGroupsTimestampReadIsBoundedAndFailsClosed(): void
+        {
+            self::call('/sitemap/groups');
+            self::assertSame([], array_values(array_filter(
+                $this->wpdb->queries,
+                static fn (string $q): bool => str_contains($q, 'WHERE p.ID IN (')
+            )), 'no groups scanned: no timestamp read');
+
+            $repo = new \BCC\Trust\Core\Repositories\PublicIndexRepository(new \BCC\Trust\Core\Repositories\UserInfoRepository());
+            self::assertNull($repo->updatedGmtFor(range(1, 1001)), 'more ids than a page: refused');
+            self::assertSame([], $repo->updatedGmtFor([0, -3]));
+
+            $this->wpdb->rows = [(object) ['id' => '4', 'updated_gmt' => '2026-01-02 03:04:05']];
+            self::assertSame([4 => '2026-01-02 03:04:05'], $repo->updatedGmtFor([4, 4]));
+            self::assertStringContainsString('WHERE p.ID IN (4) LIMIT 1', end($this->wpdb->queries));
+
+            $this->wpdb->fail = true;
+            self::assertNull($repo->updatedGmtFor([4]));
+        }
+
         public function testASignedInAdminGetsExactlyTheAnonymousAnswer(): void
         {
-            foreach (['/sitemap/members', '/sitemap/pages', '/sitemap/groups'] as $path) {
+            foreach (self::PATHS as $path) {
                 $this->wpdb->queries = [];
                 $GLOBALS['__bcc_cst']['user_id'] = 0;
                 $anon        = self::call($path)->get_data();

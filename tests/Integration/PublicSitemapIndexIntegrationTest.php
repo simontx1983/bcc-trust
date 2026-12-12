@@ -23,6 +23,10 @@ use PHPUnit\Framework\TestCase;
  * exclusion has its own seeded row and its own assertion, and every seeded
  * member's `isIndexable()` must agree with whether the list carries them.
  *
+ * F-678 adds the announcements section and `updated_at`: every announcement
+ * exclusion (the public predicate's parts, and the parent page's listable
+ * rule and validator type) has its own seeded row.
+ *
  * Fixture ids live in 9518xx and are cleaned up by id; the shared schema is
  * only ever WIDENED (columns added when missing), never dropped.
  */
@@ -123,6 +127,9 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             951857 => [$page, 'publish', 'f518-mystery', [], [['_bcc_page_type', 'mystery']], null, 'unknown page type'],
             951858 => [$page, 'publish', 'f518-closed-page', ['1'], [['_bcc_page_type', 'builder']], '/p/f518-closed-page', 'closed page is public to read'],
             951859 => [$page, 'publish', 'f518-two-types', [], [['_bcc_page_type', 'validator'], ['_bcc_page_type', 'nft']], '/v/f518-two-types', 'two type rows: the first counts, as get_post_meta reads it'],
+            // F-678: validator pages that are NOT listed, as announcement parents.
+            951860 => [$page, 'publish', 'f518-secret-val', ['2'], [['_bcc_page_type', 'validator']], null, 'secret validator page'],
+            951861 => [$page, 'draft', 'f518-draft-val', [], [['_bcc_page_type', 'validator']], null, 'draft validator page'],
             // Groups.
             951871 => [$group, 'publish', 'f518-open', ['0'], [], '/communities/f518-open', 'open community'],
             951872 => [$group, 'publish', 'f518-hall', ['0'], [['_bcc_group_kind', 'hall']], '/communities/f518-hall', 'open Hall'],
@@ -132,6 +139,34 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             951876 => [$group, 'publish', 'f518-holders', ['0'], [['_bcc_group_kind', 'holders']], '/communities/f518-holders', 'open holder community'],
             951877 => [$group, 'draft', 'f518-draft-group', ['0'], [], null, 'draft group'],
             951878 => [$group, 'publish', 'f518-no-privacy', [], [], null, 'no privacy row'],
+        ];
+    }
+
+    /** The member every fixture announcement is authored by. */
+    private const ANN_AUTHOR = 951801;
+
+    /**
+     * F-678. id => [parent page id, post_status, authorized?, extra meta,
+     *               post_date_gmt, expected path|null, why]
+     *
+     * @return array<int, array{0: int, 1: string, 2: bool, 3: list<array{0: string, 1: string}>, 4: string, 5: ?string, 6: string}>
+     */
+    private static function announcements(): array
+    {
+        $past     = '2026-01-01 00:00:00';
+        $archived = \BCC\Trust\Core\Announcements\AnnouncementVisibility::META_ARCHIVED_AT;
+        $hidden   = \BCC\Trust\Core\Announcements\AnnouncementVisibility::META_MODERATION_HIDDEN_AT;
+
+        return [
+            951881 => [951851, 'publish', true, [], $past, '/v/f518-val/a/951881', 'public, on a listed validator page'],
+            951882 => [951851, 'publish', true, [[$archived, $past]], $past, '/v/f518-val/a/951882', 'archived is still public'],
+            951883 => [951852, 'publish', true, [], $past, null, 'parent is a project page, not /v/'],
+            951884 => [951860, 'publish', true, [], $past, null, 'parent validator page is secret'],
+            951885 => [951861, 'publish', true, [], $past, null, 'parent validator page is a draft'],
+            951886 => [951851, 'draft', true, [], $past, null, 'draft announcement'],
+            951887 => [951851, 'publish', false, [], $past, null, 'no publication-authorization marker'],
+            951888 => [951851, 'publish', true, [[$hidden, $past]], $past, null, 'taken down by an administrator'],
+            951889 => [951851, 'publish', true, [], '2099-01-01 00:00:00', null, 'date not reached'],
         ];
     }
 
@@ -337,6 +372,94 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
         $this->assertPostPaths('peepso-group', $page['items']);
     }
 
+    // ── announcements and updated_at (F-678) ───────────────────────────
+
+    public function testAnnouncementsAreListedExactlyWhenPublicAndTheirPageIsAListedValidatorPage(): void
+    {
+        $GLOBALS['__bcc_test_options'][\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION] = '1';
+
+        $page = self::index()->announcementsAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX);
+        self::assertNotNull($page);
+        $paths = array_column($page['items'], 'path');
+
+        $expected = [];
+        foreach (self::announcements() as $id => [, , , , , $path, $why]) {
+            if ($path !== null) {
+                $expected[] = $path;
+                continue;
+            }
+            foreach ($paths as $p) {
+                self::assertFalse(str_ends_with($p, '/a/' . $id), "excluded: {$why}");
+            }
+        }
+        self::assertSame($expected, self::ownPaths($page['items'], '/v/f518-'));
+
+        // Keyset: one at a time walks the same set.
+        $walked = [];
+        $after  = self::FIRST_ID;
+        for ($guard = 0; $guard < 50; ++$guard) {
+            $one = self::index()->announcementsAfter($after, 1);
+            self::assertNotNull($one);
+            foreach ($one['items'] as $item) {
+                $walked[] = $item['path'];
+            }
+            if ($one['next_after'] === null) {
+                break;
+            }
+            $after = $one['next_after'];
+        }
+        self::assertSame($expected, array_values(array_filter($walked, static fn (string $p): bool => str_starts_with($p, '/v/f518-'))));
+    }
+
+    public function testWithTheFeatureOffNoAnnouncementIsListed(): void
+    {
+        $GLOBALS['__bcc_test_options'][\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION] = '0';
+
+        self::assertSame(
+            ['items' => [], 'next_after' => null],
+            self::index()->announcementsAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX)
+        );
+    }
+
+    /** `updated_at` is the later of the GMT date and GMT modified time, in ISO 8601 UTC. */
+    public function testPagesGroupsAndAnnouncementsCarryUpdatedAtAndMembersDoNot(): void
+    {
+        global $wpdb;
+        $GLOBALS['__bcc_test_options'][\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION] = '1';
+
+        foreach ([951851 => ['2026-02-01 00:00:00', '2026-02-03 04:05:06'], 951871 => ['2026-02-05 00:00:00', '2026-02-02 00:00:00']] as $id => [$date, $modified]) {
+            self::assertNotFalse($wpdb->update($wpdb->posts, ['post_date_gmt' => $date, 'post_modified_gmt' => $modified], ['ID' => $id]), $wpdb->last_error);
+        }
+        self::assertNotFalse($wpdb->update($wpdb->posts, ['post_modified_gmt' => '2026-03-01 10:00:00'], ['ID' => 951881]), $wpdb->last_error);
+
+        $index = self::index();
+        $byPath = static function (?array $page): array {
+            self::assertNotNull($page);
+            $out = [];
+            foreach ($page['items'] as $item) {
+                $out[$item['path']] = $item;
+            }
+
+            return $out;
+        };
+
+        $pages = $byPath($index->pagesAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX));
+        self::assertSame('2026-02-03T04:05:06Z', $pages['/v/f518-val']['updated_at'] ?? null, 'modified is later');
+
+        $groups = $byPath($index->groupsAfter(self::FIRST_ID, 1000));
+        self::assertSame('2026-02-05T00:00:00Z', $groups['/communities/f518-open']['updated_at'] ?? null, 'the date is later');
+
+        $anns = $byPath($index->announcementsAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX));
+        self::assertSame('2026-03-01T10:00:00Z', $anns['/v/f518-val/a/951881']['updated_at'] ?? null);
+        self::assertSame('2026-01-01T00:00:00Z', $anns['/v/f518-val/a/951882']['updated_at'] ?? null, 'never modified: the date');
+
+        $members = $index->membersAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX);
+        self::assertNotNull($members);
+        foreach ($members['items'] as $item) {
+            self::assertArrayNotHasKey('updated_at', $item, 'no trustworthy profile-change time exists');
+        }
+    }
+
     // ── helpers ────────────────────────────────────────────────────────
 
     /**
@@ -416,6 +539,22 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
                 self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => $key, 'meta_value' => $value]), $wpdb->last_error);
             }
         }
+
+        $postType = \BCC\Trust\Core\Announcements\AnnouncementPostType::POST_TYPE;
+        foreach (self::announcements() as $id => [$parent, $status, $authorized, $meta, $dateGmt]) {
+            self::assertNotFalse($wpdb->insert($wpdb->posts, [
+                'ID' => $id, 'post_type' => $postType, 'post_status' => $status, 'post_name' => 'f518-ann-' . $id,
+                'post_title' => 'F518 ' . $id, 'post_parent' => $parent, 'post_author' => self::ANN_AUTHOR,
+                'post_date_gmt' => $dateGmt, 'post_modified_gmt' => $dateGmt,
+            ]), $wpdb->last_error);
+            if ($authorized) {
+                $meta[] = [\BCC\Trust\Core\Announcements\AnnouncementVisibility::META_AUTHORIZED_AT, '2026-01-01 00:00:00'];
+                $meta[] = [\BCC\Trust\Core\Announcements\AnnouncementVisibility::META_AUTHORIZED_USER_ID, (string) self::ANN_AUTHOR];
+            }
+            foreach ($meta as [$key, $value]) {
+                self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => $key, 'meta_value' => $value]), $wpdb->last_error);
+            }
+        }
     }
 
     private function removeFixtures(): void
@@ -429,7 +568,7 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             $wpdb->query($wpdb->prepare("DELETE FROM {$p}peepso_users WHERE usr_id = %d", $id));
             $wpdb->query($wpdb->prepare("DELETE FROM {$p}bcc_trust_user_info WHERE user_id = %d", $id));
         }
-        foreach (array_keys(self::posts()) as $id) {
+        foreach ([...array_keys(self::posts()), ...array_keys(self::announcements())] as $id) {
             $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d", $id));
             $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID = %d", $id));
         }
@@ -463,6 +602,9 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             'post_author'   => 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
             'post_excerpt'  => 'TEXT NULL',
             'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
+            // F-678: an announcement's parent page, and `updated_at`.
+            'post_parent'       => 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
+            'post_modified_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
         ]);
     }
 
