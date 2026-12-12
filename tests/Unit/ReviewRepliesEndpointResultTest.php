@@ -57,4 +57,46 @@ final class ReviewRepliesEndpointResultTest extends TestCase
         self::assertSame(0, \ReplyWorld::$directIdentityReads, 'a confirmed unavailable identity cannot choose a fallback');
         self::assertSame(0, \ReplyWorld::$summaryReads);
     }
+
+    public function testAnActualSavedTeamCreateKeepsAGenericPosterWhenTheOptionalPosterReadThrows(): void
+    {
+        $saved = self::savedTeamReply();
+        \ReplyWorld::$posterReadFails = true;
+        $respond = new \ReflectionMethod(ReviewRepliesEndpoint::class, 'respond');
+        $response = $respond->invoke(null, $saved, 714, 201);
+        self::assertSame(201, $response->get_status());
+        $reply = $response->get_data()['data']['reply'];
+        self::assertSame('page', $reply['author_kind']);
+        self::assertSame(['user' => null, 'role' => 'representative', 'role_label' => 'Representative'], $reply['posted_by']);
+        self::assertCount(1, \ReplyWorld::$published);
+        self::assertSame([], \ReplyWorld::$deleted);
+    }
+
+    public function testAnActualSavedTeamEditReportsCommittedWhenTheRequiredCardIdentityReadThrows(): void
+    {
+        self::savedTeamReply();
+        require_once __DIR__ . '/../Stubs/peepso-add-post-guard-real.php';
+        $saved = \BCC\Trust\Core\Plugin::instance()->reviewReplyService()->update(714, 711, 'Saved team edit');
+        self::assertArrayHasKey('reply', $saved);
+        \ReplyWorld::$directIdentityReadFails = true;
+        $respond = new \ReflectionMethod(ReviewRepliesEndpoint::class, 'respond');
+        $response = $respond->invoke(null, $saved, 714, 201);
+        self::assertSame(503, $response->get_status());
+        self::assertSame(['reason' => 'result_unavailable', 'committed' => true], $response->get_data()['error']['data']);
+        self::assertCount(1, \ReplyWorld::$published);
+        self::assertSame('Saved team edit', \ReplyWorld::$replies[711][0]['body']);
+        self::assertSame([], \ReplyWorld::$deleted);
+    }
+
+    private static function savedTeamReply(): array
+    {
+        require_once __DIR__ . '/../Stubs/review-reply-service-stubs.php';
+        \ReplyWorld::reset();
+        \ReplyWorld::$reviews[711] = ['voter' => 712, 'page' => 713];
+        \ReplyWorld::$validatorOperators[713] = 715;
+        \ReplyWorld::$teamRoles[713][714] = 'representative';
+        $saved = \BCC\Trust\Core\Plugin::instance()->reviewReplyService()->create(714, 711, 'Saved team response');
+        self::assertArrayHasKey('reply', $saved);
+        return $saved;
+    }
 }

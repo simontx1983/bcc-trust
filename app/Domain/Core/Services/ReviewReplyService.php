@@ -10,6 +10,7 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\Feed\ActivityStreamWriter;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\PageCardPrefetcher;
+use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\ValidatorContentAttribution as ContentAttribution;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
@@ -55,8 +56,9 @@ if (!defined('ABSPATH')) {
  * ActivityStreamWriter::publishReviewReply().
  * @phpstan-type PowerProjection array{pages:array<int,int>,published_pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
  * @phpstan-import-type PostedBy from ContentAttribution
+ * @phpstan-import-type UserRef from ContentAttribution
  * @phpstan-import-type PageIdentity from CardViewService
- * @phpstan-type ReplyView array{id:int,body:string,author_id:int,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,as_page?:true,page_id?:int,page_identity?:PageIdentity|null,posted_by?:PostedBy|null,body_links?:list<array{url:string,interstitial:bool}>}
+ * @phpstan-type ReplyView array{id:int,body:string,author_id:int,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,as_page?:true,page_id?:int,page_identity?:PageIdentity|null,poster_identity?:UserRef|null,posted_by?:PostedBy|null,body_links?:list<array{url:string,interstitial:bool}>}
  * @phpstan-type MemberReplyWire array{id:int,body:string,author_kind:'member',author:array<string,mixed>,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,posted_by:null,body_links:list<array{url:string,interstitial:bool}>}
  * @phpstan-type PageReplyWire array{id:int,body:string,author_kind:'page',page:PageIdentity,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,posted_by:PostedBy|null,body_links:list<array{url:string,interstitial:bool}>}
  * @phpstan-type ReplyWire MemberReplyWire|PageReplyWire
@@ -244,6 +246,29 @@ final class ReviewReplyService
                 }
             }
         }
+        $posterIds = [];
+        if ($viewerId > 0) {
+            foreach ($out as $bundle) {
+                foreach ([$bundle['reply'], $bundle['viewer_stale_reply']] as $reply) {
+                    if ($reply !== null && ($reply['posted_by'] ?? null) !== null && !isset($reply['as_page'])) {
+                        $posterIds[$reply['author_id']] = true;
+                    }
+                }
+            }
+        }
+        try {
+            $posterRefs = $posterIds !== [] ? MemberSummaryPrefetcher::visibleUserRefs(array_keys($posterIds), $viewerId) : [];
+        } catch (RepositoryReadFailure) {
+            $posterRefs = []; // optional references cannot blank an otherwise admitted response
+        }
+        foreach ($out as $voteId => $bundle) {
+            foreach (['reply', 'viewer_stale_reply'] as $key) {
+                $reply = $bundle[$key];
+                if ($reply !== null && ($reply['posted_by'] ?? null) !== null) {
+                    $out[$voteId][$key] = $reply + ['poster_identity' => $posterRefs[$reply['author_id']] ?? null];
+                }
+            }
+        }
         return $out;
     }
 
@@ -307,7 +332,7 @@ final class ReviewReplyService
         $ids = [];
         foreach ($bundles as $bundle) {
             foreach ([$bundle['reply'], $bundle['viewer_stale_reply']] as $reply) {
-                if ($reply !== null && !isset($reply['as_page'])) {
+                if ($reply !== null && !isset($reply['as_page']) && ($reply['posted_by'] ?? null) === null) {
                     $ids[$reply['author_id']] = true;
                 }
             }
@@ -640,9 +665,12 @@ final class ReviewReplyService
             // Shared/hidden-by-profile-level output never asks for or copies
             // a member identity. The role is the immutable recorded role.
             if ($viewerId > 0 && !isset($reply['as_page'])) {
-                $author = \BCC\Trust\Core\Plugin::instance()->userViewService()->getSummary($reply['author_id'], $viewerId, $prefetched);
-                if ($author !== null && $author['id'] === $reply['author_id']) {
-                    $postedBy['user'] = ContentAttribution::userRef($author);
+                try {
+                    $postedBy['user'] = array_key_exists('poster_identity', $reply)
+                        ? $reply['poster_identity']
+                        : (MemberSummaryPrefetcher::visibleUserRefs([$reply['author_id']], $viewerId)[$reply['author_id']] ?? null);
+                } catch (RepositoryReadFailure) {
+                    $postedBy['user'] = null; // optional attribution, never a false unsaved result
                 }
             } else {
                 $postedBy['user'] = null;

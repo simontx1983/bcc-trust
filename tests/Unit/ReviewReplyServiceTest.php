@@ -208,10 +208,12 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertSame('representative', $wire['posted_by']['role'], 'the recorded role survives a later role change');
         self::assertSame(['user_id', 'handle', 'display_name', 'avatar_url'], array_keys($wire['posted_by']['user']));
         self::assertSame(self::STRANGER, $wire['posted_by']['user']['user_id']);
-        foreach (['author', 'author_id', 'page_id', 'page_identity', 'as_page', 'email', 'wallets'] as $key) {
+        foreach (['author', 'author_id', 'page_id', 'page_identity', 'poster_identity', 'as_page', 'email', 'wallets'] as $key) {
             self::assertArrayNotHasKey($key, $wire);
         }
         self::assertSame(1, \ReplyWorld::$identityBatchCalls);
+        self::assertSame(1, \ReplyWorld::$posterBatchCalls, 'one poster batch is reused by the wire mapper');
+        self::assertSame([], ReviewReplyService::replyAuthorIds([self::VOTE => $bundle]), 'team posters are already batched separately, not prefetched again as primary authors');
         self::assertSame(0, \ReplyWorld::$directIdentityReads, 'a list never falls back to the full Card');
     }
 

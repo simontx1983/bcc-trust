@@ -43,9 +43,12 @@ namespace {
         public static bool $lockBusy = false;
         public static bool $identityUnavailable = false;
         public static bool $directIdentityUnavailable = false;
+        public static bool $directIdentityReadFails = false;
+        public static bool $posterReadFails = false;
         public static int $identityBatchCalls = 0;
         public static int $directIdentityReads = 0;
         public static int $summaryReads = 0;
+        public static int $posterBatchCalls = 0;
         public static ?\Closure $onPageLock = null;
         /** @var list<string> */
         public static array $locks = [];
@@ -76,9 +79,12 @@ namespace {
             self::$lockBusy   = false;
             self::$identityUnavailable = false;
             self::$directIdentityUnavailable = false;
+            self::$directIdentityReadFails = false;
+            self::$posterReadFails = false;
             self::$identityBatchCalls = 0;
             self::$directIdentityReads = 0;
             self::$summaryReads = 0;
+            self::$posterBatchCalls = 0;
             self::$onPageLock = null;
             self::$teamSettings = [];
             self::$livePlaceReads = 0;
@@ -125,6 +131,10 @@ namespace {
         {
             ReplyWorld::$actions[] = [$hook, $args];
         }
+    }
+    // The REAL success envelope reads ReactionTypeRegistry's optional map.
+    if (!function_exists('get_option')) {
+        function get_option(string $key, mixed $default = false): mixed { return $default; }
     }
     if (!function_exists('sanitize_textarea_field')) {
         function sanitize_textarea_field(string $s): string
@@ -340,6 +350,20 @@ namespace BCC\Trust\Core\Services\Feed {
 }
 
 namespace BCC\Trust\Core\Support {
+    final class MemberSummaryPrefetcher
+    {
+        public static function visibleUserRefs(array $ids, int $viewerId): array
+        {
+            ++\ReplyWorld::$posterBatchCalls;
+            if (\ReplyWorld::$posterReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'poster', 'injected'); }
+            $out = [];
+            foreach ($ids as $id) {
+                ++\ReplyWorld::$summaryReads;
+                $out[$id] = ['user_id' => $id, 'handle' => 'member-' . $id, 'display_name' => 'Example member', 'avatar_url' => null];
+            }
+            return $out;
+        }
+    }
     final class PageCardPrefetcher
     {
         public static function identitiesForPublishedPages(array $pages, int $viewerId): array
@@ -401,6 +425,7 @@ namespace BCC\Trust\Core {
                 public function getCard(string $kind, string $id, int $viewerId): ?array
                 {
                     ++\ReplyWorld::$directIdentityReads;
+                    if (\ReplyWorld::$directIdentityReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'identity', 'injected'); }
                     return \ReplyWorld::$directIdentityUnavailable ? null : ['id' => (int) $id, 'card_kind' => $kind,
                         'name' => 'Example validator', 'handle' => 'example-validator', 'crest' => ['image_url' => '']];
                 }
