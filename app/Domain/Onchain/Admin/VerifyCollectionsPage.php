@@ -752,7 +752,7 @@ final class VerifyCollectionsPage
     }
 
     /**
-     * The per-row VC-A forms (Remove, Test CW-721).
+     * The per-row read-only probe and current review-action forms.
      *
      * Public so the wiring can be asserted structurally: the buttons that
      * drive these live inside the big verification form and reach them via
@@ -793,13 +793,6 @@ final class VerifyCollectionsPage
                 <?php wp_nonce_field($hideRoute . '_' . $rowId); ?>
                 <?php self::renderReturnContext($page, $chain, $tokenStandard, $tab); ?>
             </form><?php ?>
-            <form id="vc-a-del-<?php echo $rowId; ?>" method="post"
-                  action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:none;">
-                <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_DELETE); ?>">
-                <input type="hidden" name="collection_id" value="<?php echo $rowId; ?>">
-                <?php wp_nonce_field(self::ACTION_DELETE . '_' . $rowId); ?>
-                <?php self::renderReturnContext($page, $chain, $tokenStandard, $tab); ?>
-            </form>
             <form id="vc-a-test-<?php echo $rowId; ?>" method="post"
                   action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:none;">
                 <input type="hidden" name="action" value="<?php echo esc_attr(self::ACTION_TESTQUERY); ?>">
@@ -902,7 +895,7 @@ final class VerifyCollectionsPage
     }
 
     /**
-     * The two per-row VC-A buttons, as they appear inside the big form.
+     * The per-row read-only CW-721 probe, as it appears inside the big form.
      *
      * Extracted alongside renderRowActionForms() so a test can compose the
      * exact structure render_page() produces — buttons inside the big form,
@@ -913,7 +906,9 @@ final class VerifyCollectionsPage
     {
         if ($isCosmos) {
             ?>
-            <button type="submit" form="vc-a-test-<?php echo (int) $rowId; ?>" class="button button-small">
+            <button type="submit" form="vc-a-test-<?php echo (int) $rowId; ?>" class="button button-small"
+                    style="margin-top:4px;font-size:12px;"
+                    title="Run CW-721 contract_info — confirms the contract is a real CW-721 NFT before flipping is_verified.">
                 Test CW-721
             </button>
             <?php
@@ -2540,7 +2535,7 @@ final class VerifyCollectionsPage
             // carries the VC-A verification checkboxes. Every control that
             // acts overrides the destination with `formaction` and brings its
             // OWN action-scoped nonce: Save and Create Communities below,
-            // and the per-row Hide/Unhide, Remove and Test CW-721 forms that
+            // and the per-row Hide/Unhide, approval and Test CW-721 forms that
             // are emitted after this one closes.
             ?>
             <?php
@@ -2824,14 +2819,10 @@ final class VerifyCollectionsPage
                                     if ($isCosmos):
                                     ?>
                                         <br>
-                                        <?php $vcRowForms[(int) $row->id] = true; ?>
-                                        <button type="submit"
-                                                form="vc-a-test-<?php echo (int) $row->id; ?>"
-                                                class="button button-small"
-                                                style="margin-top:4px;font-size:12px;"
-                                                title="Run CW-721 contract_info — confirms the contract is a real CW-721 NFT before flipping is_verified.">
-                                            Test CW-721
-                                        </button>
+                                        <?php
+                                        $vcRowForms[(int) $row->id] = true;
+                                        self::renderRowActionButtons((int) $row->id, $isCosmos);
+                                        ?>
                                     <?php endif; ?>
                                 </td>
                                 <?php
@@ -2897,7 +2888,7 @@ final class VerifyCollectionsPage
                                       }
                                       ?>
                                   </td>
-                                  <td class="bcc-vc-community">
+                                  <td>
                                       <?php
                                       // ⚠ RENDER THE CAUSE THE CLASSIFIER ALREADY COMPUTES.
                                       // CollectionStateClassifier::attentionCause() and
@@ -3094,8 +3085,8 @@ final class VerifyCollectionsPage
             // Emitted here rather than inside the table because HTML forbids
             // nested forms; the buttons in the rows reach them through the
             // HTML5 `form=` attribute. Each carries its OWN target-scoped
-            // nonce, so a Remove nonce for collection 7 cannot delete
-            // collection 8 and cannot run a CW-721 probe either.
+            // nonce, so one row's action cannot target another collection
+            // or authorize a different operation.
             self::renderRowActionForms(
                 array_map('intval', array_keys($vcRowForms)),
                 $page,
@@ -3146,7 +3137,6 @@ final class VerifyCollectionsPage
             $vcAjaxNonces[$nonceRowId] = [
                 'verify'    => wp_create_nonce(self::AJAX_ACTION_TOGGLE . '_' . $nonceRowId . '_1'),
                 'unverify'  => wp_create_nonce(self::AJAX_ACTION_TOGGLE . '_' . $nonceRowId . '_0'),
-                'provision' => wp_create_nonce(self::AJAX_ACTION_PROVISION . '_' . $nonceRowId),
             ];
         }
         ?>
@@ -3155,7 +3145,6 @@ final class VerifyCollectionsPage
             var ajaxUrl = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
             var NONCES  = <?php echo wp_json_encode($vcAjaxNonces); ?>;
             var ACTION_TOGGLE    = <?php echo wp_json_encode(self::AJAX_ACTION_TOGGLE); ?>;
-            var ACTION_PROVISION = <?php echo wp_json_encode(self::AJAX_ACTION_PROVISION); ?>;
 
             function nonceFor(collectionId, intent) {
                 var row = NONCES[String(collectionId)];
@@ -3199,36 +3188,6 @@ final class VerifyCollectionsPage
                 });
             });
 
-            // Inline "Create now" community provisioning.
-            document.querySelectorAll('.bcc-vc-create-community').forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    var row  = btn.closest('tr');
-                    var cell = btn.closest('.bcc-vc-community');
-                    var id   = row && row.getAttribute('data-collection-id');
-                    if (!id) { return; }
-                    btn.disabled = true;
-                    btn.textContent = 'Creating…';
-                    post(ACTION_PROVISION, id, 'provision')
-                        .then(function (resp) {
-                            if (resp && resp.success) {
-                                // F-313 (M9): say which success it was, and drop the row's
-                                // now-stale request control ("Withdraw request").
-                                var existed = resp.data && resp.data.status === 'exists';
-                                if (cell) { cell.innerHTML = '<span style="color:var(--bcc-success);font-size:12px;">' + (existed ? 'Community already existed' : 'Community created') + '</span>'; }
-                                if (row) { row.querySelectorAll('button[form="vc-intent-' + id + '"]').forEach(function (b) { b.remove(); }); }
-                            } else {
-                                btn.disabled = false;
-                                btn.textContent = 'Create now';
-                                alert((resp && resp.data && resp.data.message) || 'Could not create community.');
-                            }
-                        })
-                        .catch(function () {
-                            btn.disabled = false;
-                            btn.textContent = 'Create now';
-                            alert('Network error creating community.');
-                        });
-                });
-            });
         })();
         </script>
         <?php

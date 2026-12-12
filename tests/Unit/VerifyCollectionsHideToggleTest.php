@@ -580,7 +580,9 @@ final class VerifyCollectionsHideToggleTest extends TestCase
 
         // Per-row controls: nonce action bound to the collection id.
         self::assertStringContainsString("wp_nonce_field(\$hideRoute . '_' . \$rowId)", $source);
-        self::assertStringContainsString("wp_nonce_field(self::ACTION_DELETE . '_' . \$rowId)", $source);
+        self::assertStringNotContainsString("wp_nonce_field(self::ACTION_DELETE . '_' . \$rowId)", $source);
+        self::assertStringContainsString("AdminActionSupport::requireNonce(self::ACTION_DELETE . '_' . \$collectionId)", $source,
+            'the maintenance handler keeps its target-scoped nonce guard without minting orphan forms');
         self::assertStringContainsString("wp_nonce_field(self::ACTION_TESTQUERY . '_' . \$rowId)", $source);
 
         // PR 6: the two Add Collection forms are RETIRED from this page,

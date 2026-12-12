@@ -158,9 +158,11 @@ final class VerifyCollectionsFormWiringTest extends TestCase
             count(array_unique($ids)),
             'Duplicate form ids would cross-wire one row button to another row form.'
         );
-        // 3 rows x (delete + testquery + exactly one hide-or-unhide
-        // + exactly one PR 6 community-intent form) = 12.
-        $this->assertCount(12, $ids);
+        // 3 rows x (testquery + one hide-or-unhide + one approval form) = 9.
+        $this->assertCount(9, $ids);
+        foreach (self::ROWS as $id) {
+            $this->assertNotContains('vc-a-del-' . $id, $ids, 'review no longer emits an orphan Delete form');
+        }
     }
 
     // ── VC-B1: Hide / Unhide wiring ─────────────────────────────────────
@@ -397,7 +399,6 @@ final class VerifyCollectionsFormWiringTest extends TestCase
 
         foreach (self::ROWS as $id) {
             foreach ([
-                'vc-a-del-'  => VerifyCollectionsPage::ACTION_DELETE,
                 'vc-a-test-' => VerifyCollectionsPage::ACTION_TESTQUERY,
             ] as $prefix => $expectedAction) {
                 $form = $this->formById($doc, $prefix . $id);
@@ -438,7 +439,7 @@ final class VerifyCollectionsFormWiringTest extends TestCase
         $doc = $this->renderComposite();
 
         foreach (self::ROWS as $id) {
-            foreach (['vc-a-del-', 'vc-a-test-'] as $prefix) {
+            foreach (['vc-a-test-'] as $prefix) {
                 $form = $this->formById($doc, $prefix . $id);
                 $this->assertNotNull($form);
 
