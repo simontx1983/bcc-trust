@@ -719,6 +719,28 @@ class ClaimRepository {
     }
 
     /**
+     * Strict list variant of the same owner resolution. Every requested page
+     * has a result; a batch outside the caller's page bound is refused.
+     *
+     * @param list<int> $pageIds
+     * @return array<int,array{state:string,user_id:int|null}>
+     * @throws RepositoryReadFailure
+     */
+    public static function resolveVerifiedOperatorForPagesStrict(array $pageIds): array
+    {
+        $ids = array_values(array_unique($pageIds));
+        if (count($ids) > 100 || array_filter($ids, static fn (int $id): bool => $id <= 0) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner resolution exceeds its page bound.');
+        }
+        $found = self::resolveOperators($ids, true);
+        $out = [];
+        foreach ($ids as $id) {
+            $out[$id] = $found[$id] ?? ['state' => self::OPERATOR_UNCLAIMED, 'user_id' => null];
+        }
+        return $out;
+    }
+
+    /**
      * The verified OPERATOR claims that make a user the owner of a page
      * (both binding legs, exactly as the resolvers see them), with each
      * claim's id and verification method. Read fail-closed. More than one
@@ -2232,6 +2254,59 @@ class ClaimRepository {
         ), __FUNCTION__, true);
 
         return isset($rows[0]) ? self::teamMembership($rows[0]) : null;
+    }
+
+    /**
+     * Active rows for the exact pairs a bounded list will evaluate. This
+     * retains the same role/status filter and row shaper as the single read.
+     *
+     * @param list<array{page_id:int,user_id:int}> $pairs
+     * @return array<string,TeamMembership> keyed "page_id:user_id"
+     * @throws RepositoryReadFailure
+     */
+    public static function activeTeamMembershipsForPairsStrict(array $pairs): array
+    {
+        if (count($pairs) > 500) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Membership read exceeds its pair bound.');
+        }
+        $asked = [];
+        foreach ($pairs as $pair) {
+            if ($pair['page_id'] <= 0 || $pair['user_id'] <= 0) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Membership read requires positive pairs.');
+            }
+            $asked[$pair['page_id'] . ':' . $pair['user_id']] = $pair;
+        }
+        if ($asked === []) {
+            return [];
+        }
+        global $wpdb;
+        $table = self::table();
+        $where = [];
+        $args = [];
+        foreach ($asked as $pair) {
+            $where[] = '(entity_id = %d AND user_id = %d)';
+            array_push($args, $pair['page_id'], $pair['user_id']);
+        }
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+        $rows = self::runRead($wpdb->prepare(
+            'SELECT ' . self::TEAM_COLUMNS . " FROM {$table}
+              WHERE entity_type = 'page' AND status = 'active' AND {$roleSql}
+                AND (" . implode(' OR ', $where) . ') LIMIT %d',
+            ...[...$roleArgs, ...$args, count($asked) + 1]
+        ), __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > count($asked)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Membership read exceeded its pair bound.');
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $member = self::teamMembership($row);
+            $key = $member['page_id'] . ':' . $member['user_id'];
+            if (!isset($asked[$key]) || isset($out[$key])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Membership pairs are unresolved.');
+            }
+            $out[$key] = $member;
+        }
+        return $out;
     }
 
     /** @return TeamMembership */

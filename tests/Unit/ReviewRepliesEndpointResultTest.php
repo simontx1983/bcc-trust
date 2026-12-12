@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Unit;
+
+use BCC\Trust\Core\REST\ReviewRepliesEndpoint;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/** The actual endpoint error builder, without claiming WordPress dispatch. */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class ReviewRepliesEndpointResultTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        require_once __DIR__ . '/../Stubs/envelope-meta-stubs.php';
+    }
+
+    public function testASavedReplyFailureRetainsItsCommittedResultThroughTheTransport(): void
+    {
+        $respond = new \ReflectionMethod(ReviewRepliesEndpoint::class, 'respond');
+        $response = $respond->invoke(null, [
+            'error' => 'bcc_unavailable', 'message' => 'The reply was saved. Refresh its current view.',
+            'data' => ['reason' => 'result_unavailable', 'committed' => true, 'private_internal' => 'not forwarded'],
+        ], 711, 201);
+        self::assertSame(503, $response->get_status());
+        self::assertSame(['reason' => 'result_unavailable', 'committed' => true], $response->get_data()['error']['data']);
+        self::assertSame('no-store', $response->get_headers()['Cache-Control']);
+    }
+
+    public function testAPrecommitFailureDoesNotClaimTheReplyWasSaved(): void
+    {
+        $respond = new \ReflectionMethod(ReviewRepliesEndpoint::class, 'respond');
+        foreach ([null, ['reason' => 'result_unavailable', 'committed' => false], ['reason' => 'another_reason', 'committed' => true]] as $details) {
+            $response = $respond->invoke(null, ['error' => 'bcc_unavailable', 'message' => 'Unavailable.', 'data' => $details], 711, 201);
+            self::assertArrayNotHasKey('data', $response->get_data()['error']);
+        }
+    }
+}

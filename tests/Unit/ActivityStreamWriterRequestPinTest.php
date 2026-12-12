@@ -308,6 +308,38 @@ final class ActivityStreamWriterRequestPinTest extends TestCase
         }
     }
 
+    public function testTeamAttributionPrecedesTheRealReplyPublicationAndKeepsTheActualActor(): void
+    {
+        require_once __DIR__ . '/../Stubs/validator-attribution-writer-stub.php';
+        $context = new \BCC\Trust\Onchain\Services\PagePowerContext(41, 55, 42, 'representative', true, []);
+        $result = $this->writer()->publishReviewReply(41, 77, 'team response', $context);
+        self::assertIsArray($result);
+        $call = \BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository::$calls[0];
+        self::assertSame([], $call['activities'], 'the activity is not readable before its attribution exists');
+        self::assertSame(['wp_insert_post', 'wp_update_post'], array_column($call['writes'], 'fn'));
+        self::assertSame(41, $call['actor']);
+        self::assertSame(42, $call['owner']);
+        self::assertSame([[41, 41, 'review_reply', $result['post_id']]], $GLOBALS['__bcc_pin']['activities']);
+    }
+
+    public function testAFailedTeamAttributionDoesNotPublishTheReply(): void
+    {
+        require_once __DIR__ . '/../Stubs/validator-attribution-writer-stub.php';
+        \BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository::$unavailable = true;
+        $context = new \BCC\Trust\Onchain\Services\PagePowerContext(41, 55, 42, 'representative', true, []);
+        self::assertNull($this->writer()->publishReviewReply(41, 77, 'team response', $context));
+        self::assertSame([], $GLOBALS['__bcc_pin']['activities'] ?? []);
+        self::assertSame(['wp_insert_post', 'wp_update_post', 'wp_delete_post'], array_column($GLOBALS['__bcc_pin']['writes'], 'fn'));
+    }
+
+    public function testAReplyCannotStampAnotherActorsContext(): void
+    {
+        $context = new \BCC\Trust\Onchain\Services\PagePowerContext(43, 55, 42, 'representative', true, []);
+        self::assertNull($this->writer()->publishReviewReply(41, 77, 'team response', $context));
+        self::assertSame([], $GLOBALS['__bcc_pin']['writes']);
+        self::assertSame([], $GLOBALS['__bcc_pin']['activities'] ?? []);
+    }
+
     /**
      * A failed insert still answers 0 and writes no meta — the pin wraps
      * the call, it does not swallow its result.

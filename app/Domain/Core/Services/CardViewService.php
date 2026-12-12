@@ -44,6 +44,7 @@ use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Services\ValidatorPublicTeamView;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
@@ -169,17 +170,25 @@ final class CardViewService
 
     /**
      * Build the Card view-model. Returns null when the entity doesn't
-     * resolve.
+     * resolve. Only the private per-viewer detail route opts into its public
+     * team roster; list, share and identity callers keep the default false.
      *
      * @return array<string, mixed>|null
      */
-    public function getCard(string $type, string $id, int $viewerId): ?array
+    public function getCard(string $type, string $id, int $viewerId, bool $perViewerDetail = false): ?array
     {
-        return match ($type) {
+        $card = match ($type) {
             'validator', 'project', 'creator' => $this->getPageCard($type, $id, $viewerId),
             'member'                          => $this->getMemberCard($id, $viewerId),
             default                           => null,
         };
+        if ($perViewerDetail && $type === 'validator' && $card !== null) {
+            $team = ValidatorPublicTeamView::forPage((int) ($card['id'] ?? 0), $viewerId);
+            if ($team !== null) {
+                $card['team'] = $team;
+            }
+        }
+        return $card;
     }
 
     // ──────────────────────────────────────────────────────────────────

@@ -99,7 +99,13 @@ final class ReviewRepliesEndpoint
     {
         if (isset($result['error'])) {
             $code = (string) $result['error'];
-            return ApiResponse::error($code, (string) ($result['message'] ?? ''), self::statusFor($code));
+            $details = $result['data'] ?? null;
+            $data = is_array($details) && ($details['reason'] ?? null) === 'result_unavailable'
+                && ($details['committed'] ?? null) === true
+                ? ['reason' => 'result_unavailable', 'committed' => true] : null;
+            $response = ApiResponse::error($code, (string) ($result['message'] ?? ''), self::statusFor($code), $data);
+            $response->header('Cache-Control', 'no-store');
+            return $response;
         }
 
         if (isset($result['reply']) && is_array($result['reply'])) {

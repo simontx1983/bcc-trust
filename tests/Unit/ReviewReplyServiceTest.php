@@ -144,6 +144,218 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertSame('bcc_not_found', self::code(self::service()->create(self::OPERATOR, self::VOTE, 'x')));
     }
 
+    public function testAnUnreadableValidatorScopeCannotFallBackToThePostOwner(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$owners[self::VALIDATOR_PAGE] = self::OWNER;
+        \ReplyWorld::$scopeReadFails = true;
+        self::assertFalse(self::service()->answersFor(self::VALIDATOR_PAGE, self::OWNER));
+        self::assertSame('bcc_unavailable', self::code(self::service()->create(self::OWNER, self::VOTE, 'owner fallback')));
+        self::assertSame([], \ReplyWorld::$published);
+    }
+
+    public function testABoundUnpublishedValidatorCannotUseTheNativePageOwnerFallback(): void
+    {
+        $this->onValidatorPage(0); // a recognized binding, no resolved operator
+        \ReplyWorld::$owners[self::VALIDATOR_PAGE] = self::OWNER;
+        \ReplyWorld::$unpublishedPages[self::VALIDATOR_PAGE] = true;
+
+        $out = self::service()->create(self::OWNER, self::VOTE, 'native owner response');
+        self::assertSame('bcc_not_found', self::code($out));
+        self::assertSame([], \ReplyWorld::$published);
+        self::assertFalse(self::service()->forReviews(self::OWNER, self::rows(self::VOTE))[self::VOTE]['can_reply']['allowed']);
+    }
+
+    public function testAnActiveTeamMemberWithTheReviewPowerCanAnswerAsTheValidator(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+
+        $out = self::service()->create(self::STRANGER, self::VOTE, 'Validator team response');
+
+        self::assertNull(self::code($out));
+        self::assertSame(self::STRANGER, $out['reply']['author_id']);
+        self::assertSame(self::STRANGER, \ReplyWorld::$published[0]['replier'], 'the actual actor is retained');
+        self::assertSame('representative', \ReplyWorld::$replies[self::VOTE][0]['attribution']['role']);
+        self::assertSame(self::OPERATOR, \ReplyWorld::$replies[self::VOTE][0]['attribution']['owner_user_id']);
+    }
+
+    public function testOwnerAndTeamShareOneReplySlotIncludingItsModerationHiddenAnswer(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::assertNull(self::code(self::service()->create(self::STRANGER, self::VOTE, 'team response')));
+        self::assertSame('bcc_conflict', self::code(self::service()->create(self::OPERATOR, self::VOTE, 'owner response')));
+        \ReplyWorld::hide(self::VOTE, self::STRANGER);
+        self::assertSame('bcc_conflict', self::code(self::service()->create(self::OPERATOR, self::VOTE, 'owner response')));
+        $bundle = self::service()->forReviews(self::OPERATOR, self::rows(self::VOTE))[self::VOTE];
+        self::assertFalse($bundle['can_reply']['allowed']);
+        self::assertNull($bundle['reply']);
+        self::assertCount(1, \ReplyWorld::$published);
+    }
+
+    public function testATeamBodyEditKeepsItsOriginalRoleAndRestampsOnlyTheBodyPolicy(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'original');
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'administrator';
+        \ReplyWorld::$teamSettings = ['administrator' => ['links_unrestricted' => true]];
+        self::assertNull(self::code(self::service()->update(self::STRANGER, self::VOTE, 'edited https://example.test/info')));
+        $snapshot = \ReplyWorld::$replies[self::VOTE][0]['attribution'];
+        self::assertSame('representative', $snapshot['role']);
+        self::assertSame(hash('sha256', 'edited https://example.test/info'), $snapshot['body_hash']);
+        self::assertTrue($snapshot['links_unrestricted']);
+    }
+
+    public function testAFailedTeamRestampTruthfullyReportsTheBodyAsSaved(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'original');
+        \ReplyWorld::$restampFails = true;
+        $out = self::service()->update(self::STRANGER, self::VOTE, 'saved edit');
+        self::assertSame('bcc_unavailable', self::code($out));
+        self::assertSame(['reason' => 'result_unavailable', 'committed' => true], $out['data']);
+        self::assertSame('saved edit', \ReplyWorld::$replies[self::VOTE][0]['body']);
+        self::assertSame(hash('sha256', 'original'), \ReplyWorld::$replies[self::VOTE][0]['attribution']['body_hash']);
+        self::assertSame([], \ReplyWorld::$deleted);
+    }
+
+    public function testAFailedValidatorReadbackReportsCommittedRatherThanAnUnsavedFailure(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$readFailsAfterPublish = true;
+        $out = self::service()->create(self::OPERATOR, self::VOTE, 'saved response');
+        self::assertSame('bcc_unavailable', self::code($out));
+        self::assertSame(['reason' => 'result_unavailable', 'committed' => true], $out['data']);
+        self::assertCount(1, \ReplyWorld::$published);
+        self::assertCount(1, \ReplyWorld::$actions);
+    }
+
+    public function testDistinctTeamActorsShareTheCurrentPagesReplySlot(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE] = [self::STRANGER => 'representative', self::OWNER => 'administrator'];
+        self::service()->create(self::STRANGER, self::VOTE, 'first');
+        self::assertSame('bcc_conflict', self::code(self::service()->create(self::OWNER, self::VOTE, 'second')));
+        self::assertCount(1, \ReplyWorld::$published);
+        $bundle = self::service()->forReviews(self::OWNER, self::rows(self::VOTE))[self::VOTE];
+        self::assertFalse($bundle['can_reply']['allowed']);
+        self::assertSame('first', $bundle['reply']['body']);
+    }
+
+    public function testTheTeamReviewWriteUsesPageThenVoteLocks(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'response');
+        self::assertSame([
+            'acquire:bcc_claim:page:800:operator', 'acquire:bcc_review_reply_70',
+            'release:bcc_review_reply_70', 'release:bcc_claim:page:800:operator',
+        ], \ReplyWorld::$locks);
+    }
+
+    public function testARevokedTeamGrantIsRecheckedInsideTheWriteLock(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        $service = self::service();
+        self::assertTrue($service->answersFor(self::VALIDATOR_PAGE, self::STRANGER));
+        \ReplyWorld::$onPageLock = static function (): void { \ReplyWorld::$teamRoles = []; };
+        self::assertSame('bcc_not_found', self::code($service->create(self::STRANGER, self::VOTE, 'response')));
+        self::assertSame([], \ReplyWorld::$published);
+    }
+
+    public function testUnreadableTeamSettingsRefuseTheReviewWriteAsUnavailable(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        \ReplyWorld::$teamSettings = null;
+        self::assertSame('bcc_unavailable', self::code(self::service()->create(self::STRANGER, self::VOTE, 'response')));
+        self::assertSame([], \ReplyWorld::$published);
+    }
+
+    public function testAnEarlierOwnerReplyIsNotRevivedByAMereTeamMembership(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        self::service()->create(self::OPERATOR, self::VOTE, 'old owner');
+        \ReplyWorld::$validatorOperators[self::VALIDATOR_PAGE] = self::NEW_OPERATOR;
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::OPERATOR] = 'representative';
+        $bundle = self::service()->forReviews(self::OPERATOR, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        self::assertSame('old owner', $bundle['viewer_stale_reply']['body']);
+        self::assertSame('bcc_not_found', self::code(self::service()->update(self::OPERATOR, self::VOTE, 'edit old owner')));
+        self::assertSame(['deleted' => true], self::service()->delete(self::OPERATOR, self::VOTE));
+    }
+
+    public function testATeamReplyKeepsItsRecordedOwnerScopeAfterAHandover(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'old team');
+        \ReplyWorld::$validatorOperators[self::VALIDATOR_PAGE] = self::NEW_OPERATOR;
+        // Even when the new owner independently adds the same actor.
+        $bundle = self::service()->forReviews(self::STRANGER, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        self::assertSame('old team', $bundle['viewer_stale_reply']['body']);
+        self::assertSame('bcc_not_found', self::code(self::service()->update(self::STRANGER, self::VOTE, 'edit old team')));
+        self::assertNull(self::code(self::service()->create(self::NEW_OPERATOR, self::VOTE, 'new owner')));
+    }
+
+    public function testRejoiningKeepsTheLaterPageAnswerCurrentAndTheEarlierOwnAnswerStale(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::STRANGER, self::VOTE, 'earlier team response');
+        unset(\ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER]);
+        self::assertNull(self::code(self::service()->create(self::OPERATOR, self::VOTE, 'later operator response')));
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+
+        $bundle = self::service()->forReviews(self::STRANGER, self::rows(self::VOTE))[self::VOTE];
+        self::assertSame('later operator response', $bundle['reply']['body']);
+        self::assertSame('earlier team response', $bundle['viewer_stale_reply']['body']);
+        self::assertFalse($bundle['viewer_stale_reply']['permissions']['can_edit']['allowed']);
+        self::assertSame('bcc_not_found', self::code(self::service()->update(self::STRANGER, self::VOTE, 'revive older response')));
+        \ReplyWorld::hide(self::VOTE, self::OPERATOR);
+        self::assertNull(self::service()->forReviews(self::STRANGER, self::rows(self::VOTE))[self::VOTE]['reply'], 'a hidden latest answer never falls back');
+        self::assertSame(['deleted' => true], self::service()->delete(self::STRANGER, self::VOTE));
+    }
+
+    public function testValidatorListAuthorityIsBatchedAndNeverSeedsWriteAuthority(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        \ReplyWorld::$reviews[71] = ['voter' => self::REVIEWER, 'page' => self::VALIDATOR_PAGE];
+        \ReplyWorld::$reviews[72] = ['voter' => self::REVIEWER, 'page' => self::VALIDATOR_PAGE];
+        self::service()->create(self::STRANGER, self::VOTE, 'team');
+        self::service()->create(self::OPERATOR, 71, 'owner');
+        \ReplyWorld::$powerBatchCalls = [];
+        \ReplyWorld::$livePlaceReads = 0;
+        $service = self::service();
+        $rows = $service->forReviews(self::OPERATOR, self::rows(self::VOTE, 71));
+        self::assertSame('team', $rows[self::VOTE]['reply']['body']);
+        self::assertSame('owner', $rows[71]['reply']['body']);
+        self::assertSame(['pages', 'owners', 'eligible', 'members', 'settings', 'visibility'], \ReplyWorld::$powerBatchCalls);
+        self::assertSame(0, \ReplyWorld::$livePlaceReads, 'no single-author authority query on the list');
+        unset(\ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER]);
+        self::assertSame('bcc_not_found', self::code($service->create(self::STRANGER, 72, 'revoked')));
+        self::assertGreaterThan(0, \ReplyWorld::$livePlaceReads, 'the mutation performs a new live read');
+    }
+
+    public function testAnUnavailableListPowerReadShowsNoAnswerAndOffersNoReply(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+        self::service()->create(self::OPERATOR, self::VOTE, 'owner response');
+        \ReplyWorld::$teamSettings = null;
+        $bundle = self::service()->forReviews(self::STRANGER, self::rows(self::VOTE))[self::VOTE];
+        self::assertNull($bundle['reply']);
+        self::assertNull($bundle['viewer_stale_reply']);
+        self::assertFalse($bundle['can_reply']['allowed']);
+        self::assertSame('unavailable', $bundle['can_reply']['reason_code']);
+    }
+
     public function testAClaimedProjectPageIsAnsweredByItsOwnerAndAnUnownedPlaceholderByNobody(): void
     {
         \ReplyWorld::$reviews[self::VOTE] = ['voter' => self::REVIEWER, 'page' => self::PROJECT_PAGE];
