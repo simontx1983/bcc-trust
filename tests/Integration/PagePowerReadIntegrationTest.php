@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\PagePowerAccess;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
+use BCC\Trust\Onchain\Services\RelationshipRefusal;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -21,9 +25,11 @@ final class PagePowerReadIntegrationTest extends TestCase
     private const OWNER = 1302201;
     private const MEMBER = 1302202;
     private int $validator = 0;
+    private int $chain = 0;
 
     protected function setUp(): void
     {
+        require_once __DIR__ . '/../Stubs/page-power-integration-stubs.php';
         global $wpdb;
         $column = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->posts} LIKE 'post_author'");
         if ($column === null) {
@@ -40,6 +46,7 @@ final class PagePowerReadIntegrationTest extends TestCase
         }
         self::assertNotFalse($wpdb->insert(ChainRepository::table(), ['slug' => 'power-batch-fixture', 'name' => 'Power batch fixture', 'chain_type' => 'cosmos']));
         $chain = (int) $wpdb->insert_id;
+        $this->chain = $chain;
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', ['wallet_link_id' => null, 'operator_address' => 'power-batch-validator', 'chain_id' => $chain, 'moniker' => 'Power batch fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400)]));
         $this->validator = (int) $wpdb->insert_id;
         foreach ([self::PAGE, self::PAGE + 1] as $page) {
@@ -101,6 +108,50 @@ final class PagePowerReadIntegrationTest extends TestCase
         self::assertNull(PageTeamSettings::readMany([self::PAGE])[self::PAGE]);
     }
 
+    public function testTheNewScopeAndOwnerBatchAlsoResolveTheWalletBindingLeg(): void
+    {
+        global $wpdb;
+        $walletPage = self::PAGE + 2;
+        self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+            'user_id' => self::OWNER, 'post_id' => $walletPage, 'wallet_address' => 'power-batch-wallet',
+            'chain_id' => $this->chain, 'wallet_type' => 'validator',
+        ]));
+        $wallet = (int) $wpdb->insert_id;
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', [
+            'wallet_link_id' => $wallet, 'operator_address' => 'power-batch-wallet-validator',
+            'chain_id' => $this->chain, 'moniker' => 'Power batch fixture',
+            'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]));
+        $validator = (int) $wpdb->insert_id;
+        $this->claim(self::OWNER, 'validator', $validator, 'operator', 'verified');
+
+        $wpdb->resetQueryCount();
+        $pages = PagePowerReadRepository::validatorPageAuthors([self::PAGE, $walletPage]);
+        ksort($pages);
+        self::assertSame([self::PAGE => self::OWNER, $walletPage => self::OWNER], $pages);
+        self::assertSame(1, $wpdb->queryCount, 'both recognized binding legs are one scope query');
+        $owners = ClaimRepository::resolveVerifiedOperatorForPagesStrict([self::PAGE, $walletPage]);
+        self::assertSame(['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::OWNER], $owners[$walletPage]);
+        self::assertSame($owners[self::PAGE], $owners[$walletPage]);
+    }
+
+    public function testTheNewBatchDoesNotGrantAnAmbiguousMetaBoundOwner(): void
+    {
+        $this->claim(self::MEMBER, 'validator', $this->validator, 'operator', 'verified');
+        self::assertSame([self::PAGE => self::OWNER], PagePowerReadRepository::validatorPageAuthors([self::PAGE]));
+        self::assertSame(
+            ['state' => ClaimRepository::OPERATOR_AMBIGUOUS, 'user_id' => null],
+            ClaimRepository::resolveVerifiedOperatorForPagesStrict([self::PAGE])[self::PAGE]
+        );
+        try {
+            PagePowerAccess::readForPairs([['page_id' => self::PAGE, 'user_id' => self::OWNER]]);
+            self::fail('Unresolved ownership cannot produce a delegated authority context.');
+        } catch (RelationshipRefusal $refusal) {
+            self::assertSame('ownership_unresolved', $refusal->reason);
+            self::assertSame(409, $refusal->status);
+        }
+    }
+
     public function testProducerReadFailuresAndBoundsNeverBecomeEmptyAuthorityFacts(): void
     {
         global $wpdb;
@@ -144,6 +195,8 @@ final class PagePowerReadIntegrationTest extends TestCase
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE ID IN (%d,%d)", self::OWNER, self::MEMBER));
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id IN (%d,%d)", self::OWNER, self::MEMBER));
         $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_onchain_validators WHERE moniker = 'Power batch fixture'");
+        $wpdb->delete(WalletRepository::table(), ['wallet_address' => 'power-batch-wallet']);
         $wpdb->query('DELETE FROM ' . ChainRepository::table() . " WHERE slug = 'power-batch-fixture'");
+        $wpdb->delete(TableRegistry::activity(), ['action' => 'validator_operator_ambiguous', 'target_type' => 'page', 'target_id' => self::PAGE]);
     }
 }
