@@ -109,6 +109,56 @@ final class AnnouncementCapabilityResolverTest extends TestCase
         ];
     }
 
+    public function testLegacyOwnerCallsWithoutContextKeepTheirExistingCapabilities(): void
+    {
+        $scope = Caps::forOwnerScope(self::operator(), true);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_create']);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_manage']);
+
+        foreach ([Caps::STATUS_PUBLISHED, Caps::STATUS_DRAFT] as $status) {
+            $row = ['status' => $status] + self::publishedRow();
+            $caps = Caps::forRow(self::operator(), $row, ['user_id' => 7] + self::goodMember(), true);
+            self::assertSame(Permission::allow(), $caps['can_edit']);
+            self::assertSame(Permission::allow(), $caps['can_manage_comments']);
+            self::assertSame($status === Caps::STATUS_PUBLISHED, $caps['can_pin']['allowed']);
+            self::assertSame($status === Caps::STATUS_PUBLISHED, $caps['can_archive']['allowed']);
+            self::assertSame($status === Caps::STATUS_DRAFT, $caps['can_publish']['allowed']);
+        }
+    }
+
+    public function testExplicitNullScopeContextCannotReuseAnEarlierOwnerDecision(): void
+    {
+        $scope = Caps::forOwnerScope(self::operator(), true, null);
+        foreach (['can_create', 'can_manage'] as $key) {
+            self::assertSame(Permission::deny(Caps::REASON_NOT_CLAIMER), $scope['capabilities'][$key], $key);
+        }
+        self::assertNull(Caps::forOwnerScope(self::operator(), false, null));
+    }
+
+    public function testExplicitNullRowContextCannotReuseAnEarlierOwnerDecision(): void
+    {
+        foreach ([Caps::STATUS_PUBLISHED, Caps::STATUS_DRAFT] as $status) {
+            $row = ['status' => $status, 'page_id' => 10] + self::publishedRow();
+            $caps = Caps::forRow(self::operator(), $row, ['user_id' => 7] + self::goodMember(), true, null);
+            foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish', 'can_manage_comments'] as $key) {
+                self::assertSame(Permission::deny(Caps::REASON_NOT_CLAIMER), $caps[$key], $status . ':' . $key);
+            }
+        }
+    }
+
+    public function testExplicitFreshOwnerContextSuppliesTheCurrentOwnerScope(): void
+    {
+        $context = new PagePowerContext(7, 10, 7, PageClaimRolePolicy::ROLE_OPERATOR, true, []);
+        $scope = Caps::forOwnerScope(self::denied(), true, $context);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_create']);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_manage']);
+        $row = ['page_id' => 10] + self::publishedRow();
+        $caps = Caps::forRow(self::denied(), $row, ['user_id' => 7] + self::goodMember(), true, $context);
+        foreach (['can_edit', 'can_pin', 'can_archive', 'can_manage_comments'] as $key) {
+            self::assertSame(Permission::allow(), $caps[$key], $key);
+        }
+    }
+
     #[DataProvider('teamRoles')]
     public function testLiveTeamPublishPowerComposesWithGenuineOwnershipDecision(string $role): void
     {

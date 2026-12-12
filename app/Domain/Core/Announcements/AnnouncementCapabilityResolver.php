@@ -307,7 +307,10 @@ final class AnnouncementCapabilityResolver
             return null;
         }
 
-        if (!self::isOperator($decision, $context) && $context?->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS) !== true) {
+        // Legacy callers omit context. An evaluated null is a denied current
+        // read and must never fall back to an earlier ownership decision.
+        $isOperator = (func_num_args() === 2 || $context !== null) && self::isOperator($decision, $context);
+        if (!$isOperator && $context?->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS) !== true) {
             // The block is still emitted without management power: the feature
             // is on, so the public bar and tab must render. Only the owner
             // affordances are denied, and with the generic reason.
@@ -383,7 +386,7 @@ final class AnnouncementCapabilityResolver
         $sameContext = $context !== null && $context->actorId > 0 && $context->pageId > 0
             && self::id($viewer, 'user_id') === $context->actorId
             && self::id($row, 'page_id') === $context->pageId;
-        $isOperator = ($context === null || $sameContext) && self::isOperator($decision, $context);
+        $isOperator = (func_num_args() === 4 || $sameContext) && self::isOperator($decision, $context);
         $teamMayPublish = $sameContext && $context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
         $archived   = self::flag($row, 'is_archived', true);   // absent ⇒ archived
         $published  = self::status($row) === self::STATUS_PUBLISHED;
