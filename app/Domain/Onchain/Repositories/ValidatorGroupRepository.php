@@ -26,6 +26,8 @@ if (!defined('ABSPATH')) {
 
 final class ValidatorGroupRepository {
 
+    use GuardsReadFailures;
+
     public const META_KIND         = '_bcc_group_kind';
     public const META_CHAIN_ID     = '_bcc_gate_chain_id';
     public const META_VALIDATOR_ID = '_bcc_gate_validator_id';
@@ -35,6 +37,141 @@ final class ValidatorGroupRepository {
     public const KIND_DELEGATORS = 'delegators';
 
     private const MAX_VALIDATOR_LOOKUP = 1600;
+
+    /** Private duplicate-prevention state; never a public group field. */
+    public const META_CREATION_RESERVATION = '_bcc_delegator_creation';
+    public const MAX_CREATION_RESERVATION_BYTES = 2048;
+
+    /**
+     * Exact private reservation row. Null is confirmed absence; unreadable,
+     * duplicate, foreign or malformed results throw and never mean absent.
+     * State/version policy belongs to the provisioning service.
+     *
+     * @return array{meta_id:int,post_id:int,meta_key:string,meta_value:string}|null
+     * @throws RepositoryReadFailure
+     */
+    public static function readCreationReservation(int $pageId): ?array
+    {
+        if ($pageId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation requires a positive page.');
+        }
+        global $wpdb;
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT meta_id, post_id, meta_key, meta_value FROM {$wpdb->postmeta}"
+                . ' WHERE post_id = %d AND BINARY meta_key = BINARY %s ORDER BY meta_id ASC LIMIT 2',
+            $pageId,
+            self::META_CREATION_RESERVATION
+        ), __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > 1) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation rows are not a confirmed single value.');
+        }
+        if ($rows === []) {
+            return null;
+        }
+        $row = $rows[0];
+        $metaId = is_object($row) ? self::reservationPositiveId($row->meta_id ?? null) : null;
+        if ($metaId === null || self::reservationPositiveId($row->post_id ?? null) !== $pageId
+            || ($row->meta_key ?? null) !== self::META_CREATION_RESERVATION
+            || !is_string($row->meta_value ?? null) || !self::reservationBytesAreBounded($row->meta_value)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation row is malformed or foreign.');
+        }
+        return ['meta_id' => $metaId, 'post_id' => $pageId, 'meta_key' => self::META_CREATION_RESERVATION, 'meta_value' => $row->meta_value];
+    }
+
+    /**
+     * Insert only while the exact private key is absent. False means this
+     * request did not confirm its reservation, never permission to create.
+     * The caller must hold the canonical page lock.
+     */
+    public static function reserveCreationIfAbsent(int $pageId, string $raw): bool
+    {
+        if ($pageId <= 0 || !self::reservationBytesAreBounded($raw)) {
+            return false;
+        }
+        global $wpdb;
+        $written = self::writeCreationReservation($pageId, $wpdb->prepare(
+            "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) SELECT %d, %s, %s FROM DUAL"
+                . " WHERE NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = %d AND BINARY meta_key = BINARY %s LIMIT 1)",
+            $pageId, self::META_CREATION_RESERVATION, $raw, $pageId, self::META_CREATION_RESERVATION
+        ));
+        $metaId = self::reservationPositiveId($wpdb->insert_id);
+        return $written && $metaId !== null && self::creationReservationMatches($pageId, $metaId, $raw);
+    }
+
+    /** Exact byte CAS: failure cannot erase the earlier reservation state. */
+    public static function advanceCreationReservation(int $pageId, int $metaId, string $expected, string $next): bool
+    {
+        if ($pageId <= 0 || $metaId <= 0 || $expected === $next
+            || !self::reservationBytesAreBounded($expected) || !self::reservationBytesAreBounded($next)) {
+            return false;
+        }
+        global $wpdb;
+        return self::writeCreationReservation($pageId, $wpdb->prepare(
+            "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d AND post_id = %d"
+                . ' AND BINARY meta_key = BINARY %s AND BINARY meta_value = BINARY %s LIMIT 1',
+            $next, $metaId, $pageId, self::META_CREATION_RESERVATION, $expected
+        )) && self::creationReservationMatches($pageId, $metaId, $next);
+    }
+
+    /**
+     * Caller must first prove same-request compensation of its exact new
+     * draft. False may mean the DELETE happened but its result/readback is
+     * unknown; never claim physical retention or retry creation from it.
+     */
+    public static function clearCompensatedCreationReservation(int $pageId, int $metaId, string $expected): bool
+    {
+        if ($pageId <= 0 || $metaId <= 0 || !self::reservationBytesAreBounded($expected)) {
+            return false;
+        }
+        global $wpdb;
+        if (!self::writeCreationReservation($pageId, $wpdb->prepare(
+            "DELETE FROM {$wpdb->postmeta} WHERE meta_id = %d AND post_id = %d"
+                . ' AND BINARY meta_key = BINARY %s AND BINARY meta_value = BINARY %s LIMIT 1',
+            $metaId, $pageId, self::META_CREATION_RESERVATION, $expected
+        ))) {
+            return false;
+        }
+        try {
+            return self::readCreationReservation($pageId) === null;
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
+    }
+
+    /** Probe actual affected-row count; invalidate cache after any attempt. */
+    private static function writeCreationReservation(int $pageId, string $sql): bool
+    {
+        global $wpdb;
+        $wpdb->last_error = '';
+        $written = $wpdb->query($sql);
+        $error = self::lastReadError();
+        wp_cache_delete($pageId, 'post_meta');
+        return $written === 1 && $error === '';
+    }
+
+    private static function creationReservationMatches(int $pageId, int $metaId, string $raw): bool
+    {
+        try {
+            $row = self::readCreationReservation($pageId);
+            return $row !== null && $row['meta_id'] === $metaId && $row['meta_value'] === $raw;
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
+    }
+
+    private static function reservationBytesAreBounded(string $raw): bool
+    {
+        return $raw !== '' && strlen($raw) <= self::MAX_CREATION_RESERVATION_BYTES;
+    }
+
+    private static function reservationPositiveId(mixed $value): ?int
+    {
+        if (!is_int($value) && (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1)) {
+            return null;
+        }
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return is_int($id) ? $id : null;
+    }
 
     /**
      * Reverse lookup: the delegator community of each validator that has one.
