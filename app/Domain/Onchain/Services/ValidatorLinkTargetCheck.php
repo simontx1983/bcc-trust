@@ -5,6 +5,7 @@ namespace BCC\Trust\Onchain\Services;
 use BCC\Trust\Core\Repositories\PublicIndexRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -52,6 +53,36 @@ final class ValidatorLinkTargetCheck
             return false;
         }
 
+        return self::eligibleRole($role);
+    }
+
+    /**
+     * The same account/role/suspension facts for a bounded list. This reads
+     * directly for the invocation; it does not seed a write-authority cache.
+     *
+     * @param list<int> $userIds
+     * @return array<int,bool>
+     * @throws RepositoryReadFailure
+     */
+    public static function eligibleMany(array $userIds): array
+    {
+        if (!class_exists('PeepSoUser')) {
+            return [];
+        }
+        $roles = PagePowerReadRepository::accountRoles($userIds);
+        $suspended = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->suspendedAmongOrUnknown($userIds);
+        if ($suspended === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Member suspension facts are unavailable.');
+        }
+        $out = [];
+        foreach ($userIds as $id) {
+            $out[$id] = isset($roles[$id]) && self::eligibleRole($roles[$id]) && !in_array($id, $suspended, true);
+        }
+        return $out;
+    }
+
+    private static function eligibleRole(string $role): bool
+    {
         return $role !== '' && !in_array($role, PublicIndexRepository::UNLISTED_ROLES, true);
     }
 }

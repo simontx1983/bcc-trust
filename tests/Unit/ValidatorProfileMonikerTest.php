@@ -147,12 +147,16 @@ final class ValidatorProfileMonikerTest extends TestCase
     public function testTheMonikerLookupIsKindGatedAndPrefersThePrefetchedBundle(): void
     {
         $code = self::source();
-
-        $gate = strpos($code, "if (\$kind === 'validator') {");
+        $start = strpos($code, 'private static function pageIdentityFromParts(');
+        self::assertNotFalse($start, 'full and identity-only Cards share one composition');
+        $next = strpos($code, 'private static function ', $start + 1);
+        self::assertNotFalse($next);
+        $identity = substr($code, $start, $next - $start);
+        $gate = strpos($identity, "if (\$kind === 'validator') {");
         self::assertNotFalse($gate, 'the override must be gated on the validator kind');
 
-        $bundle = strpos($code, 'isset($validatorRows[0]->moniker)');
-        $query  = strpos($code, 'ValidatorRepository::findMonikerByPageId($pageId)');
+        $bundle = strpos($identity, '$rows !== null ? ($rows[0]->moniker ?? null)');
+        $query  = strpos($identity, 'ValidatorRepository::findMonikerByPageId($pageId)');
 
         self::assertNotFalse($bundle, 'the prefetched bundle must be consulted');
         self::assertNotFalse($query, 'a single-card read must still resolve a moniker');
@@ -169,6 +173,7 @@ final class ValidatorProfileMonikerTest extends TestCase
             substr_count($code, 'findMonikerByPageId'),
             'exactly one call site, so no other path can reintroduce the per-card query'
         );
+        self::assertSame(2, substr_count($code, 'self::pageIdentityFromParts('), 'both real Card entry points reuse the composition');
     }
 
     /**
@@ -188,8 +193,10 @@ final class ValidatorProfileMonikerTest extends TestCase
         // deleting it from $selectCols left the file still containing the
         // string and the assertion still green. Scope it to the one select
         // that feeds the prefetched bundle.
-        $fn = strpos($repo, 'public static function findCardRowsByPageIds');
+        $fn = strpos($repo, 'private static function cardRowsForPages');
         self::assertNotFalse($fn, 'the batch method must exist');
+        self::assertStringContainsString('return self::cardRowsForPages($pageIds, false);', $repo, 'the legacy reader uses the same SQL');
+        self::assertStringContainsString('return self::cardRowsForPages($pageIds, true);', $repo, 'the strict reader uses the same SQL');
 
         $assign = strpos($repo, '$selectCols =', $fn);
         self::assertNotFalse($assign, 'the batch must build a column list');
@@ -210,15 +217,12 @@ final class ValidatorProfileMonikerTest extends TestCase
             $selectCols,
             'and it must stay an explicit column list'
         );
-        // ⚠ NOT substr_count('moniker: string'). That also matches the
-        // `moniker: string|null` already declared on six other row shapes in
-        // this file, which is why the first run of this case read 12 and not 2.
-        self::assertSame(
-            2,
-            preg_match_all('/moniker: string(?!\|)/', $repo),
-            'both ValidatorCardRow and ValidatorCardPageRow must declare a '
-                . 'non-null moniker, since one $selectCols feeds both'
-        );
+        self::assertSame(2, preg_match_all('/@phpstan-type (?:ValidatorCardRow|ValidatorCardPageRow) object\{(.*?)\n \* \}/s', $repo, $shapes));
+        foreach ($shapes[1] as $shape) {
+            self::assertStringContainsString('moniker: string|null,', $shape, 'both row types must preserve the schema-valid absent moniker and canonical title fallback');
+        }
+        $schema = (string) file_get_contents(dirname(__DIR__, 2) . '/includes/database/schema-validators.php');
+        self::assertStringContainsString('moniker VARCHAR(200) DEFAULT NULL', $schema);
     }
 
     /**
