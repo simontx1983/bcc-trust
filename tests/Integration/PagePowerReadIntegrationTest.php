@@ -72,7 +72,9 @@ final class PagePowerReadIntegrationTest extends TestCase
     {
         global $wpdb;
         $wpdb->resetQueryCount();
-        self::assertSame([self::PAGE => self::OWNER], PagePowerReadRepository::validatorPageAuthors([self::PAGE, self::PAGE + 1, self::PAGE + 2]));
+        $pages = PagePowerReadRepository::validatorPageAuthors([self::PAGE, self::PAGE + 1, self::PAGE + 2]);
+        ksort($pages);
+        self::assertSame([self::PAGE => self::OWNER, self::PAGE + 1 => self::OWNER], $pages, 'a draft binding remains validator scope');
         self::assertSame(1, $wpdb->queryCount);
         $wpdb->resetQueryCount();
         self::assertSame([self::OWNER => 'member', self::MEMBER => 'ban'], PagePowerReadRepository::accountRoles([self::OWNER, self::MEMBER, self::MEMBER + 1]));
@@ -106,6 +108,32 @@ final class PagePowerReadIntegrationTest extends TestCase
         self::assertFalse($batch[self::PAGE]['representative']['reply_reviews']);
         self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => PageTeamSettings::META_KEY, 'meta_value' => '{invalid']));
         self::assertNull(PageTeamSettings::readMany([self::PAGE])[self::PAGE]);
+    }
+
+    public function testBoundDraftMissingAndNonPageTargetsStayScopedWithoutAnyPowerContext(): void
+    {
+        global $wpdb;
+        $ids = [self::PAGE + 1, self::PAGE + 3, self::PAGE + 4];
+        foreach ([self::PAGE + 3, self::PAGE + 4] as $id) {
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validator]));
+        }
+        self::assertNotFalse($wpdb->insert($wpdb->posts, ['ID' => self::PAGE + 4, 'post_type' => 'post', 'post_status' => 'publish', 'post_author' => self::OWNER]));
+        $facts = PagePowerReadRepository::validatorPageFacts($ids);
+        self::assertSame('draft', $facts[self::PAGE + 1]['post_status']);
+        self::assertFalse($facts[self::PAGE + 3]['post_exists']);
+        self::assertSame(0, $facts[self::PAGE + 3]['author_id']);
+        self::assertSame('post', $facts[self::PAGE + 4]['post_type']);
+        foreach ($ids as $id) {
+            self::assertFalse($facts[$id]['published']);
+            self::assertTrue(PagePowerAccess::isValidatorPage($id));
+            self::assertNull(PagePowerAccess::read($id, self::OWNER));
+        }
+        $wpdb->resetQueryCount();
+        $projection = PagePowerAccess::readForPairs(array_map(static fn (int $id): array => ['page_id' => $id, 'user_id' => self::OWNER], $ids));
+        self::assertSame(1, $wpdb->queryCount, 'scope and publication are one batch, with no per-row reads');
+        self::assertCount(3, $projection['pages']);
+        self::assertSame([], $projection['published_pages']);
+        self::assertSame(array_fill_keys(array_map(static fn (int $id): string => $id . ':' . self::OWNER, $ids), null), $projection['contexts']);
     }
 
     public function testTheNewScopeAndOwnerBatchAlsoResolveTheWalletBindingLeg(): void
@@ -190,8 +218,10 @@ final class PagePowerReadIntegrationTest extends TestCase
     {
         global $wpdb;
         $wpdb->query($wpdb->prepare('DELETE FROM ' . ClaimRepository::table() . ' WHERE user_id IN (%d,%d)', self::OWNER, self::MEMBER));
-        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id IN (%d,%d,%d)", self::PAGE, self::PAGE + 1, self::PAGE + 2));
-        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID IN (%d,%d,%d)", self::PAGE, self::PAGE + 1, self::PAGE + 2));
+        foreach (range(self::PAGE, self::PAGE + 4) as $id) {
+            $wpdb->delete($wpdb->postmeta, ['post_id' => $id]);
+            $wpdb->delete($wpdb->posts, ['ID' => $id]);
+        }
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE ID IN (%d,%d)", self::OWNER, self::MEMBER));
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id IN (%d,%d)", self::OWNER, self::MEMBER));
         $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_onchain_validators WHERE moniker = 'Power batch fixture'");

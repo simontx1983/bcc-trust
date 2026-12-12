@@ -52,7 +52,7 @@ if (!defined('ABSPATH')) {
  *
  * Storage and moderation: see ReviewReplyRepository and
  * ActivityStreamWriter::publishReviewReply().
- * @phpstan-type PowerProjection array{pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
+ * @phpstan-type PowerProjection array{pages:array<int,int>,published_pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
  * @phpstan-import-type PostedBy from ContentAttribution
  * @phpstan-type ReplyView array{id:int,body:string,author_id:int,posted_at:string,edited_at:string|null,feed_id:string,permissions:array<string,array{allowed:bool,unlock_hint:string|null,reason_code:string|null}>,as_page?:true,page_id?:int,posted_by?:PostedBy|null,body_links?:list<array{url:string,interstitial:bool}>}
  */

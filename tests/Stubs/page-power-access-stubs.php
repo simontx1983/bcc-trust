@@ -6,6 +6,7 @@ namespace {
     final class PagePowerWorld
     {
         public static bool $validator = true;
+        public static bool $published = true;
         public static bool $eligible = true;
         public static bool $pageVisible = true;
         public static ?string $role = 'representative';
@@ -23,6 +24,7 @@ namespace {
         public static function reset(): void
         {
             self::$validator = true;
+            self::$published = true;
             self::$eligible = true;
             self::$pageVisible = true;
             self::$role = 'representative';
@@ -105,10 +107,18 @@ namespace BCC\Trust\Onchain\Repositories {
         public static function validatorPageAuthors(array $ids): array
         {
             $out = [];
+            foreach (self::validatorPageFacts($ids) as $id => $fact) { $out[$id] = $fact['author_id']; }
+            return $out;
+        }
+
+        /** @param list<int> $ids @return array<int,array{author_id:int,published:bool}> */
+        public static function validatorPageFacts(array $ids): array
+        {
+            $out = [];
             foreach ($ids as $id) {
                 \PagePowerWorld::$calls[] = 'validator:' . $id;
                 if (\PagePowerWorld::$validator) {
-                    $out[$id] = 601;
+                    $out[$id] = ['author_id' => 601, 'published' => \PagePowerWorld::$published];
                 }
             }
             return $out;

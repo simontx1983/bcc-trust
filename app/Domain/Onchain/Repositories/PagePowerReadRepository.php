@@ -8,7 +8,10 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-/** Strict bounded facts for list power decisions; no policy or memo. */
+/**
+ * Strict bounded facts for list power decisions; no policy or memo.
+ * @phpstan-type PageFact array{author_id:int,post_exists:bool,post_type:string|null,post_status:string|null,published:bool}
+ */
 final class PagePowerReadRepository
 {
     use GuardsReadFailures;
@@ -17,13 +20,30 @@ final class PagePowerReadRepository
     public const MAX_PAIRS = 500;
 
     /**
-     * Published validator pages, through the same two binding legs as the
-     * single-page authority check. Their actual post author is privacy input.
+     * Recognized validator bindings, including unavailable page posts. This
+     * map classifies scope only; its presence grants no visibility or power.
      *
      * @param list<int> $pageIds
      * @return array<int,int> page id => post author (zero is valid)
      */
     public static function validatorPageAuthors(array $pageIds): array
+    {
+        $out = [];
+        foreach (self::validatorPageFacts($pageIds) as $id => $fact) {
+            $out[$id] = $fact['author_id'];
+        }
+        return $out;
+    }
+
+    /**
+     * Binding classification and post eligibility in ONE bounded query.
+     * Every binding predicate names the requested id, not the optional post,
+     * so a missing/unpublished/non-page post cannot select an owner fallback.
+     *
+     * @param list<int> $pageIds
+     * @return array<int,PageFact>
+     */
+    public static function validatorPageFacts(array $pageIds): array
     {
         $ids = self::ids($pageIds, self::MAX_PAGES);
         if ($ids === []) {
@@ -33,29 +53,48 @@ final class PagePowerReadRepository
         $validators = ValidatorRepository::table();
         $wallets = WalletRepository::table();
         $chains = ChainRepository::table();
-        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        $requested = implode(' UNION ALL ', array_fill(0, count($ids), 'SELECT %d AS requested_id'));
         $rows = self::runRead($wpdb->prepare(
-            "SELECT p.ID, p.post_author FROM {$wpdb->posts} p
-              WHERE p.ID IN ({$ph}) AND p.post_type = 'peepso-page' AND p.post_status = 'publish'
-                AND (EXISTS (SELECT 1 FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
-                              JOIN {$chains} c ON c.id = v.chain_id WHERE w.post_id = p.ID)
+            "SELECT asked.requested_id AS ID, p.ID AS post_id, p.post_author, p.post_type, p.post_status
+               FROM ({$requested}) asked LEFT JOIN {$wpdb->posts} p ON p.ID = asked.requested_id
+              WHERE (EXISTS (SELECT 1 FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
+                              JOIN {$chains} c ON c.id = v.chain_id WHERE w.post_id = asked.requested_id)
                   OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm JOIN {$validators} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
                               JOIN {$chains} c ON c.id = v.chain_id
-                              WHERE pm.post_id = p.ID AND pm.meta_key = '_bcc_onchain_validator_id'))
+                              WHERE pm.post_id = asked.requested_id AND pm.meta_key = '_bcc_onchain_validator_id'))
               LIMIT %d",
-            ...[...$ids, count($ids)]
+            ...[...$ids, count($ids) + 1]
         ), __FUNCTION__, true);
-        if (!is_array($wpdb->last_result)) {
+        if (!is_array($wpdb->last_result) || count($rows) > count($ids)) {
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page authority facts are unresolved.');
         }
         $out = [];
         foreach ($rows as $row) {
             $id = self::integer($row->ID ?? null);
-            $author = self::integer($row->post_author ?? null);
-            if ($id <= 0 || !in_array($id, $ids, true) || isset($out[$id])) {
+            if ($id <= 0 || !in_array($id, $ids, true) || isset($out[$id])
+                || !property_exists($row, 'post_id') || !property_exists($row, 'post_author')
+                || !property_exists($row, 'post_type') || !property_exists($row, 'post_status')
+            ) {
                 throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page authority facts are unresolved.');
             }
-            $out[$id] = $author;
+            $exists = $row->post_id !== null;
+            if (!$exists) {
+                if ($row->post_author !== null || $row->post_type !== null || $row->post_status !== null) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Missing page facts are unresolved.');
+                }
+                $author = 0;
+                $type = null;
+                $status = null;
+            } else {
+                $author = self::integer($row->post_author);
+                $type = $row->post_type;
+                $status = $row->post_status;
+                if (self::integer($row->post_id) !== $id || !is_string($type) || $type === '' || !is_string($status) || $status === '') {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Existing page facts are unresolved.');
+                }
+            }
+            $out[$id] = ['author_id' => $author, 'post_exists' => $exists, 'post_type' => $type, 'post_status' => $status,
+                'published' => $exists && $type === 'peepso-page' && $status === 'publish'];
         }
         return $out;
     }

@@ -48,6 +48,19 @@ final class PagePowerAccessTest extends TestCase
         self::assertNotContains('settings:' . self::PAGE, \PagePowerWorld::$calls);
     }
 
+    public function testAnUnpublishedBindingKeepsItsScopeButGrantsNoPowerContext(): void
+    {
+        \PagePowerWorld::$published = false;
+        self::assertTrue(PagePowerAccess::isValidatorPage(self::PAGE));
+        self::assertNull(PagePowerAccess::read(self::PAGE, self::ACTOR));
+        $facts = PagePowerAccess::readForPairs([['page_id' => self::PAGE, 'user_id' => self::ACTOR]]);
+        self::assertSame([self::PAGE => 601], $facts['pages']);
+        self::assertSame([], $facts['published_pages']);
+        self::assertNull($facts['contexts'][self::PAGE . ':' . self::ACTOR]);
+        self::assertNotContains('eligible:' . self::ACTOR, \PagePowerWorld::$calls);
+        self::assertNotContains('place:' . self::ACTOR . ':' . self::PAGE, \PagePowerWorld::$calls);
+    }
+
     public function testTheStoredGridControlsTheActualPower(): void
     {
         \PagePowerWorld::$settings = ['representative' => ['reply_reviews' => false, 'edit_links' => true]];

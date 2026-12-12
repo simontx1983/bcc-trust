@@ -23,6 +23,8 @@ namespace {
         public static array $owners = [];
         /** @var array<int, int> validator page id => verified operator (0 = ambiguous / unclaimed) */
         public static array $validatorOperators = [];
+        /** @var array<int,true> bound validator pages which are not published */
+        public static array $unpublishedPages = [];
         /** @var array<int, array<int, string>> page => active team actor => role */
         public static array $teamRoles = [];
         /** @var array<mixed>|null */
@@ -57,7 +59,7 @@ namespace {
 
         public static function reset(): void
         {
-            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'teamRoles', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
+            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'unpublishedPages', 'teamRoles', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
                 self::${$p} = [];
             }
             self::$readFails  = false;
@@ -449,6 +451,14 @@ namespace BCC\Trust\Onchain\Repositories {
         /** @param list<int> $ids @return array<int,int> */
         public static function validatorPageAuthors(array $ids): array
         {
+            $out = [];
+            foreach (self::validatorPageFacts($ids) as $id => $fact) { $out[$id] = $fact['author_id']; }
+            return $out;
+        }
+
+        /** @param list<int> $ids @return array<int,array{author_id:int,published:bool}> */
+        public static function validatorPageFacts(array $ids): array
+        {
             \ReplyWorld::maybeFail();
             if (\ReplyWorld::$scopeReadFails) {
                 throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Injected scope read failure.');
@@ -457,7 +467,8 @@ namespace BCC\Trust\Onchain\Repositories {
             $out = [];
             foreach ($ids as $id) {
                 if (array_key_exists($id, \ReplyWorld::$validatorOperators)) {
-                    $out[$id] = \ReplyWorld::$owners[$id] ?? \ReplyWorld::$validatorOperators[$id];
+                    $out[$id] = ['author_id' => \ReplyWorld::$owners[$id] ?? \ReplyWorld::$validatorOperators[$id],
+                        'published' => !isset(\ReplyWorld::$unpublishedPages[$id])];
                 }
             }
             return $out;

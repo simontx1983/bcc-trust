@@ -37,10 +37,11 @@ final class PagePowerAccess
      */
     public static function read(int $pageId, int $actorId): ?PagePowerContext
     {
-        if ($actorId <= 0 || $pageId <= 0
-            || !self::isValidatorPage($pageId)
-            || !ValidatorLinkTargetCheck::eligible($actorId)
-        ) {
+        if ($actorId <= 0 || $pageId <= 0) {
+            return null;
+        }
+        $fact = PagePowerReadRepository::validatorPageFacts([$pageId])[$pageId] ?? null;
+        if ($fact === null || !$fact['published'] || !ValidatorLinkTargetCheck::eligible($actorId)) {
             return null;
         }
 
@@ -77,7 +78,7 @@ final class PagePowerAccess
      * and all candidate authors; callers must never reuse them for a write.
      *
      * @param list<array{page_id:int,user_id:int}> $pairs
-     * @return array{pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
+     * @return array{pages:array<int,int>,published_pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
      * @throws RepositoryReadFailure
      * @throws RelationshipRefusal
      */
@@ -101,12 +102,20 @@ final class PagePowerAccess
         if (count($pageIds) > PagePowerReadRepository::MAX_PAGES) {
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Power projection exceeds its page bound.');
         }
-        $pages = PagePowerReadRepository::validatorPageAuthors(array_keys($pageIds));
-        $validatorPairs = array_filter($asked, static fn (array $pair): bool => isset($pages[$pair['page_id']]));
-        if ($validatorPairs === []) {
-            return ['pages' => $pages, 'contexts' => $out];
+        $pageFacts = PagePowerReadRepository::validatorPageFacts(array_keys($pageIds));
+        $pages = [];
+        $publishedPages = [];
+        foreach ($pageFacts as $id => $fact) {
+            $pages[$id] = $fact['author_id'];
+            if ($fact['published']) {
+                $publishedPages[$id] = $fact['author_id'];
+            }
         }
-        $owners = ClaimRepository::resolveVerifiedOperatorForPagesStrict(array_keys($pages));
+        $validatorPairs = array_filter($asked, static fn (array $pair): bool => isset($publishedPages[$pair['page_id']]));
+        if ($validatorPairs === []) {
+            return ['pages' => $pages, 'published_pages' => $publishedPages, 'contexts' => $out];
+        }
+        $owners = ClaimRepository::resolveVerifiedOperatorForPagesStrict(array_keys($publishedPages));
         $ownerIds = [];
         foreach ($owners as $page => $owner) {
             $ownerIds[$page] = self::ownerId($owner);
@@ -129,10 +138,10 @@ final class PagePowerAccess
             }
         }
         if ($delegatedPairs === []) {
-            return ['pages' => $pages, 'contexts' => $out];
+            return ['pages' => $pages, 'published_pages' => $publishedPages, 'contexts' => $out];
         }
         $settings = PageTeamSettings::readMany(array_keys($settingsPages));
-        $visible = PageAccess::visiblePairs($delegatedPairs, $pages);
+        $visible = PageAccess::visiblePairs($delegatedPairs, $publishedPages);
         if ($settings === null || $visible === null) {
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Delegated power projection is unavailable.');
         }
@@ -150,7 +159,7 @@ final class PagePowerAccess
                 $out[$key] = new PagePowerContext($pair['user_id'], $pair['page_id'], $ownerIds[$pair['page_id']], $role, $member['reconfirmed'], $grid);
             }
         }
-        return ['pages' => $pages, 'contexts' => $out];
+        return ['pages' => $pages, 'published_pages' => $publishedPages, 'contexts' => $out];
     }
 
     /** @param array{state:string,user_id:int|null} $owner */

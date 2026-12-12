@@ -154,6 +154,18 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertSame([], \ReplyWorld::$published);
     }
 
+    public function testABoundUnpublishedValidatorCannotUseTheNativePageOwnerFallback(): void
+    {
+        $this->onValidatorPage(0); // a recognized binding, no resolved operator
+        \ReplyWorld::$owners[self::VALIDATOR_PAGE] = self::OWNER;
+        \ReplyWorld::$unpublishedPages[self::VALIDATOR_PAGE] = true;
+
+        $out = self::service()->create(self::OWNER, self::VOTE, 'native owner response');
+        self::assertSame('bcc_not_found', self::code($out));
+        self::assertSame([], \ReplyWorld::$published);
+        self::assertFalse(self::service()->forReviews(self::OWNER, self::rows(self::VOTE))[self::VOTE]['can_reply']['allowed']);
+    }
+
     public function testAnActiveTeamMemberWithTheReviewPowerCanAnswerAsTheValidator(): void
     {
         $this->onValidatorPage(self::OPERATOR);
