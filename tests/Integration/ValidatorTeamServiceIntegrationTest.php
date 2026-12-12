@@ -65,6 +65,11 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $GLOBALS['__actions']                = [];
         $GLOBALS['__bcc_ineligible_targets'] = [];
         require_once dirname(__DIR__) . '/Stubs/validator-link-target-stub.php';
+        global $wpdb;
+        self::assertNotFalse($wpdb->query("CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_blocks` (
+            blk_user_id BIGINT UNSIGNED NOT NULL, blk_blocked_id BIGINT UNSIGNED NOT NULL,
+            PRIMARY KEY (blk_user_id, blk_blocked_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"));
         $this->cleanUp();
 
         global $wpdb;
@@ -87,6 +92,10 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
     private function cleanUp(): void
     {
         global $wpdb;
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}peepso_blocks`
+            WHERE blk_user_id IN (%d,%d,%d,%d,%d) OR blk_blocked_id IN (%d,%d,%d,%d,%d)",
+            self::OWNER, self::ADMIN, self::REP, self::OTHER, self::STAFF,
+            self::OWNER, self::ADMIN, self::REP, self::OTHER, self::STAFF));
         $wpdb->query($wpdb->prepare(
             'DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id IN (%d, %d, %d, %d) OR user_id BETWEEN %d AND %d',
             self::OWNER, self::ADMIN, self::REP, self::OTHER, self::CAP_BASE, self::CAP_BASE + 99
@@ -230,7 +239,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['role' => 'administrator', 'status' => 'invited'], $log[0]['payload']['new']);
         self::assertSame('password', $log[0]['payload']['step_up']);
         self::assertNotFalse(get_option(RelationshipLogAnchor::OPTION, false), 'the anchor advanced after the commit');
-        self::assertContains(['bcc_validator_team_changed', 'invited', self::PAGE, self::ADMIN, self::OWNER, 'member', (int) $row['id'], 'administrator'], $GLOBALS['__actions']);
+        self::assertContains(['bcc_validator_team_changed', 'invited', self::PAGE, self::ADMIN, self::OWNER, 'member', (int) $row['id'], 'administrator', (int) Log::rowsAfter(0, 1)[0]->id], $GLOBALS['__actions']);
         self::assertSame(1, self::audited('validator_team_invited'));
     }
 
@@ -1300,6 +1309,166 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(0, self::audited('validator_team_escalation_refused'));
         self::assertSame(self::refusal('unavailable', 503), Team::reconfirm(self::OWNER, self::PAGE, $membership, self::password(self::OWNER, Team::ACTION_RECONFIRM, self::REP, 'representative')));
         self::assertSame('0', (string) (self::row(self::REP)['reconfirmed'] ?? ''));
+    }
+
+    public function testOwnerRecoveryUsesTheRecordedTeamActorAndOneUseProof(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $invite = Team::inviteByMember(self::ADMIN, self::PAGE, self::REP, 'representative', self::password(self::ADMIN, Team::ACTION_ADD, self::REP, 'representative'));
+        self::assertTrue($invite['ok']);
+        $event = Log::rowsAfter(0, 1)[0];
+        self::assertSame('administrator', json_decode($event->payload, true)['actor_role']);
+        self::assertSame([(int) $event->id], array_column(Team::revertable(self::OWNER, self::PAGE)['items'], 'event_id'));
+        self::assertTrue(Team::accept(self::REP, $invite['membership_id'])['ok']);
+        self::assertTrue(Team::setVisibility(self::REP, self::PAGE, true)['ok']);
+        self::assertTrue(Team::revert(self::OWNER, self::PAGE, (int) $event->id)['ok']);
+        self::assertSame('revoked', self::row(self::REP)['status']);
+        $rows = Log::rowsAfter(0, 50);
+        self::assertSame((int) $event->id, json_decode($rows[count($rows) - 1]->payload, true)['reverts_event_id']);
+        self::assertSame(self::refusal('not_revertable', 409), Team::revert(self::OWNER, self::PAGE, (int) $event->id));
+        self::assertSame([], Team::revertable(self::OWNER, self::PAGE)['items']);
+    }
+
+    public function testRecoveryOfRemovalRetainsTheRowAsAPendingUnconfirmedInvitation(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $id = self::seedMember(self::REP, 'representative');
+        self::assertTrue(Team::removeByMember(self::ADMIN, self::PAGE, $id, null)['ok']);
+        $event = Log::rowsAfter(0, 1)[0];
+        self::assertTrue(Team::revert(self::OWNER, self::PAGE, (int) $event->id)['ok']);
+        $row = self::row(self::REP);
+        self::assertSame($id, (int) $row['id']);
+        self::assertSame(['invited', '0', '0'], [$row['status'], (string) $row['reconfirmed'], (string) $row['show_publicly']]);
+        self::assertSame([], Team::revertable(self::OWNER, self::PAGE)['items']);
+    }
+
+    public function testEitherDirectionBlockRefusesAnInviteWithoutWritingOrChargingIt(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        foreach ([[self::OWNER, self::REP], [self::REP, self::OWNER]] as [$blocker, $blocked]) {
+            self::assertSame(1, $wpdb->insert($wpdb->prefix . 'peepso_blocks', ['blk_user_id' => $blocker, 'blk_blocked_id' => $blocked]));
+            self::assertSame(self::refusal('invite_not_possible', 409), Team::inviteByMember(self::OWNER, self::PAGE, self::REP, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::REP, 'representative')));
+            self::assertNull(self::row(self::REP));
+            self::assertSame([], self::log());
+            $wpdb->delete($wpdb->prefix . 'peepso_blocks', ['blk_user_id' => $blocker, 'blk_blocked_id' => $blocked]);
+        }
+        self::assertTrue(Team::inviteByMember(self::OWNER, self::PAGE, self::REP, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::REP, 'representative'))['ok']);
+    }
+
+    public function testPendingAcceptanceRechecksTheLiveGridWithoutCancellingTheRow(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $invite = Team::inviteByMember(self::ADMIN, self::PAGE, self::REP, 'representative', self::password(self::ADMIN, Team::ACTION_ADD, self::REP, 'representative'));
+        self::assertTrue($invite['ok']);
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid['administrator']['manage_representatives'] = false;
+        self::settings($grid);
+        self::assertSame(self::refusal('invite_not_possible', 409), Team::accept(self::REP, $invite['membership_id']));
+        self::assertSame('invited', self::row(self::REP)['status']);
+        self::assertCount(1, self::log());
+        self::assertTrue(Team::decline(self::REP, $invite['membership_id'])['ok']);
+    }
+
+    public function testUnreadableRemovalSettingsAndBlockReadsAreUnavailable(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $id = self::seedMember(self::REP, 'representative');
+        self::settings('not a grid');
+        self::assertSame(self::refusal('unavailable', 503), Team::removeByMember(self::ADMIN, self::PAGE, $id, null));
+        self::assertSame(0, self::audited('validator_team_escalation_refused'));
+        self::assertSame('active', self::row(self::REP)['status']);
+        $wpdb->failQueriesMatching = '/FROM\s+[^\s]*peepso_blocks/i';
+        try {
+            self::assertSame(self::refusal('unavailable', 503), Team::inviteByMember(self::OWNER, self::PAGE, self::OTHER, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::OTHER, 'representative')));
+            self::assertGreaterThan(0, $wpdb->injectedFailures);
+        } finally {
+            $wpdb->failQueriesMatching = null;
+        }
+        self::assertNull(self::row(self::OTHER));
+    }
+
+    public function testAnOverflowedRecoveryProofIsUnavailableRatherThanAPartialList(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $result = \BCC\Trust\Onchain\Services\ValidatorRelationshipLocks::underLocks($this->validatorId, static function (): array {
+            $last = [];
+            for ($i = 0; $i <= Log::MAX_PAGE; $i++) {
+                $last = Log::append(['action' => 'recovery_fixture', 'page_id' => self::PAGE, 'subject_user_id' => self::REP, 'actor_kind' => 'member', 'actor_user_id' => self::OWNER, 'payload' => []]);
+            }
+            return ['appended' => $last];
+        }, static fn (array $done): array => ['ok' => true], [self::PAGE]);
+        self::assertTrue($result['ok']);
+        self::assertSame(self::refusal('unavailable', 503), Team::revertable(self::OWNER, self::PAGE));
+    }
+
+    public function testARecoveryLogFailureRollsBackItsInverseAndCanBeRetried(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $invite = Team::inviteByMember(self::ADMIN, self::PAGE, self::REP, 'representative', self::password(self::ADMIN, Team::ACTION_ADD, self::REP, 'representative'));
+        self::assertTrue($invite['ok']);
+        $event = Log::rowsAfter(0, 1)[0];
+        $wpdb->failQueriesMatching = '/INSERT\s+INTO\s+[^\s]*bcc_validator_relationship_log/i';
+        try {
+            self::assertSame(self::refusal('unavailable', 503), Team::revert(self::OWNER, self::PAGE, (int) $event->id));
+            self::assertGreaterThan(0, $wpdb->injectedFailures);
+        } finally {
+            $wpdb->failQueriesMatching = null;
+        }
+        self::assertSame('invited', self::row(self::REP)['status']);
+        self::assertCount(1, self::log());
+        self::assertTrue(Team::revert(self::OWNER, self::PAGE, (int) $event->id)['ok']);
+    }
+
+    public function testAnUndoCascadeAnchorsItsFinalRowAndNotifiesWithItsPrimaryEvent(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $invite = Team::inviteByMember(self::ADMIN, self::PAGE, self::REP, 'representative', self::password(self::ADMIN, Team::ACTION_ADD, self::REP, 'representative'));
+        self::assertTrue($invite['ok']);
+        $event = Log::rowsAfter(0, 1)[0];
+        self::assertTrue(Team::accept(self::REP, $invite['membership_id'])['ok']);
+        self::seedMember(self::OTHER, 'representative', 'invited', true, 86400, self::REP);
+        self::assertTrue(Team::revert(self::OWNER, self::PAGE, (int) $event->id)['ok']);
+        self::assertSame(Log::head(), RelationshipLogAnchor::get());
+        $rows = Log::rowsAfter(0, 50);
+        $primary = array_values(array_filter($rows, static fn (object $r): bool => $r->action === 'team_member_removed' && (int) $r->subject_user_id === self::REP))[0];
+        $hooks = array_values(array_filter(self::teamHooks(), static fn (array $h): bool => $h[1] === 'removed' && $h[3] === self::REP));
+        self::assertSame((int) $primary->id, $hooks[0][8]);
+        self::assertNotSame((int) $rows[count($rows) - 1]->id, $hooks[0][8]);
+        self::assertSame('revoked', self::row(self::OTHER)['status']);
+    }
+
+    public function testACascadeAppendFailureRollsBackEveryMembershipAndTheRecoveryMarker(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::ADMIN, 'administrator');
+        $invite = Team::inviteByMember(self::ADMIN, self::PAGE, self::REP, 'representative', self::password(self::ADMIN, Team::ACTION_ADD, self::REP, 'representative'));
+        self::assertTrue($invite['ok']);
+        $event = Log::rowsAfter(0, 1)[0];
+        self::assertTrue(Team::accept(self::REP, $invite['membership_id'])['ok']);
+        self::seedMember(self::OTHER, 'representative', 'invited', true, 86400, self::REP);
+        $beforeHooks = self::teamHooks();
+        $wpdb->failQueriesMatching = '/INSERT\s+INTO.*bcc_validator_relationship_log.*inviter_removed/is';
+        try {
+            self::assertSame(self::refusal('unavailable', 503), Team::revert(self::OWNER, self::PAGE, (int) $event->id));
+            self::assertGreaterThan(0, $wpdb->injectedFailures);
+        } finally {
+            $wpdb->failQueriesMatching = null;
+        }
+        self::assertSame('active', self::row(self::REP)['status']);
+        self::assertSame('invited', self::row(self::OTHER)['status']);
+        self::assertCount(2, self::log());
+        self::assertSame($beforeHooks, self::teamHooks());
+        self::assertSame(Log::head(), RelationshipLogAnchor::get());
     }
 
     public function testAPermissionsStepUpIsSpentOnceAndCannotBeReplayed(): void
