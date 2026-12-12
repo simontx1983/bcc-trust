@@ -68,10 +68,15 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Announcements;
 
+use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
+
 if (!defined('ABSPATH')) {
     exit;
 }
 
+/** @phpstan-import-type Attribution from ValidatorContentAttributionRepository */
 final class AnnouncementVisibility
 {
     /**
@@ -259,6 +264,34 @@ final class AnnouncementVisibility
                . " AND bcc_ar.meta_value <> ''";
 
         return '(' . ($archived ? 'EXISTS (' : 'NOT EXISTS (') . $inner . '))';
+    }
+
+    /**
+     * Stored authorship may only narrow a separately verified current power.
+     * This is not a second public-visibility predicate or an authority grant.
+     * A confirmed legacy absence belongs only to the current owner-author;
+     * a team item must retain its original actor, page and ownership scope.
+     *
+     * @param Attribution|null $snapshot a strict, confirmed metadata read
+     */
+    public static function authorScopeMatches(
+        int $actorId,
+        int $pageId,
+        ?array $snapshot,
+        PagePowerContext $context
+    ): bool {
+        if ($actorId <= 0 || $pageId <= 0
+            || $context->actorId !== $actorId || $context->pageId !== $pageId
+        ) {
+            return false;
+        }
+        if ($snapshot === null) {
+            return PageClaimRolePolicy::isOwnerRole($context->role)
+                && $context->ownerUserId === $actorId;
+        }
+        return $snapshot['actor_user_id'] === $actorId
+            && $snapshot['page_id'] === $pageId
+            && $snapshot['owner_user_id'] === $context->ownerUserId;
     }
 
     /**
