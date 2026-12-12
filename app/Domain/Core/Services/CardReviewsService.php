@@ -35,6 +35,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/** @phpstan-import-type ReplyView from ReviewReplyService */
 final class CardReviewsService
 {
     public const DEFAULT_PAGE_SIZE = 20;
@@ -183,7 +184,7 @@ final class CardReviewsService
      * resolve) it is not shown.
      *
      * @param array<string, mixed> $item
-     * @param array{reply: array{id: int, body: string, author_id: int, posted_at: string, edited_at: string|null, feed_id: string, permissions: array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>, as_page?: true}|null, viewer_stale_reply: array{id: int, body: string, author_id: int, posted_at: string, edited_at: string|null, feed_id: string, permissions: array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>}|null, can_reply: array{allowed: bool, unlock_hint: string|null, reason_code: string|null}}|null $bundle
+     * @param array{reply: ReplyView|null, viewer_stale_reply: ReplyView|null, can_reply: array{allowed: bool, unlock_hint: string|null, reason_code: string|null}}|null $bundle
      * @param array<string, mixed>|null $prefetched
      * @param array{id: int, card_kind: string, name: string, handle: string, avatar_url: string}|null $page
      * @return array<string, mixed>
@@ -193,7 +194,9 @@ final class CardReviewsService
         $reply = null;
         if ($bundle !== null && $bundle['reply'] !== null) {
             if (isset($bundle['reply']['as_page'])) {
-                $reply = $page !== null ? ReviewReplyService::asPage($bundle['reply'], $page) : null;
+                $replyPage = ($bundle['reply']['posted_by'] ?? null) !== null
+                    ? ($bundle['reply']['page_identity'] ?? null) : $page;
+                $reply = $replyPage !== null ? ReviewReplyService::asPage($bundle['reply'], $replyPage) : null;
             } else {
                 $reply = Plugin::instance()->reviewReplyService()->withAuthor($bundle['reply'], $viewerId, $prefetched);
             }
@@ -211,12 +214,12 @@ final class CardReviewsService
     }
 
     /**
-     * @param array<int, array{reply: array{as_page?: true}|null}> $replies
+     * @param array<int, array{reply: ReplyView|null}> $replies
      */
     private static function anyAsPage(array $replies): bool
     {
         foreach ($replies as $bundle) {
-            if ($bundle['reply'] !== null && isset($bundle['reply']['as_page'])) {
+            if ($bundle['reply'] !== null && isset($bundle['reply']['as_page']) && ($bundle['reply']['posted_by'] ?? null) === null) {
                 return true;
             }
         }
