@@ -231,7 +231,7 @@ final class ValidatorGroupProvisioningService
             $groupId = $created['group_id'];
             if (!$created['ok']) {
                 \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'group_create_failed');
-                if ($created['compensated'] && $groupId > 0 && self::clearCompensated($reservation, $groupId)) {
+                if ($created['compensated'] && $groupId > 0 && self::clearCompensated($reservation, $held['meta_id'], $groupId)) {
                     return self::result(self::STATUS_ERROR);
                 }
                 return self::result(self::STATUS_ERROR, $groupId, true);
@@ -325,14 +325,14 @@ final class ValidatorGroupProvisioningService
     }
 
     /** @param CreationReservation $expected */
-    private static function clearCompensated(array $expected, int $groupId): bool
+    private static function clearCompensated(array $expected, int $metaId, int $groupId): bool
     {
         $state = PeepSoGroupRepository::getNewGroupState($groupId);
         if ($state === null || $state['post'] !== null || $state['members'] !== []) {
             return false;
         }
         $row = ValidatorGroupRepository::readCreationReservation($expected['page_id']);
-        if ($row === null) {
+        if ($row === null || $row['meta_id'] !== $metaId) {
             return false;
         }
         $actual = self::decodeReservation($row['meta_value'], $expected['page_id']);

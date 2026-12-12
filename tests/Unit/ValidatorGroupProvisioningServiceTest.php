@@ -214,6 +214,20 @@ final class ValidatorGroupProvisioningServiceTest extends TestCase
         self::assertCount(1, $GLOBALS['consumer_core_calls']);
     }
 
+    public function testCompensationRequiresTheOriginallyConfirmedReservationIdentity(): void
+    {
+        $GLOBALS['consumer_on_gate'] = static function (): void {
+            $GLOBALS['consumer_reservation']['meta_id']++;
+            unset($GLOBALS['consumer_gate']['_bcc_gate_min_stake']);
+        };
+        self::assertSame(['status' => Service::STATUS_ERROR, 'group_id' => 801, 'committed' => true],
+            (new Service())->createForPage(902, 101, 71, '1'));
+        self::assertSame(['post' => null, 'members' => []], $GLOBALS['consumer_group_state']);
+        self::assertNotNull($GLOBALS['consumer_reservation'], 'Cleanup must remain bound to the confirmed storage identity.');
+        self::assertNotContains('clear', $GLOBALS['consumer_writes']);
+        self::assertCount(1, $GLOBALS['consumer_core_calls']);
+    }
+
     public function testPublicationOrCompleteCasUncertaintyKeepsDraftReservation(): void
     {
         foreach (['publication', 'complete'] as $boundary) {
