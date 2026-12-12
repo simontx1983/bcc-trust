@@ -208,6 +208,23 @@ final class AnnouncementCapabilityResolverTest extends TestCase
         self::assertTrue($other['can_manage_comments']['allowed']);
     }
 
+    #[DataProvider('teamRoles')]
+    public function testArchivalKeepsCurrentTeamCommentModeration(string $role): void
+    {
+        $row = ['author_user_id' => 22, 'page_id' => 10, 'is_archived' => true] + self::publishedRow();
+        $viewer = ['user_id' => 22] + self::goodMember();
+        $context = new PagePowerContext(22, 10, 7, $role, true, []);
+        $caps = Caps::forRow(self::denied(), $row, $viewer, true, $context);
+        self::assertSame(Permission::allow(), $caps['can_manage_comments']);
+        self::assertFalse($caps['can_comment']['allowed']);
+
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid[$role][PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS] = false;
+        $revoked = new PagePowerContext(22, 10, 7, $role, true, $grid);
+        $caps = Caps::forRow(self::operator(22), $row, $viewer, true, $revoked);
+        self::assertSame(Permission::deny(Caps::REASON_NOT_CLAIMER), $caps['can_manage_comments']);
+    }
+
     public function testTeamRowContextMustBelongToThisViewerAndPage(): void
     {
         $context = new PagePowerContext(22, 10, 7, 'administrator', true, []);
