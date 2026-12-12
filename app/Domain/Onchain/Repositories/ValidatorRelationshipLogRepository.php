@@ -28,6 +28,7 @@ if (!defined('ABSPATH')) {
  * fails on any other write to the table.
  *
  * @phpstan-type LogRow object{id: numeric-string, seq: numeric-string, created_at: string, action: string, page_id: numeric-string, subject_user_id: numeric-string|null, actor_kind: string, actor_user_id: numeric-string|null, payload: string, evidence_note: string|null, evidence_ref: string|null, evidence_note_sha256: string|null, evidence_ref_sha256: string|null, key_id: numeric-string, prev_hash: string, row_hash: string}
+ * @phpstan-type RecoveryLogRow object{id: int, seq: int, created_at: string, action: string, page_id: int, subject_user_id: int|null, actor_kind: string, actor_user_id: int|null, payload: string}
  *
  * @package BCC\Trust\Onchain\Repositories
  */
@@ -51,6 +52,8 @@ final class ValidatorRelationshipLogRepository
     private const COLUMNS = 'id, seq, created_at, action, page_id, subject_user_id, actor_kind, actor_user_id,
                              payload, evidence_note, evidence_ref, evidence_note_sha256, evidence_ref_sha256,
                              key_id, prev_hash, row_hash';
+
+    private const RECOVERY_COLUMNS = 'id, seq, created_at, action, page_id, subject_user_id, actor_kind, actor_user_id, payload';
 
     public static function table(): string
     {
@@ -182,6 +185,74 @@ final class ValidatorRelationshipLogRepository
             'SELECT ' . self::COLUMNS . " FROM {$table} WHERE " . implode(' AND ', $where) . ' ORDER BY seq DESC LIMIT %d',
             ...$args
         ), __FUNCTION__, true);
+    }
+
+    /**
+     * The complete bounded proof for owner recovery: page events in the
+     * recovery window, oldest first. Overflow is unavailable, never a
+     * truncated suffix that could miss a later change or a used inverse.
+     *
+     * @return list<RecoveryLogRow>
+     * @throws RepositoryReadFailure
+     */
+    public static function recoveryWindow(int $pageId, int $since): array
+    {
+        global $wpdb;
+        $table = self::table();
+        $rows = self::runRead($wpdb->prepare(
+            'SELECT ' . self::RECOVERY_COLUMNS . " FROM {$table}
+             WHERE page_id = %d AND seq >= (
+                 SELECT MIN(seq) FROM {$table} WHERE page_id = %d AND created_at >= %s
+             ) ORDER BY seq ASC LIMIT %d",
+            $pageId,
+            $pageId,
+            gmdate('Y-m-d H:i:s', $since),
+            self::MAX_PAGE + 1
+        ), __FUNCTION__, true);
+        if (count($rows) > self::MAX_PAGE) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner recovery window exceeds its bound.');
+        }
+
+        return array_map(self::recoveryRow(...), $rows);
+    }
+
+    /**
+     * Validate the internal recovery projection at its producer. Evidence
+     * and chain-verification fields are not part of this DTO.
+     *
+     * @return RecoveryLogRow
+     */
+    private static function recoveryRow(object $row): object
+    {
+        $values = get_object_vars($row);
+        foreach (['id', 'seq', 'page_id'] as $key) {
+            if (!isset($values[$key]) || (!is_int($values[$key]) && !is_string($values[$key]))
+                || filter_var($values[$key], FILTER_VALIDATE_INT) === false || (int) $values[$key] <= 0
+            ) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Unreadable recovery identity.');
+            }
+        }
+        foreach (['subject_user_id', 'actor_user_id'] as $key) {
+            if (!array_key_exists($key, $values)
+                || ($values[$key] !== null && ((!is_int($values[$key]) && !is_string($values[$key]))
+                    || filter_var($values[$key], FILTER_VALIDATE_INT) === false || (int) $values[$key] <= 0))
+            ) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Unreadable recovery participant.');
+            }
+        }
+        foreach (['created_at', 'action', 'actor_kind', 'payload'] as $key) {
+            if (!isset($values[$key]) || !is_string($values[$key])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Unreadable recovery event.');
+            }
+        }
+
+        return (object) [
+            'id' => (int) $values['id'], 'seq' => (int) $values['seq'], 'page_id' => (int) $values['page_id'],
+            'subject_user_id' => $values['subject_user_id'] === null ? null : (int) $values['subject_user_id'],
+            'actor_user_id' => $values['actor_user_id'] === null ? null : (int) $values['actor_user_id'],
+            'created_at' => (string) $values['created_at'], 'action' => (string) $values['action'],
+            'actor_kind' => (string) $values['actor_kind'], 'payload' => (string) $values['payload'],
+        ];
     }
 
     /**

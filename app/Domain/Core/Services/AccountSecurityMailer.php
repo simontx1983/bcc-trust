@@ -50,7 +50,7 @@
  * password_changed_send_failed, account_deleted_send_failed,
  * wallet_linked_send_failed, wallet_unlinked_send_failed,
  * sessions_revoked_all_send_failed, password_reset_requested_send_failed,
- * validator_owner_replaced_send_failed}. The taxonomy is registered in
+ * validator_owner_replaced_send_failed, validator_team_changed_send_failed}. The taxonomy is registered in
  * bcc-core/bcc-core.php so /system/health surfaces sustained failure
  * on a hot security surface.
  *
@@ -63,6 +63,10 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Security\IpResolver;
+use BCC\Trust\Core\Support\FrontendRedirect;
+use BCC\Trust\Core\Support\PrivacySettings;
+use BCC\Trust\Core\Support\PublicIdentity;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -375,6 +379,71 @@ final class AccountSecurityMailer
         );
 
         self::send($user->user_email, $subject, $body, 'validator_owner_replaced_send_failed', $userId);
+    }
+
+    /**
+     * The current owner learns about other people's team changes, and
+     * permission updates. This listener runs after commit. No request IP
+     * is read or included: the request may belong to another member.
+     * Staff use a generic label; the email never reveals their identity.
+     * The optional event link opens a confirmation screen, never a write.
+     */
+    public static function validatorTeamChanged(string $event, int $pageId, int $memberId, int $actorId, string $actorKind, int $membershipId, string $role, int $eventId = 0): void
+    {
+        if ($pageId <= 0 || !in_array($event, ['invited', 'removed', 'accepted', 'left', 'reconfirmed', 'permissions_changed'], true)) {
+            return;
+        }
+        try {
+            $owner = ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId);
+            if ($owner['state'] !== ClaimRepository::OPERATOR_RESOLVED || $owner['user_id'] === null) {
+                return;
+            }
+            $ownerId = $owner['user_id'];
+            if ($actorId === $ownerId && $event !== 'permissions_changed') {
+                return;
+            }
+            $user = get_userdata($ownerId);
+            if (!$user instanceof \WP_User || !$user->user_email) {
+                return;
+            }
+            PrivacySettings::prime($actorKind === 'member' ? [$actorId, $memberId] : [$memberId]);
+            $actor = $actorKind === 'staff' ? 'BCC staff' : ($actorKind === 'system' ? 'The platform' : self::teamMailName($actorId, $ownerId));
+            $member = self::teamMailName($memberId, $ownerId);
+            $roleLabel = $role === 'administrator' ? 'administrator' : 'representative';
+            $change = match ($event) {
+                'invited' => sprintf('%s invited %s as a %s.', $actor, $member, $roleLabel),
+                'removed' => sprintf('%s removed %s from the team.', $actor, $member),
+                'accepted' => sprintf('%s accepted the invitation to join as a %s.', $member, $roleLabel),
+                'left' => sprintf('%s left the team.', $member),
+                'reconfirmed' => sprintf('%s re-confirmed %s as a %s.', $actor, $member, $roleLabel),
+                'permissions_changed' => sprintf('%s updated the team permissions.', $actor),
+            };
+            $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+            $origin = FrontendRedirect::firstOrigin();
+            $link = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages/' . $pageId . '/team';
+            $undo = $eventId > 0 && $actorKind === 'member' && $actorId !== $ownerId && in_array($event, ['invited', 'removed'], true);
+            $body = sprintf("Hello %s,\n\nYour team on %s changed.\n\n%s\n\nWhen: %s UTC\n", $user->display_name, $title, $change, gmdate('Y-m-d H:i:s'));
+            if ($link !== '') {
+                $body .= "\nView the team: " . $link . "\n";
+                if ($undo) {
+                    $body .= "\nReview this change for undo: " . $link . '?revert=' . $eventId . "\nAn eligible change can be undone once within 30 days. Confirm on the page to continue.\n";
+                }
+            }
+            $siteName = get_bloginfo('name') ?: 'BCC';
+            $body .= "\nIf you did not expect this change, contact support.\n\n— The " . $siteName . ' Team';
+            self::send($user->user_email, sprintf('[%s] Validator team changed', $siteName), $body, 'validator_team_changed_send_failed', $ownerId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', 'validator_team_changed_send_failed');
+            \BCC\Core\Log\Logger::error('[bcc-trust] Validator team owner email unavailable', ['page_id' => $pageId]);
+        }
+    }
+
+    private static function teamMailName(int $userId, int $viewerId): string
+    {
+        $user = $userId > 0 ? get_userdata($userId) : false;
+
+        return $user instanceof \WP_User ? mb_substr(PublicIdentity::forUser($user, $viewerId)['display_name'], 0, 80) : 'A member';
     }
 
     /**

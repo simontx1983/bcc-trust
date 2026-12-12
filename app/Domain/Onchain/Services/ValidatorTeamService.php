@@ -58,6 +58,8 @@ if (!defined('ABSPATH')) {
  * ['ok' => false, 'reason' => string, 'status' => int (+ 'retry_after')].
  *
  * @phpstan-import-type TeamMembership from ClaimRepository
+ * @phpstan-import-type RecoveryLogRow from Log
+ * @phpstan-type RecoveryEvent array{event_id: int, seq: int, action: string, created_at: string, actor_user_id: int, subject_user_id: int, membership_id: int, role: string}
  * @package BCC\Trust\Onchain\Services
  */
 final class ValidatorTeamService
@@ -81,6 +83,8 @@ final class ValidatorTeamService
     public const STAFF_REMOVE_REASONS = ['added_in_error', 'owner_requested', 'member_requested', 'no_longer_with_validator'];
 
     public const MAX_STAFF_NOTE = 2000;
+
+    private const RECOVERY_SECONDS = 30 * 86400;
 
     public const ACTION_ADD    = 'add_team_member';
     public const ACTION_REMOVE = 'remove_team_member';
@@ -125,7 +129,7 @@ final class ValidatorTeamService
             $passwordNeeded = $role === PageClaimRolePolicy::ROLE_ADMINISTRATOR || PageClaimRolePolicy::requiresPasswordToInvite($role, $settings);
             $reconfirmed    = self::spendPassword($actorId, $stepUpId, self::ACTION_ADD, $pageId, $targetId, $role, $passwordNeeded);
 
-            return self::writeInvite($pageId, $targetId, $role, $actorId, 'member', $reconfirmed, null);
+            return self::writeInvite($pageId, $targetId, $role, $actorId, 'member', $reconfirmed, null, $place['role']);
         }, static fn (array $done): array => self::afterChange('invited', $pageId, $targetId, $actorId, 'member', $done), [$pageId]);
 
         $out = self::finish($result, $actorId, $pageId, 'invite', $role);
@@ -211,13 +215,17 @@ final class ValidatorTeamService
                 throw new RelationshipRefusal('use_leave', 409); // leaving is its own action, never an escalation
             }
             $place = self::actingMember($actorId, $pageId);
-            if (!PageClaimRolePolicy::mayRemove($place['role'], $member['role'], PageTeamSettings::read($pageId), $place['reconfirmed'])) {
+            $settings = PageTeamSettings::read($pageId);
+            if ($settings === null) {
+                throw new RelationshipRefusal('unavailable', 503);
+            }
+            if (!PageClaimRolePolicy::mayRemove($place['role'], $member['role'], $settings, $place['reconfirmed'])) {
                 throw new RelationshipRefusal('role_not_allowed', 409);
             }
             $passwordNeeded = $member['role'] === PageClaimRolePolicy::ROLE_ADMINISTRATOR;
             self::spendPassword($actorId, $stepUpId, self::ACTION_REMOVE, $pageId, $member['user_id'], $member['role'], $passwordNeeded);
 
-            return self::endMembership($member, 'removed', $actorId, 'member', null);
+            return self::endMembership($member, 'removed', $actorId, 'member', null, $place['role']);
         }, static fn (array $done): array => self::afterChange('removed', $pageId, (int) $done['user_id'], $actorId, 'member', $done), [$pageId]);
 
         return self::finish($result, $actorId, $pageId, 'remove', $memberRole);
@@ -421,7 +429,7 @@ final class ValidatorTeamService
             return ['changed' => true, 'appended' => $appended];
         }, static function (array $done) use ($actorId, $pageId): array {
             if ($done['changed'] === true) {
-                self::afterChange('permissions_changed', $pageId, $actorId, $actorId, 'member', ['membership_id' => 0, 'role' => '']);
+                self::afterChange('permissions_changed', $pageId, $actorId, $actorId, 'member', $done + ['membership_id' => 0, 'role' => '']);
             }
 
             return ['ok' => true, 'changed' => (bool) $done['changed']];
@@ -508,6 +516,238 @@ final class ValidatorTeamService
             : ['ok' => true, 'membership_id' => (int) $done['membership_id']], [$pageId]);
 
         return self::finish($result, $actorId, $pageId, 'reconfirm', $targetRole);
+    }
+
+    /**
+     * Eligible owner recovery items. Decisions and the single bulk read
+     * share the same locks as writes, so no per-event query is needed.
+     * Raw log payloads and evidence never leave this service.
+     *
+     * @return array{ok: true, items: list<RecoveryEvent>}|array{ok: false, reason: string, status: int}
+     */
+    public static function revertable(int $ownerId, int $pageId): array
+    {
+        if ($ownerId <= 0 || $pageId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $items = [];
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($ownerId, $pageId, &$items): array {
+            self::requireRecoveryOwner($ownerId, $pageId);
+            $now = time();
+            $facts = self::recoveryFacts($pageId, $now);
+            $items = [];
+            foreach ($facts['events'] as $row) {
+                $candidate = self::recoveryCandidate($row, $ownerId, $pageId, $now);
+                if ($candidate !== null && self::revertState($candidate, $facts['events'], $facts['members']) === null) {
+                    $items[] = $candidate;
+                }
+            }
+
+            $items = array_reverse($items);
+
+            return ['ok' => true];
+        }, static fn (array $done): array => $done, [$pageId]);
+        if (($result['ok'] ?? false) !== true) {
+            return self::refused((string) ($result['reason'] ?? 'unavailable'), (int) ($result['status'] ?? 503));
+        }
+
+        return ['ok' => true, 'items' => $items];
+    }
+
+    /**
+     * The current owner explicitly reverses one eligible teammate change.
+     * Both the proof and membership are reread under the shared locks; the
+     * inverse and its one-use event marker commit in the same transaction.
+     * A removal becomes a fresh pending invite, never an active grant.
+     *
+     * @return array{ok: true, event_id: int, membership_id: int}|array{ok: false, reason: string, status: int}
+     */
+    public static function revert(int $ownerId, int $pageId, int $eventId): array
+    {
+        if ($ownerId <= 0 || $pageId <= 0 || $eventId <= 0) {
+            return self::refused('invalid_request', 422);
+        }
+        $validatorId = self::validatorFor($pageId);
+        if (is_array($validatorId)) {
+            return $validatorId;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($ownerId, $pageId, $eventId): array {
+            self::requireRecoveryOwner($ownerId, $pageId);
+            $now = time();
+            $facts = self::recoveryFacts($pageId, $now);
+            $candidate = null;
+            foreach ($facts['events'] as $row) {
+                if ((int) $row->id === $eventId) {
+                    $candidate = self::recoveryCandidate($row, $ownerId, $pageId, $now);
+                    break;
+                }
+            }
+            if ($candidate === null) {
+                throw new RelationshipRefusal('not_revertable', 409);
+            }
+            $member = ClaimRepository::teamMembershipForUpdate($candidate['membership_id']);
+            if ($member !== null && $member['page_id'] !== $pageId) {
+                throw new RelationshipRefusal('revert_stale', 409);
+            }
+            $members = $member === null ? [] : [$member['membership_id'] => $member];
+            $refusal = self::revertState($candidate, $facts['events'], $members);
+            if ($refusal !== null || $member === null) {
+                throw new RelationshipRefusal($refusal ?? 'revert_stale', 409);
+            }
+
+            if ($candidate['action'] === 'team_member_invited') {
+                $done = self::endMembership($member, 'reverted', $ownerId, 'member', null, PageClaimRolePolicy::ROLE_OPERATOR, $eventId);
+                $done['event'] = 'removed';
+            } else {
+                $done = self::writeInvite($pageId, $member['user_id'], $candidate['role'], $ownerId, 'member', false, null, PageClaimRolePolicy::ROLE_OPERATOR, $eventId);
+                $done['event'] = 'invited';
+            }
+
+            return $done;
+        }, static function (array $done) use ($ownerId, $pageId, $eventId): array {
+            $out = self::afterChange((string) $done['event'], $pageId, (int) $done['user_id'], $ownerId, 'member', $done);
+
+            return ['ok' => true, 'event_id' => $eventId, 'membership_id' => $out['membership_id']];
+        }, [$pageId]);
+        $out = self::finish($result, $ownerId, $pageId, 'revert', null);
+        if (!$out['ok']) {
+            return $out;
+        }
+
+        return ['ok' => true, 'event_id' => $eventId, 'membership_id' => $out['membership_id']];
+    }
+
+    /** @throws RelationshipRefusal */
+    private static function requireRecoveryOwner(int $ownerId, int $pageId): void
+    {
+        if (self::actingMember($ownerId, $pageId)['role'] !== PageClaimRolePolicy::ROLE_OPERATOR) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+    }
+
+    /**
+     * @return array{events: list<RecoveryLogRow>, members: array<int, TeamMembership>}
+     */
+    private static function recoveryFacts(int $pageId, int $now): array
+    {
+        $events = Log::recoveryWindow($pageId, $now - self::RECOVERY_SECONDS);
+        $ids = [];
+        foreach ($events as $row) {
+            $payload = self::recoveryPayload($row);
+            if (isset($payload['membership_id']) && is_int($payload['membership_id']) && $payload['membership_id'] > 0) {
+                $ids[$payload['membership_id']] = $payload['membership_id'];
+            }
+        }
+        $members = [];
+        foreach (ClaimRepository::teamMembershipsByIdsStrict($pageId, array_values($ids)) as $member) {
+            $members[$member['membership_id']] = $member;
+        }
+
+        return ['events' => $events, 'members' => $members];
+    }
+
+    /**
+     * New logs name the actor's role read under the writer's locks. An
+     * older ambiguous row cannot prove a non-owner teammate acted and is
+     * therefore excluded, without historical guesses or backfills.
+     *
+     * @param RecoveryLogRow $row
+     * @return RecoveryEvent|null
+     */
+    private static function recoveryCandidate(object $row, int $ownerId, int $pageId, int $now): ?array
+    {
+        if ((int) $row->page_id !== $pageId || $row->actor_kind !== 'member'
+            || $row->actor_user_id === null || (int) $row->actor_user_id <= 0 || (int) $row->actor_user_id === $ownerId
+            || $row->subject_user_id === null || (int) $row->subject_user_id <= 0
+            || !in_array($row->action, ['team_member_invited', 'team_member_removed'], true)
+        ) {
+            return null;
+        }
+        $at = strtotime($row->created_at . ' UTC');
+        if ($at === false || $at < $now - self::RECOVERY_SECONDS || $at > $now) {
+            return null;
+        }
+        $payload = self::recoveryPayload($row);
+        if (!isset($payload['actor_role']) || !is_string($payload['actor_role']) || !PageClaimRolePolicy::isTeamRole($payload['actor_role'])
+            || !isset($payload['membership_id']) || !is_int($payload['membership_id']) || $payload['membership_id'] <= 0
+            || ($row->action === 'team_member_removed' && ($payload['reason'] ?? null) !== 'removed')
+        ) {
+            return null;
+        }
+        $next = $payload['new'] ?? null;
+        $role = is_array($next) ? ($next['role'] ?? null) : null;
+        $expectedStatus = $row->action === 'team_member_invited' ? ClaimStatus::INVITED : ClaimStatus::REVOKED;
+        if (!is_string($role) || !PageClaimRolePolicy::isTeamRole($role) || !is_array($next) || ($next['status'] ?? null) !== $expectedStatus) {
+            return null;
+        }
+        if ($row->action === 'team_member_removed') {
+            $prev = $payload['prev'] ?? null;
+            if (!is_array($prev) || ($prev['role'] ?? null) !== $role || !in_array($prev['status'] ?? null, [ClaimStatus::INVITED, ClaimStatus::ACTIVE], true)) {
+                return null;
+            }
+        }
+
+        return [
+            'event_id' => (int) $row->id, 'seq' => (int) $row->seq, 'action' => $row->action,
+            'created_at' => $row->created_at, 'actor_user_id' => (int) $row->actor_user_id,
+            'subject_user_id' => (int) $row->subject_user_id, 'membership_id' => $payload['membership_id'], 'role' => $role,
+        ];
+    }
+
+    /**
+     * One stale/used verdict for both the list and the inverse. Inputs are
+     * prefetched; this method never performs a repository query.
+     *
+     * @param RecoveryEvent $candidate
+     * @param list<RecoveryLogRow> $events
+     * @param array<int, TeamMembership> $members
+     */
+    private static function revertState(array $candidate, array $events, array $members): ?string
+    {
+        foreach ($events as $row) {
+            if ((int) $row->seq <= $candidate['seq']) {
+                continue;
+            }
+            $payload = self::recoveryPayload($row);
+            if (($payload['reverts_event_id'] ?? null) === $candidate['event_id']) {
+                return 'not_revertable';
+            }
+            if (($payload['membership_id'] ?? null) !== $candidate['membership_id']) {
+                continue;
+            }
+            if ($candidate['action'] !== 'team_member_invited'
+                || !in_array($row->action, ['team_invite_accepted', 'team_visibility_changed', 'team_member_reconfirmed'], true)
+            ) {
+                return 'revert_stale';
+            }
+        }
+        $member = $members[$candidate['membership_id']] ?? null;
+        if ($member === null || $member['user_id'] !== $candidate['subject_user_id'] || $member['role'] !== $candidate['role']) {
+            return 'revert_stale';
+        }
+        $expected = $candidate['action'] === 'team_member_invited' ? [ClaimStatus::INVITED, ClaimStatus::ACTIVE] : [ClaimStatus::REVOKED];
+
+        return in_array($member['status'], $expected, true) ? null : 'revert_stale';
+    }
+
+    /**
+     * @param RecoveryLogRow $row
+     * @return array<mixed>
+     */
+    private static function recoveryPayload(object $row): array
+    {
+        $payload = json_decode($row->payload, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($payload)) {
+            throw new \UnexpectedValueException('Unreadable team recovery event.');
+        }
+
+        return $payload;
     }
 
     /**
@@ -617,8 +857,9 @@ final class ValidatorTeamService
      * @throws RelationshipRefusal
      * @throws RepositoryReadFailure
      */
-    private static function writeInvite(int $pageId, int $targetId, string $role, int $actorId, string $actorKind, bool $reconfirmed, ?string $note): array
+    private static function writeInvite(int $pageId, int $targetId, string $role, int $actorId, string $actorKind, bool $reconfirmed, ?string $note, ?string $actorRole = null, ?int $revertsEventId = null): array
     {
+        self::requireInvitePair($actorId, $targetId);
         if (!ValidatorLinkTargetCheck::eligible($targetId)) {
             throw new RelationshipRefusal('invite_not_possible', 409);
         }
@@ -649,11 +890,54 @@ final class ValidatorTeamService
                 'new'            => ['role' => $role, 'status' => ClaimStatus::INVITED],
                 'added_by_staff' => $byStaff,
                 'step_up'        => $reconfirmed ? 'password' : null,
+                'actor_role'     => $actorRole,
+                'reverts_event_id' => $revertsEventId,
             ],
             'evidence_note'   => $byStaff && $note !== null && $note !== '' ? $note : null,
         ]);
 
         return ['membership_id' => $write['membership_id'], 'user_id' => $targetId, 'role' => $role, 'appended' => $appended];
+    }
+
+    /** A definite block is a generic refusal; an unreadable pair is retryable. */
+    private static function requireInvitePair(int $actorId, int $targetId): void
+    {
+        $blocked = \BCC\Core\Repositories\PeepSoBlockRepository::isMutuallyBlockedOrUnknown($actorId, $targetId);
+        if ($blocked === null) {
+            throw new RelationshipRefusal('unavailable', 503);
+        }
+        if ($blocked) {
+            throw new RelationshipRefusal('invite_not_possible', 409);
+        }
+    }
+
+    /**
+     * Acceptance grants the role only while its inviter can still grant
+     * that role under the live grid. Losing a power does not cancel the
+     * pending row; the inviter can restore authority or the member decline.
+     *
+     * @param TeamMembership $member
+     */
+    private static function requireCurrentInviter(array $member, int $pageId): void
+    {
+        $inviter = $member['invited_by'];
+        if ($inviter === null || $inviter <= 0) {
+            throw new RelationshipRefusal('invite_not_possible', 409);
+        }
+        self::requireInvitePair($inviter, $member['user_id']);
+        if ($member['added_by_staff']) {
+            return;
+        }
+        $place = self::placeOnPage($inviter, $pageId);
+        $settings = PageTeamSettings::read($pageId);
+        if ($settings === null) {
+            throw new RelationshipRefusal('unavailable', 503);
+        }
+        if (!ValidatorLinkTargetCheck::eligible($inviter)
+            || !PageClaimRolePolicy::mayInvite($place['role'], $member['role'], $settings, $place['reconfirmed'])
+        ) {
+            throw new RelationshipRefusal('invite_not_possible', 409);
+        }
     }
 
     /**
@@ -667,7 +951,7 @@ final class ValidatorTeamService
      * @return array<string, mixed>
      * @throws RepositoryReadFailure
      */
-    private static function endMembership(array $member, string $reason, int $actorId, string $actorKind, ?string $note): array
+    private static function endMembership(array $member, string $reason, int $actorId, string $actorKind, ?string $note, ?string $actorRole = null, ?int $revertsEventId = null): array
     {
         ClaimRepository::updateTeamMembership($member, ['status' => ClaimStatus::REVOKED]);
         $appended = Log::append([
@@ -682,6 +966,8 @@ final class ValidatorTeamService
                 'reason'        => $reason,
                 'prev'          => ['role' => $member['role'], 'status' => $member['status']],
                 'new'           => ['role' => $member['role'], 'status' => ClaimStatus::REVOKED],
+                'actor_role'    => $actorRole,
+                'reverts_event_id' => $revertsEventId,
             ],
             'evidence_note'   => $note !== null && $note !== '' ? $note : null,
         ]);
@@ -691,6 +977,7 @@ final class ValidatorTeamService
         // leaves the read, so the next one is new. Past the bound the whole
         // change fails closed (503, rolled back), never half-done.
         $cancelled = [];
+        $lastAppended = $appended;
         $now       = time();
         for ($round = 0; ; $round++) {
             if ($round >= self::MAX_CANCEL_ROUNDS) {
@@ -699,7 +986,7 @@ final class ValidatorTeamService
             $batch = ClaimRepository::liveInvitesSentByStrict($member['page_id'], $member['user_id'], $now);
             foreach ($batch as $invite) {
                 ClaimRepository::updateTeamMembership($invite, ['status' => ClaimStatus::REVOKED]);
-                Log::append(self::systemEndEvent($invite, 'inviter_removed', ['inviter_user_id' => $member['user_id']]));
+                $lastAppended = Log::append(self::systemEndEvent($invite, 'inviter_removed', ['inviter_user_id' => $member['user_id']]));
                 $cancelled[] = ['membership_id' => $invite['membership_id'], 'user_id' => $invite['user_id'], 'role' => $invite['role']];
             }
             if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
@@ -707,7 +994,7 @@ final class ValidatorTeamService
             }
         }
 
-        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended, 'cancelled' => $cancelled];
+        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $lastAppended, 'primary_event_id' => $appended['id'], 'cancelled' => $cancelled];
     }
 
     /**
@@ -830,6 +1117,7 @@ final class ValidatorTeamService
                 if (!ValidatorLinkTargetCheck::eligible($userId)) {
                     throw new RelationshipRefusal('invite_not_possible', 409);
                 }
+                self::requireCurrentInviter($member, $pageId);
                 ClaimRepository::updateTeamMembership($member, ['status' => ClaimStatus::ACTIVE, 'accepted_at' => gmdate('Y-m-d H:i:s', $now)]);
                 $action = 'team_invite_accepted';
                 $new    = ClaimStatus::ACTIVE;
@@ -871,7 +1159,10 @@ final class ValidatorTeamService
             \BCC\Core\Log\Logger::warning('[bcc-trust] validator team audit failed', ['event' => $event, 'error' => $e->getMessage()]);
         }
         try {
-            do_action('bcc_validator_team_changed', $event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role);
+            $appended = $done['appended'] ?? null;
+            $primaryEventId = $done['primary_event_id'] ?? null;
+            $eventId = is_int($primaryEventId) ? $primaryEventId : (is_array($appended) ? (int) ($appended['id'] ?? 0) : 0);
+            do_action('bcc_validator_team_changed', $event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role, $eventId);
         } catch (\Throwable $e) {
             \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
             \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => $event, 'error' => $e->getMessage()]);

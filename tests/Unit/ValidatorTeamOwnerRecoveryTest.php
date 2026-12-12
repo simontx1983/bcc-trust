@@ -21,6 +21,8 @@ final class ValidatorTeamOwnerRecoveryTest extends TestCase
         $GLOBALS['team_owner'] = [
             'owner' => 1, 'locked' => false, 'settings' => [], 'events' => [], 'members' => [],
             'single_reads' => 0, 'bulk_reads' => 0, 'read_failed' => false, 'audit' => [], 'hooks' => [],
+            'blocked' => false, 'block_pairs' => [], 'ineligible' => [],
+            'append_fail_on' => null,
         ];
         $GLOBALS['team_owner']['members'][40] = self::member();
     }
@@ -92,6 +94,7 @@ final class ValidatorTeamOwnerRecoveryTest extends TestCase
         $cases = [
             self::event(payload: ['actor_role' => null]),
             self::event(payload: ['actor_role' => 'operator']),
+            self::event(payload: ['new' => ['role' => 'representative', 'status' => null]]),
             self::event(change: ['actor_kind' => 'staff']),
             self::event(change: ['actor_user_id' => '1']),
             self::event('team_member_removed', ['reason' => 'left']),
@@ -117,10 +120,47 @@ final class ValidatorTeamOwnerRecoveryTest extends TestCase
 
     public function testListingUsesOneBulkMembershipReadAndNoPerEventReads(): void
     {
-        $GLOBALS['team_owner']['events'] = [self::event()];
-        self::assertCount(1, Team::revertable(1, 10)['items']);
+        $GLOBALS['team_owner']['members'][50] = self::member(['membership_id' => 50, 'user_id' => 5]);
+        $GLOBALS['team_owner']['events'] = [self::event(), self::event(payload: ['membership_id' => 50], change: ['id' => '101', 'seq' => '101', 'subject_user_id' => '5'])];
+        self::assertSame([101, 100], array_column(Team::revertable(1, 10)['items'], 'event_id'));
         self::assertSame(1, $GLOBALS['team_owner']['bulk_reads']);
         self::assertSame(0, $GLOBALS['team_owner']['single_reads']);
+    }
+
+    public function testTheLockedMembershipMustStillBelongToTheSamePage(): void
+    {
+        $GLOBALS['team_owner']['events'] = [self::event()];
+        $GLOBALS['team_owner']['members'][40]['page_id'] = 11;
+        self::assertSame(['ok' => false, 'reason' => 'revert_stale', 'status' => 409], Team::revert(1, 10, 100));
+        self::assertSame('active', $GLOBALS['team_owner']['members'][40]['status']);
+    }
+
+    public function testAnUndoCascadeAnchorsTheFinalAppendAndKeepsThePrimaryNotificationEvent(): void
+    {
+        $GLOBALS['team_owner']['events'] = [self::event()];
+        $GLOBALS['team_owner']['members'][50] = self::member(['membership_id' => 50, 'user_id' => 5, 'status' => 'invited', 'invited_by' => 4]);
+        self::assertTrue(Team::revert(1, 10, 100)['ok']);
+        $events = $GLOBALS['team_owner']['events'];
+        $primary = $events[1];
+        $last = $events[count($events) - 1];
+        self::assertSame((int) $last->seq, $GLOBALS['team_owner']['anchor']['seq']);
+        self::assertSame((int) $primary->id, $GLOBALS['team_owner']['hooks'][0][8]);
+        self::assertNotSame((int) $last->id, $GLOBALS['team_owner']['hooks'][0][8]);
+        self::assertSame('revoked', $GLOBALS['team_owner']['members'][50]['status']);
+    }
+
+    public function testACascadeAppendFailureKeepsTheOriginalStateAndDoesNotConsumeRecovery(): void
+    {
+        $GLOBALS['team_owner']['events'] = [self::event()];
+        $GLOBALS['team_owner']['members'][50] = self::member(['membership_id' => 50, 'user_id' => 5, 'status' => 'invited', 'invited_by' => 4]);
+        $GLOBALS['team_owner']['append_fail_on'] = 'inviter_removed';
+        self::assertSame(['ok' => false, 'reason' => 'unavailable', 'status' => 503], Team::revert(1, 10, 100));
+        self::assertSame('active', $GLOBALS['team_owner']['members'][40]['status']);
+        self::assertSame('invited', $GLOBALS['team_owner']['members'][50]['status']);
+        self::assertCount(1, $GLOBALS['team_owner']['events']);
+        self::assertSame([], $GLOBALS['team_owner']['hooks']);
+        $GLOBALS['team_owner']['append_fail_on'] = null;
+        self::assertTrue(Team::revert(1, 10, 100)['ok']);
     }
 
     public function testRemovingWithUnreadableSettingsIsUnavailableWithoutAnEscalationAudit(): void
@@ -129,6 +169,60 @@ final class ValidatorTeamOwnerRecoveryTest extends TestCase
         $GLOBALS['team_owner']['settings'] = null;
         self::assertSame(['ok' => false, 'reason' => 'unavailable', 'status' => 503], Team::removeByMember(2, 10, 40, null));
         self::assertNotContains('validator_team_escalation_refused', $GLOBALS['team_owner']['audit']);
+        self::assertSame('active', $GLOBALS['team_owner']['members'][40]['status']);
+    }
+
+    public function testInvitingAndRestoringAnInviteRequireAClearEitherDirectionBlockRead(): void
+    {
+        $GLOBALS['team_owner']['members'][20] = self::member(['membership_id' => 20, 'user_id' => 2, 'role' => 'administrator']);
+        $GLOBALS['team_owner']['members'][40] = self::member(['status' => 'revoked']);
+        $GLOBALS['team_owner']['events'] = [self::event('team_member_removed')];
+        foreach ([true => ['invite_not_possible', 409], 'unknown' => ['unavailable', 503]] as $case => [$reason, $status]) {
+            $GLOBALS['team_owner']['blocked'] = $case === 1 ? true : null;
+            self::assertSame(['ok' => false, 'reason' => $reason, 'status' => $status], Team::inviteByMember(2, 10, 4, 'representative', 'fixture'));
+            self::assertSame(['ok' => false, 'reason' => $reason, 'status' => $status], Team::revert(1, 10, 100));
+            self::assertSame('revoked', $GLOBALS['team_owner']['members'][40]['status']);
+            self::assertCount(1, $GLOBALS['team_owner']['events']);
+        }
+    }
+
+    public function testAcceptingRechecksTheInvitersCurrentPowerWithoutCancellingTheInvite(): void
+    {
+        $GLOBALS['team_owner']['members'][20] = self::member(['membership_id' => 20, 'user_id' => 2, 'role' => 'administrator']);
+        $GLOBALS['team_owner']['members'][40] = self::member(['status' => 'invited']);
+        $settings = \BCC\Trust\Onchain\Services\PageClaimRolePolicy::DEFAULTS;
+        $settings['administrator']['manage_representatives'] = false;
+        $GLOBALS['team_owner']['settings'] = $settings;
+        self::assertSame(['ok' => false, 'reason' => 'invite_not_possible', 'status' => 409], Team::accept(4, 40));
+        self::assertSame('invited', $GLOBALS['team_owner']['members'][40]['status']);
+        self::assertSame([], $GLOBALS['team_owner']['events']);
+        self::assertSame([], $GLOBALS['team_owner']['hooks']);
+    }
+
+    public function testAnAcceptCannotGrantPowersTheInviterNoLongerHolds(): void
+    {
+        $GLOBALS['team_owner']['members'][20] = self::member(['membership_id' => 20, 'user_id' => 2, 'role' => 'administrator']);
+        $GLOBALS['team_owner']['members'][40] = self::member(['status' => 'invited']);
+        $settings = \BCC\Trust\Onchain\Services\PageClaimRolePolicy::DEFAULTS;
+        $settings['administrator']['edit_profile'] = false;
+        $settings['representative']['edit_profile'] = true;
+        $GLOBALS['team_owner']['settings'] = $settings;
+        self::assertSame(['ok' => false, 'reason' => 'invite_not_possible', 'status' => 409], Team::accept(4, 40));
+        self::assertSame('invited', $GLOBALS['team_owner']['members'][40]['status']);
+    }
+
+    public function testAnAcceptWithUnreadableSettingsOrBlocksIsUnavailableAndCanBeRetried(): void
+    {
+        $GLOBALS['team_owner']['members'][20] = self::member(['membership_id' => 20, 'user_id' => 2, 'role' => 'administrator']);
+        $GLOBALS['team_owner']['members'][40] = self::member(['status' => 'invited']);
+        $GLOBALS['team_owner']['settings'] = null;
+        self::assertSame(['ok' => false, 'reason' => 'unavailable', 'status' => 503], Team::accept(4, 40));
+        $GLOBALS['team_owner']['settings'] = [];
+        $GLOBALS['team_owner']['blocked'] = null;
+        self::assertSame(['ok' => false, 'reason' => 'unavailable', 'status' => 503], Team::accept(4, 40));
+        self::assertSame('invited', $GLOBALS['team_owner']['members'][40]['status']);
+        $GLOBALS['team_owner']['blocked'] = false;
+        self::assertTrue(Team::accept(4, 40)['ok']);
         self::assertSame('active', $GLOBALS['team_owner']['members'][40]['status']);
     }
 }
