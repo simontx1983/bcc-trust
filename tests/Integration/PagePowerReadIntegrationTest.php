@@ -254,7 +254,11 @@ final class PagePowerReadIntegrationTest extends TestCase
         for ($i = 0; $i < 33; ++$i) {
             self::assertNotFalse($wpdb->insert(WalletRepository::table(), ['user_id' => self::OWNER, 'post_id' => self::PAGE + 2, 'wallet_address' => 'power-batch-bound-wallet-' . $i, 'chain_id' => $this->chain, 'wallet_type' => 'validator']));
             $wallet = (int) $wpdb->insert_id;
-            self::assertNotFalse($wpdb->insert(ValidatorRepository::table(), ['wallet_link_id' => $wallet, 'operator_address' => 'power-batch-bound-validator-' . $i, 'chain_id' => $this->chain, 'moniker' => 'Power batch fixture']));
+            self::assertNotFalse($wpdb->insert(ValidatorRepository::table(), [
+                'wallet_link_id' => $wallet, 'operator_address' => 'power-batch-bound-validator-' . $i,
+                'chain_id' => $this->chain, 'moniker' => 'Power batch fixture',
+                'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+            ]), (string) $wpdb->last_error);
         }
         self::assertCount(32, ValidatorRepository::findAllByPageId(self::PAGE + 2), 'Legacy read retains its existing ceiling.');
         try { ValidatorRepository::findAllByPageIdStrict(self::PAGE + 2); self::fail('A strict mutation cannot truncate overflow.'); }

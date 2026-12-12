@@ -64,6 +64,8 @@ if (!defined('ABSPATH')) exit;
  */
 class UserInfoRepository {
 
+    use \BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+
     /** Explicit column list for bcc_trust_user_info table. */
     private const COLUMNS = 'id, user_id, user_login, user_email, display_name, registered, usr_last_activity, usr_views, usr_likes, usr_role, fraud_score, peak_fraud_score, trust_rank, risk_level, is_suspended, is_verified, votes_cast, endorsements_given, automation_score, behavior_score, device_fraud_probability, signals_updated_at, pages_owned, groups_owned, posts_created, comments_made, last_login, last_ip_address, device_fingerprint, risk_label, risk_color, fraud_triggers, page_ids_owned, reputation_tier, created_at, updated_at';
 
@@ -1592,6 +1594,64 @@ class UserInfoRepository {
         }
 
         return array_values(array_map('intval', $wpdb->get_col(null)));
+    }
+
+    /**
+     * Required content-safety facts, without normalizing malformed rows into
+     * absence. Confirmed missing rows preserve the existing unsuspended
+     * baseline; the caller separately proves that the accounts exist.
+     *
+     * @param list<int> $userIds
+     * @return list<int>|null
+     */
+    public function suspendedAmongStrictOrUnknown(array $userIds): ?array
+    {
+        if (count($userIds) > 100
+            || array_filter($userIds, static fn(mixed $id): bool => self::contentSafetyId($id) !== $id) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($userIds));
+        if ($ids === []) {
+            return [];
+        }
+        global $wpdb;
+        $sql = $wpdb->prepare(
+            "SELECT user_id, is_suspended FROM {$this->table}
+              WHERE is_suspended = 1 AND user_id IN (" . implode(',', array_fill(0, count($ids), '%d')) . ') LIMIT %d',
+            ...[...$ids, count($ids) + 1]
+        );
+        if (!is_string($sql) || $sql === '') {
+            return null;
+        }
+        try {
+            $rows = self::runRead($sql, __FUNCTION__, true);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return null;
+        }
+        if (!is_array($wpdb->last_result) || count($rows) > count($ids)) {
+            return null;
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $id = self::contentSafetyId($row->user_id ?? null);
+            $flag = $row->is_suspended ?? null;
+            if ($id === null || !in_array($id, $ids, true) || isset($out[$id]) || ($flag !== 1 && $flag !== '1')) {
+                return null;
+            }
+            $out[$id] = true;
+        }
+        return array_keys($out);
+    }
+
+    private static function contentSafetyId(mixed $raw): ?int
+    {
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+        if (!is_string($raw) || !ctype_digit($raw) || (string) (int) $raw !== $raw || (int) $raw <= 0) {
+            return null;
+        }
+        return (int) $raw;
     }
 
     /**
