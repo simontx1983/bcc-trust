@@ -1254,20 +1254,90 @@ final class ValidatorRepository
     public static function getByIdWithChain(int $validatorId): ?object
     {
         global $wpdb;
-        $table  = self::table();
-        $chains = ChainRepository::table();
 
         /** @var ValidatorIdWithChain|null */
-        return $wpdb->get_row($wpdb->prepare(
-            "SELECT v.id, v.wallet_link_id, v.operator_address, v.chain_id, v.moniker,
+        return $wpdb->get_row(self::byIdWithChainSql($validatorId,
+            'v.id, v.wallet_link_id, v.operator_address, v.chain_id, v.moniker,
                     v.status, v.commission_rate, v.total_stake, v.self_stake,
                     v.delegator_count, v.uptime_30d, v.jailed_count, v.voting_power_rank,
-                    c.slug AS chain_slug, c.chain_type, c.name AS chain_name, v.vote_account
-             FROM {$table} v
-             INNER JOIN {$chains} c ON c.id = v.chain_id
-             WHERE v.id = %d",
-            $validatorId
+                    c.slug AS chain_slug, c.chain_type, c.name AS chain_name, v.vote_account'
         ));
+    }
+
+    /**
+     * The selected validator's configuration for a community write. Its
+     * page binding is proved separately by findAllByPageIdStrict().
+     *
+     * @return array{id:int,chain_id:int,chain_type:string,operator_address:string,moniker:?string}|null
+     * @throws RepositoryReadFailure
+     */
+    public static function provisioningByIdStrict(int $validatorId): ?array
+    {
+        if ($validatorId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'A validator identity is required.');
+        }
+        $sql = self::byIdWithChainSql($validatorId, 'v.id, v.chain_id, c.chain_type, v.operator_address, v.moniker', true);
+        if ($sql === null || $sql === '') {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator configuration SQL unavailable.');
+        }
+        global $wpdb;
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > 1) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator configuration is unreadable or ambiguous.');
+        }
+        if ($rows === []) {
+            return null;
+        }
+        $data = is_object($rows[0]) ? get_object_vars($rows[0]) : [];
+        $id = self::brandingId($data['id'] ?? null);
+        $chainId = self::brandingId($data['chain_id'] ?? null);
+        if ($id !== $validatorId || !is_string($data['chain_type'] ?? null) || !is_string($data['operator_address'] ?? null)
+            || !array_key_exists('moniker', $data) || ($data['moniker'] !== null && !is_string($data['moniker']))) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator configuration projection is malformed or foreign.');
+        }
+        return ['id' => $id, 'chain_id' => $chainId, 'chain_type' => $data['chain_type'],
+            'operator_address' => $data['operator_address'], 'moniker' => $data['moniker']];
+    }
+
+    /**
+     * Strict title fallback for the exact published native page, without
+     * consulting a cached post or adding account branding.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function publishedPageTitleStrict(int $pageId): ?string
+    {
+        if ($pageId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'A page identity is required.');
+        }
+        global $wpdb;
+        $sql = $wpdb->prepare("SELECT ID, post_type, post_status, post_title FROM {$wpdb->posts} WHERE ID = %d LIMIT 2", $pageId);
+        if ($sql === null || $sql === '') {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page title SQL unavailable.');
+        }
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > 1) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page title is unreadable or ambiguous.');
+        }
+        if ($rows === []) {
+            return null;
+        }
+        $data = is_object($rows[0]) ? get_object_vars($rows[0]) : [];
+        if (self::brandingId($data['ID'] ?? null) !== $pageId || !is_string($data['post_type'] ?? null)
+            || !is_string($data['post_status'] ?? null) || !is_string($data['post_title'] ?? null)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page title projection is malformed or foreign.');
+        }
+        return $data['post_type'] === 'peepso-page' && $data['post_status'] === 'publish' ? $data['post_title'] : null;
+    }
+
+    /** The same chain JOIN and requested validator predicate for both readers. */
+    private static function byIdWithChainSql(int $validatorId, string $projection, bool $strict = false): ?string
+    {
+        global $wpdb;
+        $table = self::table();
+        $chains = ChainRepository::table();
+        return $wpdb->prepare("SELECT {$projection} FROM {$table} v INNER JOIN {$chains} c ON c.id = v.chain_id WHERE v.id = %d"
+            . ($strict ? ' LIMIT 2' : ''), $validatorId);
     }
 
     // ── Enrichment scheduler methods ────────────────────────────────────────
