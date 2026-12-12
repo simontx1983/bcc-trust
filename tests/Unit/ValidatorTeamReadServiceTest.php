@@ -21,9 +21,9 @@ final class ValidatorTeamReadServiceTest extends TestCase
         require_once __DIR__ . '/../Stubs/validator-team-read-stubs.php';
         require_once __DIR__ . '/../../app/Domain/Core/Services/ValidatorTeamReadService.php';
         $GLOBALS['team_reads'] = ['hidden' => [], 'hidden_names' => [22], 'pages' => [10 => ['page_id' => 10, 'title' => 'Example', 'slug' => 'example']],
-            'validator' => true, 'place' => ['role' => 'operator', 'reconfirmed' => true], 'place_failure' => false, 'eligible' => true,
+            'validator' => true, 'place' => ['role' => 'operator', 'reconfirmed' => true], 'places' => [], 'place_calls' => [], 'place_failure' => false, 'eligible' => true,
             'settings' => [], 'members' => [self::member(40, 22, 'administrator', 'active'), self::member(41, 23, 'representative', 'invited')],
-            'events' => [], 'revertable_calls' => [], 'privacy_prime' => [], 'cache_users' => [], 'meta_cache' => [], 'user_calls' => [],
+            'events' => [], 'recovery_result' => null, 'revertable_calls' => [], 'privacy_prime' => [], 'cache_users' => [], 'meta_cache' => [], 'user_calls' => [],
             'user_read_failure' => false, 'invites' => [], 'active_teams' => [], 'list_calls' => [],
             'users' => [7 => ['handle' => 'owner', 'display_name' => 'u_owner', 'user_login' => 'u_owner'],
                 22 => ['handle' => 'member-a', 'display_name' => 'Private name', 'user_login' => 'private-login'],
@@ -55,6 +55,8 @@ final class ValidatorTeamReadServiceTest extends TestCase
             self::assertSame(['allowed', 'unlock_hint', 'reason_code'], array_keys($view['can'][$key]));
         }
         self::assertTrue($view['can']['invite_administrator']['allowed']);
+        self::assertSame(['status' => 'available', 'items' => []], $view['recovery']);
+        self::assertArrayNotHasKey('revertable', $view);
         self::assertFalse($view['can']['leave']['allowed']);
         self::assertSame('role_not_allowed', $view['can']['leave']['reason_code']);
         self::assertStringNotContainsString('private-login', json_encode($view, JSON_THROW_ON_ERROR));
@@ -69,7 +71,7 @@ final class ValidatorTeamReadServiceTest extends TestCase
         self::assertCount(1, $view['items']);
         self::assertSame(['role' => 'representative', 'membership_id' => 40, 'show_publicly' => false], $view['viewer']);
         self::assertSame('Private name', $view['items'][0]['user']['display_name']);
-        self::assertSame([], $view['revertable']);
+        self::assertSame(['status' => 'not_applicable', 'items' => null], $view['recovery']);
         self::assertSame([], $GLOBALS['team_reads']['revertable_calls']);
         self::assertTrue($view['can']['leave']['allowed']);
         self::assertFalse($view['can']['invite_administrator']['allowed']);
@@ -146,7 +148,7 @@ final class ValidatorTeamReadServiceTest extends TestCase
         $GLOBALS['team_reads']['events'] = [['event_id' => 80, 'seq' => 81, 'action' => 'team_member_invited',
             'created_at' => '2026-01-03 00:00:00', 'actor_user_id' => 22, 'subject_user_id' => 23,
             'membership_id' => 41, 'role' => 'representative', 'payload' => ['private' => 'never serialize']]];
-        $event = ValidatorTeamReadService::team(7, 10)['revertable'][0];
+        $event = ValidatorTeamReadService::team(7, 10)['recovery']['items'][0];
         self::assertSame(['event_id', 'kind', 'actor', 'at', 'summary'], array_keys($event));
         self::assertSame('team_member_added', $event['kind']);
         self::assertSame('@member-a', $event['actor']['display_name']);
@@ -154,7 +156,7 @@ final class ValidatorTeamReadServiceTest extends TestCase
         self::assertArrayNotHasKey('subject_user_id', $event);
         self::assertArrayNotHasKey('payload', $event);
         $GLOBALS['team_reads']['events'][0]['actor_user_id'] = 99;
-        self::assertNull(ValidatorTeamReadService::team(7, 10)['revertable'][0]['actor']);
+        self::assertNull(ValidatorTeamReadService::team(7, 10)['recovery']['items'][0]['actor']);
     }
 
     public function testPermissionsRequireExplicitEditTripleAndSanitizeEditor(): void
@@ -222,5 +224,36 @@ final class ValidatorTeamReadServiceTest extends TestCase
         $GLOBALS['team_reads']['members'] = array_fill(0, 200, self::member(40, 22, 'administrator', 'active'));
         $this->expectException(RepositoryReadFailure::class);
         ValidatorTeamReadService::team(7, 10);
+    }
+
+    public function testUnavailableRecoveryLeavesManagementUsableWithoutFalseEmptyHistory(): void
+    {
+        foreach (['unavailable', 'busy'] as $reason) {
+            $GLOBALS['team_reads']['recovery_result'] = ['ok' => false, 'reason' => $reason, 'status' => 503];
+            $view = ValidatorTeamReadService::team(7, 10);
+            self::assertCount(2, $view['items']);
+            self::assertTrue($view['can']['invite_administrator']['allowed']);
+            self::assertSame(['status' => 'unavailable', 'items' => null], $view['recovery']);
+            self::assertArrayNotHasKey('revertable', $view);
+        }
+        self::assertCount(4, $GLOBALS['team_reads']['place_calls']);
+    }
+
+    public function testRecoveryForbiddenCannotBeMaskedAsPartialSuccess(): void
+    {
+        $GLOBALS['team_reads']['recovery_result'] = ['ok' => false, 'reason' => 'forbidden', 'status' => 403];
+        $this->expectException(RelationshipRefusal::class);
+        $this->expectExceptionMessage('forbidden');
+        ValidatorTeamReadService::team(7, 10);
+    }
+
+    public function testUnavailableRecoveryMustRevalidateCurrentOwnerBeforePartialSuccess(): void
+    {
+        $GLOBALS['team_reads']['recovery_result'] = ['ok' => false, 'reason' => 'unavailable', 'status' => 503];
+        $GLOBALS['team_reads']['places'] = [['role' => 'operator', 'reconfirmed' => true], ['role' => 'administrator', 'reconfirmed' => true]];
+        $this->expectException(RelationshipRefusal::class);
+        $this->expectExceptionMessage('forbidden');
+        try { ValidatorTeamReadService::team(7, 10); }
+        finally { self::assertSame([], $GLOBALS['team_reads']['user_calls']); }
     }
 }

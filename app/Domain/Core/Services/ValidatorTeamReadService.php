@@ -28,8 +28,9 @@ use BCC\Trust\Onchain\Services\ValidatorTeamService as Teams;
  * @phpstan-type UserRef array{user_id:int,handle:string,display_name:string,avatar_url:string|null}
  * @phpstan-type Membership array{membership_id:int,user:UserRef,role:string,status:string,added_by:UserRef|null,added_by_staff:bool,invited_at:string,expires_at:string|null,accepted_at:string|null,show_publicly:bool,needs_reconfirm:bool}
  * @phpstan-type Revertable array{event_id:int,kind:string,actor:UserRef|null,at:string,summary:string}
+ * @phpstan-type Recovery array{status:'available',items:list<Revertable>}|array{status:'unavailable',items:null}|array{status:'not_applicable',items:null}
  * @phpstan-type Can array<string,bool|Entry|array{administrator:Entry,representative:Entry}>
- * @phpstan-type TeamView array{page:PageRef,viewer:array{role:string,membership_id:int|null,show_publicly:bool|null},can:Can,requires_password_to_invite:array{administrator:bool,representative:bool},items:list<Membership>,revertable:list<Revertable>}
+ * @phpstan-type TeamView array{page:PageRef,viewer:array{role:string,membership_id:int|null,show_publicly:bool|null},can:Can,requires_password_to_invite:array{administrator:bool,representative:bool},items:list<Membership>,recovery:Recovery}
  * @phpstan-type PermissionsView array{page:PageRef,powers:list<array{key:string,label:string,description:string}>,roles:array{administrator:array<string,bool>,representative:array<string,bool>},defaults:array{administrator:array<string,bool>,representative:array<string,bool>},locked:list<array{key:string,label:string,reason:string}>,updated_at:string|null,updated_by:UserRef|null,can:array{edit_permissions:Entry}}
  * @phpstan-type Pagination array{next_cursor:string|null,has_more:bool}
  * @phpstan-type MyInvite array{membership_id:int,page:PageRef,role:string,invited_by:UserRef|null,added_by_staff:bool,invited_at:string,expires_at:string}
@@ -60,7 +61,10 @@ final class ValidatorTeamReadService
         Policy::LOCKED_CHANGE_PERMISSIONS => 'Change team permissions',
     ];
 
-    /** Page privacy applies before management authority, including writes. @return PageRef */
+    /**
+     * Page privacy applies before management authority, including writes.
+     * @return PageRef
+     */
     public static function page(int $viewerId, int $pageId): array
     {
         if (!PageAccess::viewerMaySeeId($pageId, $viewerId)) {
@@ -102,12 +106,23 @@ final class ValidatorTeamReadService
             $viewer = ['role' => $role, 'membership_id' => $ownMembership['membership_id'], 'show_publicly' => $ownMembership['show_publicly']];
         }
         $events = [];
+        $recoveryUnavailable = false;
         if ($owner) {
             $result = Teams::revertable($viewerId, $pageId);
             if (!$result['ok']) {
-                throw new RelationshipRefusal($result['reason'], $result['status']);
+                if ($result['status'] !== 503 || !in_array($result['reason'], ['unavailable', 'busy'], true)) {
+                    throw new RelationshipRefusal($result['reason'], $result['status']);
+                }
+                // Recovery is optional. Prove authority again before isolating
+                // its unavailable result: a lost owner role is never hidden.
+                $current = self::place($viewerId, $pageId);
+                if (!Policy::isOwnerRole($current['role'])) {
+                    throw new RelationshipRefusal('forbidden', 403);
+                }
+                $recoveryUnavailable = true;
+            } else {
+                $events = $result['items'];
             }
-            $events = $result['items'];
         }
         $ids = [];
         foreach ($members as $member) {
@@ -121,11 +136,11 @@ final class ValidatorTeamReadService
         }
         $users = self::users($ids, $viewerId);
         $items = array_map(static fn (array $member): array => self::membershipDto($member, $settings, $users), $members);
-        $revertable = [];
+        $recoveryItems = [];
         foreach ($events as $event) {
             $added = $event['action'] === 'team_member_invited';
             $label = $event['role'] === Policy::ROLE_ADMINISTRATOR ? 'administrator' : 'representative';
-            $revertable[] = [
+            $recoveryItems[] = [
                 'event_id' => $event['event_id'],
                 'kind' => $added ? 'team_member_added' : 'team_member_removed',
                 'actor' => $users[$event['actor_user_id']] ?? null,
@@ -133,13 +148,19 @@ final class ValidatorTeamReadService
                 'summary' => $added ? 'Invited a ' . $label . '.' : 'Removed a ' . $label . '.',
             ];
         }
+        $recovery = ['status' => 'not_applicable', 'items' => null];
+        if ($owner) {
+            $recovery = $recoveryUnavailable
+                ? ['status' => 'unavailable', 'items' => null]
+                : ['status' => 'available', 'items' => $recoveryItems];
+        }
         return [
             'page' => $page,
             'viewer' => $viewer,
             'can' => self::capabilities($role, $settings, $place['reconfirmed']),
             'requires_password_to_invite' => ['administrator' => true,
                 'representative' => Policy::requiresPasswordToInvite(Policy::ROLE_REPRESENTATIVE, $settings)],
-            'items' => $items, 'revertable' => $revertable,
+            'items' => $items, 'recovery' => $recovery,
         ];
     }
 
@@ -167,7 +188,10 @@ final class ValidatorTeamReadService
             'can' => ['edit_permissions' => Permission::allow()]];
     }
 
-    /** An exact canonical row for credential binding; the writer checks it again under lock. @return TeamMembership */
+    /**
+     * An exact canonical row for credential binding; the writer checks it again under lock.
+     * @return TeamMembership
+     */
     public static function binding(int $pageId, int $membershipId): array
     {
         $member = ClaimRepository::teamMembershipStrict($membershipId);
@@ -177,7 +201,10 @@ final class ValidatorTeamReadService
         return $member;
     }
 
-    /** Refreshed write result; never used to authorize the preceding write. @return Membership */
+    /**
+     * Refreshed write result; never used to authorize the preceding write.
+     * @return Membership
+     */
     public static function membership(int $viewerId, int $pageId, int $membershipId): array
     {
         self::page($viewerId, $pageId);
@@ -259,13 +286,19 @@ final class ValidatorTeamReadService
         return ['role' => $role, 'reconfirmed' => $place['reconfirmed']];
     }
 
-    /** @param list<int> $ids @return array<int,PageRef> */
+    /**
+     * @param list<int> $ids
+     * @return array<int,PageRef>
+     */
     private static function visiblePages(array $ids, int $viewerId): array
     {
         return Reads::pages(PageAccess::visibleAmong($ids, $viewerId));
     }
 
-    /** @param list<int> $ids @return array<int,UserRef> */
+    /**
+     * @param list<int> $ids
+     * @return array<int,UserRef>
+     */
     private static function users(array $ids, int $viewerId): array
     {
         $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
@@ -287,7 +320,12 @@ final class ValidatorTeamReadService
         return $out;
     }
 
-    /** @param TeamMembership $member @param array<mixed> $settings @param array<int,UserRef> $users @return Membership */
+    /**
+     * @param TeamMembership $member
+     * @param array<mixed> $settings
+     * @param array<int,UserRef> $users
+     * @return Membership
+     */
     private static function membershipDto(array $member, array $settings, array $users): array
     {
         $user = $users[$member['user_id']] ?? null;
@@ -303,7 +341,10 @@ final class ValidatorTeamReadService
             'needs_reconfirm' => Policy::needsReconfirm($member['role'], $member['reconfirmed'], $settings)];
     }
 
-    /** @param array<mixed> $settings @return Can */
+    /**
+     * @param array<mixed> $settings
+     * @return Can
+     */
     private static function capabilities(string $role, array $settings, bool $reconfirmed): array
     {
         $raw = Policy::capabilities($role, $settings, $reconfirmed);

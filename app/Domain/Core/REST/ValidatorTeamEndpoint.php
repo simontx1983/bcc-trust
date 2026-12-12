@@ -101,8 +101,11 @@ final class ValidatorTeamEndpoint
         return self::pageRequest($request, static function (int $actor, int $page) use ($request): WP_REST_Response {
             $id = self::routeId($request, 'membershipId');
             $body = $request->get_json_params();
-            if ($id === null || ($body !== null && !is_array($body))) {
-                return self::invalid($id === null ? 'membershipId' : 'body');
+            if ($id === null) {
+                return self::invalid('membershipId');
+            }
+            if ($body !== null && !is_array($body)) {
+                return self::invalid('body');
             }
             $member = Reads::binding($page, $id);
             $step = self::password($body ?? [], $actor, Teams::ACTION_REMOVE, $page, $member['user_id'], $member['role']);
@@ -119,8 +122,11 @@ final class ValidatorTeamEndpoint
         return self::pageRequest($request, static function (int $actor, int $page) use ($request): WP_REST_Response {
             $id = self::routeId($request, 'membershipId');
             $body = $request->get_json_params();
-            if ($id === null || !is_array($body)) {
-                return self::invalid($id === null ? 'membershipId' : 'current_password');
+            if ($id === null) {
+                return self::invalid('membershipId');
+            }
+            if (!is_array($body)) {
+                return self::invalid('current_password');
             }
             $member = Reads::binding($page, $id);
             $step = self::password($body, $actor, Teams::ACTION_RECONFIRM, $page, $member['user_id'], $member['role'], true);

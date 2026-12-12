@@ -62,12 +62,13 @@ namespace BCC\Trust\Onchain\Services {
     {
         public static function placeOnPage(int $viewer, int $page): array
         {
+            $GLOBALS['team_reads']['place_calls'][] = [$viewer, $page];
             if ($GLOBALS['team_reads']['place_failure']) {
                 throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'private authority detail');
             }
-            return $GLOBALS['team_reads']['place'];
+            return $GLOBALS['team_reads']['places'] !== [] ? array_shift($GLOBALS['team_reads']['places']) : $GLOBALS['team_reads']['place'];
         }
-        public static function revertable(int $viewer, int $page): array { $GLOBALS['team_reads']['revertable_calls'][] = [$viewer, $page]; return ['ok' => true, 'items' => $GLOBALS['team_reads']['events']]; }
+        public static function revertable(int $viewer, int $page): array { $GLOBALS['team_reads']['revertable_calls'][] = [$viewer, $page]; return $GLOBALS['team_reads']['recovery_result'] ?? ['ok' => true, 'items' => $GLOBALS['team_reads']['events']]; }
         public static function permissionsView(int $viewer, int $page): array { return $GLOBALS['team_reads']['permissions']; }
     }
 }
