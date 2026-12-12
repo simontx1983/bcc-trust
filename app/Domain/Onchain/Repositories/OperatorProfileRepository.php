@@ -18,9 +18,11 @@ if (!defined('ABSPATH')) {
  *
  * The tables are deliberately uncached. Profile writes therefore cannot
  * leave a stale public card or an authorization decision in object cache.
+ * @phpstan-type PublicProfile array{brand_name:string,bio:string,website_url:string,x_url:string,discord_url:string,telegram_url:string,logo_attachment_id:int|null}
  */
 final class OperatorProfileRepository
 {
+    use GuardsReadFailures;
     /** @var list<string> */
     public const PROFILE_FIELDS = [
         'brand_name',
@@ -152,6 +154,37 @@ final class OperatorProfileRepository
      */
     public function findPublicForResolvedPages(array $operators): array
     {
+        return $this->publicForResolvedPages($operators, false);
+    }
+
+    /**
+     * The same branding precedence, keeping an unreadable batch distinct
+     * from confirmed absent optional profile/override tables and rows.
+     * @param array<int,array{state:string,user_id:int|null}> $operators
+     * @return array<int,PublicProfile>|null
+     */
+    public function findPublicForResolvedPagesStrict(array $operators): ?array
+    {
+        if (count($operators) > 50) { return null; }
+        try {
+            foreach ($operators as $pageId => $operator) {
+                self::profileIdentity($pageId);
+                if (!isset($operator['state']) || !is_string($operator['state']) || !array_key_exists('user_id', $operator)
+                    || !in_array($operator['state'], [ClaimRepository::OPERATOR_RESOLVED, ClaimRepository::OPERATOR_UNCLAIMED, ClaimRepository::OPERATOR_AMBIGUOUS], true)
+                    || ($operator['state'] === ClaimRepository::OPERATOR_RESOLVED) !== ($operator['user_id'] !== null)
+                ) { return null; }
+                if ($operator['user_id'] !== null) { self::profileIdentity($operator['user_id']); }
+            }
+            return $this->publicForResolvedPages($operators, true);
+        } catch (RepositoryReadFailure) { return null; }
+    }
+
+    /**
+     * @param array<int,array{state:string,user_id:int|null}> $operators
+     * @return array<int,PublicProfile>
+     */
+    private function publicForResolvedPages(array $operators, bool $strict): array
+    {
         $pairs = [];
         $userIds = [];
         foreach ($operators as $rawPageId => $operator) {
@@ -176,17 +209,20 @@ final class OperatorProfileRepository
         $overridesTable = TableRegistry::operatorProfileOverrides();
 
         $profiles = [];
-        if (TableRegistry::exists($profilesTable)) {
+        $profilesExist = $strict ? TableRegistry::existsOrUnknown($profilesTable) : TableRegistry::exists($profilesTable);
+        if ($profilesExist === null) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Shared branding table is unreadable.'); }
+        if ($profilesExist) {
             $profileIds  = array_keys($userIds);
             $profilePh   = implode(',', array_fill(0, count($profileIds), '%d'));
             $profileCols = implode(', ', self::PROFILE_COLUMNS);
-            $profileRows = $wpdb->get_results($wpdb->prepare(
+            $profileRows = self::publicBrandingRead($wpdb->prepare(
                 "SELECT {$profileCols}
                    FROM {$profilesTable}
                   WHERE user_id IN ({$profilePh})
                   LIMIT %d",
-                ...array_merge($profileIds, [count($profileIds)])
-            ));
+                ...array_merge($profileIds, [count($profileIds) + ($strict ? 1 : 0)])
+            ), $strict);
+            if ($strict) { self::checkPublicProfiles($profileRows, $profileIds); }
 
             foreach ($profileRows ?: [] as $row) {
                 $profile = self::shapeProfile($row);
@@ -195,7 +231,9 @@ final class OperatorProfileRepository
         }
 
         $overrides = [];
-        if (TableRegistry::exists($overridesTable)) {
+        $overridesExist = $strict ? TableRegistry::existsOrUnknown($overridesTable) : TableRegistry::exists($overridesTable);
+        if ($overridesExist === null) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page branding table is unreadable.'); }
+        if ($overridesExist) {
             $conditions = [];
             $arguments  = [];
             foreach ($pairs as $pageId => $userId) {
@@ -204,14 +242,15 @@ final class OperatorProfileRepository
                 $arguments[]  = $userId;
             }
             $overrideCols = implode(', ', self::OVERRIDE_COLUMNS);
-            $overrideRows = $wpdb->get_results($wpdb->prepare(
+            $overrideRows = self::publicBrandingRead($wpdb->prepare(
                 "SELECT {$overrideCols}
                    FROM {$overridesTable}
                   WHERE " . implode(' OR ', $conditions) . '
                   ORDER BY page_id ASC
                   LIMIT %d',
-                ...array_merge($arguments, [count($pairs)])
-            ));
+                ...array_merge($arguments, [count($pairs) + ($strict ? 1 : 0)])
+            ), $strict);
+            if ($strict) { self::checkPublicOverrides($overrideRows, $pairs); }
 
             foreach ($overrideRows ?: [] as $row) {
                 $pageId = (int) ($row->page_id ?? 0);
@@ -244,6 +283,66 @@ final class OperatorProfileRepository
         }
 
         return $resolved;
+    }
+
+    /** @return list<object> */
+    private static function publicBrandingRead(string $sql, bool $strict): array
+    {
+        global $wpdb;
+        $rows = $strict ? self::runRead($sql, __FUNCTION__, true) : $wpdb->get_results($sql);
+        if ($strict && !is_array($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Public branding rows are unreadable.');
+        }
+        return is_array($rows) ? array_values($rows) : [];
+    }
+
+    /**
+     * @param array<mixed> $rows
+     * @param list<int> $ids
+     */
+    private static function checkPublicProfiles(array $rows, array $ids): void
+    {
+        if (count($rows) > count($ids)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Profile row bound exceeded.'); }
+        $seen = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $id = self::profileIdentity($data['user_id'] ?? null);
+            if (!in_array($id, $ids, true) || isset($seen[$id])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Profile identity is unresolved.'); }
+            $seen[$id] = true;
+            foreach ([...self::PROFILE_FIELDS, 'updated_at'] as $key) {
+                if (!isset($data[$key]) || !is_string($data[$key])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Profile field is malformed.'); }
+            }
+            if (!array_key_exists('logo_attachment_id', $data)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Profile logo is unresolved.'); }
+            if ($data['logo_attachment_id'] !== null) { self::profileIdentity($data['logo_attachment_id']); }
+        }
+    }
+
+    /**
+     * @param array<mixed> $rows
+     * @param array<int,int> $pairs
+     */
+    private static function checkPublicOverrides(array $rows, array $pairs): void
+    {
+        if (count($rows) > count($pairs)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Override row bound exceeded.'); }
+        $seen = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $pageId = self::profileIdentity($data['page_id'] ?? null);
+            $userId = self::profileIdentity($data['user_id'] ?? null);
+            if (($pairs[$pageId] ?? null) !== $userId || isset($seen[$pageId])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Override identity is unresolved.'); }
+            $seen[$pageId] = true;
+            foreach (self::PROFILE_FIELDS as $key) {
+                if (!array_key_exists($key, $data) || $data[$key] !== null && !is_string($data[$key])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Override field is malformed.'); }
+            }
+        }
+    }
+
+    private static function profileIdentity(mixed $value): int
+    {
+        $id = is_int($value) || is_string($value) && ctype_digit($value)
+            ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+        if (!is_int($id)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Profile identity is malformed.'); }
+        return $id;
     }
 
     /**

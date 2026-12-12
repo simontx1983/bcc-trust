@@ -440,6 +440,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\StrictBoolParam' => $baseDir . '/app/Domain/Core/Support/StrictBoolParam.php',
     'BCC\\Trust\\Core\\Support\\UserSlugResolver' => $baseDir . '/app/Domain/Core/Support/UserSlugResolver.php',
     'BCC\\Trust\\Core\\Support\\ValidatorContentAttribution' => $baseDir . '/app/Domain/Core/Support/ValidatorContentAttribution.php',
+    'BCC\\Trust\\Core\\Support\\ValidatorContentSafety' => $baseDir . '/app/Domain/Core/Support/ValidatorContentSafety.php',
     'BCC\\Trust\\Core\\Support\\ViewerFingerprint' => $baseDir . '/app/Domain/Core/Support/ViewerFingerprint.php',
     'BCC\\Trust\\Core\\Support\\WalletAddressValidator' => $baseDir . '/app/Domain/Core/Support/WalletAddressValidator.php',
     'BCC\\Trust\\Core\\ValueObjects\\BlogCategory' => $baseDir . '/app/Domain/Core/ValueObjects/BlogCategory.php',

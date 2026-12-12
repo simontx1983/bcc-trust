@@ -81,6 +81,39 @@ final class ValidatorLinkTargetCheck
         return $out;
     }
 
+    /** Same eligibility reducer, with strict bounded content-safety facts.
+     * @param list<int> $userIds
+     * @return array<int,bool>|null
+     */
+    public static function eligibleManyStrict(array $userIds): ?array
+    {
+        if (count($userIds) > 100
+            || array_filter($userIds, static fn(mixed $id): bool => filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== $id) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($userIds));
+        if ($ids === []) {
+            return [];
+        }
+        if (!class_exists('PeepSoUser')) {
+            return null;
+        }
+        try {
+            $roles = PagePowerReadRepository::accountRoles($ids);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+        $suspended = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->suspendedAmongStrictOrUnknown($ids);
+        if ($suspended === null) {
+            return null;
+        }
+        $out = [];
+        foreach ($ids as $id) {
+            $out[$id] = isset($roles[$id]) && self::eligibleRole($roles[$id]) && !in_array($id, $suspended, true);
+        }
+        return $out;
+    }
+
     private static function eligibleRole(string $role): bool
     {
         return $role !== '' && !in_array($role, PublicIndexRepository::UNLISTED_ROLES, true);

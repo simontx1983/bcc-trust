@@ -15,6 +15,7 @@ namespace {
         public static array $profiles = [];
         public static array $calls = [];
         public static bool $privacyUnavailable = false;
+        public static array $unknownBrandingPages = [];
         public static int $viewer = 41;
         public static function page(int $id, string $name = 'Imported title'): object
         {
@@ -89,9 +90,16 @@ namespace BCC\Trust\Onchain\Repositories {
     {
         public static function findCardRowsByPageIds(array $ids): array { \PageIdentityWorld::$calls[] = ['rows', $ids]; return array_intersect_key(\PageIdentityWorld::$rows, array_flip($ids)); }
         public static function findLogosByPageIds(array $ids): array { \PageIdentityWorld::$calls[] = ['logos', $ids]; return array_intersect_key(\PageIdentityWorld::$logos, array_flip($ids)); }
+        public static function findCardRowsByPageIdsStrict(array $ids): ?array
+        {
+            $rows = self::findCardRowsByPageIds($ids);
+            return array_intersect($ids, \PageIdentityWorld::$unknownBrandingPages) !== [] ? null : $rows;
+        }
+        public static function findLogosByPageIdsStrict(array $ids): ?array { return self::findLogosByPageIds($ids); }
     }
     final class ClaimRepository
     {
+        public static function resolveVerifiedOperatorForPagesStrict(array $ids): array { return self::resolveVerifiedOperatorsWithMethodsForPages($ids)['operators']; }
         public static function resolveVerifiedOperatorsWithMethodsForPages(array $ids): array
         {
             \PageIdentityWorld::$calls[] = ['operators', $ids];
@@ -100,6 +108,7 @@ namespace BCC\Trust\Onchain\Repositories {
     }
     final class OperatorProfileRepository
     {
+        public function findPublicForResolvedPagesStrict(array $operators): ?array { return $this->findPublicForResolvedPages($operators); }
         public function findPublicForResolvedPages(array $operators): array
         {
             \PageIdentityWorld::$calls[] = ['profiles', array_keys($operators)];

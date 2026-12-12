@@ -235,7 +235,7 @@ final class CardReviewsService
      *
      * @return array{id: int, card_kind: string, name: string, handle: string, avatar_url: string}|null
      */
-    public static function pageIdentity(string $cardKind, int $pageId, int $viewerId): ?array
+    private static function pageIdentity(string $cardKind, int $pageId, int $viewerId): ?array
     {
         if ($pageId <= 0 || !PageAccess::viewerMaySeeId($pageId, $viewerId)) {
             return null;

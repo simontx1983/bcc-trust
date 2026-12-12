@@ -57,4 +57,19 @@ final class PageIdentityPrefetchTest extends TestCase
         self::assertNull($service->getPageIdentityForList('validator', 101, ['posts' => [101 => new \WP_Post(\PageIdentityWorld::page(101))], 'page_types' => [101 => 'validator']]));
         self::assertSame([], \PageIdentityWorld::$calls);
     }
+
+    public function testUnknownBrandingInTheSecondBoundedChunkDiscardsTheWholeIdentityBatch(): void
+    {
+        $pages = [];
+        foreach (range(101, 200) as $id) {
+            $pages[$id] = 0;
+            \PageIdentityWorld::$posts[$id] = \PageIdentityWorld::page($id);
+            \PageIdentityWorld::$meta[$id] = ['_bcc_page_type' => ['validator']];
+        }
+        \PageIdentityWorld::$unknownBrandingPages = [200];
+        self::assertSame([], PageCardPrefetcher::identitiesForPublishedPages($pages, 41));
+        $calls = array_values(array_filter(\PageIdentityWorld::$calls, static fn(array $call): bool => $call[0] === 'rows'));
+        self::assertCount(2, $calls);
+        foreach ($calls as $call) { self::assertCount(50, $call[1]); }
+    }
 }
