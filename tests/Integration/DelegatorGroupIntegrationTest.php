@@ -113,7 +113,16 @@ final class DelegatorGroupIntegrationTest extends TestCase
         $GLOBALS['__bcc_lcd']            = [];
         $GLOBALS['__bcc_lcd_calls']      = [];
         $GLOBALS['__bcc_group_creates']  = [];
+        $GLOBALS['__bcc_group_inserted_ids'] = [];
         $GLOBALS['__bcc_group_on_create'] = null;
+        $GLOBALS['__bcc_group_after_insert'] = null;
+        $GLOBALS['__bcc_group_on_publish'] = null;
+        $GLOBALS['__bcc_peepso_roles'] = [];
+        foreach (range(self::OPERATOR, self::WELL_STAKED) as $fixtureUser) {
+            $GLOBALS['__bcc_peepso_roles'][$fixtureUser] = 'member';
+            $wpdb->delete($wpdb->users, ['ID' => $fixtureUser]);
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $fixtureUser, 'user_login' => 'delegator-fixture-' . $fixtureUser]));
+        }
         $GLOBALS['__bcc_throttle_calls'] = [];
         $GLOBALS['__bcc_throttle_denied'] = false;
         $GLOBALS['__bcc_current_user']   = self::OPERATOR;
@@ -710,12 +719,19 @@ final class DelegatorGroupIntegrationTest extends TestCase
         $GLOBALS['__bcc_group_on_create'] = static function (): void {
             throw new \RuntimeException('peepso refused');
         };
-        $before = $this->snapshot();
-
         $response = $this->post(self::PAGE, $validatorId, '1');
 
         self::assertSame(503, $response->get_status());
-        self::assertSame($before, $this->snapshot());
+        // No returned resource ID can prove whether a throwing insert wrote.
+        // The exact private reservation must survive, with no native replay.
+        $reservation = ValidatorGroupRepository::readCreationReservation(self::PAGE);
+        self::assertNotNull($reservation);
+        self::assertSame('reserved', json_decode($reservation['meta_value'], true, 16, JSON_THROW_ON_ERROR)['state']);
+        global $wpdb;
+        self::assertSame(0, (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'peepso-group'"));
+        self::assertSame(503, $this->post(self::PAGE, $validatorId, '1')->get_status());
+        self::assertCount(1, $GLOBALS['__bcc_group_creates']);
+        self::assertSame($reservation, ValidatorGroupRepository::readCreationReservation(self::PAGE));
         self::assertSame(
             '1',
             (string) $this->peerConnection()->query("SELECT IS_FREE_LOCK('bcc_delegator_group:" . self::PAGE . "')")->fetch_row()[0]
@@ -2258,11 +2274,17 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
     private function insertPage(int $pageId, string $title): void
     {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->posts, [
+            'ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => 'publish',
+            'post_title' => $title, 'post_author' => self::OPERATOR,
+        ]));
         $post              = new \WP_Post();
         $post->ID          = $pageId;
         $post->post_type   = 'peepso-page';
         $post->post_status = 'publish';
         $post->post_title  = $title;
+        $post->post_author = self::OPERATOR;
 
         $GLOBALS['__bcc_posts'][$pageId] = $post;
     }
