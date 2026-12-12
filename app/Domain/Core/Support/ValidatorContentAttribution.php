@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Support;
 
 use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -20,6 +22,23 @@ if (!defined('ABSPATH')) {
  */
 final class ValidatorContentAttribution
 {
+    /**
+     * Format an identity already admitted by the caller's canonical profile
+     * policy. This helper never decides visibility or accepts private fields.
+     *
+     * @param array{id:int,handle:string,display_name:string,avatar_url:string} $summary
+     * @return UserRef
+     */
+    public static function userRef(array $summary): array
+    {
+        return [
+            'user_id' => $summary['id'],
+            'handle' => $summary['handle'],
+            'display_name' => $summary['display_name'],
+            'avatar_url' => $summary['avatar_url'] !== '' ? $summary['avatar_url'] : null,
+        ];
+    }
+
     /**
      * @param Attribution|null $snapshot
      * @param UserRef|null $visibleUser
@@ -44,11 +63,21 @@ final class ValidatorContentAttribution
      * @param Attribution|null $snapshot
      * @return list<array{url:string,interstitial:bool}>
      */
-    public static function bodyLinks(string $body, ?array $snapshot): array
+    public static function bodyLinks(string $body, ?array $snapshot, ?PagePowerContext $current = null): array
     {
         if ($snapshot === null || $snapshot['role'] === null) {
             return [];
         }
+        // A past grant never removes a present-day interstitial. The caller
+        // supplies a fresh context; failure to obtain one stays restrictive.
+        $unrestricted = $snapshot['links_unrestricted']
+            && $snapshot['body_hash'] !== null
+            && hash_equals($snapshot['body_hash'], hash('sha256', $body))
+            && $current !== null
+            && $current->actorId === $snapshot['actor_user_id']
+            && $current->pageId === $snapshot['page_id']
+            && $current->ownerUserId === $snapshot['owner_user_id']
+            && $current->may(PageClaimRolePolicy::POWER_LINKS_UNRESTRICTED);
         $count = preg_match_all('~https?://[^\s<>"\x00-\x20]+~iu', $body, $matches);
         if ($count === false || $count === 0) {
             return [];
@@ -65,7 +94,7 @@ final class ValidatorContentAttribution
                 continue;
             }
             $seen[$url] = true;
-            $out[] = ['url' => $url, 'interstitial' => !$snapshot['links_unrestricted']];
+            $out[] = ['url' => $url, 'interstitial' => !$unrestricted];
             if (count($out) === 100) {
                 break;
             }

@@ -32,9 +32,16 @@ final class PagePowerContext
         return PageClaimRolePolicy::may($this->role, $power, $this->settings, $this->reconfirmed);
     }
 
-    /** The stored byline role; null identifies an owner-authored item. */
+    /**
+     * The stored byline role; null identifies an owner-authored item.
+     * @return 'administrator'|'representative'|null
+     */
     public function postedRole(): ?string
     {
-        return PageClaimRolePolicy::isTeamRole($this->role) ? $this->role : null;
+        return match ($this->role) {
+            PageClaimRolePolicy::ROLE_ADMINISTRATOR => PageClaimRolePolicy::ROLE_ADMINISTRATOR,
+            PageClaimRolePolicy::ROLE_REPRESENTATIVE => PageClaimRolePolicy::ROLE_REPRESENTATIVE,
+            default => null,
+        };
     }
 }

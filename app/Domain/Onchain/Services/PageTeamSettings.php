@@ -49,6 +49,35 @@ final class PageTeamSettings
     }
 
     /**
+     * One metadata batch for an invocation's delegated list decisions. A
+     * failed read is null; a malformed page value is null for that page,
+     * never defaults. Owners do not need this delegated settings read.
+     *
+     * @param list<int> $pageIds
+     * @return array<int,array<mixed>|null>|null
+     */
+    public static function readMany(array $pageIds): ?array
+    {
+        $ids = array_values(array_unique($pageIds));
+        if (count($ids) > 100 || array_filter($ids, static fn (int $id): bool => $id <= 0) !== []) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+        $read = PostMetaRepository::valuesOrUnknown($ids, [self::META_KEY]);
+        if ($read === null) {
+            return null;
+        }
+        $out = [];
+        foreach ($ids as $id) {
+            $rows = self::decodeRows($read[$id][self::META_KEY] ?? []);
+            $out[$id] = $rows === null ? null : ($rows === [] ? [] : self::fold($rows));
+        }
+        return $out;
+    }
+
+    /**
      * The owner's permissions page: the effective grid for both team roles,
      * and who saved it when (the newest row's; null when nothing is
      * stored or the row does not say). NULL when the settings cannot be
@@ -113,8 +142,17 @@ final class PageTeamSettings
         if ($read === null) {
             return null;
         }
+        return self::decodeRows($read[$pageId][self::META_KEY] ?? []);
+    }
+
+    /**
+     * @param list<string> $values
+     * @return list<array<mixed>>|null
+     */
+    private static function decodeRows(array $values): ?array
+    {
         $rows = [];
-        foreach ($read[$pageId][self::META_KEY] ?? [] as $raw) {
+        foreach ($values as $raw) {
             $decoded = json_decode($raw, true);
             if (!is_array($decoded) || !is_array($decoded['roles'] ?? null)) {
                 return null;

@@ -96,6 +96,25 @@ namespace BCC\Trust\Onchain\Services {
 }
 
 namespace BCC\Trust\Onchain\Repositories {
+    final class PagePowerReadRepository
+    {
+        public const MAX_PAGES = 100;
+        public const MAX_PAIRS = 500;
+
+        /** @param list<int> $ids @return array<int,int> */
+        public static function validatorPageAuthors(array $ids): array
+        {
+            $out = [];
+            foreach ($ids as $id) {
+                \PagePowerWorld::$calls[] = 'validator:' . $id;
+                if (\PagePowerWorld::$validator) {
+                    $out[$id] = 601;
+                }
+            }
+            return $out;
+        }
+    }
+
     final class ClaimRepository
     {
         public const OPERATOR_RESOLVED = 'resolved';

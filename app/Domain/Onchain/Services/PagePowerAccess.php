@@ -8,6 +8,7 @@ use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -21,6 +22,12 @@ final class PagePowerAccess
 {
     private const LOCK_WAIT_SECONDS = 5;
 
+    /** Strict scope choice: an unreadable validator is never another page kind. */
+    public static function isValidatorPage(int $pageId): bool
+    {
+        return $pageId > 0 && isset(PagePowerReadRepository::validatorPageAuthors([$pageId])[$pageId]);
+    }
+
     /**
      * Read afresh. A missing relationship denies; an unreadable relationship
      * or delegated settings refuses rather than selecting the defaults.
@@ -31,7 +38,7 @@ final class PagePowerAccess
     public static function read(int $pageId, int $actorId): ?PagePowerContext
     {
         if ($actorId <= 0 || $pageId <= 0
-            || !ValidatorPageOperatorAuthority::isValidatorPage($pageId)
+            || !self::isValidatorPage($pageId)
             || !ValidatorLinkTargetCheck::eligible($actorId)
         ) {
             return null;
@@ -57,15 +64,108 @@ final class PagePowerAccess
         // placeOnPage owns the role decision. The separate strict resolution
         // supplies ownership context only; it never promotes a team member.
         $owner = ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId);
-        if ($owner['state'] === ClaimRepository::OPERATOR_AMBIGUOUS) {
-            throw new RelationshipRefusal('ownership_unresolved', 409);
-        }
-        $ownerId = $owner['state'] === ClaimRepository::OPERATOR_RESOLVED ? $owner['user_id'] : null;
+        $ownerId = self::ownerId($owner);
         if ($ownerId === $actorId) {
             throw new RelationshipRefusal('unavailable', 503);
         }
 
         return new PagePowerContext($actorId, $pageId, $ownerId, $role, $place['reconfirmed'], $settings);
+    }
+
+    /**
+     * Strict facts for ONE bounded list projection. They include the viewer
+     * and all candidate authors; callers must never reuse them for a write.
+     *
+     * @param list<array{page_id:int,user_id:int}> $pairs
+     * @return array{pages:array<int,int>,contexts:array<string,PagePowerContext|null>}
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal
+     */
+    public static function readForPairs(array $pairs): array
+    {
+        if (count($pairs) > PagePowerReadRepository::MAX_PAIRS) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Power projection exceeds its pair bound.');
+        }
+        $asked = [];
+        $pageIds = [];
+        $out = [];
+        foreach ($pairs as $pair) {
+            if ($pair['page_id'] <= 0 || $pair['user_id'] <= 0) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Power projection requires positive pairs.');
+            }
+            $key = $pair['page_id'] . ':' . $pair['user_id'];
+            $asked[$key] = $pair;
+            $pageIds[$pair['page_id']] = true;
+            $out[$key] = null;
+        }
+        if (count($pageIds) > PagePowerReadRepository::MAX_PAGES) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Power projection exceeds its page bound.');
+        }
+        $pages = PagePowerReadRepository::validatorPageAuthors(array_keys($pageIds));
+        $validatorPairs = array_filter($asked, static fn (array $pair): bool => isset($pages[$pair['page_id']]));
+        if ($validatorPairs === []) {
+            return ['pages' => $pages, 'contexts' => $out];
+        }
+        $owners = ClaimRepository::resolveVerifiedOperatorForPagesStrict(array_keys($pages));
+        $ownerIds = [];
+        foreach ($owners as $page => $owner) {
+            $ownerIds[$page] = self::ownerId($owner);
+        }
+        $actors = array_values(array_unique(array_column($validatorPairs, 'user_id')));
+        $eligible = ValidatorLinkTargetCheck::eligibleMany($actors);
+        $members = ClaimRepository::activeTeamMembershipsForPairsStrict(array_values($validatorPairs));
+        $delegatedPairs = [];
+        $settingsPages = [];
+        foreach ($validatorPairs as $key => $pair) {
+            $ownerId = $ownerIds[$pair['page_id']];
+            if (($eligible[$pair['user_id']] ?? false) !== true) {
+                continue;
+            }
+            if ($ownerId === $pair['user_id']) {
+                $out[$key] = new PagePowerContext($pair['user_id'], $pair['page_id'], $ownerId, PageClaimRolePolicy::ROLE_OPERATOR, true, []);
+            } elseif (isset($members[$key])) {
+                $delegatedPairs[] = $pair;
+                $settingsPages[$pair['page_id']] = true;
+            }
+        }
+        if ($delegatedPairs === []) {
+            return ['pages' => $pages, 'contexts' => $out];
+        }
+        $settings = PageTeamSettings::readMany(array_keys($settingsPages));
+        $visible = PageAccess::visiblePairs($delegatedPairs, $pages);
+        if ($settings === null || $visible === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Delegated power projection is unavailable.');
+        }
+        foreach ($delegatedPairs as $pair) {
+            $key = $pair['page_id'] . ':' . $pair['user_id'];
+            $member = $members[$key];
+            $role = $member['role'];
+            $grid = $settings[$pair['page_id']] ?? null;
+            if ($grid === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Delegated power settings are unavailable.');
+            }
+            if (($visible[$key] ?? false) === true
+                && ($role === PageClaimRolePolicy::ROLE_ADMINISTRATOR || $role === PageClaimRolePolicy::ROLE_REPRESENTATIVE)
+            ) {
+                $out[$key] = new PagePowerContext($pair['user_id'], $pair['page_id'], $ownerIds[$pair['page_id']], $role, $member['reconfirmed'], $grid);
+            }
+        }
+        return ['pages' => $pages, 'contexts' => $out];
+    }
+
+    /** @param array{state:string,user_id:int|null} $owner */
+    private static function ownerId(array $owner): ?int
+    {
+        if ($owner['state'] === ClaimRepository::OPERATOR_AMBIGUOUS) {
+            throw new RelationshipRefusal('ownership_unresolved', 409);
+        }
+        if ($owner['state'] === ClaimRepository::OPERATOR_UNCLAIMED && $owner['user_id'] === null) {
+            return null;
+        }
+        if ($owner['state'] === ClaimRepository::OPERATOR_RESOLVED && $owner['user_id'] !== null && $owner['user_id'] > 0) {
+            return $owner['user_id'];
+        }
+        throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page ownership is unavailable.');
     }
 
     /** Safe projection for a control; an unavailable read never grants it. */

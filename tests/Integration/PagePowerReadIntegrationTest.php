@@ -1,0 +1,149 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Integration;
+
+use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Services\PageTeamSettings;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\TestCase;
+
+/** Real bounded authority-fact SQL, exercised only in disposable CI databases. */
+#[Group('integration')]
+#[Group('mariadb')]
+final class PagePowerReadIntegrationTest extends TestCase
+{
+    private const PAGE = 1302101;
+    private const OWNER = 1302201;
+    private const MEMBER = 1302202;
+    private int $validator = 0;
+
+    protected function setUp(): void
+    {
+        global $wpdb;
+        $column = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->posts} LIKE 'post_author'");
+        if ($column === null) {
+            self::assertNotFalse($wpdb->query("ALTER TABLE {$wpdb->posts} ADD COLUMN post_author BIGINT UNSIGNED NOT NULL DEFAULT 0"));
+        }
+        self::assertNotFalse($wpdb->query("CREATE TABLE IF NOT EXISTS {$wpdb->prefix}peepso_users (usr_id BIGINT UNSIGNED NOT NULL, usr_role VARCHAR(32) NOT NULL DEFAULT 'member', PRIMARY KEY (usr_id))"));
+        $column = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->prefix}peepso_users LIKE 'usr_role'");
+        if ($column === null) {
+            self::assertNotFalse($wpdb->query("ALTER TABLE {$wpdb->prefix}peepso_users ADD COLUMN usr_role VARCHAR(32) NOT NULL DEFAULT 'member'"));
+        }
+        $this->purge();
+        foreach ([self::PAGE, self::PAGE + 1, self::PAGE + 2] as $page) {
+            self::assertNotFalse($wpdb->insert($wpdb->posts, ['ID' => $page, 'post_type' => 'peepso-page', 'post_status' => $page === self::PAGE + 1 ? 'draft' : 'publish', 'post_author' => self::OWNER]));
+        }
+        self::assertNotFalse($wpdb->insert(ChainRepository::table(), ['slug' => 'power-batch-fixture', 'name' => 'Power batch fixture', 'chain_type' => 'cosmos']));
+        $chain = (int) $wpdb->insert_id;
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', ['wallet_link_id' => null, 'operator_address' => 'power-batch-validator', 'chain_id' => $chain, 'moniker' => 'Power batch fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400)]));
+        $this->validator = (int) $wpdb->insert_id;
+        foreach ([self::PAGE, self::PAGE + 1] as $page) {
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $page, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validator]));
+        }
+        $this->claim(self::OWNER, 'validator', $this->validator, 'operator', 'verified');
+        $this->claim(self::MEMBER, 'page', self::PAGE, 'representative', 'active');
+        $this->claim(self::MEMBER, 'page', self::PAGE + 1, 'administrator', 'invited');
+        foreach ([self::OWNER => 'member', self::MEMBER => 'ban'] as $id => $role) {
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $id, 'user_login' => 'power-fixture-' . $id, 'user_email' => '', 'display_name' => 'Power fixture']));
+            self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_users', ['usr_id' => $id, 'usr_role' => $role]));
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        global $wpdb;
+        $wpdb->clearFaultInjection();
+        $this->purge();
+    }
+
+    public function testPublishedBindingAndRoleFactsComeFromBoundedRealQueries(): void
+    {
+        global $wpdb;
+        $wpdb->resetQueryCount();
+        self::assertSame([self::PAGE => self::OWNER], PagePowerReadRepository::validatorPageAuthors([self::PAGE, self::PAGE + 1, self::PAGE + 2]));
+        self::assertSame(1, $wpdb->queryCount);
+        $wpdb->resetQueryCount();
+        self::assertSame([self::OWNER => 'member', self::MEMBER => 'ban'], PagePowerReadRepository::accountRoles([self::OWNER, self::MEMBER, self::MEMBER + 1]));
+        self::assertSame(1, $wpdb->queryCount);
+        $owners = ClaimRepository::resolveVerifiedOperatorForPagesStrict([self::PAGE, self::PAGE + 2]);
+        self::assertSame(ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE), $owners[self::PAGE]);
+        self::assertSame(['state' => ClaimRepository::OPERATOR_UNCLAIMED, 'user_id' => null], $owners[self::PAGE + 2]);
+        $wpdb->resetQueryCount();
+        $members = ClaimRepository::activeTeamMembershipsForPairsStrict([
+            ['page_id' => self::PAGE, 'user_id' => self::MEMBER],
+            ['page_id' => self::PAGE + 1, 'user_id' => self::MEMBER],
+            ['page_id' => self::PAGE, 'user_id' => self::OWNER],
+        ]);
+        self::assertSame(1, $wpdb->queryCount);
+        self::assertSame([self::PAGE . ':' . self::MEMBER], array_keys($members));
+        self::assertSame(ClaimRepository::activeTeamMembershipStrict(self::MEMBER, self::PAGE), $members[self::PAGE . ':' . self::MEMBER]);
+    }
+
+    public function testSettingsBatchMatchesTheCanonicalSinglePageFold(): void
+    {
+        global $wpdb;
+        foreach ([true, false] as $granted) {
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => PageTeamSettings::META_KEY, 'meta_value' => json_encode(['roles' => ['representative' => ['reply_reviews' => $granted]]], JSON_THROW_ON_ERROR)]));
+        }
+        $wpdb->resetQueryCount();
+        $batch = PageTeamSettings::readMany([self::PAGE, self::PAGE + 2]);
+        self::assertSame(1, $wpdb->queryCount);
+        self::assertNotNull($batch);
+        self::assertSame([], $batch[self::PAGE + 2]);
+        self::assertSame(PageTeamSettings::read(self::PAGE), $batch[self::PAGE]);
+        self::assertFalse($batch[self::PAGE]['representative']['reply_reviews']);
+        self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => PageTeamSettings::META_KEY, 'meta_value' => '{invalid']));
+        self::assertNull(PageTeamSettings::readMany([self::PAGE])[self::PAGE]);
+    }
+
+    public function testProducerReadFailuresAndBoundsNeverBecomeEmptyAuthorityFacts(): void
+    {
+        global $wpdb;
+        $wpdb->failSilentlyMatching = '/SELECT u.ID, pu.usr_role/';
+        try {
+            PagePowerReadRepository::accountRoles([self::OWNER]);
+            self::fail('An untrusted account read must be unavailable.');
+        } catch (RepositoryReadFailure) {
+            self::assertSame(1, $wpdb->silentFailures);
+        }
+        $wpdb->clearFaultInjection();
+        $wpdb->failQueriesMatching = "/status = 'active'/";
+        try {
+            ClaimRepository::activeTeamMembershipsForPairsStrict([['page_id' => self::PAGE, 'user_id' => self::MEMBER]]);
+            self::fail('An untrusted membership read must be unavailable.');
+        } catch (RepositoryReadFailure) {
+            self::assertSame(1, $wpdb->injectedFailures);
+        }
+        $wpdb->clearFaultInjection();
+        $wpdb->resetQueryCount();
+        try {
+            ClaimRepository::resolveVerifiedOperatorForPagesStrict(range(1, 101));
+            self::fail('A page batch must not truncate.');
+        } catch (RepositoryReadFailure) {
+            self::assertSame(0, $wpdb->queryCount);
+        }
+    }
+
+    private function claim(int $user, string $type, int $entity, string $role, string $status): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert(ClaimRepository::table(), ['user_id' => $user, 'entity_type' => $type, 'entity_id' => $entity, 'wallet_address' => '', 'chain_id' => 0, 'claim_role' => $role, 'status' => $status, 'verification_method' => 'staff', 'reconfirmed' => 1, 'verified_at' => gmdate('Y-m-d H:i:s')]));
+    }
+
+    private function purge(): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare('DELETE FROM ' . ClaimRepository::table() . ' WHERE user_id IN (%d,%d)', self::OWNER, self::MEMBER));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id IN (%d,%d,%d)", self::PAGE, self::PAGE + 1, self::PAGE + 2));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID IN (%d,%d,%d)", self::PAGE, self::PAGE + 1, self::PAGE + 2));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE ID IN (%d,%d)", self::OWNER, self::MEMBER));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id IN (%d,%d)", self::OWNER, self::MEMBER));
+        $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_onchain_validators WHERE moniker = 'Power batch fixture'");
+        $wpdb->query('DELETE FROM ' . ChainRepository::table() . " WHERE slug = 'power-batch-fixture'");
+    }
+}
