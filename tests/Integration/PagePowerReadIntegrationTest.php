@@ -10,6 +10,7 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\PagePowerAccess;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
 use BCC\Trust\Onchain\Services\RelationshipRefusal;
@@ -108,6 +109,25 @@ final class PagePowerReadIntegrationTest extends TestCase
         self::assertFalse($batch[self::PAGE]['representative']['reply_reviews']);
         self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => PageTeamSettings::META_KEY, 'meta_value' => '{invalid']));
         self::assertNull(PageTeamSettings::readMany([self::PAGE])[self::PAGE]);
+    }
+
+    public function testStrictIdentityBrandingSqlMatchesLegacyAndPreservesUnknownFailures(): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->update(ValidatorRepository::table(), ['logo_url' => 'https://example.test/validator.png'], ['id' => $this->validator]));
+        $ids = [self::PAGE, self::PAGE + 1, self::PAGE + 2];
+        $legacyRows = ValidatorRepository::findCardRowsByPageIds($ids);
+        $legacyLogos = ValidatorRepository::findLogosByPageIds($ids);
+        $wpdb->resetQueryCount();
+        self::assertEquals($legacyRows, ValidatorRepository::findCardRowsByPageIdsStrict($ids));
+        self::assertSame(2, $wpdb->queryCount, 'wallet and meta legs stay one bounded pair');
+        $wpdb->resetQueryCount();
+        self::assertSame($legacyLogos, ValidatorRepository::findLogosByPageIdsStrict($ids));
+        self::assertSame(2, $wpdb->queryCount);
+        self::assertSame([], ValidatorRepository::findCardRowsByPageIdsStrict([self::PAGE + 2]));
+        $wpdb->failSilentlyMatching = '/SELECT w.post_id AS page_id/';
+        self::assertNull(ValidatorRepository::findCardRowsByPageIdsStrict($ids));
+        self::assertSame(1, $wpdb->silentFailures);
     }
 
     public function testBoundDraftMissingAndNonPageTargetsStayScopedWithoutAnyPowerContext(): void

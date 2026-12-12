@@ -90,7 +90,7 @@ if (!defined('ABSPATH')) {
  *     jailed_count: string|null,
  *     fetched_at: string,
  *     logo_url: string|null,
- *     moniker: string,
+ *     moniker: string|null,
  *     chain_id: int|numeric-string,
  *     chain_type: string,
  *     native_token: string|null,
@@ -114,7 +114,7 @@ if (!defined('ABSPATH')) {
  *     jailed_count: string|null,
  *     fetched_at: string,
  *     logo_url: string|null,
- *     moniker: string,
+ *     moniker: string|null,
  *     chain_id: int|numeric-string,
  *     chain_type: string,
  *     native_token: string|null,
@@ -480,6 +480,26 @@ final class ValidatorRepository
      */
     public static function findCardRowsByPageIds(array $pageIds): array
     {
+        return self::cardRowsForPages($pageIds, false);
+    }
+
+    /** Same SQL/order/reducer, with unknown kept distinct from no branding.
+     * @param list<int> $pageIds
+     * @return array<int,list<ValidatorCardRow>>|null
+     */
+    public static function findCardRowsByPageIdsStrict(array $pageIds): ?array
+    {
+        if (!self::validBrandingBatch($pageIds)) { return null; }
+        try { return self::cardRowsForPages($pageIds, true); }
+        catch (RepositoryReadFailure) { return null; }
+    }
+
+    /**
+     * @param list<int> $pageIds
+     * @return array<int,list<ValidatorCardRow>>
+     */
+    private static function cardRowsForPages(array $pageIds, bool $strict): array
+    {
         $ids = [];
         foreach ($pageIds as $id) {
             $intId = (int) $id;
@@ -491,6 +511,7 @@ final class ValidatorRepository
             return [];
         }
         $idList = array_keys($ids);
+        $rowLimit = $strict ? 1601 : 1600;
 
         global $wpdb;
         $table   = self::table();
@@ -513,16 +534,17 @@ final class ValidatorRepository
         $ph = implode(',', array_fill(0, count($idList), '%d'));
 
         /** @var list<ValidatorCardPageRow> $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
+        $rows = self::brandingRead($wpdb->prepare(
             "SELECT w.post_id AS page_id, {$selectCols}
                FROM {$table} v
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id IN ({$ph})
               ORDER BY w.post_id ASC, c.name ASC
-              LIMIT 1600",
+              LIMIT {$rowLimit}",
             ...$idList
-        ));
+        ), $strict);
+        if ($strict) { self::checkCardBrandingRows($rows, $idList); }
 
         $out = [];
         foreach ($rows as $row) {
@@ -545,7 +567,7 @@ final class ValidatorRepository
             $phMissing = implode(',', array_fill(0, count($missing), '%d'));
 
             /** @var list<ValidatorCardPageRow> $fallbackRows */
-            $fallbackRows = $wpdb->get_results($wpdb->prepare(
+            $fallbackRows = self::brandingRead($wpdb->prepare(
                 "SELECT pm.post_id AS page_id, {$selectCols}
                    FROM {$wpdb->postmeta} pm
                    JOIN {$table} v  ON v.id = CAST(pm.meta_value AS UNSIGNED)
@@ -553,9 +575,10 @@ final class ValidatorRepository
                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
                     AND pm.post_id IN ({$phMissing})
                   ORDER BY pm.post_id ASC, c.name ASC
-                  LIMIT 1600",
+                  LIMIT {$rowLimit}",
                 ...$missing
-            ));
+            ), $strict);
+            if ($strict) { self::checkCardBrandingRows($fallbackRows, $missing); }
 
             foreach ($fallbackRows as $row) {
                 $pageId = (int) $row->page_id;
@@ -1886,6 +1909,26 @@ final class ValidatorRepository
      */
     public static function findLogosByPageIds(array $pageIds): array
     {
+        return self::logosForPages($pageIds, false);
+    }
+
+    /**
+     * @param list<int> $pageIds
+     * @return array<int,string>|null
+     */
+    public static function findLogosByPageIdsStrict(array $pageIds): ?array
+    {
+        if (!self::validBrandingBatch($pageIds)) { return null; }
+        try { return self::logosForPages($pageIds, true); }
+        catch (RepositoryReadFailure) { return null; }
+    }
+
+    /**
+     * @param list<int> $pageIds
+     * @return array<int,string>
+     */
+    private static function logosForPages(array $pageIds, bool $strict): array
+    {
         $ids = [];
         foreach ($pageIds as $id) {
             $intId = (int) $id;
@@ -1897,6 +1940,7 @@ final class ValidatorRepository
             return [];
         }
         $idList = array_keys($ids);
+        $limit = $strict ? ' LIMIT 1601' : '';
 
         global $wpdb;
         $table   = self::table();
@@ -1909,14 +1953,15 @@ final class ValidatorRepository
         // can overwrite it (higher precedence — same order findLogoByPageId
         // resolves in).
         /** @var list<object{post_id: numeric-string, logo_url: string|null}> $metaRows */
-        $metaRows = $wpdb->get_results($wpdb->prepare(
+        $metaRows = self::brandingRead($wpdb->prepare(
             "SELECT pm.post_id, v.logo_url
                FROM {$wpdb->postmeta} pm
                JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
               WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                AND pm.post_id IN ({$ph})",
+                AND pm.post_id IN ({$ph}){$limit}",
             ...$idList
-        ));
+        ), $strict);
+        if ($strict) { self::checkLogoBrandingRows($metaRows, $idList); }
         foreach ($metaRows as $row) {
             $pid  = (int) $row->post_id;
             $logo = is_string($row->logo_url) ? $row->logo_url : '';
@@ -1926,13 +1971,14 @@ final class ValidatorRepository
         }
 
         /** @var list<object{post_id: numeric-string, logo_url: string|null}> $walletRows */
-        $walletRows = $wpdb->get_results($wpdb->prepare(
+        $walletRows = self::brandingRead($wpdb->prepare(
             "SELECT w.post_id, v.logo_url
                FROM {$table} v
                JOIN {$wallets} w ON w.id = v.wallet_link_id
-              WHERE w.post_id IN ({$ph})",
+              WHERE w.post_id IN ({$ph}){$limit}",
             ...$idList
-        ));
+        ), $strict);
+        if ($strict) { self::checkLogoBrandingRows($walletRows, $idList); }
         foreach ($walletRows as $row) {
             $pid  = (int) $row->post_id;
             $logo = is_string($row->logo_url) ? $row->logo_url : '';
@@ -1942,6 +1988,70 @@ final class ValidatorRepository
         }
 
         return $out;
+    }
+
+    /** Raw values are checked before the SQL builder normalizes its IDs.
+     * @param array<mixed> $ids
+     */
+    private static function validBrandingBatch(array $ids): bool
+    {
+        return count($ids) <= 50 && array_filter($ids, static fn(mixed $id): bool => !is_int($id) || $id <= 0) === [];
+    }
+
+    /** @return list<object> */
+    private static function brandingRead(string $sql, bool $strict): array
+    {
+        global $wpdb;
+        $rows = $strict ? self::runRead($sql, __FUNCTION__, true) : $wpdb->get_results($sql);
+        if ($strict && !is_array($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Branding rows are unreadable.');
+        }
+        return is_array($rows) ? array_values($rows) : [];
+    }
+
+    /**
+     * @param array<mixed> $rows
+     * @param list<int> $ids
+     */
+    private static function checkCardBrandingRows(array $rows, array $ids): void
+    {
+        if (count($rows) > 1600) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Branding row bound exceeded.'); }
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $id = self::brandingId($data['page_id'] ?? null);
+            if (!in_array($id, $ids, true)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Foreign branding row.'); }
+            foreach (['validator_id', 'chain_id'] as $key) { self::brandingId($data[$key] ?? null); }
+            foreach (['chain_slug', 'chain_name', 'operator_address', 'status', 'fetched_at', 'chain_type'] as $key) {
+                if (!isset($data[$key]) || !is_string($data[$key])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Malformed branding row.'); }
+            }
+            foreach (['uptime_30d', 'commission_rate', 'voting_power_rank', 'total_stake', 'self_stake', 'delegator_count', 'jailed_count', 'logo_url', 'moniker', 'native_token', 'last_indexed_at', 'vote_account'] as $key) {
+                if (!array_key_exists($key, $data) || $data[$key] !== null && !is_string($data[$key])) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Malformed optional branding field.'); }
+            }
+        }
+    }
+
+    /**
+     * @param array<mixed> $rows
+     * @param list<int> $ids
+     */
+    private static function checkLogoBrandingRows(array $rows, array $ids): void
+    {
+        if (count($rows) > 1600) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Logo row bound exceeded.'); }
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $id = self::brandingId($data['post_id'] ?? null);
+            if (!in_array($id, $ids, true) || !array_key_exists('logo_url', $data)
+                || $data['logo_url'] !== null && !is_string($data['logo_url'])
+            ) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Logo facts are malformed.'); }
+        }
+    }
+
+    private static function brandingId(mixed $value): int
+    {
+        $id = is_int($value) || is_string($value) && ctype_digit($value)
+            ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+        if (!is_int($id)) { throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Branding identity is malformed.'); }
+        return $id;
     }
 
     /**

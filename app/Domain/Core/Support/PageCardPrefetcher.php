@@ -172,6 +172,7 @@ final class PageCardPrefetcher
                 || !(is_int($cached->ID) || is_string($cached->ID) && ctype_digit($cached->ID))
                 || (int) $cached->ID !== $pageId || !is_string($cached->post_type)
                 || !is_string($cached->post_status) || !is_string($cached->post_title) || !is_string($cached->post_name)
+                || $cached->post_type !== 'peepso-page' || $cached->post_status !== 'publish'
             ) {
                 continue;
             }
@@ -182,7 +183,7 @@ final class PageCardPrefetcher
             }
             $type = $storedType[0] ?? '';
             $thumb = $thumbnail[0] ?? '0';
-            if (!is_string($type) || !(is_int($thumb) || is_string($thumb) && ctype_digit($thumb))) {
+            if (!is_string($type) || !(is_int($thumb) || is_string($thumb) && ($thumb === '' || ctype_digit($thumb)))) {
                 continue;
             }
             $posts[$pageId] = $cached instanceof \WP_Post ? $cached : new \WP_Post($cached);
@@ -192,7 +193,19 @@ final class PageCardPrefetcher
             }
         }
         $validatorIds = array_keys(array_filter($types, static fn(string $type): bool => PageTypeMap::kindForStoredPageType($type) === 'validator'));
-        $branding = self::validatorBranding($validatorIds);
+        $branding = ['validator_rows' => [], 'validator_logos' => [], 'operator_profiles' => []];
+        foreach (array_chunk($validatorIds, 50) as $chunk) {
+            $rows = ValidatorRepository::findCardRowsByPageIdsStrict($chunk);
+            $logos = ValidatorRepository::findLogosByPageIdsStrict($chunk);
+            $operators = ClaimRepository::resolveVerifiedOperatorForPagesStrict($chunk);
+            $profiles = (new OperatorProfileRepository())->findPublicForResolvedPagesStrict($operators);
+            if ($rows === null || $logos === null || $profiles === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Page identity branding is unavailable.');
+            }
+            $branding['validator_rows'] += $rows;
+            $branding['validator_logos'] += $logos;
+            $branding['operator_profiles'] += $profiles;
+        }
         foreach ($branding['operator_profiles'] as $pageId => $profile) {
             $logo = $profile['logo_attachment_id'];
             if ($logo !== null && $logo > 0) {
