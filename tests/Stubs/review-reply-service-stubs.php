@@ -23,6 +23,10 @@ namespace {
         public static array $owners = [];
         /** @var array<int, int> validator page id => verified operator (0 = ambiguous / unclaimed) */
         public static array $validatorOperators = [];
+        /** @var array<int, array<int, string>> page => active team actor => role */
+        public static array $teamRoles = [];
+        /** @var array<mixed>|null */
+        public static ?array $teamSettings = [];
         /** @var array<int, true> */
         public static array $suspended = [];
         public static bool $readFails = false;
@@ -46,13 +50,14 @@ namespace {
 
         public static function reset(): void
         {
-            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
+            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'teamRoles', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
                 self::${$p} = [];
             }
             self::$readFails  = false;
             self::$throttled  = false;
             self::$writeFails = false;
             self::$lockBusy   = false;
+            self::$teamSettings = [];
             self::$nextPost   = 5000;
         }
 
@@ -312,6 +317,34 @@ namespace BCC\Trust\Core\Services {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    final class ValidatorTeamService
+    {
+        /** @return array{role: string|null, reconfirmed: bool} */
+        public static function placeOnPage(int $actorId, int $pageId): array
+        {
+            \ReplyWorld::maybeFail();
+            $owner = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
+            return ['role' => $owner > 0 && $owner === $actorId ? 'operator' : (\ReplyWorld::$teamRoles[$pageId][$actorId] ?? null), 'reconfirmed' => true];
+        }
+    }
+
+    final class ValidatorLinkTargetCheck
+    {
+        public static function eligible(int $actorId): bool
+        {
+            return !isset(\ReplyWorld::$suspended[$actorId]);
+        }
+    }
+
+    final class PageTeamSettings
+    {
+        /** @return array<mixed>|null */
+        public static function read(int $pageId): ?array
+        {
+            return \ReplyWorld::$teamSettings;
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\ValidatorPageOperatorAuthority', false)) {
         final class ValidatorPageOperatorAuthority
         {
@@ -325,6 +358,23 @@ namespace BCC\Trust\Onchain\Services {
                 $op = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
                 return $op > 0 && $op === $viewerId;
             }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    final class ClaimRepository
+    {
+        public const OPERATOR_RESOLVED = 'resolved';
+        public const OPERATOR_UNCLAIMED = 'unclaimed';
+        public const OPERATOR_AMBIGUOUS = 'ambiguous';
+
+        /** @return array{state: string, user_id: int|null} */
+        public static function resolveVerifiedOperatorForPageStrict(int $pageId): array
+        {
+            \ReplyWorld::maybeFail();
+            $owner = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
+            return ['state' => $owner > 0 ? self::OPERATOR_RESOLVED : self::OPERATOR_UNCLAIMED, 'user_id' => $owner > 0 ? $owner : null];
         }
     }
 }

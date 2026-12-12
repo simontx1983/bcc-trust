@@ -144,6 +144,18 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertSame('bcc_not_found', self::code(self::service()->create(self::OPERATOR, self::VOTE, 'x')));
     }
 
+    public function testAnActiveTeamMemberWithTheReviewPowerCanAnswerAsTheValidator(): void
+    {
+        $this->onValidatorPage(self::OPERATOR);
+        \ReplyWorld::$teamRoles[self::VALIDATOR_PAGE][self::STRANGER] = 'representative';
+
+        $out = self::service()->create(self::STRANGER, self::VOTE, 'Validator team response');
+
+        self::assertNull(self::code($out));
+        self::assertSame(self::STRANGER, $out['reply']['author_id']);
+        self::assertSame(self::STRANGER, \ReplyWorld::$published[0]['replier'], 'the actual actor is retained');
+    }
+
     public function testAClaimedProjectPageIsAnsweredByItsOwnerAndAnUnownedPlaceholderByNobody(): void
     {
         \ReplyWorld::$reviews[self::VOTE] = ['voter' => self::REVIEWER, 'page' => self::PROJECT_PAGE];
