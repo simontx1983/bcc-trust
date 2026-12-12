@@ -65,6 +65,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Support\KeysetCursor;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -176,8 +177,10 @@ final class AnnouncementViewService
         array $decision,
         array $viewer,
         bool $featureEnabled,
-        string $validatorSlug
+        string $validatorSlug,
+        ?PagePowerContext $context = null
     ): array {
+        $contextProvided = func_num_args() >= 8;
         $items = [];
         foreach ($rows as $row) {
             $items[] = self::ownerRow(
@@ -186,7 +189,9 @@ final class AnnouncementViewService
                 $decision,
                 $viewer,
                 $featureEnabled,
-                $validatorSlug
+                $validatorSlug,
+                $context,
+                $contextProvided
             );
         }
 
@@ -211,9 +216,10 @@ final class AnnouncementViewService
         array $decision,
         array $viewer,
         bool $featureEnabled,
-        string $validatorSlug
+        string $validatorSlug,
+        ?PagePowerContext $context = null
     ): array {
-        $model = self::ownerRow($row, $commentCounts, $decision, $viewer, $featureEnabled, $validatorSlug);
+        $model = self::ownerRow($row, $commentCounts, $decision, $viewer, $featureEnabled, $validatorSlug, $context, func_num_args() >= 7);
 
         // `body` is Markdown SOURCE (§4.32.3), detail only, never rendered
         // server-side — §9 keeps UI out of PHP.
@@ -278,7 +284,9 @@ final class AnnouncementViewService
         array $decision,
         array $viewer,
         bool $featureEnabled,
-        string $validatorSlug
+        string $validatorSlug,
+        ?PagePowerContext $context,
+        bool $contextProvided
     ): array {
         $model  = self::publicRow($row, $commentCounts, $validatorSlug);
         $status = self::status($row);
@@ -303,24 +311,23 @@ final class AnnouncementViewService
             'hidden_at' => $hiddenRaw === null ? null : self::iso($hiddenRaw),
         ];
 
-        $model['capabilities'] = AnnouncementCapabilityResolver::forRow(
-            $decision,
-            [
-                'status'            => $status,
-                'is_archived'       => $model['is_archived'],
-                'comments_enabled'  => $model['comments_enabled'],
-                'moderation_hidden' => $model['moderation']['hidden'],
-                // ⚠⚠ A CAPABILITY INPUT, NOT A FIELD. It is read straight off
-                // the repository row and handed to the resolver's self-report
-                // rung; it is deliberately NOT written into `$model`, because
-                // §4.32.2 forbids `post_author` on an announcement payload.
-                // The resolver returns a reason, never an id, so the author
-                // stays server-side on both the way in and the way out.
-                'author_user_id'   => self::str($row, 'post_author'),
-            ],
-            $viewer,
-            $featureEnabled
-        );
+        $capabilityRow = [
+            'status'            => $status,
+            'is_archived'       => $model['is_archived'],
+            'comments_enabled'  => $model['comments_enabled'],
+            'moderation_hidden' => $model['moderation']['hidden'],
+            // ⚠⚠ A CAPABILITY INPUT, NOT A FIELD. It is read straight off
+            // the repository row and handed to the resolver's self-report
+            // rung; it is deliberately NOT written into `$model`, because
+            // §4.32.2 forbids `post_author` on an announcement payload.
+            // The resolver returns a reason, never an id, so the author
+            // stays server-side on both the way in and the way out.
+            'author_user_id'   => self::str($row, 'post_author'),
+            'page_id'          => (int) self::str($row, 'post_parent'),
+        ];
+        $model['capabilities'] = $contextProvided
+            ? AnnouncementCapabilityResolver::forRow($decision, $capabilityRow, $viewer, $featureEnabled, $context)
+            : AnnouncementCapabilityResolver::forRow($decision, $capabilityRow, $viewer, $featureEnabled);
 
         return $model;
     }

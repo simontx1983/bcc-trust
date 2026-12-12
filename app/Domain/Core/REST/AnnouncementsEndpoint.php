@@ -73,6 +73,10 @@ use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\KeysetCursor;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerAccess;
+use BCC\Trust\Onchain\Services\RelationshipRefusal;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -424,13 +428,17 @@ final class AnnouncementsEndpoint
         $repo     = new AnnouncementRepository();
 
         try {
+            $context = PagePowerAccess::read($pageId, $viewerId);
+            $decision = Authority::decide($pageId, $viewerId);
             $row = $repo->findPublic($pageId, $id);
 
             if ($row === null) {
                 // Not public. It may still be the operator's own draft —
                 // and only an authoritative resolution may answer that.
-                $decision = Authority::decide($pageId, $viewerId);
-                $row      = $repo->findForOwner($pageId, $decision, $id);
+                if ($context === null || !$context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS)) {
+                    return self::notFound();
+                }
+                $row = $repo->findForActor($pageId, $context, $id);
 
                 if ($row === null) {
                     // ⚠ 404 whether the row does not exist, is someone
@@ -438,12 +446,12 @@ final class AnnouncementsEndpoint
                     // answer for three states, by design.
                     return self::notFound();
                 }
-            } else {
-                $decision = Authority::decide($pageId, $viewerId);
             }
 
             $counts = $repo->commentCountsFor([$id]);
         } catch (RepositoryException) {
+            return self::unavailable();
+        } catch (RepositoryReadFailure|RelationshipRefusal) {
             return self::unavailable();
         }
 
@@ -459,7 +467,8 @@ final class AnnouncementsEndpoint
             $decision,
             self::viewerStanding($viewerId),
             true,
-            self::slugFor($pageId)
+            self::slugFor($pageId),
+            $context
         );
 
         $response = ApiResponse::ok($payload);
@@ -521,11 +530,6 @@ final class AnnouncementsEndpoint
         }
 
         $viewerId = get_current_user_id();
-        $decision = Authority::decide($pageId, $viewerId);
-
-        if ($decision['decision'] !== Authority::DECISION_OPERATOR) {
-            return self::forbidden();
-        }
 
         $status   = self::stringParam($request, 'status');
         $statuses = $status === null ? ['draft', 'scheduled'] : [$status];
@@ -535,9 +539,19 @@ final class AnnouncementsEndpoint
         $repo = new AnnouncementRepository();
 
         try {
-            $page   = $repo->listForOwner($pageId, $decision, $statuses, $limit, $cursor);
+            $context = PagePowerAccess::read($pageId, $viewerId);
+            $decision = Authority::decide($pageId, $viewerId);
+            if (!PageAccess::viewerMaySeeId($pageId, $viewerId)) {
+                return self::notFound();
+            }
+            if ($context === null || !$context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS)) {
+                return self::forbidden();
+            }
+            $page   = $repo->listForActor($pageId, $context, $statuses, $limit, $cursor);
             $counts = $repo->commentCountsFor(self::idsOf($page['rows']));
         } catch (RepositoryException) {
+            return self::unavailable();
+        } catch (RepositoryReadFailure|RelationshipRefusal) {
             return self::unavailable();
         }
 
@@ -548,7 +562,8 @@ final class AnnouncementsEndpoint
             $decision,
             self::viewerStanding($viewerId),
             true,
-            self::slugFor($pageId)
+            self::slugFor($pageId),
+            $context
         ));
         // Owner-only by definition, so the same pairing as detail: the
         // whole payload is a consequence of who asked.

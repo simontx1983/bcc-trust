@@ -8,6 +8,7 @@ use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver as Caps;
 use BCC\Trust\Core\Services\AnnouncementViewService as View;
 use BCC\Trust\Core\Support\KeysetCursor as Cursor;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -96,6 +97,33 @@ final class AnnouncementViewServiceTest extends TestCase
     private static function goodMember(): array
     {
         return ['authenticated' => true, 'suspended' => false, 'fraud_locked' => false, 'good_standing' => true, 'standing_known' => true];
+    }
+
+    public function testEvaluatedNullContextReachesBothPrivateCapabilityBuilders(): void
+    {
+        $row = self::row(['post_parent' => 10, 'moderation_hidden_at' => null]);
+        $viewer = ['user_id' => 7] + self::goodMember();
+        $detail = View::detail($row, [], self::operator(), $viewer, true, self::SLUG, null);
+        $page = View::ownerPage([$row], false, [], self::operator(), $viewer, true, self::SLUG, null);
+        foreach ([$detail, $page['items'][0]] as $model) {
+            foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish', 'can_manage_comments'] as $key) {
+                self::assertFalse($model['capabilities'][$key]['allowed'], $key);
+            }
+        }
+    }
+
+    public function testPrivateBuildersUseThisActorsCurrentContext(): void
+    {
+        $context = new PagePowerContext(22, 10, 7, 'administrator', true, []);
+        $row = self::row(['post_parent' => 10, 'post_author' => 22, 'moderation_hidden_at' => null]);
+        $viewer = ['user_id' => 22] + self::goodMember();
+        $detail = View::detail($row, [], self::anonymous(), $viewer, true, self::SLUG, $context);
+        $page = View::ownerPage([$row], false, [], self::anonymous(), $viewer, true, self::SLUG, $context);
+        foreach ([$detail, $page['items'][0]] as $model) {
+            foreach (['can_edit', 'can_pin', 'can_archive', 'can_manage_comments'] as $key) {
+                self::assertTrue($model['capabilities'][$key]['allowed'], $key);
+            }
+        }
     }
 
     // ── 1. THE assertion — MUST-NOT-HAPPEN #0 ───────────────────────────
