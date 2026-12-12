@@ -238,10 +238,11 @@ final class ValidatorGroupProvisioningConsumerIntegrationTest extends TestCase
         global $wpdb;
         $id = $this->create()['group_id'];
         foreach ([[], [' 1.50 ', '1.5'], ['1e2'], ['1e309'], ['10000000000']] as $values) {
+            $label = 'Stored values: ' . json_encode($values, JSON_THROW_ON_ERROR);
             $wpdb->delete($wpdb->postmeta, ['post_id' => $id, 'meta_key' => Groups::META_MIN_STAKE]);
             foreach ($values as $value) { self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => Groups::META_MIN_STAKE, 'meta_value' => $value])); }
-            self::assertSame(Service::STATUS_UPDATED, (new Service())->updateMinStake(self::ACTOR, self::PAGE, '2')['status']);
-            self::assertSame(['2'], Groups::readMinStakeValuesStrict($id));
+            self::assertSame(Service::STATUS_UPDATED, (new Service())->updateMinStake(self::ACTOR, self::PAGE, '2')['status'], $label);
+            self::assertSame(array_fill(0, max(1, count($values)), '2'), Groups::readMinStakeValuesStrict($id), $label);
         }
         self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => Groups::META_MIN_STAKE, 'meta_value' => '3']));
         try { (new Service())->updateMinStake(self::ACTOR, self::PAGE, '4'); self::fail('Conflicting saved values must not be replaced from a guessed current value.'); }

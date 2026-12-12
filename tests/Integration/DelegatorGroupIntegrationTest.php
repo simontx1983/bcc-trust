@@ -62,6 +62,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
     private const PAGE       = 7101;
     private const OTHER_PAGE = 7102;
+    private const GROUP_ID_START = 8000000;
 
     private const VALOPER = 'cosmosvaloper1fixtureaaaa';
 
@@ -181,6 +182,11 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
         $this->insertPage(self::PAGE, 'Fixture Page');
         $this->insertPage(self::OTHER_PAGE, 'Other Page');
+        // Keep native auto-assigned group IDs clear of later explicit page
+        // fixture IDs. Each test owns this disposable, separate-process DB.
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            "ALTER TABLE `{$wpdb->posts}` AUTO_INCREMENT = %d", self::GROUP_ID_START
+        )));
     }
 
     // ── Nothing creates one automatically ───────────────────────────────
@@ -520,20 +526,27 @@ final class DelegatorGroupIntegrationTest extends TestCase
         self::assertSame($before, $this->snapshot());
     }
 
-    public function testATrashedGroupNeitherBlocksANewOneNorShowsOnTheCard(): void
+    public function testATrashedGroupIsHiddenAndItsCompletedCreationIsNotReplayed(): void
     {
         $validatorId = $this->seedClaimedPage();
         $old         = $this->post(self::PAGE, $validatorId, '3')->get_data()['data']['group'];
 
         global $wpdb;
         $wpdb->update($wpdb->posts, ['post_status' => 'trash'], ['ID' => $old['id']]);
+        $reservation = ValidatorGroupRepository::readCreationReservation(self::PAGE);
+        self::assertNotNull($reservation);
+        self::assertSame('complete', json_decode($reservation['meta_value'], true, 16, JSON_THROW_ON_ERROR)['state']);
+        $before = $this->snapshot();
 
         self::assertNull($this->cardFor(self::OPERATOR)['group'], 'a trashed group is not the page group');
-        self::assertTrue($this->cardFor(self::OPERATOR)['can_create']);
+        // The parent Card-control integration must also suppress can_create
+        // for this held state before the delegated tools are release-ready.
 
         $response = $this->post(self::PAGE, $validatorId, '4');
-        self::assertSame(201, $response->get_status());
-        self::assertNotSame($old['id'], $response->get_data()['data']['group']['id']);
+        self::assertSame(503, $response->get_status());
+        self::assertSame($reservation, ValidatorGroupRepository::readCreationReservation(self::PAGE));
+        self::assertSame($before, $this->snapshot());
+        self::assertCount(1, $GLOBALS['__bcc_group_creates']);
     }
 
     public function testASecondGroupOnTheSamePageIsRefusedForADifferentBoundValidator(): void

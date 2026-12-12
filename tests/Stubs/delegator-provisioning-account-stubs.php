@@ -14,5 +14,11 @@ if (!class_exists('PeepSoUser', false)) {
             // Unknown native account state must not become a member.
             return $GLOBALS['__bcc_peepso_roles'][$this->id] ?? '';
         }
+        public function get_avatar(string $size = 'full'): string
+        {
+            // No custom native image: let the canonical media cache use its
+            // existing WordPress avatar fallback, as before this role double.
+            return '';
+        }
     }
 }

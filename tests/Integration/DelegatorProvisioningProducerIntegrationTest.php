@@ -46,8 +46,18 @@ final class DelegatorProvisioningProducerIntegrationTest extends TestCase
     public function testActualStrictSnapshotMatchesLegacyJoinAndNullableMoniker(): void
     {
         global $wpdb;
+        self::assertSame(1, $wpdb->update(Validators::table(), ['status' => 'inactive', 'expires_at' => '2000-01-01 00:00:00'], ['id' => $this->validator]));
+        self::assertSame(1, $wpdb->update(ChainRepository::table(), ['is_active' => 0], ['id' => $this->chain]));
+        $stored = $wpdb->get_row($wpdb->prepare('SELECT status, expires_at, wallet_link_id FROM ' . Validators::table() . ' WHERE id = %d', $this->validator));
+        self::assertNotNull($stored);
+        self::assertSame('inactive', $stored->status);
+        self::assertSame('2000-01-01 00:00:00', $stored->expires_at);
+        self::assertNull($stored->wallet_link_id);
+        self::assertSame(0, (int) $wpdb->get_var($wpdb->prepare('SELECT is_active FROM ' . ChainRepository::table() . ' WHERE id = %d', $this->chain)));
         $legacy = Validators::getByIdWithChain($this->validator);
         self::assertNotNull($legacy);
+        self::assertSame('inactive', $legacy->status);
+        self::assertNull($legacy->wallet_link_id);
         $wpdb->resetQueryCount();
         self::assertSame([
             'id' => (int) $legacy->id, 'chain_id' => (int) $legacy->chain_id,
@@ -125,6 +135,26 @@ final class DelegatorProvisioningProducerIntegrationTest extends TestCase
         catch (RepositoryReadFailure) { self::assertSame(1, $wpdb->silentFailures); }
     }
 
+    public function testMetadataWriterUpdatesEveryMatchingValueAndPreservesRowIdentityAndScope(): void
+    {
+        global $wpdb;
+        $this->meta(Groups::META_MIN_STAKE, '1.50');
+        $this->meta(Groups::META_MIN_STAKE, '1.500000');
+        $this->meta(Groups::META_KIND, 'delegators');
+        self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::GROUP + 1,
+            'meta_key' => Groups::META_MIN_STAKE, 'meta_value' => '9']));
+        $ids = $wpdb->get_col($wpdb->prepare("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC",
+            self::GROUP, Groups::META_MIN_STAKE));
+        self::assertCount(2, $ids);
+
+        self::assertTrue(Groups::writeMinStake(self::GROUP, '2'));
+        self::assertSame(['2', '2'], Groups::readMinStakeValuesStrict(self::GROUP));
+        self::assertSame($ids, $wpdb->get_col($wpdb->prepare("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC",
+            self::GROUP, Groups::META_MIN_STAKE)));
+        self::assertSame(['delegators'], Groups::readGateValuesStrict(self::GROUP)[Groups::META_KIND]);
+        self::assertSame(['9'], Groups::readMinStakeValuesStrict(self::GROUP + 1));
+    }
+
     private function meta(string $key, string $value): void
     {
         global $wpdb;
@@ -134,7 +164,7 @@ final class DelegatorProvisioningProducerIntegrationTest extends TestCase
     private function purge(): void
     {
         global $wpdb;
-        foreach ([self::PAGE, self::GROUP] as $id) {
+        foreach ([self::PAGE, self::GROUP, self::GROUP + 1] as $id) {
             $wpdb->delete($wpdb->postmeta, ['post_id' => $id]);
             $wpdb->delete($wpdb->posts, ['ID' => $id]);
         }
