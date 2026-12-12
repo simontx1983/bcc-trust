@@ -295,8 +295,8 @@ echo "── the view-service wiring, both directions ────────�
 # ── M10. The author is never passed to the gate ────────────────────────────
 mutate "$VIEW" '
 $f = $argv[1]; $s = file_get_contents($f);
-$old = "                \x27author_user_id\x27   => self::str(\$row, \x27post_author\x27),";
-$new = "                \x27author_user_id\x27   => 0,";
+$old = "            \x27author_user_id\x27   => self::str(\$row, \x27post_author\x27),";
+$new = "            \x27author_user_id\x27   => 0,";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
 ' 'testTheDetailViewPassesTheAuthorToTheReportGateAndNeverToTheWire' \

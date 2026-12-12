@@ -679,7 +679,7 @@ final class AnnouncementsEndpointTest extends TestCase
         $gate  = strpos($body, 'AnnouncementFeature::isEnabled()');
         self::assertIsInt($gate, $handler . ' does not consult the switch at all');
 
-        foreach (['Authority::decide', 'new AnnouncementRepository'] as $later) {
+        foreach (['PagePowerAccess::read', 'Authority::decide', 'new AnnouncementRepository'] as $later) {
             $at = strpos($body, $later);
             if ($at === false) {
                 continue;   // not every handler resolves ownership
