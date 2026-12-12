@@ -23,12 +23,33 @@ namespace {
         public static array $owners = [];
         /** @var array<int, int> validator page id => verified operator (0 = ambiguous / unclaimed) */
         public static array $validatorOperators = [];
+        /** @var array<int,true> bound validator pages which are not published */
+        public static array $unpublishedPages = [];
+        /** @var array<int, array<int, string>> page => active team actor => role */
+        public static array $teamRoles = [];
+        /** @var array<mixed>|null */
+        public static ?array $teamSettings = [];
+        public static int $livePlaceReads = 0;
+        /** @var list<string> */
+        public static array $powerBatchCalls = [];
         /** @var array<int, true> */
         public static array $suspended = [];
         public static bool $readFails = false;
+        public static bool $scopeReadFails = false;
         public static bool $throttled = false;
         public static bool $writeFails = false;
+        public static bool $restampFails = false;
+        public static bool $readFailsAfterPublish = false;
         public static bool $lockBusy = false;
+        public static bool $identityUnavailable = false;
+        public static bool $directIdentityUnavailable = false;
+        public static bool $directIdentityReadFails = false;
+        public static bool $posterReadFails = false;
+        public static int $identityBatchCalls = 0;
+        public static int $directIdentityReads = 0;
+        public static int $summaryReads = 0;
+        public static int $posterBatchCalls = 0;
+        public static ?\Closure $onPageLock = null;
         /** @var list<string> */
         public static array $locks = [];
         /** @var list<array{string, array<int, mixed>}> */
@@ -46,13 +67,28 @@ namespace {
 
         public static function reset(): void
         {
-            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
+            foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'unpublishedPages', 'teamRoles', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
                 self::${$p} = [];
             }
             self::$readFails  = false;
+            self::$scopeReadFails = false;
             self::$throttled  = false;
             self::$writeFails = false;
+            self::$restampFails = false;
+            self::$readFailsAfterPublish = false;
             self::$lockBusy   = false;
+            self::$identityUnavailable = false;
+            self::$directIdentityUnavailable = false;
+            self::$directIdentityReadFails = false;
+            self::$posterReadFails = false;
+            self::$identityBatchCalls = 0;
+            self::$directIdentityReads = 0;
+            self::$summaryReads = 0;
+            self::$posterBatchCalls = 0;
+            self::$onPageLock = null;
+            self::$teamSettings = [];
+            self::$livePlaceReads = 0;
+            self::$powerBatchCalls = [];
             self::$nextPost   = 5000;
         }
 
@@ -95,6 +131,10 @@ namespace {
         {
             ReplyWorld::$actions[] = [$hook, $args];
         }
+    }
+    // The REAL success envelope reads ReactionTypeRegistry's optional map.
+    if (!function_exists('get_option')) {
+        function get_option(string $key, mixed $default = false): mixed { return $default; }
     }
     if (!function_exists('sanitize_textarea_field')) {
         function sanitize_textarea_field(string $s): string
@@ -197,6 +237,9 @@ namespace BCC\Core\DB {
                     return false;
                 }
                 \ReplyWorld::$locks[] = 'acquire:' . $key;
+                if (str_starts_with($key, 'bcc_claim:page:') && \ReplyWorld::$onPageLock !== null) {
+                    (\ReplyWorld::$onPageLock)();
+                }
                 return true;
             }
 
@@ -269,7 +312,7 @@ namespace BCC\Trust\Core\Services\Feed {
         final class ActivityStreamWriter
         {
             /** @return array{post_id: int, act_id: int}|null */
-            public function publishReviewReply(int $replierId, int $voteId, string $body): ?array
+            public function publishReviewReply(int $replierId, int $voteId, string $body, ?\BCC\Trust\Onchain\Services\PagePowerContext $context = null): ?array
             {
                 if (\ReplyWorld::$writeFails) {
                     return null;
@@ -280,7 +323,14 @@ namespace BCC\Trust\Core\Services\Feed {
                 \ReplyWorld::$replies[$voteId][] = [
                     'vote_id' => $voteId, 'post_id' => $postId, 'act_id' => $actId, 'author_id' => $replierId,
                     'body' => $body, 'posted_at' => '2026-11-12 10:00:00', 'edited_at' => null, 'hidden' => false,
+                    'attribution' => $context === null ? null : [
+                        'actor_user_id' => $context->actorId, 'page_id' => $context->pageId,
+                        'owner_user_id' => $context->ownerUserId, 'role' => $context->postedRole(),
+                        'links_unrestricted' => $context->may('links_unrestricted'),
+                        'body_hash' => hash('sha256', $body),
+                    ],
                 ];
+                \ReplyWorld::$readFails = \ReplyWorld::$readFailsAfterPublish;
                 return ['post_id' => $postId, 'act_id' => $actId];
             }
 
@@ -299,6 +349,91 @@ namespace BCC\Trust\Core\Services\Feed {
     }
 }
 
+namespace BCC\Trust\Core\Support {
+    final class MemberSummaryPrefetcher
+    {
+        public static function visibleUserRefs(array $ids, int $viewerId): array
+        {
+            ++\ReplyWorld::$posterBatchCalls;
+            if (\ReplyWorld::$posterReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'poster', 'injected'); }
+            $out = [];
+            foreach ($ids as $id) {
+                ++\ReplyWorld::$summaryReads;
+                $out[$id] = ['user_id' => $id, 'handle' => 'member-' . $id, 'display_name' => 'Example member', 'avatar_url' => null];
+            }
+            return $out;
+        }
+    }
+    final class PageCardPrefetcher
+    {
+        public static function identitiesForPublishedPages(array $pages, int $viewerId): array
+        {
+            ++\ReplyWorld::$identityBatchCalls;
+            if (\ReplyWorld::$identityUnavailable) { return []; }
+            $out = [];
+            foreach ($pages as $id => $_owner) {
+                $out[$id] = ['id' => $id, 'card_kind' => 'validator', 'name' => 'Example validator', 'handle' => 'example-validator', 'avatar_url' => ''];
+            }
+            return $out;
+        }
+    }
+    if (!class_exists(__NAMESPACE__ . '\\PageAccess', false)) {
+        final class PageAccess
+        {
+            public static function viewerMaySeeId(int $pageId, int $viewerId, ?bool $viewerIsExempt = null): bool
+            {
+                return true;
+            }
+
+            /** @param list<array{page_id:int,user_id:int}> $pairs @param array<int,int> $authors @return array<string,bool> */
+            public static function visiblePairs(array $pairs, array $authors): array
+            {
+                \ReplyWorld::$powerBatchCalls[] = 'visibility';
+                $out = [];
+                foreach ($pairs as $pair) { $out[$pair['page_id'] . ':' . $pair['user_id']] = true; }
+                return $out;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core {
+    final class Plugin
+    {
+        public static function instance(): self { return new self(); }
+        public function reviewReplyService(): \BCC\Trust\Core\Services\ReviewReplyService
+        {
+            return new \BCC\Trust\Core\Services\ReviewReplyService(
+                new \BCC\Trust\Core\Repositories\VoteRepository(), new \BCC\Trust\Core\Repositories\ReviewReplyRepository(),
+                new \BCC\Trust\Core\Services\Feed\ActivityStreamWriter(), new \BCC\Trust\Core\Services\PageOwnerResolver()
+            );
+        }
+        public function userViewService(): object
+        {
+            return new class {
+                public function getSummary(int $userId, int $viewerId, ?array $prefetched = null): array
+                {
+                    ++\ReplyWorld::$summaryReads;
+                    return ['id' => $userId, 'handle' => 'member-' . $userId, 'display_name' => 'Example member', 'avatar_url' => null,
+                        'email' => 'private@example.invalid', 'wallets' => ['private'], 'rank' => 77];
+                }
+            };
+        }
+        public function cardViewService(): object
+        {
+            return new class {
+                public function getCard(string $kind, string $id, int $viewerId): ?array
+                {
+                    ++\ReplyWorld::$directIdentityReads;
+                    if (\ReplyWorld::$directIdentityReadFails) { throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('Stub', 'identity', 'injected'); }
+                    return \ReplyWorld::$directIdentityUnavailable ? null : ['id' => (int) $id, 'card_kind' => $kind,
+                        'name' => 'Example validator', 'handle' => 'example-validator', 'crest' => ['image_url' => '']];
+                }
+            };
+        }
+    }
+}
+
 namespace BCC\Trust\Core\Services {
     if (!class_exists(__NAMESPACE__ . '\\PageOwnerResolver', false)) {
         final class PageOwnerResolver
@@ -312,6 +447,51 @@ namespace BCC\Trust\Core\Services {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    final class ValidatorTeamService
+    {
+        /** @return array{role: string|null, reconfirmed: bool} */
+        public static function placeOnPage(int $actorId, int $pageId): array
+        {
+            ++\ReplyWorld::$livePlaceReads;
+            \ReplyWorld::maybeFail();
+            $owner = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
+            return ['role' => $owner > 0 && $owner === $actorId ? 'operator' : (\ReplyWorld::$teamRoles[$pageId][$actorId] ?? null), 'reconfirmed' => true];
+        }
+    }
+
+    final class ValidatorLinkTargetCheck
+    {
+        public static function eligible(int $actorId): bool
+        {
+            return !isset(\ReplyWorld::$suspended[$actorId]);
+        }
+
+        /** @param list<int> $ids @return array<int,bool> */
+        public static function eligibleMany(array $ids): array
+        {
+            \ReplyWorld::$powerBatchCalls[] = 'eligible';
+            $out = [];
+            foreach ($ids as $id) { $out[$id] = self::eligible($id); }
+            return $out;
+        }
+    }
+
+    final class PageTeamSettings
+    {
+        /** @return array<mixed>|null */
+        public static function read(int $pageId): ?array
+        {
+            return \ReplyWorld::$teamSettings;
+        }
+
+        /** @param list<int> $ids @return array<int,array<mixed>>|null */
+        public static function readMany(array $ids): ?array
+        {
+            \ReplyWorld::$powerBatchCalls[] = 'settings';
+            return \ReplyWorld::$teamSettings === null ? null : array_fill_keys($ids, \ReplyWorld::$teamSettings);
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\ValidatorPageOperatorAuthority', false)) {
         final class ValidatorPageOperatorAuthority
         {
@@ -325,6 +505,93 @@ namespace BCC\Trust\Onchain\Services {
                 $op = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
                 return $op > 0 && $op === $viewerId;
             }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    final class ValidatorContentAttributionRepository
+    {
+        public static function restampBody(int $postId, \BCC\Trust\Onchain\Services\PagePowerContext $context): void
+        {
+            if (\ReplyWorld::$restampFails) {
+                throw new \RuntimeException('Injected restamp failure.');
+            }
+            \ReplyWorld::eachReply(static function (array $row) use ($postId, $context): array {
+                if ($row['post_id'] === $postId && ($row['attribution'] ?? null) !== null) {
+                    $row['attribution']['body_hash'] = hash('sha256', $row['body']);
+                    $row['attribution']['links_unrestricted'] = $context->may('links_unrestricted');
+                }
+                return $row;
+            });
+        }
+    }
+
+    final class PagePowerReadRepository
+    {
+        public const MAX_PAGES = 100;
+        public const MAX_PAIRS = 500;
+
+        /** @param list<int> $ids @return array<int,int> */
+        public static function validatorPageAuthors(array $ids): array
+        {
+            $out = [];
+            foreach (self::validatorPageFacts($ids) as $id => $fact) { $out[$id] = $fact['author_id']; }
+            return $out;
+        }
+
+        /** @param list<int> $ids @return array<int,array{author_id:int,published:bool}> */
+        public static function validatorPageFacts(array $ids): array
+        {
+            \ReplyWorld::maybeFail();
+            if (\ReplyWorld::$scopeReadFails) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Injected scope read failure.');
+            }
+            \ReplyWorld::$powerBatchCalls[] = 'pages';
+            $out = [];
+            foreach ($ids as $id) {
+                if (array_key_exists($id, \ReplyWorld::$validatorOperators)) {
+                    $out[$id] = ['author_id' => \ReplyWorld::$owners[$id] ?? \ReplyWorld::$validatorOperators[$id],
+                        'published' => !isset(\ReplyWorld::$unpublishedPages[$id])];
+                }
+            }
+            return $out;
+        }
+    }
+
+    final class ClaimRepository
+    {
+        public const OPERATOR_RESOLVED = 'resolved';
+        public const OPERATOR_UNCLAIMED = 'unclaimed';
+        public const OPERATOR_AMBIGUOUS = 'ambiguous';
+
+        /** @return array{state: string, user_id: int|null} */
+        public static function resolveVerifiedOperatorForPageStrict(int $pageId): array
+        {
+            \ReplyWorld::maybeFail();
+            $owner = \ReplyWorld::$validatorOperators[$pageId] ?? 0;
+            return ['state' => $owner > 0 ? self::OPERATOR_RESOLVED : self::OPERATOR_UNCLAIMED, 'user_id' => $owner > 0 ? $owner : null];
+        }
+
+        /** @param list<int> $ids @return array<int,array{state:string,user_id:int|null}> */
+        public static function resolveVerifiedOperatorForPagesStrict(array $ids): array
+        {
+            \ReplyWorld::$powerBatchCalls[] = 'owners';
+            $out = [];
+            foreach ($ids as $id) { $out[$id] = self::resolveVerifiedOperatorForPageStrict($id); }
+            return $out;
+        }
+
+        /** @param list<array{page_id:int,user_id:int}> $pairs @return array<string,array{role:string,reconfirmed:bool}> */
+        public static function activeTeamMembershipsForPairsStrict(array $pairs): array
+        {
+            \ReplyWorld::$powerBatchCalls[] = 'members';
+            $out = [];
+            foreach ($pairs as $pair) {
+                $role = \ReplyWorld::$teamRoles[$pair['page_id']][$pair['user_id']] ?? null;
+                if ($role !== null) { $out[$pair['page_id'] . ':' . $pair['user_id']] = ['role' => $role, 'reconfirmed' => true]; }
+            }
+            return $out;
         }
     }
 }

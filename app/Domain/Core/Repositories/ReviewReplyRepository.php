@@ -7,6 +7,7 @@ namespace BCC\Trust\Core\Repositories;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -56,7 +57,7 @@ final class ReviewReplyRepository
      * hidden included.
      *
      * @param list<int> $voteIds
-     * @return array<int, list<array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool}>>
+     * @return array<int, list<array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool, attribution?: array{actor_user_id:int,page_id:int,owner_user_id:int|null,role:'administrator'|'representative'|null,links_unrestricted:bool,body_hash:string|null}|null}>>
      * @throws RepositoryReadFailure when the read did not run or hit its bound
      */
     public function findByVoteIds(array $voteIds): array
@@ -80,7 +81,7 @@ final class ReviewReplyRepository
      *
      * @phpstan-impure
      *
-     * @return array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool}|null
+     * @return array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool, attribution?: array{actor_user_id:int,page_id:int,owner_user_id:int|null,role:'administrator'|'representative'|null,links_unrestricted:bool,body_hash:string|null}|null}|null
      * @throws RepositoryReadFailure when the read did not run or hit its bound
      */
     public function findForVoteByAuthor(int $voteId, int $authorId): ?array
@@ -94,7 +95,7 @@ final class ReviewReplyRepository
 
     /**
      * @param list<int> $voteIds
-     * @return list<array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool}>
+     * @return list<array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool, attribution?: array{actor_user_id:int,page_id:int,owner_user_id:int|null,role:'administrator'|'representative'|null,links_unrestricted:bool,body_hash:string|null}|null}>
      * @throws RepositoryReadFailure
      */
     private function read(array $voteIds, ?int $authorId): array
@@ -185,6 +186,12 @@ final class ReviewReplyRepository
                 'edited_at'   => $editedAt,
                 'hidden'      => (int) ($row->is_hidden ?? 0) === 1,
             ];
+        }
+        if ($out !== []) {
+            $snapshots = ValidatorContentAttributionRepository::forPosts(array_column($out, 'post_id'));
+            foreach ($out as $index => $reply) {
+                $out[$index]['attribution'] = $snapshots[$reply['post_id']] ?? null;
+            }
         }
         return $out;
     }

@@ -11,6 +11,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Support\KeysetCursor as Cursor;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -912,6 +913,37 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
         $row = $this->repo->findForOwner(self::PAGE_ID, self::operator(), $draft);
         self::assertNotNull($row);
         self::assertSame('my draft', (string) $row->post_title);
+    }
+
+    public function testDelegatedPrivateReadsRemainBoundToTheActualAuthorAndPage(): void
+    {
+        $mine = $this->seed('team draft', status: 'draft', author: 22);
+        $theirs = $this->seed('operator draft', status: 'draft');
+        $otherPage = $this->seed('another page draft', status: 'draft', author: 22, parent: self::OTHER_PAGE_ID);
+        $context = new PagePowerContext(22, self::PAGE_ID, self::OPERATOR, 'administrator', true, []);
+        self::assertSame(['team draft'], $this->titles($this->repo->listForActor(self::PAGE_ID, $context, ['draft'], 20, null)));
+        $row = $this->repo->findForActor(self::PAGE_ID, $context, $mine);
+        self::assertNotNull($row);
+        self::assertSame(self::PAGE_ID, (int) $row->post_parent);
+        self::assertNull($this->repo->findForActor(self::PAGE_ID, $context, $theirs));
+        self::assertNull($this->repo->findForActor(self::PAGE_ID, $context, $otherPage));
+        self::assertSame(['rows' => [], 'has_more' => false], $this->repo->listForActor(self::OTHER_PAGE_ID, $context, ['draft'], 20, null));
+        $unconfirmed = new PagePowerContext(22, self::PAGE_ID, self::OPERATOR, 'administrator', false, []);
+        self::assertNull($this->repo->findForActor(self::PAGE_ID, $unconfirmed, $mine));
+        self::assertSame(['rows' => [], 'has_more' => false], $this->repo->listForActor(self::PAGE_ID, $unconfirmed, ['draft'], 20, null));
+    }
+
+    public function testNativePreparationIsExcludedFromPublicAndEveryPrivateFallback(): void
+    {
+        $ownerPreparation = $this->seed('owner preparation', status: 'auto-draft', authorizedAt: null, authorizedUserId: null);
+        $teamPreparation = $this->seed('team preparation', status: 'auto-draft', author: 22, authorizedAt: null, authorizedUserId: null);
+        $context = new PagePowerContext(22, self::PAGE_ID, self::OPERATOR, 'administrator', true, []);
+        self::assertNull($this->repo->findForOwner(self::PAGE_ID, self::operator(), $ownerPreparation));
+        self::assertNull($this->repo->findForActor(self::PAGE_ID, $context, $teamPreparation));
+        self::assertNull($this->repo->findPublic(self::PAGE_ID, $ownerPreparation));
+        self::assertNull($this->repo->findPublic(self::PAGE_ID, $teamPreparation));
+        self::assertSame([], $this->titles($this->repo->listForOwner(self::PAGE_ID, self::operator(), ['draft', 'scheduled', 'published'], 20, null)));
+        self::assertSame([], $this->titles($this->repo->listForActor(self::PAGE_ID, $context, ['draft', 'scheduled', 'published'], 20, null)));
     }
 
     /** @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision */

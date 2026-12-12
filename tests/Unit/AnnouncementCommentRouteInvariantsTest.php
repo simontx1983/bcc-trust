@@ -1006,7 +1006,7 @@ final class AnnouncementCommentRouteInvariantsTest extends TestCase
 
     // ── 7. the capability call PHPStan caught ──────────────────────────
 
-    public function testTheCapabilityResolverIsCalledWithEveryParameterItDeclares(): void
+    public function testTheCapabilityResolverIsCalledWithEveryRequiredParameter(): void
     {
         // ⚠ `forRow()` was invoked with THREE arguments against a
         // four-parameter signature. PHP raises ArgumentCountError only when
@@ -1014,9 +1014,11 @@ final class AnnouncementCommentRouteInvariantsTest extends TestCase
         // real request — PHPStan caught it, no test did. This is that test.
         $declared = self::parameterCount(self::code(self::RESOLVER), 'forRow');
         $passed   = self::argumentCount(self::body(self::SERVICE, 'canComment'), 'Caps::forRow(');
-
-        self::assertSame(4, $declared, 'forRow() no longer takes four parameters');
-        self::assertSame($declared, $passed, 'the call site must pass every declared parameter');
+        $method = new \ReflectionMethod(\BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver::class, 'forRow');
+        $required = $method->getNumberOfRequiredParameters();
+        self::assertSame(5, $declared, 'the live context is an optional fifth parameter');
+        self::assertSame(4, $required, 'the comment gate still requires the feature flag');
+        self::assertSame($required, $passed, 'the legacy comment call must pass every required parameter');
     }
 
     public function testTheFeatureFlagIsPassedRatherThanReadInsideTheResolver(): void

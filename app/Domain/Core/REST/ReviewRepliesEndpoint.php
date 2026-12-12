@@ -17,6 +17,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\ReviewReplyService;
 use BCC\Trust\Core\Support\ApiResponse;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -26,6 +27,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/** @phpstan-import-type MutationResult from ReviewReplyService */
 final class ReviewRepliesEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
@@ -94,21 +96,32 @@ final class ReviewRepliesEndpoint
         return self::respond($result, $viewerId, 200);
     }
 
-    /** @param array<string, mixed> $result */
+    /** @param MutationResult $result */
     private static function respond(array $result, int $viewerId, int $okStatus): WP_REST_Response
     {
         if (isset($result['error'])) {
             $code = (string) $result['error'];
-            return ApiResponse::error($code, (string) ($result['message'] ?? ''), self::statusFor($code));
+            $details = $result['data'] ?? null;
+            $data = is_array($details) && ($details['reason'] ?? null) === 'result_unavailable'
+                && ($details['committed'] ?? null) === true
+                ? ['reason' => 'result_unavailable', 'committed' => true] : null;
+            $response = ApiResponse::error($code, (string) ($result['message'] ?? ''), self::statusFor($code), $data);
+            $response->header('Cache-Control', 'no-store');
+            return $response;
         }
 
-        if (isset($result['reply']) && is_array($result['reply'])) {
-            /** @var array{id: int, body: string, author_id: int, posted_at: string, edited_at: string|null, feed_id: string, permissions: array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>} $reply */
-            $reply           = $result['reply'];
-            $result['reply'] = Plugin::instance()->reviewReplyService()->withAuthor($reply, $viewerId, null);
+        if (isset($result['reply'])) {
+            $reply = $result['reply'];
+            $wire = Plugin::instance()->reviewReplyService()->withAuthor($reply, $viewerId, null);
+            if ($wire === null) {
+                return self::respond(ReviewReplyService::savedUnavailable(), $viewerId, $okStatus);
+            }
+            $payload = ['reply' => $wire];
+        } else {
+            $payload = $result;
         }
 
-        $resp = ApiResponse::ok($result, $okStatus);
+        $resp = ApiResponse::ok($payload, $okStatus);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }

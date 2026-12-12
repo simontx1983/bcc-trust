@@ -147,12 +147,16 @@ final class ValidatorProfileMonikerTest extends TestCase
     public function testTheMonikerLookupIsKindGatedAndPrefersThePrefetchedBundle(): void
     {
         $code = self::source();
-
-        $gate = strpos($code, "if (\$kind === 'validator') {");
+        $start = strpos($code, 'private static function pageIdentityFromParts(');
+        self::assertNotFalse($start, 'full and identity-only Cards share one composition');
+        $next = strpos($code, 'private static function ', $start + 1);
+        self::assertNotFalse($next);
+        $identity = substr($code, $start, $next - $start);
+        $gate = strpos($identity, "if (\$kind === 'validator') {");
         self::assertNotFalse($gate, 'the override must be gated on the validator kind');
 
-        $bundle = strpos($code, 'isset($validatorRows[0]->moniker)');
-        $query  = strpos($code, 'ValidatorRepository::findMonikerByPageId($pageId)');
+        $bundle = strpos($identity, '$rows !== null ? ($rows[0]->moniker ?? null)');
+        $query  = strpos($identity, 'ValidatorRepository::findMonikerByPageId($pageId)');
 
         self::assertNotFalse($bundle, 'the prefetched bundle must be consulted');
         self::assertNotFalse($query, 'a single-card read must still resolve a moniker');
@@ -169,6 +173,7 @@ final class ValidatorProfileMonikerTest extends TestCase
             substr_count($code, 'findMonikerByPageId'),
             'exactly one call site, so no other path can reintroduce the per-card query'
         );
+        self::assertSame(2, substr_count($code, 'self::pageIdentityFromParts('), 'both real Card entry points reuse the composition');
     }
 
     /**

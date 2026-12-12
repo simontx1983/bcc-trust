@@ -108,6 +108,8 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Announcements;
 
 use BCC\Trust\Core\Support\Permission;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 
 if (!defined('ABSPATH')) {
@@ -295,17 +297,21 @@ final class AnnouncementCapabilityResolver
      * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
      *        as returned by ValidatorPageOperatorAuthority::decide()
      * @param bool $featureEnabled the `bcc_announcements_enabled` option
+     * @param PagePowerContext|null $context fresh context for this invocation's viewer/page
      *
      * @return array{capabilities: array{can_create: Entry, can_manage: Entry}}|null
      */
-    public static function forOwnerScope(array $decision, bool $featureEnabled): ?array
+    public static function forOwnerScope(array $decision, bool $featureEnabled, ?PagePowerContext $context = null): ?array
     {
         if (!$featureEnabled) {
             return null;
         }
 
-        if (!self::isOperator($decision)) {
-            // The block is still EMITTED for a non-operator: the feature
+        // Legacy callers omit context. An evaluated null is a denied current
+        // read and must never fall back to an earlier ownership decision.
+        $isOperator = (func_num_args() === 2 || $context !== null) && self::isOperator($decision, $context);
+        if (!$isOperator && $context?->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS) !== true) {
+            // The block is still emitted without management power: the feature
             // is on, so the public bar and tab must render. Only the owner
             // affordances are denied, and with the generic reason.
             $denied = Permission::deny(self::REASON_NOT_CLAIMER);
@@ -372,9 +378,16 @@ final class AnnouncementCapabilityResolver
         array $decision,
         array $row,
         array $viewer,
-        bool $featureEnabled
+        bool $featureEnabled,
+        ?PagePowerContext $context = null
     ): array {
-        $isOperator = self::isOperator($decision);
+        // Context belongs to this invocation's viewer/page. A supplied live
+        // context supersedes an earlier ownership decision, never extends it.
+        $sameContext = $context !== null && $context->actorId > 0 && $context->pageId > 0
+            && self::id($viewer, 'user_id') === $context->actorId
+            && self::id($row, 'page_id') === $context->pageId;
+        $isOperator = (func_num_args() === 4 || $sameContext) && self::isOperator($decision, $context);
+        $teamMayPublish = $sameContext && $context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
         $archived   = self::flag($row, 'is_archived', true);   // absent ⇒ archived
         $published  = self::status($row) === self::STATUS_PUBLISHED;
         // F-307 B2: absent ⇒ taken down, the restrictive reading like every
@@ -389,10 +402,11 @@ final class AnnouncementCapabilityResolver
         // author-bound findForOwner() and answer 404 — so those three must
         // not advertise a control the route refuses.
         //
-        // ⚠ The author is a NARROWING input here, never a granting one
-        // (§4.32.2 forbids it as authority): $isAuthor can only be true when
-        // $isOperator already is. An absent / unreadable author fails closed.
-        $isAuthor = $isOperator && self::authoredByOperator($decision, $row);
+        // Authorship only narrows an existing operator/delegated grant. It
+        // never supplies authority; an absent author or context fails closed.
+        $isAuthor = $context === null
+            ? $isOperator && self::authoredByOperator($decision, $row)
+            : ($isOperator || $teamMayPublish) && self::id($row, 'author_user_id') === $context->actorId;
 
         return [
             'can_edit'            => self::edit($isAuthor, $archived, $takenDown, $featureEnabled),
@@ -409,7 +423,7 @@ final class AnnouncementCapabilityResolver
             // row — and both return `announcement_not_published` for the same
             // condition, so a client renders them identically.
             'can_archive'         => self::publishedOwnerAction(
-                $isOperator,
+                $isOperator || ($teamMayPublish && $isAuthor),
                 $archived,
                 $published,
                 $featureEnabled
@@ -436,7 +450,7 @@ final class AnnouncementCapabilityResolver
             // proceeds. This capability answers the same question the route
             // answers, so the two cannot disagree about a row.
             'can_publish'         => self::publish($isAuthor, $archived, $published, $featureEnabled),
-            'can_manage_comments' => self::manageComments($isOperator, $featureEnabled),
+            'can_manage_comments' => self::manageComments($isOperator || $teamMayPublish, $featureEnabled),
             'can_comment'         => self::comment($row, $viewer, $archived, $published, $featureEnabled),
             // ⚠ NOT gated on $archived. §4.32.6 keeps an archived
             // announcement publicly readable at its permalink, so it stays
@@ -518,13 +532,17 @@ final class AnnouncementCapabilityResolver
 
     /**
      * ⚠ Reads the decision ARRAY, and only the one shape the authority
-     * emits. Anything else — a bare bool, a truthy string, a missing key —
-     * is not an operator.
+     * emits. A supplied live context instead supplies the current role;
+     * an earlier decision cannot promote a current team member to owner.
      *
      * @param array<string, mixed> $decision
      */
-    private static function isOperator(array $decision): bool
+    private static function isOperator(array $decision, ?PagePowerContext $context = null): bool
     {
+        if ($context !== null) {
+            return PageClaimRolePolicy::isOwnerRole($context->role)
+                && $context->ownerUserId === $context->actorId;
+        }
         return ($decision['decision'] ?? null) === ValidatorPageOperatorAuthority::DECISION_OPERATOR;
     }
 

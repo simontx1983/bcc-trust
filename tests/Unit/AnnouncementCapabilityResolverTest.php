@@ -7,6 +7,8 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver as Caps;
 use BCC\Trust\Core\Support\Permission;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -105,6 +107,134 @@ final class AnnouncementCapabilityResolverTest extends TestCase
             'good_standing'  => true,
             'standing_known' => true,
         ];
+    }
+
+    public function testLegacyOwnerCallsWithoutContextKeepTheirExistingCapabilities(): void
+    {
+        $scope = Caps::forOwnerScope(self::operator(), true);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_create']);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_manage']);
+
+        foreach ([Caps::STATUS_PUBLISHED, Caps::STATUS_DRAFT] as $status) {
+            $row = ['status' => $status] + self::publishedRow();
+            $caps = Caps::forRow(self::operator(), $row, ['user_id' => 7] + self::goodMember(), true);
+            self::assertSame(Permission::allow(), $caps['can_edit']);
+            self::assertSame(Permission::allow(), $caps['can_manage_comments']);
+            self::assertSame($status === Caps::STATUS_PUBLISHED, $caps['can_pin']['allowed']);
+            self::assertSame($status === Caps::STATUS_PUBLISHED, $caps['can_archive']['allowed']);
+            self::assertSame($status === Caps::STATUS_DRAFT, $caps['can_publish']['allowed']);
+        }
+    }
+
+    public function testExplicitNullScopeContextCannotReuseAnEarlierOwnerDecision(): void
+    {
+        $scope = Caps::forOwnerScope(self::operator(), true, null);
+        foreach (['can_create', 'can_manage'] as $key) {
+            self::assertSame(Permission::deny(Caps::REASON_NOT_CLAIMER), $scope['capabilities'][$key], $key);
+        }
+        self::assertNull(Caps::forOwnerScope(self::operator(), false, null));
+    }
+
+    public function testExplicitNullRowContextCannotReuseAnEarlierOwnerDecision(): void
+    {
+        foreach ([Caps::STATUS_PUBLISHED, Caps::STATUS_DRAFT] as $status) {
+            $row = ['status' => $status, 'page_id' => 10] + self::publishedRow();
+            $caps = Caps::forRow(self::operator(), $row, ['user_id' => 7] + self::goodMember(), true, null);
+            foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish', 'can_manage_comments'] as $key) {
+                self::assertSame(Permission::deny(Caps::REASON_NOT_CLAIMER), $caps[$key], $status . ':' . $key);
+            }
+        }
+    }
+
+    public function testExplicitFreshOwnerContextSuppliesTheCurrentOwnerScope(): void
+    {
+        $context = new PagePowerContext(7, 10, 7, PageClaimRolePolicy::ROLE_OPERATOR, true, []);
+        $scope = Caps::forOwnerScope(self::denied(), true, $context);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_create']);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_manage']);
+        $row = ['page_id' => 10] + self::publishedRow();
+        $caps = Caps::forRow(self::denied(), $row, ['user_id' => 7] + self::goodMember(), true, $context);
+        foreach (['can_edit', 'can_pin', 'can_archive', 'can_manage_comments'] as $key) {
+            self::assertSame(Permission::allow(), $caps[$key], $key);
+        }
+    }
+
+    #[DataProvider('teamRoles')]
+    public function testLiveTeamPublishPowerComposesWithGenuineOwnershipDecision(string $role): void
+    {
+        $decision = self::denied();
+        $context = new PagePowerContext(22, 10, 7, $role, true, []);
+        $scope = Caps::forOwnerScope($decision, true, $context);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_create']);
+        self::assertSame(Permission::allow(), $scope['capabilities']['can_manage']);
+        self::assertSame(Authority::DECISION_DENIED, $decision['decision']);
+        self::assertNull(Caps::forOwnerScope($decision, false, $context));
+    }
+
+    #[DataProvider('teamRoles')]
+    public function testTeamScopeRequiresCurrentGridAndReconfirmation(string $role): void
+    {
+        $grid = PageClaimRolePolicy::DEFAULTS;
+        $grid[$role][PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS] = false;
+        foreach ([new PagePowerContext(22, 10, 7, $role, true, $grid),
+            new PagePowerContext(22, 10, 7, $role, false, [])] as $context) {
+            $scope = Caps::forOwnerScope(self::denied(), true, $context);
+            self::assertFalse($scope['capabilities']['can_create']['allowed']);
+            self::assertFalse($scope['capabilities']['can_manage']['allowed']);
+        }
+    }
+
+    #[DataProvider('teamRoles')]
+    public function testTeamActionsKeepActualAuthorScopeAndPublishedArchiveRule(string $role): void
+    {
+        $context = new PagePowerContext(22, 10, 7, $role, true, []);
+        $row = ['author_user_id' => 22, 'page_id' => 10] + self::publishedRow();
+        $viewer = ['user_id' => 22] + self::goodMember();
+        $own = Caps::forRow(self::denied(), $row, $viewer, true, $context);
+        foreach (['can_edit', 'can_pin', 'can_archive', 'can_manage_comments'] as $key) {
+            self::assertTrue($own[$key]['allowed'], $key);
+        }
+        self::assertFalse($own['can_publish']['allowed']);
+        $row['status'] = Caps::STATUS_DRAFT;
+        $draft = Caps::forRow(self::denied(), $row, $viewer, true, $context);
+        self::assertTrue($draft['can_edit']['allowed']);
+        self::assertTrue($draft['can_publish']['allowed']);
+        self::assertFalse($draft['can_archive']['allowed']);
+        $row['author_user_id'] = 7;
+        $other = Caps::forRow(self::denied(), $row, $viewer, true, $context);
+        foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish'] as $key) {
+            self::assertFalse($other[$key]['allowed'], $key);
+        }
+        self::assertTrue($other['can_manage_comments']['allowed']);
+    }
+
+    public function testTeamRowContextMustBelongToThisViewerAndPage(): void
+    {
+        $context = new PagePowerContext(22, 10, 7, 'administrator', true, []);
+        $row = ['author_user_id' => 22, 'page_id' => 10] + self::publishedRow();
+        foreach ([[23, 10], [22, 11], [0, 10]] as [$viewerId, $pageId]) {
+            $row['page_id'] = $pageId;
+            $caps = Caps::forRow(self::denied(), $row, ['user_id' => $viewerId] + self::goodMember(), true, $context);
+            foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish', 'can_manage_comments'] as $key) {
+                self::assertFalse($caps[$key]['allowed'], $key);
+            }
+        }
+    }
+
+    public function testFreshTeamContextDoesNotInheritAnEarlierOperatorDecision(): void
+    {
+        $context = new PagePowerContext(22, 10, 7, 'administrator', true, []);
+        $row = ['page_id' => 10] + self::publishedRow();
+        $caps = Caps::forRow(self::operator(), $row, ['user_id' => 22] + self::goodMember(), true, $context);
+        foreach (['can_edit', 'can_pin', 'can_archive', 'can_publish'] as $key) {
+            self::assertFalse($caps[$key]['allowed'], $key);
+        }
+        self::assertTrue($caps['can_manage_comments']['allowed']);
+    }
+
+    public static function teamRoles(): array
+    {
+        return [['administrator'], ['representative']];
     }
 
     // ── 1. The Permission shape ──────────────────────────────────────────
@@ -1074,7 +1204,11 @@ final class AnnouncementCapabilityResolverTest extends TestCase
             static fn (\ReflectionParameter $p): string => $p->getName(),
             (new \ReflectionMethod(Caps::class, 'forRow'))->getParameters()
         );
-        self::assertSame(['decision', 'row', 'viewer', 'featureEnabled'], $params);
+        self::assertSame(['decision', 'row', 'viewer', 'featureEnabled', 'context'], $params);
+        $context = (new \ReflectionMethod(Caps::class, 'forRow'))->getParameters()[4];
+        self::assertSame(PagePowerContext::class, $context->getType()?->getName());
+        self::assertTrue($context->allowsNull());
+        self::assertNull($context->getDefaultValue());
     }
 
     /**

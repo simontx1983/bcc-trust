@@ -170,7 +170,7 @@ final class CardsEndpoint
         }
 
         $viewerId = get_current_user_id();
-        $payload  = Plugin::instance()->cardViewService()->getCard($type, $id, $viewerId);
+        $payload  = Plugin::instance()->cardViewService()->getCard($type, $id, $viewerId, true);
 
         if ($payload === null) {
             return ApiResponse::error('bcc_not_found', 'Card not found.', 404);
