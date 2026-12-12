@@ -6,6 +6,8 @@ namespace {
     if (!defined('ABSPATH')) { define('ABSPATH', sys_get_temp_dir() . '/'); }
     final class StrictBrandingWpdb
     {
+        public string $prefix = 'wp_';
+        public string $users = 'wp_users';
         public string $posts = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';
@@ -39,6 +41,8 @@ namespace BCC\Trust\Core\Database {
         public static array $exists = ['wp_bcc_operator_profiles' => true, 'wp_bcc_operator_profile_overrides' => true];
         public static function operatorProfiles(): string { return 'wp_bcc_operator_profiles'; }
         public static function operatorProfileOverrides(): string { return 'wp_bcc_operator_profile_overrides'; }
+        public static function userInfo(): string { return 'wp_bcc_user_info'; }
+        public static function scores(): string { return 'wp_bcc_page_scores'; }
         public static function exists(string $table): bool { return self::existsOrUnknown($table) === true; }
         public static function existsOrUnknown(string $table): ?bool { return self::$exists[$table] ?? null; }
     }
