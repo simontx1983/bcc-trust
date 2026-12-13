@@ -43,6 +43,49 @@ final class ValidatorGroupRepository {
     public const MAX_CREATION_RESERVATION_BYTES = 2048;
 
     /**
+     * A Card needs exact-key absence only, never reservation state policy.
+     * Every requested page must have one named answer; any retained payload
+     * (including malformed bytes) blocks ordinary creation.
+     * @param list<int> $pageIds
+     * @return array<int,bool>
+     * @throws RepositoryReadFailure
+     */
+    public static function creationAbsenceForPagesStrict(array $pageIds): array
+    {
+        if (count($pageIds) > 50 || array_filter($pageIds, static function (mixed $id): bool {
+            $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            return $parsed === false || $parsed !== $id;
+        }) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence scope exceeds its bound.');
+        }
+        $ids = array_values(array_unique($pageIds));
+        if ($ids === []) { return []; }
+        global $wpdb;
+        $requested = implode(' UNION ALL ', array_map(static fn(int $id): string => "SELECT {$id} AS page_id", $ids));
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT requested.page_id, NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = requested.page_id"
+                . ' AND BINARY meta_key = BINARY %s LIMIT 1) AS reservation_absent'
+                . " FROM ({$requested}) requested LIMIT %d",
+            self::META_CREATION_RESERVATION, count($ids) + 1
+        ), __FUNCTION__, true);
+        $rawRows = $wpdb->last_result;
+        if (!is_array($rawRows) || count($rows) !== count($rawRows) || count($rawRows) !== count($ids)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence facts are incomplete.');
+        }
+        $out = [];
+        foreach ($rawRows as $row) {
+            $id = is_object($row) ? self::reservationPositiveId($row->page_id ?? null) : null;
+            $absent = is_object($row) ? ($row->reservation_absent ?? null) : null;
+            if ($id === null || !in_array($id, $ids, true) || array_key_exists($id, $out)
+                || !in_array($absent, [0, 1, '0', '1'], true)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence fact is malformed or foreign.');
+            }
+            $out[$id] = $absent === 1 || $absent === '1';
+        }
+        return $out;
+    }
+
+    /**
      * Exact private reservation row. Null is confirmed absence; unreadable,
      * duplicate, foreign or malformed results throw and never mean absent.
      * State/version policy belongs to the provisioning service.
@@ -222,7 +265,25 @@ final class ValidatorGroupRepository {
      */
     public static function findGroupIdsForValidatorsStrict(array $validatorIds): array
     {
-        if (count($validatorIds) > 32 || array_filter($validatorIds, static fn(mixed $id): bool => self::reservationPositiveId($id) !== $id) !== []) {
+        return self::groupIdsStrict($validatorIds, 32);
+    }
+
+    /** Same selection for one Card batch, at most50 pages ×32 bindings.
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     */
+    public static function findGroupIdsForValidatorsBatchStrict(array $validatorIds): array
+    {
+        return self::groupIdsStrict($validatorIds, self::MAX_VALIDATOR_LOOKUP);
+    }
+
+    /**
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     */
+    private static function groupIdsStrict(array $validatorIds, int $maximum): array
+    {
+        if (count($validatorIds) > $maximum || array_filter($validatorIds, static fn(mixed $id): bool => self::reservationPositiveId($id) !== $id) !== []) {
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group lookup exceeds its binding scope.');
         }
         $ids = array_values(array_unique($validatorIds));

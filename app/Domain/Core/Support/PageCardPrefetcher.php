@@ -37,6 +37,9 @@ use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerAccess;
+use BCC\Trust\Onchain\Services\PagePowerContext;
+use BCC\Trust\Onchain\Services\RelationshipRefusal;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
@@ -52,6 +55,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-import-type ClaimRow from ClaimRepository
  * @phpstan-import-type ValidatorCardRow from ValidatorRepository
  * @phpstan-import-type PageIdentity from \BCC\Trust\Core\Services\CardViewService
+ * @phpstan-import-type CommunityControlFacts from DelegatorGroupView
  * @phpstan-type OperatorProfile array{brand_name:string,bio:string,website_url:string,x_url:string,discord_url:string,telegram_url:string,logo_attachment_id:int|null}
  * @phpstan-type IdentityParts array{posts:array<int,\WP_Post>,page_types:array<int,string>,validator_rows:array<int,list<ValidatorCardRow>>,validator_logos:array<int,string>,operator_profiles:array<int,OperatorProfile>}
  * @phpstan-type ValidatorBranding array{validator_rows:array<int,list<ValidatorCardRow>>,validator_logos:array<int,string>,operators:array<int,array{state:string,user_id:int|null}>,methods:array<int,list<string>>,operator_profiles:array<int,OperatorProfile>}
@@ -87,11 +91,40 @@ if (!defined('ABSPATH')) {
  *   viewer_team_roles: array<int, string>,
  *   page_activations: array<int, true>,
  *   message_eligibility: array<int, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>,
- *   delegator_groups: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
+ *   delegator_groups: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>,
+ *   validator_tool_facts: array{contexts:array<int,PagePowerContext|null>,community:array<int,CommunityControlFacts>}
  * }
  */
 final class PageCardPrefetcher
 {
+    /** Invocation-only controls, shared by direct and prefetched Cards.
+     * @param list<int> $pageIds
+     * @return array{contexts:array<int,PagePowerContext|null>,community:array<int,CommunityControlFacts>}
+     */
+    public static function validatorToolFacts(array $pageIds, int $viewerId): array
+    {
+        $out = ['contexts' => [], 'community' => []];
+        if ($pageIds === [] || $viewerId <= 0 || !function_exists('get_current_user_id') || get_current_user_id() !== $viewerId) {
+            return $out;
+        }
+        try {
+            $pairs = array_map(static fn(int $page): array => ['page_id' => $page, 'user_id' => $viewerId], $pageIds);
+            $facts = PagePowerAccess::readForPairs($pairs);
+            $owners = [];
+            foreach ($pageIds as $page) {
+                $context = $facts['contexts'][$page . ':' . $viewerId] ?? null;
+                $out['contexts'][$page] = $context;
+                if ($context !== null && $context->may('edit_community') && $context->ownerUserId !== null && $context->ownerUserId > 0) {
+                    $owners[$page] = $context->ownerUserId;
+                }
+            }
+            $out['community'] = DelegatorGroupView::controlFactsForPages($owners);
+        } catch (RepositoryReadFailure|RelationshipRefusal) {
+            // Unknown optional community facts deny community actions. Keep
+            // already-confirmed powers for independent tools in this read.
+        }
+        return $out;
+    }
     /**
      * Named identities for the current viewer from a caller's confirmed
      * published-page facts. Scope-only/unpublished facts never enter here.
@@ -328,6 +361,7 @@ final class PageCardPrefetcher
             'page_activations'           => [],
             'message_eligibility'        => [],
             'delegator_groups'           => [],
+            'validator_tool_facts'        => ['contexts' => [], 'community' => []],
         ];
         if ($pageIds === []) {
             return $empty;
@@ -550,6 +584,7 @@ final class PageCardPrefetcher
             'page_activations'           => $pageActivations,
             'message_eligibility'        => $messageEligibility,
             'delegator_groups'           => $delegatorGroups,
+            'validator_tool_facts'        => self::validatorToolFacts($validatorPageIds, $viewerId),
         ];
     }
 }

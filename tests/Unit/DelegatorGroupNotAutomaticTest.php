@@ -125,12 +125,15 @@ final class DelegatorGroupNotAutomaticTest extends TestCase
         $code = self::shippedCode()['app/Domain/Core/Services/CardViewService.php'];
 
         self::assertStringContainsString("\$card['delegator_group'] = DelegatorGroupView::forCard(", $code);
-        self::assertStringContainsString("\$prefetched['delegator_groups'] ?? null", $code);
+        self::assertStringContainsString("\$prefetched !== null ? (\$prefetched['delegator_groups'] ?? []) : null", $code);
+        self::assertStringContainsString("\$toolFacts['community'][\$pageId] ?? null", $code);
         self::assertSame(
-            1,
+            0,
             substr_count($code, 'ValidatorPageOperatorAuthority::decide('),
-            'one decision per card, shared, or the list surface pays for it twice'
+            'canonical batched powers replace the repeated per-card owner read'
         );
+        self::assertSame(1, substr_count($code, 'PageCardPrefetcher::validatorToolFacts([$pageId], $viewerId)'),
+            'only the direct Card path starts one bounded authority batch');
 
         $bundle = self::shippedCode()['app/Domain/Core/Support/PageCardPrefetcher.php'];
         self::assertStringContainsString('DelegatorGroupView::groupsForPages($validatorRows)', $bundle);

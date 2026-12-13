@@ -461,13 +461,17 @@ final class ValidatorRepository
     }
 
     /** The exact projection/predicates/order shared by legacy and strict reads. */
-    private static function pageBindingRowsSql(int $pageId, bool $wallet, bool $strict): ?string
+    private static function pageBindingRowsSql(int $pageId, bool $wallet, bool $strict, bool $community = false): ?string
     {
         global $wpdb;
         $table = self::table();
         $chains = ChainRepository::table();
         $limit = $wallet ? ($strict ? 33 : 32) : ($strict ? 2 : 1);
         $select = 'SELECT v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name, v.operator_address AS operator_address';
+        if ($community) {
+            $select = "SELECT {$pageId} AS page_id, v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name,"
+                . ' v.operator_address AS operator_address, v.chain_id, c.chain_type, v.moniker, c.native_token';
+        }
         if ($wallet) {
             $wallets = WalletRepository::table();
             return $wpdb->prepare($select . " FROM {$table} v JOIN {$wallets} w ON w.id = v.wallet_link_id"
@@ -475,6 +479,81 @@ final class ValidatorRepository
         }
         return $wpdb->prepare($select . " FROM {$wpdb->postmeta} pm JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)"
             . " JOIN {$chains} c ON c.id = v.chain_id WHERE pm.meta_key = '_bcc_onchain_validator_id' AND pm.post_id = %d LIMIT {$limit}", $pageId);
+    }
+
+    /**
+     * Canonical community binding sets for one Card batch. Each subquery
+     * keeps the SAME per-page predicates/order and overflow sentinel as the
+     * mutation reader. A page's fallback runs only after confirmed empty.
+     *
+     * @param list<int> $pageIds
+     * @return array<int,list<object{validator_id:int,chain_id:int,chain_slug:string,chain_name:string,chain_type:string,operator_address:string,moniker:?string,native_token:?string}>>
+     * @throws RepositoryReadFailure
+     */
+    public static function findCommunityRowsByPageIdsStrict(array $pageIds): array
+    {
+        if (count($pageIds) > 50 || array_filter($pageIds, static function (mixed $id): bool {
+            $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            return $parsed === false || $parsed !== $id;
+        }) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community page scope exceeds its bound.');
+        }
+        $ids = array_values(array_unique($pageIds));
+        if ($ids === []) { return []; }
+        $out = self::communityBindingBatch($ids, true);
+        $missing = array_values(array_filter($ids, static fn(int $id): bool => $out[$id] === []));
+        if ($missing !== []) {
+            foreach (self::communityBindingBatch($missing, false) as $id => $rows) { $out[$id] = $rows; }
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return array<int,list<object{validator_id:int,chain_id:int,chain_slug:string,chain_name:string,chain_type:string,operator_address:string,moniker:?string,native_token:?string}>>
+     */
+    private static function communityBindingBatch(array $ids, bool $wallet): array
+    {
+        $queries = [];
+        foreach ($ids as $id) {
+            $sql = self::pageBindingRowsSql($id, $wallet, true, true);
+            if ($sql === null || $sql === '') {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community binding SQL unavailable.');
+            }
+            $queries[] = '(' . $sql . ')';
+        }
+        $sql = implode(' UNION ALL ', $queries);
+        if (strlen($sql) > 65536) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community binding SQL exceeds its byte bound.');
+        }
+        $maximum = $wallet ? 32 : 1;
+        $raw = self::strictPageBindingRows($sql, count($ids) * $maximum);
+        $out = array_fill_keys($ids, []);
+        $seen = [];
+        foreach ($raw as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $page = self::brandingId($data['page_id'] ?? null);
+            $validator = self::brandingId($data['validator_id'] ?? null);
+            $chain = self::brandingId($data['chain_id'] ?? null);
+            if (!array_key_exists($page, $out) || isset($seen[$page . ':' . $validator]) || count($out[$page]) >= $maximum) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community binding projection is foreign or over bound.');
+            }
+            foreach (['chain_slug', 'chain_name', 'chain_type', 'operator_address'] as $key) {
+                if (!is_string($data[$key] ?? null)) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community binding text is malformed.');
+                }
+            }
+            foreach (['moniker', 'native_token'] as $key) {
+                if (!array_key_exists($key, $data) || ($data[$key] !== null && !is_string($data[$key]))) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community binding branding is malformed.');
+                }
+            }
+            $seen[$page . ':' . $validator] = true;
+            $out[$page][] = (object) ['validator_id' => $validator, 'chain_id' => $chain,
+                'chain_slug' => $data['chain_slug'], 'chain_name' => $data['chain_name'], 'chain_type' => $data['chain_type'],
+                'operator_address' => $data['operator_address'], 'moniker' => $data['moniker'], 'native_token' => $data['native_token']];
+        }
+        return $out;
     }
 
     /** @return list<object> */

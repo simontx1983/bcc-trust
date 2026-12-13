@@ -125,12 +125,17 @@ final class CardAnnouncementsBlockTest extends TestCase
 
     public function testAuthorityIsResolvedRatherThanAssumed(): void
     {
-        // Operator standing is decided by the one authority, at the call site,
-        // not by a capability check or a post_author comparison.
+        // Structural wiring only: live paired authority is produced once
+        // for a Card batch; a team context must never become an operator.
         $site = self::callSite();
 
-        self::assertStringContainsString('ValidatorPageOperatorAuthority::decide(', $site);
-        self::assertStringContainsString('viewerId', $site);
+        self::assertStringContainsString('PageCardPrefetcher::validatorToolFacts([$pageId], $viewerId)', $site);
+        self::assertStringContainsString("\$prefetched['validator_tool_facts']", $site);
+        self::assertStringContainsString('$pageContext->actorId !== $viewerId || $pageContext->pageId !== $pageId', $site);
+        self::assertStringContainsString('$pageContext->role === PageClaimRolePolicy::ROLE_OPERATOR', $site);
+        self::assertStringContainsString('&& $pageContext->ownerUserId === $viewerId', $site);
+        self::assertStringContainsString("'operator_user_id' => \$isOperator ? \$viewerId : null", $site);
+        self::assertStringNotContainsString('ValidatorPageOperatorAuthority::decide(', $site);
         self::assertStringNotContainsString('current_user_can(', $site);
     }
 
@@ -142,7 +147,7 @@ final class CardAnnouncementsBlockTest extends TestCase
         // the card only past the non-null check.
         $site = self::callSite();
 
-        $decide  = strpos($site, 'ValidatorPageOperatorAuthority::decide(');
+        $decide  = strpos($site, '$operatorDecision =');
         $resolve = strpos($site, 'AnnouncementCapabilityResolver::forOwnerScope(');
         $check   = strpos($site, 'if ($announcements !== null)');
         $assign  = strpos($site, "\$card['announcements'] =");

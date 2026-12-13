@@ -55,6 +55,8 @@ use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
+use BCC\Trust\Core\Support\PageCardPrefetcher;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -76,6 +78,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-import-type PageReadModelRow from PageReadModelRepository
  * @phpstan-import-type ClaimRow from ClaimRepository
  * @phpstan-import-type ValidatorCardRow from ValidatorRepository
+ * @phpstan-import-type CommunityControlFacts from DelegatorGroupView
  * @phpstan-type Flag string
  * @phpstan-type Stat array{key: string, label: string, value: string, raw: int|float|string, format: string}
  * @phpstan-type Permission array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
@@ -104,7 +107,8 @@ if (!defined('ABSPATH')) {
  *   validator_logos?: array<int,string>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
- *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
+ *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>,
+ *   validator_tool_facts?: array{contexts:array<int,PagePowerContext|null>,community:array<int,CommunityControlFacts>}
  * }
  *
  * Already-loaded group data the community-card composer consumes. Both
@@ -647,7 +651,23 @@ final class CardViewService
         // `decide()` answers `not_a_validator_page` for anything else, so
         // calling it for a builder or nft card would do work to reach null.
         if ($kind === 'validator') {
-            $operatorDecision = ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
+            // A supplied bundle, including an unreadable/empty control map,
+            // never falls back to a fresh query per Card. Direct Cards use
+            // the same bounded producer once for this invocation.
+            $toolFacts = $prefetched !== null
+                ? ($prefetched['validator_tool_facts'] ?? ['contexts' => [], 'community' => []])
+                : PageCardPrefetcher::validatorToolFacts([$pageId], $viewerId);
+            $pageContext = $toolFacts['contexts'][$pageId] ?? null;
+            if ($pageContext !== null && ($pageContext->actorId !== $viewerId || $pageContext->pageId !== $pageId)) {
+                $pageContext = null;
+            }
+            $isOperator = $pageContext !== null && $pageContext->role === PageClaimRolePolicy::ROLE_OPERATOR
+                && $pageContext->ownerUserId === $viewerId;
+            // Compatibility tuple for the unchanged two-argument factory.
+            // Team powers never become a claim or an operator identity.
+            $operatorDecision = ['decision' => $isOperator ? ValidatorPageOperatorAuthority::DECISION_OPERATOR : ValidatorPageOperatorAuthority::DECISION_DENIED,
+                'reason' => $isOperator ? null : ValidatorPageOperatorAuthority::PUBLIC_REASON,
+                'operator_user_id' => $isOperator ? $viewerId : null];
 
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
@@ -688,16 +708,23 @@ final class CardViewService
             // must NOT sit behind the announcements switch above. `can_post`
             // comes from the one decision this card resolves.
             $card['page_stream'] = [
-                'can_post' => $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR,
+                'can_post' => $pageContext?->may('post_feed') === true,
             ];
             // Shares the decision above and the batched rows, so a list surface
             // pays no per-card query for this block.
             $card['delegator_group'] = DelegatorGroupView::forCard(
                 $pageId,
-                $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR,
+                $pageContext?->may('edit_community') === true,
                 $validatorRows,
-                $prefetched['delegator_groups'] ?? null
+                $prefetched !== null ? ($prefetched['delegator_groups'] ?? []) : null,
+                $toolFacts['community'][$pageId] ?? null
             );
+            if ($viewerId > 0) {
+                foreach (['can_post_as_entity' => 'post_feed', 'can_edit_bio' => 'edit_profile', 'can_edit_image' => 'edit_profile',
+                    'can_manage_team' => 'manage_representatives', 'can_edit_links' => 'edit_links', 'can_edit_notifications' => 'edit_notifications'] as $key => $power) {
+                    $card['permissions'][$key] = $pageContext?->may($power) === true ? self::allow() : self::deny(null, 'not_claimer');
+                }
+            }
         }
 
         return $card;
