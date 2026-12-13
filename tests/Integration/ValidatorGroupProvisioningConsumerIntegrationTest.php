@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository as Groups;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository as Validators;
+use BCC\Trust\Onchain\Services\PageTeamSettings;
 use BCC\Trust\Onchain\Services\RelationshipRefusal;
 use BCC\Trust\Onchain\Services\ValidatorGroupProvisioningService as Service;
 use PHPUnit\Framework\Attributes\Group;
@@ -247,9 +248,13 @@ final class ValidatorGroupProvisioningConsumerIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => Groups::META_MIN_STAKE, 'meta_value' => '3']));
         try { (new Service())->updateMinStake(self::ACTOR, self::PAGE, '4'); self::fail('Conflicting saved values must not be replaced from a guessed current value.'); }
         catch (RepositoryReadFailure) { self::assertSame(['2', '3'], Groups::readMinStakeValuesStrict($id)); }
-        $wpdb->failSilentlyMatching = '/SELECT post_id, meta_key, meta_value/';
+        $wpdb->failSilentlyMatching = '/SELECT post_id, meta_key, meta_value.*' . preg_quote(Groups::META_MIN_STAKE, '/') . '/s';
+        self::assertSame([], PageTeamSettings::read(self::PAGE));
+        self::assertSame(0, $wpdb->silentFailures, 'The minimum fault must not affect permission settings.');
         try { (new Service())->updateMinStake(self::ACTOR, self::PAGE, '4'); self::fail('Unknown is never absent/default.'); }
-        catch (RepositoryReadFailure) { self::assertGreaterThan(0, $wpdb->silentFailures); }
+        catch (RepositoryReadFailure) { self::assertSame(1, $wpdb->silentFailures); }
+        $wpdb->clearFaultInjection();
+        self::assertSame(['2', '3'], Groups::readMinStakeValuesStrict($id));
     }
 
     public function testActualLoserWaitsForASyntheticCompleteWinnerAndCreatesNothing(): void
