@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -11,11 +12,10 @@ use PHPUnit\Framework\TestCase;
 /**
  * Reconciler arm C — the structural guarantees, asserted over source.
  *
- * ⚠ The BEHAVIOUR lives in `scripts/tests/announcement-cron-publication-safety.php`,
- * which drives WordPress's real `publish_future_post` event with a real claim
- * chain and 64 assertions. It cannot be CI-wired (no WordPress in either
- * harness), so what lives here is what source can prove: the hook wiring, the
- * ordering, and a set of absences no input could demonstrate.
+ * Domain behavior is exercised by AnnouncementMemberWriteLifecycleTest with
+ * explicit WordPress/driver doubles. This class proves static hook placement,
+ * ordering and absences. Actual installed WordPress functions/hooks and final
+ * human staging remain separate required evidence; no native boot is implied.
  */
 #[Group('unit')]
 final class AnnouncementPublicationGuardTest extends TestCase
@@ -173,20 +173,15 @@ final class AnnouncementPublicationGuardTest extends TestCase
             'the cron has no current user; the marker names the authorizing user'
         );
         self::assertStringContainsString('META_AUTHORIZED_USER_ID', $code);
-        self::assertStringContainsString('post_author', $code, 'with post_author as the fallback');
-        self::assertStringContainsString('Authority::decide(', $code);
+        self::assertStringContainsString('post_author', $code, 'the actual saved author is the actor');
+        self::assertStringContainsString('PagePowerAccess::read(', $code);
+        self::assertStringContainsString('AnnouncementVisibility::authorScopeMatches(', $code);
     }
 
-    /** The comment-stripped body of one guard method, bounded by the next. */
+    /** Static placement, including nested callback bodies; not native dispatch. */
     private static function method(string $name): string
     {
-        $code  = self::code(self::GUARD);
-        $start = strpos($code, 'function ' . $name . '(');
-        self::assertIsInt($start, $name . '() is gone from the guard');
-        $end = strpos($code, 'function ', $start + 10);
-        self::assertIsInt($end, 'a following method bounds the slice');
-
-        return substr($code, $start, $end - $start);
+        return GateOrder::body(self::code(self::GUARD), $name);
     }
 
     /**
@@ -195,20 +190,20 @@ final class AnnouncementPublicationGuardTest extends TestCase
      * this pins their order, so moving affirm() or the do_action above the
      * stillAuthorized() check (or below the block) fails.
      *
-     * @return iterable<string, array{string, string}>
+     * @return iterable<string, array{string, string, string, bool}>
      */
     public static function authorizedOnlyWork(): iterable
     {
-        yield 'scheduled promotion writes the marker' => ['vetoScheduledPublication', 'self::affirm('];
-        yield 'transition fires the published event'  => ['onTransition', "do_action('bcc_announcement_published'"];
+        yield 'locked promotion writes the marker' => ['publishDueUnderLock', 'self::affirm(', 'AnnouncementVisibility::authorScopeMatches(', true];
+        yield 'transition fires the published event' => ['onTransition', "do_action('bcc_announcement_published'", 'if (self::stillAuthorized(', false];
     }
 
     #[DataProvider('authorizedOnlyWork')]
-    public function testTheWorkSitsBehindTheAuthorityCheck(string $method, string $work): void
+    public function testTheWorkSitsBehindTheAuthorityCheck(string $method, string $work, string $gateNeedle, bool $earlyRefusal): void
     {
         $body = self::method($method);
 
-        $gate  = strpos($body, 'if (self::stillAuthorized(');
+        $gate  = strpos($body, $gateNeedle);
         $act   = strpos($body, $work);
         $block = strpos($body, 'self::block(');
 
@@ -216,21 +211,21 @@ final class AnnouncementPublicationGuardTest extends TestCase
         self::assertIsInt($act, $method . ': the work');
         self::assertIsInt($block, $method . ': the refusal');
         self::assertLessThan($act, $gate, $method . ': the authority check must come first');
-        self::assertLessThan($block, $act, $method . ': the work is the authorized branch, before the refusal');
+        if ($earlyRefusal) {
+            self::assertLessThan($act, $block, $method . ': a scope refusal occurs before any marker write');
+            self::assertStringContainsString('return;', substr($body, $block, $act - $block));
+        } else {
+            self::assertLessThan($block, $act, $method . ': the work is the authorized branch, before the refusal');
+        }
     }
 
-    /** stillAuthorized() answers from the authority's decision, not a default. */
+    /** Fresh power and immutable scope supply the answer; neither is optional. */
     public function testStillAuthorizedAnswersFromTheDecision(): void
     {
-        $body = self::method('stillAuthorized');
-
-        $decide = strpos($body, 'Authority::decide(');
-        $answer = strpos($body, '=== Authority::DECISION_OPERATOR');
-
-        self::assertIsInt($decide);
-        self::assertIsInt($answer);
-        self::assertLessThan($answer, $decide, 'the decision is read before it is compared');
-        self::assertStringNotContainsString('return true;', $body, 'no path is authorized without the decision');
+        self::assertStringContainsString('self::authorizedContext($post) !== null', self::method('stillAuthorized'));
+        $body = self::method('authorizedContext');
+        GateOrder::assertOrder($body, ['PagePowerAccess::read(', '->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS)', 'AnnouncementRepository::attributionsFor(', 'AnnouncementVisibility::authorScopeMatches('], 'current publication authority');
+        self::assertStringNotContainsString('return true;', $body);
     }
 
     /** An unreadable authority answer is not permission. */
@@ -335,12 +330,10 @@ final class AnnouncementPublicationGuardTest extends TestCase
         self::assertStringContainsString('function affirm(', $code);
         self::assertStringContainsString('META_AUTHORIZED_AT', $code);
 
-        // affirm() must be reached from the veto path, on the authorized branch.
-        $start = strpos($code, 'function vetoScheduledPublication(');
-        self::assertIsInt($start);
-        $body = substr($code, $start, 1200);
-        self::assertStringContainsString('stillAuthorized(', $body);
-        self::assertStringContainsString('self::affirm(', $body);
+        // Runtime domain controls exercise this production chain with explicit
+        // dependency doubles; actual WP functions/hooks are separate evidence.
+        GateOrder::assertOrder(self::method('vetoScheduledPublication'), ['PagePowerAccess::write(', 'self::publishDueUnderLock('], 'scheduled page lock');
+        GateOrder::assertOrder(self::method('publishDueUnderLock'), ['AnnouncementVisibility::authorScopeMatches(', 'self::withDeferredPublicationEvent(', 'self::affirm(', 'check_and_publish_future_post('], 'locked native promotion');
     }
 
     /**

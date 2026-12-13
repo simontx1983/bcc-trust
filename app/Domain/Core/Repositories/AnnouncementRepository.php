@@ -69,6 +69,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
@@ -76,6 +77,8 @@ use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Support\KeysetCursor;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository as ContentAttribution;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
@@ -85,12 +88,14 @@ if (!defined('ABSPATH')) {
 }
 
 /**
+ * @phpstan-import-type Attribution from ContentAttribution
  * @phpstan-type Row object{
  *     ID: int|numeric-string,
  *     post_title: string,
  *     post_excerpt: string,
  *     post_content: string,
  *     post_status: string,
+ *     post_type?: string,
  *     post_author: int|numeric-string,
  *     post_parent: int|numeric-string,
  *     post_date_gmt: string,
@@ -105,6 +110,64 @@ if (!defined('ABSPATH')) {
 final class AnnouncementRepository
 {
     use ProbesReads;
+
+    private const META_ACTIVITY_MODULE = '_bcc_activity_module';
+    private const TEAM_ACTIVITY_MODULE = 'page_announcement';
+
+    /** Store both immutable attribution and page classification while hidden. */
+    public function prepareTeamAttribution(int $announcementId, PagePowerContext $context): void
+    {
+        if ($context->postedRole() === null) {
+            throw new \InvalidArgumentException('Team attribution requires a team author.');
+        }
+        if ($this->findPreparedForActor($context->pageId, $context, $announcementId) === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'The hidden preparation row is unavailable.');
+        }
+        ContentAttribution::store($announcementId, $context);
+        if (!PostMetaRepository::replaceWithOneRow($announcementId, self::META_ACTIVITY_MODULE, self::TEAM_ACTIVITY_MODULE)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+        }
+        self::attributionsFor([$announcementId]);
+    }
+
+    /**
+     * One bounded paired read for a collection. Confirmed generic absence is
+     * legacy owner content only when no team classification contradicts it.
+     * @param list<int> $announcementIds
+     * @return array<int,Attribution|null>
+     * @throws RepositoryReadFailure
+     */
+    public static function attributionsFor(array $announcementIds): array
+    {
+        if ($announcementIds === []) {
+            return [];
+        }
+        $snapshots = ContentAttribution::forPosts($announcementIds);
+        $modules = PostMetaRepository::valuesOrUnknown($announcementIds, [self::META_ACTIVITY_MODULE]);
+        if ($modules === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+        }
+        foreach ($announcementIds as $id) {
+            if (!array_key_exists($id, $snapshots)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved attribution is unavailable.');
+            }
+            $snapshot = $snapshots[$id];
+            $values = $modules[$id][self::META_ACTIVITY_MODULE] ?? [];
+            if ($snapshot !== null && $snapshot['role'] !== null) {
+                if ($values === []) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+                }
+                foreach ($values as $value) {
+                    if ($value !== self::TEAM_ACTIVITY_MODULE) {
+                        throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+                    }
+                }
+            } elseif (in_array(self::TEAM_ACTIVITY_MODULE, $values, true)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+            }
+        }
+        return $snapshots;
+    }
 
     /**
      * §4.32.4 limits. `DEFAULT` when the caller sends none, `MAX` as the
@@ -540,15 +603,58 @@ final class AnnouncementRepository
         return $this->findForAuthor($pageId, $context->actorId, $announcementId);
     }
 
+    /**
+     * Internal write preparation only. Every member/detail collection keeps
+     * excluding this native state until the saved attribution is confirmed.
+     * @throws RepositoryException
+     */
+    public function findPreparedForActor(int $pageId, PagePowerContext $context, int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0 || !self::contextAllowsActor($pageId, $context)) {
+            return null;
+        }
+        $row = $this->findForAuthor($pageId, $context->actorId, $announcementId, true);
+        if ($row !== null && $row->post_status !== 'auto-draft') {
+            throw new RepositoryException('announcement_read_failed');
+        }
+        return $row;
+    }
+
+    /**
+     * Internal confirmation after an already-authorized native write. Unlike
+     * an authorization lookup, it observes changed author/page bindings so
+     * the writer can retire a marker on that exact saved announcement only.
+     * @throws RepositoryException
+     */
+    public function findWrittenAnnouncement(int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $sql = 'SELECT ' . $this->columns('NULL') . ', p.post_type
+                  FROM ' . $this->postsTable . ' p
+                  ' . $this->metaJoins() . '
+                 WHERE p.ID = %d AND p.post_type = %s
+                 LIMIT 1';
+        $row = $this->readSingleProjection($wpdb->prepare($sql, $announcementId, AnnouncementPostType::POST_TYPE));
+        if ($row !== null && ((int) $row->ID !== $announcementId
+            || !isset($row->post_type) || $row->post_type !== AnnouncementPostType::POST_TYPE)
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
+        return $row;
+    }
+
     /** @throws RepositoryException */
-    private function findForAuthor(int $pageId, int $authorId, int $announcementId): ?\stdClass
+    private function findForAuthor(int $pageId, int $authorId, int $announcementId, bool $preparation = false): ?\stdClass
     {
         $where = [
             'p.post_type = %s',
             'p.post_parent = %d',
             'p.ID = %d',
             'p.post_author = %d',
-            "p.post_status <> 'auto-draft'",
+            $preparation ? "p.post_status = 'auto-draft'" : "p.post_status <> 'auto-draft'",
         ];
 
         return $this->findOne(
@@ -590,7 +696,22 @@ final class AnnouncementRepository
         // present as "no such announcement" — the route turns null into a
         // 404, and a 404 caused by a DB fault is indistinguishable from a
         // genuine one.
-        $rows = self::trustedRows($wpdb->prepare($sql, ...$params));
+        $row = $this->readSingleProjection($wpdb->prepare($sql, ...$params));
+        if ($row !== null) {
+            self::verifyBinding($row, $pageId, $authorId, $announcementId);
+        }
+        return $row;
+    }
+
+    /**
+     * Every returned field is checked by requireProjectedRow below.
+     * @return (\stdClass&Row)|null
+     * @throws RepositoryException
+     */
+    private function readSingleProjection(string $sql): ?\stdClass
+    {
+        global $wpdb;
+        $rows = self::trustedRows($sql);
         if ($rows === null || !is_array($wpdb->last_result)) {
             throw new RepositoryException('announcement_read_failed');
         }
@@ -599,7 +720,6 @@ final class AnnouncementRepository
         }
         $row = $rows[0];
         self::requireProjectedRow($row);
-        self::verifyBinding($row, $pageId, $authorId, $announcementId);
         return $row;
     }
 
@@ -1012,6 +1132,7 @@ final class AnnouncementRepository
             || !is_string($row->post_excerpt ?? null)
             || !is_string($row->post_content ?? null)
             || !is_string($row->post_status ?? null)
+            || (property_exists($row, 'post_type') && !is_string($row->post_type))
             || (!is_int($row->post_author ?? null) && (!is_string($row->post_author ?? null) || !is_numeric($row->post_author)))
             || (!is_int($row->post_parent ?? null) && (!is_string($row->post_parent ?? null) || !is_numeric($row->post_parent)))
             || !is_string($row->post_date_gmt ?? null)

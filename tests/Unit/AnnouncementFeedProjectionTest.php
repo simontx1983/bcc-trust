@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -283,11 +284,13 @@ final class AnnouncementFeedProjectionTest extends TestCase
      *
      * ⚠⚠ CORRECTED: an earlier version of this docblock said this was ALSO
      * what makes "edits do not bump the feed" true. It is not.
-     * {@see testAnEditFiresNoEventAtAll()} carries the real reason, and a
+     * {@see testEditWrapperDoesNotEmitPublicationDirectly()} pins the direct
+     * emission boundary; runtime lifecycle cases prove ordinary edits do not
+     * emit and an overdue scheduled edit may publish once. A
      * mutation control proved the difference: disabling this check broke no
      * case until a RE-DELIVERY case was added, because nothing in the suite
-     * fired the event twice on a projectable row — and an edit cannot, since
-     * it emits no event. The live probe's L7 now covers it.
+     * fired the event twice on a projectable row. The live probe's L7 covers
+     * redelivery separately from the ordinary-edit no-event control.
      */
     public function testTheIdempotencyCheckPrecedesTheInsert(): void
     {
@@ -319,19 +322,13 @@ final class AnnouncementFeedProjectionTest extends TestCase
     }
 
     /**
-     * ⚠⚠ THE REAL REASON "EDITS DO NOT BUMP THE FEED" HOLDS: `edit()` emits no
-     * event at all.
-     *
-     * It returns through `readBackOrFail()` and never reaches
-     * `finishPublicationWrite()`, which is the only place the direct-publish
-     * event is fired. So the edit path never arrives at the projection, let
-     * alone at its idempotency check.
-     *
-     * This case exists because the opposite was documented, and a reader who
-     * believed it could move the event into `edit()` thinking idempotency
-     * protected feed position.
+     * Static direct-emission placement in the compatibility wrapper only.
+     * Runtime lifecycle cases separately prove an ordinary published-row edit
+     * emits nothing and native future-to-publish normalization during a
+     * scheduled edit emits once after the saved-state proof. Idempotency is
+     * not the reason ordinary edits leave the feed position unchanged.
      */
-    public function testAnEditFiresNoEventAtAll(): void
+    public function testEditWrapperDoesNotEmitPublicationDirectly(): void
     {
         $body = self::body(self::SERVICE, 'edit');
 
@@ -354,7 +351,7 @@ final class AnnouncementFeedProjectionTest extends TestCase
      */
     public function testAPublishedRowCannotBeRescheduled(): void
     {
-        $body = self::body(self::SERVICE, 'edit');
+        $body = self::writeActionBody('edit');
 
         self::assertStringContainsString('STATUS_FUTURE', $body, 'the re-schedule gate must test for future');
         self::assertStringContainsString('ERR_CONFLICT', $body, 'and refuse with a conflict otherwise');
@@ -535,7 +532,7 @@ final class AnnouncementFeedProjectionTest extends TestCase
     /** §4.32.13 — archive "withdraws the feed activity", only once confirmed. */
     public function testTheArchivedEventFiresOnlyAfterArchivalIsConfirmed(): void
     {
-        $body = self::body(self::SERVICE, 'archive');
+        $body = self::writeActionBody('archive');
 
         $fire = strpos($body, "do_action('bcc_announcement_archived'");
         self::assertIsInt($fire, 'archive must withdraw the activity');
@@ -546,6 +543,17 @@ final class AnnouncementFeedProjectionTest extends TestCase
             $before,
             'the withdrawal must follow the archival read-back, not precede it'
         );
+    }
+
+    /** Static wrapper placement; runtime lifecycle cases exercise both paths. */
+    private static function writeActionBody(string $method): string
+    {
+        $code = self::code(self::SERVICE);
+        $action = $method . 'Action';
+        $body = GateOrder::bodyThroughInstanceCall($code, $method, $action);
+        GateOrder::bodyThroughInstanceCall($code, $method . 'ForMember', $action);
+
+        return $body;
     }
 
     // ── 9. the subscriptions ─────────────────────────────────────────────

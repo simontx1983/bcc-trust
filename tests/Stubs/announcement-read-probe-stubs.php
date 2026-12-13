@@ -10,15 +10,19 @@ final class AnnouncementReadProbeDb
     public mixed $rows = [];
     public bool $readable = true;
     public int $queries = 0;
+    public string $sql = '';
+    public array $parameters = [];
 
     public function prepare(string $sql, mixed ...$values): string
     {
+        $this->parameters = $values;
         return $sql;
     }
 
     public function query(string $sql): int|false
     {
         $this->queries++;
+        $this->sql = $sql;
         if (!$this->readable) {
             return false;
         }

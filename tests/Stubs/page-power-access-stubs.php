@@ -54,6 +54,26 @@ namespace BCC\Trust\Core\Support {
 namespace BCC\Trust\Onchain\Services {
     final class ValidatorPageOperatorAuthority
     {
+        public const DECISION_OPERATOR = 'operator';
+        public const DECISION_DENIED = 'denied';
+        public const PUBLIC_REASON = 'not_claimer';
+
+        /** Legacy tuple compatibility for actual announcement adapters. */
+        public static function decide(int $pageId, int $viewerId): array
+        {
+            \PagePowerWorld::$calls[] = 'legacy-authority:' . $pageId . ':' . $viewerId;
+            if (\PagePowerWorld::$readFails) {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'unavailable');
+            }
+            $reason = $viewerId <= 0 ? 'auth_required'
+                : (($pageId <= 0 || !\PagePowerWorld::$validator || !\PagePowerWorld::$published) ? 'not_a_validator_page'
+                : (\PagePowerWorld::$ambiguous ? 'claim_ambiguous'
+                : (\PagePowerWorld::$owner === null ? 'claim_absent'
+                : (\PagePowerWorld::$owner !== $viewerId ? self::PUBLIC_REASON : null))));
+            return ['decision' => $reason === null ? self::DECISION_OPERATOR : self::DECISION_DENIED,
+                'reason' => $reason, 'operator_user_id' => $reason === null ? $viewerId : null];
+        }
+
         public static function isValidatorPage(int $pageId): bool
         {
             \PagePowerWorld::$calls[] = 'validator:' . $pageId;

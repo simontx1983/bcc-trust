@@ -45,6 +45,9 @@ final class AnnouncementReadProbeTest extends TestCase
         $author = $arguments[1] instanceof PagePowerContext ? $arguments[1]->actorId
             : (is_array($arguments[1]) ? $arguments[1]['operator_user_id'] : 7);
         $row = self::row((string) $author);
+        if ($method === 'findPreparedForActor') {
+            $row->post_status = 'auto-draft';
+        }
         $GLOBALS['wpdb']->rows = [$row];
         $result = $this->repository()->$method(...$arguments);
         self::assertSame($row, str_starts_with($method, 'find') ? $result : $result['rows'][0]);
@@ -80,6 +83,61 @@ final class AnnouncementReadProbeTest extends TestCase
         $GLOBALS['wpdb']->rows = null;
         $this->expectException(RepositoryException::class);
         $this->repository()->listActive(10, 25, null);
+    }
+
+    public function testPreparationReadIsBoundedToTheHiddenActorRow(): void
+    {
+        $actor = new PagePowerContext(7, 10, 22, 'administrator', true, []);
+        $row = self::row();
+        $row->post_status = 'auto-draft';
+        $GLOBALS['wpdb']->rows = [$row];
+        self::assertSame($row, $this->repository()->findPreparedForActor(10, $actor, 80));
+        self::assertStringContainsString("p.post_status = 'auto-draft'", $GLOBALS['wpdb']->sql);
+        self::assertStringContainsString('p.post_author = %d', $GLOBALS['wpdb']->sql);
+        self::assertStringContainsString('p.post_parent = %d', $GLOBALS['wpdb']->sql);
+        self::assertStringContainsString('p.ID = %d', $GLOBALS['wpdb']->sql);
+        self::assertStringContainsString('LIMIT 1', $GLOBALS['wpdb']->sql);
+        self::assertSame(['bcc_announcement', 10, 80, 7], $GLOBALS['wpdb']->parameters);
+    }
+
+    public function testPreparationRejectsANonHiddenRawProducerRow(): void
+    {
+        $GLOBALS['wpdb']->rows = [self::row()];
+        $this->expectException(RepositoryException::class);
+        $this->repository()->findPreparedForActor(10, new PagePowerContext(7, 10, 22, 'administrator', true, []), 80);
+    }
+
+    public function testPreparationCannotQueryThroughADifferentPageContext(): void
+    {
+        self::assertNull($this->repository()->findPreparedForActor(10, new PagePowerContext(7, 11, 22, 'administrator', true, []), 80));
+        self::assertSame(0, $GLOBALS['wpdb']->queries);
+    }
+
+    public function testFinalLookupObservesTheExactTypedRowWithoutHidingChangedBindings(): void
+    {
+        $row = self::row('23');
+        $row->post_type = 'bcc_announcement';
+        $row->post_parent = '11';
+        $GLOBALS['wpdb']->rows = [$row];
+        self::assertSame($row, $this->repository()->findWrittenAnnouncement(80));
+        self::assertSame([80, 'bcc_announcement'], $GLOBALS['wpdb']->parameters);
+        self::assertStringContainsString('p.ID = %d AND p.post_type = %s', $GLOBALS['wpdb']->sql);
+        self::assertStringNotContainsString('p.post_author =', $GLOBALS['wpdb']->sql);
+    }
+
+    #[DataProvider('invalidFinalRows')]
+    public function testFinalLookupCannotAdmitAMissingWrongOrMalformedTypeOrId(string $field, mixed $value): void
+    {
+        $row = self::row();
+        if ($field !== 'missing') { $row->post_type = 'bcc_announcement'; $row->{$field} = $value; }
+        $GLOBALS['wpdb']->rows = [$row];
+        $this->expectException(RepositoryException::class);
+        $this->repository()->findWrittenAnnouncement(80);
+    }
+
+    public static function invalidFinalRows(): array
+    {
+        return [['missing', null], ['post_type', 'post'], ['post_type', ['unexpected']], ['ID', '81']];
     }
 
     #[DataProvider('mismatchedBindings')]
@@ -124,6 +182,7 @@ final class AnnouncementReadProbeTest extends TestCase
             ['findPublic', [10, 80]],
             ['findForOwner', [10, $owner, 80]],
             ['findForActor', [10, $actor, 80]],
+            ['findPreparedForActor', [10, $actor, 80]],
             ['listForOwner', [10, $owner, ['draft'], 25, null]],
             ['listForActor', [10, $actor, ['draft'], 25, null]],
             ['listActive', [10, 25, null]],

@@ -258,15 +258,10 @@ final class AnnouncementsEndpoint
     /**
      * `GET /validators/:pageId/announcements`
      *
-     * ⚠⚠ Takes no viewer into account AT ALL. §4.32.11: the public list is
-     * published public data only, for every viewer **including the
-     * resolved operator**. `AnnouncementViewService::publicPage()` has no
-     * viewer parameter, so there is nothing here to pass even if this
-     * handler wanted to.
-     *
-     * That is what makes the response cacheable without a viewer
-     * component — hence `public, max-age=60` rather than the
-     * `private, no-store` an authed surface takes.
+     * The public projection has no private capabilities or personal poster
+     * identity. The adapter still applies the actual viewer's page visibility.
+     * Responses use no-store and vary on Authorization/Cookie; no public TTL
+     * is implied by a generic row projection.
      */
     public function publicList(WP_REST_Request $request): WP_REST_Response
     {
