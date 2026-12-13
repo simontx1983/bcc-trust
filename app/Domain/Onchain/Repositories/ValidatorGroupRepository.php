@@ -457,30 +457,53 @@ final class ValidatorGroupRepository {
      */
     public static function readMinStakeValuesStrict(int $groupId): array
     {
-        if ($groupId <= 0) {
-            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Minimum requires a positive group.');
-        }
-        global $wpdb;
-        $rows = PostMetaRepository::valuesOrUnknown([$groupId], [self::META_MIN_STAKE]);
-        if ($rows === null || !is_array($wpdb->last_result)) {
-            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is unreadable.');
-        }
-        // The shared legacy reader normalizes row values. A mutation must
-        // additionally prove its immediate raw projection before using that
-        // normalized map, so malformed IDs/types cannot become valid data.
-        foreach ($wpdb->last_result as $row) {
-            if (!is_object($row) || self::reservationPositiveId($row->post_id ?? null) !== $groupId
-                || ($row->meta_key ?? null) !== self::META_MIN_STAKE || !is_string($row->meta_value ?? null)) {
-                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum projection is malformed or foreign.');
-            }
-        }
-        $values = $rows[$groupId][self::META_MIN_STAKE] ?? [];
+        $rows = self::gateValuesStrict($groupId, [self::META_MIN_STAKE]);
+        $values = $rows[self::META_MIN_STAKE] ?? [];
         foreach ($values as $value) {
             if (self::normalizeStoredMinStake($value) === null) {
                 throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is malformed.');
             }
         }
         return $values;
+    }
+
+    /**
+     * Actual saved gate values, without first-value or default projections.
+     * The writer proves required presence and exact expected bytes.
+     *
+     * @return array<string,list<string>>
+     * @throws RepositoryReadFailure
+     */
+    public static function readGateValuesStrict(int $groupId): array
+    {
+        return self::gateValuesStrict($groupId, self::GATE_META_KEYS);
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<string,list<string>>
+     * @throws RepositoryReadFailure
+     */
+    private static function gateValuesStrict(int $groupId, array $keys): array
+    {
+        if ($groupId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Gate values require a positive group.');
+        }
+        global $wpdb;
+        $rows = PostMetaRepository::valuesOrUnknown([$groupId], $keys);
+        if ($rows === null || !is_array($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored gate values are unreadable.');
+        }
+        // The shared legacy reader normalizes row values. A mutation must
+        // additionally prove its immediate raw projection before using that
+        // normalized map, so malformed IDs/types cannot become valid data.
+        foreach ($wpdb->last_result as $row) {
+            if (!is_object($row) || self::reservationPositiveId($row->post_id ?? null) !== $groupId
+                || !in_array($row->meta_key ?? null, $keys, true) || !is_string($row->meta_value ?? null)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored gate projection is malformed or foreign.');
+            }
+        }
+        return $rows[$groupId] ?? [];
     }
 
     /** The existing stored-value recognition, without a display fallback. */
