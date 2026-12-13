@@ -68,6 +68,35 @@ final class PagePowerAccessTest extends TestCase
         self::assertTrue(PagePowerAccess::allowed(self::PAGE, self::ACTOR, P::POWER_EDIT_LINKS));
     }
 
+    public function testPairedReadsConsumeTheStrictEligibilitySeamWithoutLegacyFallback(): void
+    {
+        $key = self::PAGE . ':' . self::ACTOR;
+        $facts = PagePowerAccess::readForPairs([['page_id' => self::PAGE, 'user_id' => self::ACTOR]]);
+        self::assertTrue($facts['contexts'][$key]?->may(P::POWER_REPLY_REVIEWS));
+        self::assertContains('strict-eligibility', \PagePowerWorld::$calls);
+        self::assertNotContains('legacy-eligibility', \PagePowerWorld::$calls);
+    }
+
+    public function testUnknownPairedEligibilityCannotProduceAPartialOwnerOrTeamContext(): void
+    {
+        \PagePowerWorld::$batchEligibilityUnknown = true;
+        $this->expectException(RepositoryReadFailure::class);
+        PagePowerAccess::readForPairs([
+            ['page_id' => self::PAGE, 'user_id' => 601],
+            ['page_id' => self::PAGE, 'user_id' => self::ACTOR],
+        ]);
+    }
+
+    public function testKnownIneligiblePairDoesNotUseAnOwnerOrTeamFallback(): void
+    {
+        \PagePowerWorld::$eligible = false;
+        $facts = PagePowerAccess::readForPairs([
+            ['page_id' => self::PAGE, 'user_id' => 601],
+            ['page_id' => self::PAGE, 'user_id' => self::ACTOR],
+        ]);
+        self::assertSame([self::PAGE . ':601' => null, self::PAGE . ':' . self::ACTOR => null], $facts['contexts']);
+    }
+
     public function testReconfirmationRestrictsOnlyTheDelegatorReachingTools(): void
     {
         \PagePowerWorld::$role = 'administrator';

@@ -464,7 +464,7 @@ namespace BCC\Trust\Onchain\Services {
         }
 
         /** @param list<int> $ids @return array<int,bool> */
-        public static function eligibleMany(array $ids): array
+        public static function eligibleManyForPagePowersStrict(array $ids): ?array
         {
             \ReplyWorld::$powerBatchCalls[] = 'eligible';
             $out = [];

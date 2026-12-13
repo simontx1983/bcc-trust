@@ -8,6 +8,7 @@ namespace {
         public static bool $validator = true;
         public static bool $published = true;
         public static bool $eligible = true;
+        public static bool $batchEligibilityUnknown = false;
         public static bool $pageVisible = true;
         public static ?string $role = 'representative';
         public static bool $reconfirmed = true;
@@ -26,6 +27,7 @@ namespace {
             self::$validator = true;
             self::$published = true;
             self::$eligible = true;
+            self::$batchEligibilityUnknown = false;
             self::$pageVisible = true;
             self::$role = 'representative';
             self::$reconfirmed = true;
@@ -48,6 +50,15 @@ namespace BCC\Trust\Core\Support {
             \PagePowerWorld::$calls[] = 'visible:' . $pageId . ':' . $viewerId . ':' . ($viewerIsExempt === false ? 'no-exemption' : 'request-exemption');
             return \PagePowerWorld::$pageVisible;
         }
+
+        public static function visiblePairs(array $pairs, array $publishedPages): array
+        {
+            $out = [];
+            foreach ($pairs as $pair) {
+                $out[$pair['page_id'] . ':' . $pair['user_id']] = isset($publishedPages[$pair['page_id']]) && \PagePowerWorld::$pageVisible;
+            }
+            return $out;
+        }
     }
 }
 
@@ -67,6 +78,18 @@ namespace BCC\Trust\Onchain\Services {
         {
             \PagePowerWorld::$calls[] = 'eligible:' . $actorId;
             return \PagePowerWorld::$eligible;
+        }
+
+        public static function eligibleMany(array $ids): array
+        {
+            \PagePowerWorld::$calls[] = 'legacy-eligibility';
+            return array_fill_keys($ids, \PagePowerWorld::$eligible);
+        }
+
+        public static function eligibleManyForPagePowersStrict(array $ids): ?array
+        {
+            \PagePowerWorld::$calls[] = 'strict-eligibility';
+            return \PagePowerWorld::$batchEligibilityUnknown ? null : array_fill_keys($ids, \PagePowerWorld::$eligible);
         }
     }
 
@@ -93,6 +116,11 @@ namespace BCC\Trust\Onchain\Services {
         {
             \PagePowerWorld::$calls[] = 'settings:' . $pageId;
             return \PagePowerWorld::$settings;
+        }
+
+        public static function readMany(array $ids): ?array
+        {
+            return \PagePowerWorld::$settings === null ? null : array_fill_keys($ids, \PagePowerWorld::$settings);
         }
     }
 }
@@ -139,6 +167,22 @@ namespace BCC\Trust\Onchain\Repositories {
                 'state' => \PagePowerWorld::$ambiguous ? self::OPERATOR_AMBIGUOUS : (\PagePowerWorld::$owner === null ? self::OPERATOR_UNCLAIMED : self::OPERATOR_RESOLVED),
                 'user_id' => \PagePowerWorld::$owner,
             ];
+        }
+
+        public static function resolveVerifiedOperatorForPagesStrict(array $ids): array
+        {
+            $out = [];
+            foreach ($ids as $id) { $out[$id] = self::resolveVerifiedOperatorForPageStrict($id); }
+            return $out;
+        }
+
+        public static function activeTeamMembershipsForPairsStrict(array $pairs): array
+        {
+            $out = [];
+            foreach ($pairs as $pair) {
+                $out[$pair['page_id'] . ':' . $pair['user_id']] = ['role' => \PagePowerWorld::$role, 'reconfirmed' => \PagePowerWorld::$reconfirmed];
+            }
+            return $out;
         }
     }
 }

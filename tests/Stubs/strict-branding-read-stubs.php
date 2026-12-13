@@ -8,6 +8,7 @@ namespace {
     {
         public string $prefix = 'wp_';
         public string $users = 'wp_users';
+        public string $usermeta = 'wp_usermeta';
         public string $posts = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';

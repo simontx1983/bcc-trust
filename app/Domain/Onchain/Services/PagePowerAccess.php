@@ -121,7 +121,10 @@ final class PagePowerAccess
             $ownerIds[$page] = self::ownerId($owner);
         }
         $actors = array_values(array_unique(array_column($validatorPairs, 'user_id')));
-        $eligible = ValidatorLinkTargetCheck::eligibleMany($actors);
+        $eligible = ValidatorLinkTargetCheck::eligibleManyForPagePowersStrict($actors);
+        if ($eligible === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Member authority eligibility is unavailable.');
+        }
         $members = ClaimRepository::activeTeamMembershipsForPairsStrict(array_values($validatorPairs));
         $delegatedPairs = [];
         $settingsPages = [];
