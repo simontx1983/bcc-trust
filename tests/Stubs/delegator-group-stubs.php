@@ -121,6 +121,55 @@ namespace {
         }
     }
 
+    // The Core explicit-owner adapter inserts a draft before loading the
+    // existing-ID SDK model. These are database-backed WordPress doubles,
+    // not an installed WordPress/PeepSo runtime claim.
+    if (!function_exists('wp_insert_post')) {
+        function wp_insert_post(array $data, bool $returnError = false)
+        {
+            $wpdb = $GLOBALS['wpdb'];
+            if (($data['post_type'] ?? '') === 'peepso-group') {
+                $GLOBALS['__bcc_group_creates'][] = [
+                    'owner_id' => $data['post_author'] ?? 0,
+                    'name' => $data['post_title'] ?? '',
+                    'description' => $data['post_content'] ?? '',
+                    'privacy' => $data['meta_input']['peepso_group_privacy'] ?? null,
+                ];
+                $hook = $GLOBALS['__bcc_group_on_create'] ?? null;
+                if (is_callable($hook)) { $hook(); }
+            }
+            $saved = $wpdb->insert($wpdb->posts, [
+                'post_author' => $data['post_author'] ?? 0,
+                'post_title' => $data['post_title'] ?? '',
+                'post_name' => 'group-' . count($GLOBALS['__bcc_group_creates'] ?? []),
+                'post_content' => $data['post_content'] ?? '',
+                'post_type' => $data['post_type'] ?? 'post',
+                'post_status' => $data['post_status'] ?? 'draft',
+            ]);
+            if ($saved === false) { return $returnError ? new \WP_Error('fixture_insert_failed') : 0; }
+            $id = (int) $wpdb->insert_id;
+            $GLOBALS['__bcc_group_inserted_ids'][] = $id;
+            foreach ($data['meta_input'] ?? [] as $key => $value) { update_post_meta($id, $key, $value); }
+            $hook = $GLOBALS['__bcc_group_after_insert'] ?? null;
+            if (is_callable($hook)) { $hook($id); }
+            return $id;
+        }
+    }
+
+    if (!function_exists('wp_update_post')) {
+        function wp_update_post(array $data, bool $returnError = false)
+        {
+            $wpdb = $GLOBALS['wpdb'];
+            $id = (int) ($data['ID'] ?? 0);
+            $fields = array_intersect_key($data, array_flip(['post_author', 'post_title', 'post_content', 'post_status', 'post_name', 'post_type']));
+            $saved = $id > 0 && $fields !== [] ? $wpdb->update($wpdb->posts, $fields, ['ID' => $id]) : false;
+            if ($saved === false) { return $returnError ? new \WP_Error('fixture_update_failed') : 0; }
+            $hook = $GLOBALS['__bcc_group_on_publish'] ?? null;
+            if (($data['post_status'] ?? '') === 'publish' && is_callable($hook)) { $hook($id); }
+            return $id;
+        }
+    }
+
     /**
      * Writes what PeepSo's constructor writes that the code under test reads
      * back: the post, and the owner's member row.
@@ -151,6 +200,7 @@ namespace {
                     'post_title'   => (string) $data['name'],
                     'post_name'    => 'group-' . count($GLOBALS['__bcc_group_creates']),
                     'post_content' => (string) $data['description'],
+                    'post_author'  => (int) $data['owner_id'],
                     'post_type'    => 'peepso-group',
                     'post_status'  => 'publish',
                 ]);
@@ -173,28 +223,36 @@ namespace {
     if (!class_exists('PeepSoGroupUser', false)) {
         class PeepSoGroupUser
         {
-            public function __construct(private int $groupId, private int $userId)
+            public function __construct(private int $groupId, private int $userId, ?PeepSoGroup $group = null)
             {
             }
 
-            public function member_join(): void
+            public function member_join(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
+                return $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
                     'gm_group_id'    => $this->groupId,
                     'gm_user_id'     => $this->userId,
                     'gm_user_status' => 'member',
-                ]);
+                ]) !== false;
             }
 
-            public function member_leave(): void
+            public function member_modify(string $role): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->query($wpdb->prepare(
+                return $wpdb->update($wpdb->prefix . 'peepso_group_members', ['gm_user_status' => $role], [
+                    'gm_group_id' => $this->groupId, 'gm_user_id' => $this->userId,
+                ]) !== false;
+            }
+
+            public function member_leave(): bool
+            {
+                $wpdb = $GLOBALS['wpdb'];
+                return $wpdb->query($wpdb->prepare(
                     "DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id = %d AND gm_user_id = %d",
                     $this->groupId,
                     $this->userId
-                ));
+                )) !== false;
             }
         }
     }

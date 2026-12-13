@@ -1546,7 +1546,6 @@ final class PostWritePinInventoryTest extends TestCase
             [
                 'app/Domain/Onchain/Services/GatedGroupProvisioningService.php',
                 'app/Domain/Onchain/Services/HallProvisioningService.php',
-                'app/Domain/Onchain/Services/ValidatorGroupProvisioningService.php',
             ],
             $found,
             'a 2-argument `new PeepSoGroup(` appeared in a file this list does not name'
