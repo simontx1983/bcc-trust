@@ -36,6 +36,7 @@ namespace BCC\Trust\Core\Support;
 use BCC\Core\Repositories\PeepSoFollowerRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\PeepSoPageRepository;
+use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\GitHubRepository;
@@ -45,14 +46,83 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Repositories\XRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\AdminValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
+/** @phpstan-import-type UserRef from ValidatorContentAttribution */
 final class MemberSummaryPrefetcher
 {
+    /**
+     * Optional poster references for the ACTUAL request viewer. Admission and
+     * names stay in the existing profile policy/identity producers. Call once
+     * per response, never once per row; missing facts leave a generic byline.
+     *
+     * @param list<int> $userIds
+     * @return array<int,UserRef>
+     */
+    public static function visibleUserRefs(array $userIds, int $viewerId): array
+    {
+        if ($viewerId <= 0 || $userIds === [] || count($userIds) > 100
+            || !function_exists('get_current_user_id') || $viewerId !== get_current_user_id()
+        ) {
+            return [];
+        }
+        $requested = [];
+        foreach ($userIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                return [];
+            }
+            $requested[$id] = true;
+        }
+        try {
+            $visible = ProfileAccess::filterVisible(array_keys($requested), false);
+            $admitted = [];
+            foreach ($visible as $id) {
+                if (!isset($requested[$id]) || isset($admitted[$id])) {
+                    return [];
+                }
+                $admitted[$id] = true;
+            }
+            if ($admitted === []) {
+                return [];
+            }
+            $ids = array_keys($admitted);
+            $rows = AdminValidatorRepository::usersStrictOrUnknown($ids);
+            if ($rows === null) {
+                return [];
+            }
+            PrivacySettings::prime($ids);
+            try {
+                $avatars = PeepSoMediaCache::cachedAvatarUrls($ids);
+            } catch (\Throwable) {
+                // Optional cosmetic detail cannot initialize a native user or
+                // invalidate an identity already admitted by the profile gate.
+                $avatars = [];
+            }
+            $out = [];
+            foreach ($admitted as $id => $_allowed) {
+                $row = $rows[$id] ?? null;
+                if ($row === null) {
+                    continue;
+                }
+                $handle = PublicIdentity::handle($id, $row['handle']);
+                $out[$id] = ValidatorContentAttribution::userRef([
+                    'id' => $id,
+                    'handle' => $handle,
+                    'display_name' => PublicIdentity::visibleName($id, $row['display_name'], $row['user_login'], $handle, $viewerId),
+                    'avatar_url' => $avatars[$id] ?? '',
+                ]);
+            }
+            return $out;
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+    }
+
     /**
      * Prime the per-user-signal map UserViewService reads on
      * `getSummary($userId, $viewerId, $prefetched)`.

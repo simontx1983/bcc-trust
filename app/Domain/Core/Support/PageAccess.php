@@ -109,6 +109,33 @@ final class PageAccess
     }
 
     /**
+     * Explicit-actor list variant: only the existing actual-author bypass
+     * plus Core's canonical privacy verdict. Never the request admin's bypass.
+     *
+     * @param list<array{page_id:int,user_id:int}> $pairs
+     * @param array<int,int> $pageAuthors strict published-page facts
+     * @return array<string,bool>|null
+     */
+    public static function visiblePairs(array $pairs, array $pageAuthors): ?array
+    {
+        if (count($pairs) > 500 || count($pageAuthors) > 100) {
+            return null;
+        }
+        $remaining = [];
+        $out = [];
+        foreach ($pairs as $pair) {
+            $key = $pair['page_id'] . ':' . $pair['user_id'];
+            if (self::isPageAuthor($pageAuthors[$pair['page_id']] ?? 0, $pair['user_id'])) {
+                $out[$key] = true;
+            } else {
+                $remaining[] = $pair;
+            }
+        }
+        $privacy = PeepSoPagePrivacy::visiblePairs($remaining);
+        return $privacy === null ? null : $out + $privacy;
+    }
+
+    /**
      * Of $pageIds, the ones $viewerId may see: in input order, each id once.
      * The verdict for each is exactly viewerMaySeeId()'s.
      *
@@ -169,12 +196,17 @@ final class PageAccess
 
     private static function decide(int $pageId, int $authorId, int $viewerId, ?bool $viewerIsExempt = null): bool
     {
-        if ($viewerId > 0 && $authorId === $viewerId) {
+        if (self::isPageAuthor($authorId, $viewerId)) {
             return true;
         }
         if ($viewerIsExempt ?? ProfileAccess::viewerIsExemptFromVisibility()) {
             return true;
         }
         return PeepSoPagePrivacy::isVisibleTo($pageId, $viewerId);
+    }
+
+    private static function isPageAuthor(int $authorId, int $viewerId): bool
+    {
+        return $viewerId > 0 && $authorId === $viewerId;
     }
 }

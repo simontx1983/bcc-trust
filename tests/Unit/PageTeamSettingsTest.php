@@ -108,4 +108,30 @@ final class PageTeamSettingsTest extends TestCase
         self::assertNull(PageTeamSettings::read(0));
         self::assertSame([], PostMetaRepository::$calls);
     }
+
+    public function testTheBatchUsesTheSameStrictestFoldAndConfirmedAbsenceAsSingleReads(): void
+    {
+        self::stored([
+            json_encode(['roles' => ['representative' => ['reply_reviews' => true]]], JSON_THROW_ON_ERROR),
+            json_encode(['roles' => ['representative' => ['reply_reviews' => false]]], JSON_THROW_ON_ERROR),
+        ]);
+        PostMetaRepository::$answers[self::PAGE + 1] = [PageTeamSettings::META_KEY => []];
+        PostMetaRepository::$answers[self::PAGE + 2] = [PageTeamSettings::META_KEY => ['{broken']];
+        $batch = PageTeamSettings::readMany([self::PAGE, self::PAGE + 1, self::PAGE + 2]);
+        self::assertNotNull($batch);
+        self::assertSame(PageTeamSettings::read(self::PAGE), $batch[self::PAGE]);
+        self::assertFalse($batch[self::PAGE]['representative']['reply_reviews']);
+        self::assertSame([], $batch[self::PAGE + 1]);
+        self::assertNull($batch[self::PAGE + 2]);
+    }
+
+    public function testAnUnavailableOrOutOfBoundBatchCannotSupplyDefaultGrants(): void
+    {
+        PostMetaRepository::$failAll = true;
+        self::assertNull(PageTeamSettings::readMany([self::PAGE]));
+        PostMetaRepository::reset();
+        self::assertNull(PageTeamSettings::readMany([0]));
+        self::assertNull(PageTeamSettings::readMany(range(1, 101)));
+        self::assertSame([], PostMetaRepository::$calls);
+    }
 }

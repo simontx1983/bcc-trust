@@ -570,9 +570,10 @@ if (!function_exists('update_post_meta')) {
         }
 
         return $wpdb->query($wpdb->prepare(
-            "UPDATE `{$wpdb->postmeta}` SET meta_value = %s WHERE meta_id = %d",
+            "UPDATE `{$wpdb->postmeta}` SET meta_value = %s WHERE post_id = %d AND meta_key = %s",
             (string) $value,
-            (int) $existing
+            $postId,
+            $key
         )) !== false;
     }
 }

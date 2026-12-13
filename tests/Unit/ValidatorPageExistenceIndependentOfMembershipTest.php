@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Tests\Unit;
 
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -259,14 +260,16 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
     /** The entity loader must not filter on status or chain activity either. */
     public function testTheClaimEntityLoaderHasNoStatusFilter(): void
     {
-        $repo = self::code(self::repository());
-        $from = strpos($repo, 'function getByIdWithChain');
-        self::assertNotFalse($from, 'getByIdWithChain must be present');
-        $body = substr($repo, $from, 1200);
+        $repo = GateOrder::code('app/Domain/Onchain/Repositories/ValidatorRepository.php');
+        $loader = GateOrder::body($repo, 'getByIdWithChain');
+        $query = GateOrder::body($repo, 'byIdWithChainSql');
 
-        self::assertStringContainsString('WHERE v.id = %d', $body);
-        self::assertStringNotContainsString('v.status =', $body);
-        self::assertStringNotContainsString('c.is_active', $body);
+        self::assertStringContainsString('self::byIdWithChainSql($validatorId,', $loader);
+        self::assertStringContainsString('WHERE v.id = %d', $query);
+        foreach ([$loader, $query] as $body) {
+            self::assertStringNotContainsString('v.status =', $body);
+            self::assertStringNotContainsString('c.is_active', $body);
+        }
     }
 
     // ── 5. the invariants this change must not disturb ─────────────────

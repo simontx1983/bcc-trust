@@ -5,6 +5,7 @@ namespace BCC\Trust\Onchain\Services;
 use BCC\Trust\Core\Repositories\PublicIndexRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\PagePowerReadRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -52,6 +53,117 @@ final class ValidatorLinkTargetCheck
             return false;
         }
 
+        return self::eligibleRole($role);
+    }
+
+    /**
+     * The same account/role/suspension facts for a bounded list. This reads
+     * directly for the invocation; it does not seed a write-authority cache.
+     *
+     * @param list<int> $userIds
+     * @return array<int,bool>
+     * @throws RepositoryReadFailure
+     */
+    public static function eligibleMany(array $userIds): array
+    {
+        if (!class_exists('PeepSoUser')) {
+            return [];
+        }
+        $roles = PagePowerReadRepository::accountRoles($userIds);
+        $suspended = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->suspendedAmongOrUnknown($userIds);
+        if ($suspended === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Member suspension facts are unavailable.');
+        }
+        $out = [];
+        foreach ($userIds as $id) {
+            $out[$id] = isset($roles[$id]) && self::eligibleRole($roles[$id]) && !in_array($id, $suspended, true);
+        }
+        return $out;
+    }
+
+    /** Same eligibility reducer, with strict bounded content-safety facts.
+     * @param list<int> $userIds
+     * @return array<int,bool>|null
+     */
+    public static function eligibleManyStrict(array $userIds): ?array
+    {
+        if (count($userIds) > 100
+            || array_filter($userIds, static fn(mixed $id): bool => filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== $id) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($userIds));
+        if ($ids === []) {
+            return [];
+        }
+        if (!class_exists('PeepSoUser')) {
+            return null;
+        }
+        try {
+            $roles = PagePowerReadRepository::accountRoles($ids);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+        $suspended = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->suspendedAmongStrictOrUnknown($ids);
+        if ($suspended === null) {
+            return null;
+        }
+        $out = [];
+        foreach ($ids as $id) {
+            $out[$id] = isset($roles[$id]) && self::eligibleRole($roles[$id]) && !in_array($id, $suspended, true);
+        }
+        return $out;
+    }
+
+    /**
+     * Invocation-only authority facts for the page-power pair bound. One
+     * strict role query is shared by at most five strict suspension chunks.
+     * The content-safety helper keeps its separate 100-actor bound.
+     *
+     * @param list<int> $userIds
+     * @return array<int,bool>|null
+     */
+    public static function eligibleManyForPagePowersStrict(array $userIds): ?array
+    {
+        if (count($userIds) > PagePowerReadRepository::MAX_PAIRS
+            || array_filter($userIds, static function (mixed $id): bool {
+                $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                return $parsed === false || $parsed !== $id;
+            }) !== []
+        ) {
+            return null;
+        }
+        $ids = array_values(array_unique($userIds));
+        if ($ids === []) {
+            return [];
+        }
+        if (!class_exists('PeepSoUser')) {
+            return null;
+        }
+        try {
+            $roles = PagePowerReadRepository::accountRoles($ids);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+        $userInfo = \BCC\Trust\Core\Plugin::instance()->userInfoRepository();
+        $suspended = [];
+        foreach (array_chunk($ids, 100) as $chunk) {
+            $known = $userInfo->suspendedAmongStrictOrUnknown($chunk);
+            if ($known === null) {
+                return null;
+            }
+            foreach ($known as $id) {
+                $suspended[$id] = true;
+            }
+        }
+        $out = [];
+        foreach ($ids as $id) {
+            $out[$id] = isset($roles[$id]) && self::eligibleRole($roles[$id]) && !isset($suspended[$id]);
+        }
+        return $out;
+    }
+
+    private static function eligibleRole(string $role): bool
+    {
         return $role !== '' && !in_array($role, PublicIndexRepository::UNLISTED_ROLES, true);
     }
 }

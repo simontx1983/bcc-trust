@@ -73,16 +73,69 @@ final class AdminValidatorRepository
         global $wpdb;
         $out = [];
         foreach (array_chunk(array_values(array_unique($ids)), 100) as $chunk) {
-            $ph = implode(',', array_fill(0, count($chunk), '%d'));
-            $rows = self::rows($wpdb->prepare("SELECT u.ID AS user_id, u.user_login, u.display_name, m.meta_value AS handle
-                FROM {$wpdb->users} u LEFT JOIN {$wpdb->usermeta} m ON m.umeta_id =
-                (SELECT MIN(h.umeta_id) FROM {$wpdb->usermeta} h WHERE h.user_id = u.ID AND h.meta_key = 'bcc_handle')
-                WHERE u.ID IN ({$ph}) LIMIT 100", ...$chunk), __FUNCTION__);
+            $rows = self::rows(self::usersSql($chunk, 100), __FUNCTION__);
             foreach ($rows as $row) {
                 $out[(int) $row['user_id']] = $row;
             }
         }
         return $out;
+    }
+
+    /** Strict basic facts only; public admission belongs to the caller.
+     * @param list<int> $ids
+     * @return array<int,array{user_id:int,user_login:string,display_name:string,handle:string|null}>|null
+     */
+    public static function usersStrictOrUnknown(array $ids): ?array
+    {
+        if (count($ids) > 100 || array_filter($ids, static function (mixed $id): bool {
+            $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            return $parsed === false || $parsed !== $id;
+        }) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($ids));
+        if ($ids === []) {
+            return [];
+        }
+        try {
+            $rows = self::runRead(self::usersSql($ids, count($ids) + 1), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+        global $wpdb;
+        $rawRows = $wpdb->last_result;
+        if (!is_array($rawRows) || count($rows) !== count($rawRows) || count($rawRows) > count($ids)) {
+            return null;
+        }
+        $out = [];
+        foreach ($rawRows as $row) {
+            if (!is_object($row)) {
+                return null;
+            }
+            $rawId = $row->user_id ?? null;
+            $id = (is_int($rawId) || (is_string($rawId) && preg_match('/^[1-9][0-9]*$/D', $rawId) === 1))
+                ? filter_var($rawId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+            if (!is_int($id) || !in_array($id, $ids, true) || isset($out[$id])
+                || !is_string($row->user_login ?? null) || !is_string($row->display_name ?? null)
+                || !property_exists($row, 'handle') || ($row->handle !== null && !is_string($row->handle))
+            ) {
+                return null;
+            }
+            $out[$id] = ['user_id' => $id, 'user_login' => $row->user_login,
+                'display_name' => $row->display_name, 'handle' => $row->handle];
+        }
+        return $out;
+    }
+
+    /** @param list<int> $ids */
+    private static function usersSql(array $ids, int $limit): string
+    {
+        global $wpdb;
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        return $wpdb->prepare("SELECT u.ID AS user_id, u.user_login, u.display_name, m.meta_value AS handle
+                FROM {$wpdb->users} u LEFT JOIN {$wpdb->usermeta} m ON m.umeta_id =
+                (SELECT MIN(h.umeta_id) FROM {$wpdb->usermeta} h WHERE h.user_id = u.ID AND h.meta_key = 'bcc_handle')
+                WHERE u.ID IN ({$ph}) LIMIT {$limit}", ...$ids);
     }
 
     /** @return list<int> */
