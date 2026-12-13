@@ -19,7 +19,12 @@ final class AnnouncementLifecycleWorld
     public static bool $failNativeWrite = false;
     public static ?\Closure $onNativeData = null;
     public static ?\Closure $afterNative = null;
+    public static ?\Closure $onMetadataWrite = null;
+    public static ?\Closure $onEvent = null;
+    public static bool $pinInventoryUnreadable = false;
     public static array $requestsDuringPublication = [];
+    public static bool $failPinRelease = false;
+    public static array $auditRows = [];
     public static int $nextId = 800;
 
     public static function reset(): void
@@ -30,7 +35,11 @@ final class AnnouncementLifecycleWorld
         self::$posts = self::$events = [];
         self::$unreadable = self::$failNativeWrite = false;
         self::$onNativeData = self::$afterNative = null;
+        self::$onMetadataWrite = self::$onEvent = null;
+        self::$pinInventoryUnreadable = false;
         self::$requestsDuringPublication = [];
+        self::$failPinRelease = false;
+        self::$auditRows = [];
         self::$nextId = 800;
         \BCC\Core\Repositories\PostMetaRepository::$rows = [];
         \BCC\Core\Repositories\PostMetaRepository::$writes = [];
@@ -78,8 +87,28 @@ final class AnnouncementLifecycleDb
 
     public function query(string $sql): int|false
     {
+        if (preg_match("/^SELECT RELEASE_LOCK\\('([^']+)'\\)/", $sql, $lock)) {
+            \PagePowerWorld::$calls[] = 'release:' . $lock[1];
+            if (AnnouncementLifecycleWorld::$failPinRelease) { throw new \RuntimeException('Pin release unavailable.'); }
+            return 1;
+        }
         \PagePowerWorld::$calls[] = 'read:announcement';
         if (AnnouncementLifecycleWorld::$unreadable) { return false; }
+        if (str_contains($sql, "m.meta_key = '_bcc_announcement_pinned_at'")) {
+            if (AnnouncementLifecycleWorld::$pinInventoryUnreadable) { return false; }
+            if (!preg_match('/p.post_parent\s*=\s*(\d+)/', $sql, $page)) {
+                throw new \RuntimeException('Unbound pin inventory fixture query.');
+            }
+            $this->last_result = [];
+            foreach (AnnouncementLifecycleWorld::$posts as $post) {
+                if ($post['post_type'] !== 'bcc_announcement' || (int) $post['post_parent'] !== (int) $page[1]) { continue; }
+                foreach (\BCC\Core\Repositories\PostMetaRepository::$rows[$post['ID']]['_bcc_announcement_pinned_at'] ?? [] as $_value) {
+                    $this->last_result[] = (object) ['ID' => $post['ID'], 'post_parent' => $post['post_parent'], 'post_type' => $post['post_type']];
+                }
+            }
+            if (preg_match('/LIMIT (\d+)/', $sql, $bound)) { $this->last_result = array_slice($this->last_result, 0, (int) $bound[1]); }
+            return count($this->last_result);
+        }
         if (!preg_match('/(?:p\.)?ID\s*=\s*(\d+)/', $sql, $match)) {
             throw new \RuntimeException('Unexpected lifecycle fixture query.');
         }
@@ -120,8 +149,19 @@ final class AnnouncementLifecycleDb
         return $this->last_result;
     }
 
+    public function get_col(?string $sql = null): array|false
+    {
+        if ($sql !== null && $this->query($sql) === false) { return false; }
+        return array_map(static fn (object $row): mixed => $row->ID, $this->last_result);
+    }
+
     public function insert(string $table, array $data, mixed $format = null): int|false
     {
+        if ($table === $this->prefix . 'bcc_trust_activity') {
+            AnnouncementLifecycleWorld::$auditRows[] = $data;
+            $this->insert_id = 1000 + count(AnnouncementLifecycleWorld::$auditRows);
+            return 1;
+        }
         if ($table !== $this->posts) { throw new \RuntimeException('Unexpected lifecycle fixture insert.'); }
         if (AnnouncementLifecycleWorld::$failNativeWrite) { return false; }
         $id = isset($data['ID']) ? (int) $data['ID'] : AnnouncementLifecycleWorld::$nextId++;

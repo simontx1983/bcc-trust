@@ -41,4 +41,13 @@ final class AnnouncementReadProbeDb
         if ($sql !== null) { $this->query($sql); }
         return $this->last_result;
     }
+
+    /** Mirrors the old convenience reader discarding query failure. */
+    public function get_col(?string $sql = null): array|false
+    {
+        if ($sql !== null && $this->query($sql) === false) { return false; }
+        return is_array($this->last_result)
+            ? array_map(static fn (mixed $row): mixed => is_object($row) ? ($row->ID ?? null) : null, $this->last_result)
+            : false;
+    }
 }

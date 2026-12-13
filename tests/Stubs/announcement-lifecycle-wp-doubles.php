@@ -22,12 +22,21 @@ function get_post_meta(int $id, string $key = '', bool $single = false): mixed
 }
 function update_post_meta(int $id, string $key, mixed $value): bool
 {
-    return \BCC\Core\Repositories\PostMetaRepository::replaceWithOneRow($id, $key, (string) $value);
+    \PagePowerWorld::$calls[] = 'meta:update:' . $key;
+    $write = static fn (): bool => \BCC\Core\Repositories\PostMetaRepository::replaceWithOneRow($id, $key, (string) $value);
+    return AnnouncementLifecycleWorld::$onMetadataWrite !== null
+        ? (AnnouncementLifecycleWorld::$onMetadataWrite)('update', $id, $key, $value, $write) : $write();
 }
 function delete_post_meta(int $id, string $key): bool
 {
-    unset(\BCC\Core\Repositories\PostMetaRepository::$rows[$id][$key]);
-    return true;
+    \PagePowerWorld::$calls[] = 'meta:delete:' . $key;
+    $write = static function () use ($id, $key): bool {
+        $present = isset(\BCC\Core\Repositories\PostMetaRepository::$rows[$id][$key]);
+        unset(\BCC\Core\Repositories\PostMetaRepository::$rows[$id][$key]);
+        return $present;
+    };
+    return AnnouncementLifecycleWorld::$onMetadataWrite !== null
+        ? (AnnouncementLifecycleWorld::$onMetadataWrite)('delete', $id, $key, null, $write) : $write();
 }
 function clean_post_cache(int $id): void {}
 function has_filter(string $hook, mixed $callback = false): false { return false; }
@@ -37,11 +46,16 @@ function wp_kses_post(string $value): string { return $value; }
 function wp_slash(mixed $value): mixed { return is_array($value) ? array_map('wp_slash', $value) : (is_string($value) ? addslashes($value) : $value); }
 function wp_unslash(mixed $value): mixed { return is_array($value) ? array_map('wp_unslash', $value) : (is_string($value) ? stripslashes($value) : $value); }
 function get_current_user_id(): int { return 0; }
+function current_time(string $type, bool $gmt = false): string|int
+{
+    return match ($type) { 'mysql' => gmdate('Y-m-d H:i:s'), 'timestamp', 'U' => time(), default => throw new \RuntimeException('Unexpected fixture time format.') };
+}
 function wp_clear_scheduled_hook(string $hook, array $arguments = []): int { return 1; }
 function do_action(string $hook, mixed ...$arguments): void
 {
     AnnouncementLifecycleWorld::$events[] = [$hook, $arguments];
     \PagePowerWorld::$calls[] = 'event:' . $hook;
+    if (AnnouncementLifecycleWorld::$onEvent !== null) { (AnnouncementLifecycleWorld::$onEvent)($hook, $arguments); }
 }
 
 function announcement_fixture_after_write(int $id, string $previous): void

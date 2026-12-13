@@ -874,32 +874,77 @@ final class AnnouncementRepository
 
         global $wpdb;
 
-        $sql = 'SELECT p.ID
+        $sql = 'SELECT p.ID, p.post_parent, p.post_type
                   FROM ' . $this->postsTable . ' p
                   INNER JOIN ' . $this->metaTable . ' m ON m.post_id = p.ID
                  WHERE p.post_type = %s
                    AND p.post_parent = %d
                    AND m.meta_key = %s
-                 LIMIT 50';
+                 LIMIT 51';
 
-        $wpdb->last_error = '';
-        $ids = $wpdb->get_col($wpdb->prepare(
+        $rows = self::trustedRows($wpdb->prepare(
             $sql,
             AnnouncementPostType::POST_TYPE,
             $pageId,
             self::META_PINNED_AT
         ));
 
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
-            // ⚠ Fail closed, like every other read here. An errored query
-            // returning [] would tell the writer "nothing is pinned", and it
-            // would then pin a second row — breaking the very invariant this
-            // method exists to hold.
+        if ($rows === null || !is_array($wpdb->last_result) || count($rows) > 50) {
             throw new RepositoryException('announcement_pinned_ids_failed');
         }
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = self::positiveRawIdentity($row->ID ?? null);
+            if (!$row instanceof \stdClass || $id === null
+                || self::positiveRawIdentity($row->post_parent ?? null) !== $pageId
+                || ($row->post_type ?? null) !== AnnouncementPostType::POST_TYPE
+            ) {
+                throw new RepositoryException('announcement_pinned_ids_failed');
+            }
+            $ids[] = $id;
+        }
+        return array_values(array_unique($ids));
+    }
 
-        return array_values(array_map('intval', is_array($ids) ? $ids : []));
+    /** Canonical integer columns may be returned as decimal driver strings. */
+    private static function positiveRawIdentity(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value) || $value === '' || !ctype_digit($value)) {
+            return null;
+        }
+        $id = (int) $value;
+        return $id > 0 && (string) $id === $value ? $id : null;
+    }
+
+    /**
+     * Strict raw metadata for member write confirmations; absence stays absence.
+     * @phpstan-impure
+     * @return array{archived_at:list<string>,pinned_at:list<string>,comments_enabled:list<string>,moderation_hidden_at:list<string>}
+     * @throws RepositoryReadFailure
+     */
+    public static function writeStateFor(int $postId): array
+    {
+        if ($postId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved state is unavailable.');
+        }
+        $values = PostMetaRepository::valuesOrUnknown([$postId], [
+            AnnouncementVisibility::META_ARCHIVED_AT,
+            self::META_PINNED_AT,
+            AnnouncementVisibility::META_COMMENTS_ENABLED,
+            AnnouncementVisibility::META_MODERATION_HIDDEN_AT,
+        ]);
+        if ($values === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved state is unavailable.');
+        }
+        return [
+            'archived_at' => $values[$postId][AnnouncementVisibility::META_ARCHIVED_AT] ?? [],
+            'pinned_at' => $values[$postId][self::META_PINNED_AT] ?? [],
+            'comments_enabled' => $values[$postId][AnnouncementVisibility::META_COMMENTS_ENABLED] ?? [],
+            'moderation_hidden_at' => $values[$postId][AnnouncementVisibility::META_MODERATION_HIDDEN_AT] ?? [],
+        ];
     }
 
     /**
