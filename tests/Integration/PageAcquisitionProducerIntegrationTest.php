@@ -158,7 +158,7 @@ final class PageAcquisitionProducerIntegrationTest extends TestCase
         $before = Scopes::captureCurrent([self::PAGE]);
         $held = Scopes::synchronizeLocked($before, $before, [self::PAGE => null]);
         $first = $held[self::PAGE]['state']['token'];
-        self::assertNotFalse($wpdb->update(Claims::table(), ['verification_method' => 'staff'], ['entity_type' => 'validator', 'entity_id' => $this->validator]));
+        self::assertSame(1, $wpdb->update(Claims::table(), ['verification_method' => 'wallet'], ['entity_type' => 'validator', 'entity_id' => $this->validator]));
         $after = Scopes::captureCurrent([self::PAGE]);
         $held = Scopes::synchronizeLocked($before, $after, $held);
         self::assertSame($first, $held[self::PAGE]['state']['token']);
