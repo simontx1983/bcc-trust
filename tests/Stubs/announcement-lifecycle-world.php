@@ -19,6 +19,7 @@ final class AnnouncementLifecycleWorld
     public static bool $failNativeWrite = false;
     public static ?\Closure $onNativeData = null;
     public static ?\Closure $afterNative = null;
+    public static array $requestsDuringPublication = [];
     public static int $nextId = 800;
 
     public static function reset(): void
@@ -29,6 +30,7 @@ final class AnnouncementLifecycleWorld
         self::$posts = self::$events = [];
         self::$unreadable = self::$failNativeWrite = false;
         self::$onNativeData = self::$afterNative = null;
+        self::$requestsDuringPublication = [];
         self::$nextId = 800;
         \BCC\Core\Repositories\PostMetaRepository::$rows = [];
         \BCC\Core\Repositories\PostMetaRepository::$writes = [];

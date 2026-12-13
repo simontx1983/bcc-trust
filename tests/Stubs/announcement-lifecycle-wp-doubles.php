@@ -85,6 +85,7 @@ function wp_publish_post(int $id): void
 
 function check_and_publish_future_post(int $id): void
 {
+    AnnouncementLifecycleWorld::$requestsDuringPublication[] = ['get' => $_GET ?? [], 'post' => $_POST ?? [], 'request' => $_REQUEST ?? []];
     $post = get_post($id);
     if ($post !== null && $post->post_status === 'future' && strtotime($post->post_date_gmt . ' GMT') <= time()) { wp_publish_post($id); }
 }

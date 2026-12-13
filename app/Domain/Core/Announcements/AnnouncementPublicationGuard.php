@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Announcements;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\PeepSo\PeepSoAddPostGuard;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PagePowerAccess;
@@ -192,7 +193,7 @@ final class AnnouncementPublicationGuard
             // scope proof, before the real native producer changes status.
             self::affirm($post);
             clean_post_cache($postId);
-            check_and_publish_future_post($postId);
+            PeepSoAddPostGuard::pinOnly([], static fn () => check_and_publish_future_post($postId));
             $saved = $repo->findWrittenAnnouncement($postId);
             if ($saved === null) {
                 return;

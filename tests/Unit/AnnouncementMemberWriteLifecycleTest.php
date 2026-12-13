@@ -372,6 +372,25 @@ final class AnnouncementMemberWriteLifecycleTest extends TestCase
 
     public static function publishedEditEntrypoints(): array { return [[false], [true]]; }
 
+    public function testDueProducerRunsInsideTheRealRequestGuardAndRestoresInput(): void
+    {
+        $created = $this->create('schedule');
+        self::assertTrue($created['ok'], json_encode($created));
+        $id = $created['id'];
+        \AnnouncementLifecycleWorld::$posts[$id]['post_date_gmt'] = gmdate('Y-m-d H:i:s', time() - 120);
+        $_GET = $_POST = $_REQUEST = ['fixture_input' => 'retained-after-call'];
+        Guard::vetoScheduledPublication($id);
+        self::assertCount(1, \AnnouncementLifecycleWorld::$requestsDuringPublication);
+        $during = \AnnouncementLifecycleWorld::$requestsDuringPublication[0];
+        self::assertSame([], $during['get']);
+        self::assertSame([], $during['request']);
+        self::assertArrayNotHasKey('fixture_input', $during['post']);
+        self::assertSame(['fixture_input' => 'retained-after-call'], $_GET);
+        self::assertSame($_GET, $_POST);
+        self::assertSame($_GET, $_REQUEST);
+        self::assertSame('publish', \AnnouncementLifecycleWorld::$posts[$id]['post_status']);
+    }
+
     private function create(string $mode, array $input = []): array
     {
         $input += ['title' => 'Fixture notice', 'summary' => 'Fixture summary', 'body' => 'Saved https://example.test/body'];
