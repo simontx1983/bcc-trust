@@ -741,6 +741,107 @@ class ClaimRepository {
     }
 
     /**
+     * Same complete claimant relation and reducer, with private binding facts.
+     * Proof method and claim IDs are not continuity tokens.
+     * @param list<int> $pageIds
+     * @return array<int,array{owner:array{state:'resolved'|'unclaimed'|'ambiguous',user_id:int|null},owner_bindings:array{source:'wallet'|'meta'|'none',rows:list<array{validator_id:int,wallet_link_id:int|null}>}}>
+     */
+    public static function operatorFactsForPagesStrict(array $pageIds): array
+    {
+        if (count($pageIds) > 100) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner facts exceed their page bound.');
+        }
+        $asked = [];
+        foreach ($pageIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner facts require positive pages.');
+            }
+            $asked[$id] = true;
+        }
+        if ($asked === []) {
+            return [];
+        }
+        $ids = array_keys($asked);
+        $users = [];
+        $bindings = [];
+        $sources = [];
+        foreach ([true, false] as $wallet) {
+            $selected = $wallet ? $ids : array_values(array_filter($ids, static fn (int $id): bool => !isset($users[$id])));
+            if ($selected === []) {
+                continue;
+            }
+            $sql = self::operatorRowsSql($selected, $wallet, true);
+            if ($sql === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner facts SQL is unavailable.');
+            }
+            $rows = self::runRead($sql, __FUNCTION__, true);
+            $checked = self::checkedOperatorFactRows($rows, $selected, $wallet);
+            foreach ($checked as $row) {
+                $page = $row['page_id'];
+                $users[$page][$row['user_id']] = true;
+                $sources[$page] = $wallet ? 'wallet' : 'meta';
+                $key = $row['validator_id'] . ':' . ($row['wallet_link_id'] ?? 'meta');
+                $bindings[$page][$key] = ['validator_id' => $row['validator_id'], 'wallet_link_id' => $row['wallet_link_id']];
+            }
+        }
+        $verdicts = self::operatorVerdicts($users, false);
+        $out = [];
+        foreach ($ids as $id) {
+            $verdict = $verdicts[$id] ?? ['state' => self::OPERATOR_UNCLAIMED, 'user_id' => null];
+            // A private projection of the canonical verdict, never another owner policy.
+            $state = match ($verdict['state']) {
+                self::OPERATOR_RESOLVED => 'resolved',
+                self::OPERATOR_UNCLAIMED => 'unclaimed',
+                self::OPERATOR_AMBIGUOUS => 'ambiguous',
+                default => throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner verdict is unavailable.'),
+            };
+            $out[$id] = [
+                'owner' => ['state' => $state, 'user_id' => $verdict['user_id']],
+                'owner_bindings' => ['source' => $sources[$id] ?? 'none', 'rows' => array_values($bindings[$id] ?? [])],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<object> $rows
+     * @param list<int> $pageIds
+     * @return list<array{page_id:int,user_id:int,claim_id:int,verification_method:string,validator_id:int,wallet_link_id:int|null}>
+     */
+    private static function checkedOperatorFactRows(array $rows, array $pageIds, bool $wallet): array
+    {
+        global $wpdb;
+        if (!is_array($wpdb->last_result) || !array_is_list($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner facts are not a confirmed row list.');
+        }
+        $seen = [];
+        foreach ($rows as $row) {
+            if (!is_object($row) || !property_exists($row, 'wallet_link_id')) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner fact fields are unavailable.');
+            }
+            $page = self::acquisitionPositiveId($row->page_id ?? null);
+            $user = self::acquisitionPositiveId($row->user_id ?? null);
+            $claim = self::acquisitionPositiveId($row->claim_id ?? null);
+            $validator = self::acquisitionPositiveId($row->validator_id ?? null);
+            $link = $wallet ? self::acquisitionPositiveId($row->wallet_link_id) : null;
+            $method = $row->verification_method ?? null;
+            if ($page === null || $user === null || $claim === null || $validator === null
+                || !in_array($page, $pageIds, true) || !is_string($method)
+                || ($wallet && $link === null) || (!$wallet && $row->wallet_link_id !== null)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner facts are malformed or foreign.');
+            }
+            $value = ['page_id' => $page, 'user_id' => $user, 'claim_id' => $claim,
+                'verification_method' => $method, 'validator_id' => $validator, 'wallet_link_id' => $link];
+            $key = $page . ':' . $claim;
+            if (isset($seen[$key]) && $seen[$key] !== $value) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Owner fact identity is inconsistent.');
+            }
+            $seen[$key] = $value;
+        }
+        return array_values($seen);
+    }
+
+    /**
      * The verified OPERATOR claims that make a user the owner of a page
      * (both binding legs, exactly as the resolvers see them), with each
      * claim's id and verification method. Read fail-closed. More than one
@@ -804,23 +905,8 @@ class ClaimRepository {
         }
         $ids = array_slice(array_keys($unique), 0, 100);
 
-        global $wpdb;
-        $table      = self::table();
-        $validators = \BCC\Core\DB\DB::table('onchain_validators');
-        $wallets    = \BCC\Core\DB\DB::table('wallet_links');
-        $ph         = implode(',', array_fill(0, count($ids), '%d'));
-
         /** @var list<object{page_id: string, user_id: string, claim_id: string, verification_method: string}> $rows */
-        $rows = self::runRead($wpdb->prepare(
-            "SELECT w.post_id AS page_id, cl.user_id, cl.id AS claim_id, cl.verification_method
-             FROM {$table} cl
-             JOIN {$validators} v ON v.id = cl.entity_id AND cl.entity_type = 'validator'
-             JOIN {$wallets} w ON w.id = v.wallet_link_id
-             WHERE w.post_id IN ({$ph})
-               AND cl.status = 'verified' AND cl.claim_role = 'operator'
-             ORDER BY w.post_id, cl.user_id",
-            ...$ids
-        ), __FUNCTION__, $failClosed);
+        $rows = self::runRead(self::operatorRowsSql($ids, true) ?? '', __FUNCTION__, $failClosed);
 
         /** @var array<int, array<int, true>> $byPage */
         $byPage = [];
@@ -871,8 +957,6 @@ class ClaimRepository {
         }
 
         if ($missing !== []) {
-            $phMissing = implode(',', array_fill(0, count($missing), '%d'));
-
             // ⚠ NO `LIMIT`, matching the first leg in this same method, and
             // that is load-bearing rather than an omission. The unit of
             // correctness here is the COMPLETE claimant set per page: the
@@ -882,17 +966,7 @@ class ClaimRepository {
             // sole authority. Bounded by the 100-id IN-list above instead.
             // CAST per the collation note on findMissingPlaceholderPage.
             /** @var list<object{page_id: string, user_id: string, claim_id: string, verification_method: string}> $metaRows */
-            $metaRows = self::runRead($wpdb->prepare(
-                "SELECT pm.post_id AS page_id, cl.user_id, cl.id AS claim_id, cl.verification_method
-                 FROM {$wpdb->postmeta} pm
-                 JOIN {$validators} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
-                 JOIN {$table} cl ON cl.entity_id = v.id AND cl.entity_type = 'validator'
-                 WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                   AND pm.post_id IN ({$phMissing})
-                   AND cl.status = 'verified' AND cl.claim_role = 'operator'
-                 ORDER BY pm.post_id, cl.user_id",
-                ...$missing
-            ), __FUNCTION__, $failClosed);
+            $metaRows = self::runRead(self::operatorRowsSql($missing, false) ?? '', __FUNCTION__, $failClosed);
 
             foreach ($metaRows as $row) {
                 $byPage[(int) $row->page_id][(int) $row->user_id] = true;
@@ -900,6 +974,15 @@ class ClaimRepository {
             }
         }
 
+        return self::operatorVerdicts($byPage, $observe);
+    }
+
+    /**
+     * @param array<int,array<int,true>> $byPage
+     * @return array<int,array{state:string,user_id:int|null}>
+     */
+    private static function operatorVerdicts(array $byPage, bool $observe): array
+    {
         $out = [];
         foreach ($byPage as $pageId => $userSet) {
             if (count($userSet) === 1) {
@@ -915,6 +998,29 @@ class ClaimRepository {
             }
         }
         return $out;
+    }
+
+    /** @param list<int> $pageIds */
+    private static function operatorRowsSql(array $pageIds, bool $wallet, bool $provenance = false): ?string
+    {
+        global $wpdb;
+        $table = self::table();
+        $validators = \BCC\Core\DB\DB::table('onchain_validators');
+        $wallets = \BCC\Core\DB\DB::table('wallet_links');
+        $ph = implode(',', array_fill(0, count($pageIds), '%d'));
+        $page = $wallet ? 'w.post_id' : 'pm.post_id';
+        $extra = $provenance ? ', v.id AS validator_id, ' . ($wallet ? 'w.id' : 'NULL') . ' AS wallet_link_id' : '';
+        $from = $wallet
+            ? "FROM {$table} cl JOIN {$validators} v ON v.id = cl.entity_id AND cl.entity_type = 'validator' JOIN {$wallets} w ON w.id = v.wallet_link_id"
+            : "FROM {$wpdb->postmeta} pm JOIN {$validators} v ON v.id = CAST(pm.meta_value AS UNSIGNED) JOIN {$table} cl ON cl.entity_id = v.id AND cl.entity_type = 'validator'";
+        $key = $wallet ? '' : "pm.meta_key = '_bcc_onchain_validator_id' AND ";
+        return $wpdb->prepare(
+            "SELECT {$page} AS page_id, cl.user_id, cl.id AS claim_id, cl.verification_method{$extra}
+             {$from} WHERE {$key}{$page} IN ({$ph})
+               AND cl.status = 'verified' AND cl.claim_role = 'operator'
+             ORDER BY {$page}, cl.user_id",
+            ...$pageIds
+        );
     }
 
     /**
@@ -1832,6 +1938,35 @@ class ClaimRepository {
     }
 
     /**
+     * Complete affected-page set for a canonical continuity write.
+     * @return list<int>
+     */
+    public static function boundPagesForAcquisitionStrict(string $entityType, int $entityId): array
+    {
+        if (!in_array($entityType, ['validator', 'collection'], true) || $entityId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Affected-page request is unavailable.');
+        }
+        $sql = self::boundPagesSql($entityType, $entityId, true);
+        if ($sql === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Affected-page SQL is unavailable.');
+        }
+        global $wpdb;
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || !array_is_list($wpdb->last_result) || count($rows) > 32) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Affected pages exceed their complete bound.');
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $page = is_object($row) ? self::acquisitionPositiveId($row->page_id ?? null) : null;
+            if ($page === null || self::acquisitionPositiveId($row->entity_id ?? null) !== $entityId || isset($out[$page])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Affected-page projection is malformed or foreign.');
+            }
+            $out[$page] = true;
+        }
+        return array_keys($out);
+    }
+
+    /**
      * Does the user hold the page through ANY verified claim bound to it?
      * Read fail-closed (a failed read throws, never reads as "no").
      *
@@ -2358,13 +2493,28 @@ class ClaimRepository {
         }
         global $wpdb;
 
-        /** @var list<object{ID: numeric-string}> $rows */
         $rows = self::runRead($wpdb->prepare(
-            "SELECT ID FROM {$wpdb->users} WHERE ID = %d LIMIT 1",
+            "SELECT ID FROM {$wpdb->users} WHERE ID = %d LIMIT 2",
             $userId
         ), __FUNCTION__, true);
-
+        if (!is_array($wpdb->last_result) || !array_is_list($wpdb->last_result) || count($rows) > 1) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Account existence is unresolved.');
+        }
+        foreach ($rows as $row) {
+            if (!is_object($row) || self::acquisitionPositiveId($row->ID ?? null) !== $userId) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Account existence is malformed or foreign.');
+            }
+        }
         return $rows !== [];
+    }
+
+    private static function acquisitionPositiveId(mixed $value): ?int
+    {
+        if (!is_int($value) && (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1)) {
+            return null;
+        }
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return is_int($id) ? $id : null;
     }
 
     /**
@@ -2458,46 +2608,44 @@ class ClaimRepository {
      */
     private static function boundPageIds(string $entityType, int $entityId): array
     {
-        global $wpdb;
-        $wallets = \BCC\Core\DB\DB::table('wallet_links');
-
-        if ($entityType === 'validator') {
-            $validators = \BCC\Core\DB\DB::table('onchain_validators');
-            $sql = $wpdb->prepare(
-                "SELECT w.post_id AS page_id
-                   FROM {$validators} v
-                   JOIN {$wallets} w ON w.id = v.wallet_link_id
-                  WHERE v.id = %d AND w.post_id > 0
-                 UNION
-                 SELECT pm.post_id AS page_id
-                   FROM {$wpdb->postmeta} pm
-                  WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                    AND CAST(pm.meta_value AS UNSIGNED) = %d
-                    AND pm.post_id > 0
-                  LIMIT 32",
-                $entityId,
-                $entityId
-            );
-        } else {
-            $collections = \BCC\Core\DB\DB::table('onchain_collections');
-            $sql = $wpdb->prepare(
-                "SELECT w.post_id AS page_id
-                   FROM {$collections} c
-                   JOIN {$wallets} w ON w.id = c.wallet_link_id
-                  WHERE c.id = %d AND w.post_id > 0
-                  LIMIT 32",
-                $entityId
-            );
-        }
-
         /** @var list<object{page_id: numeric-string}> $rows */
-        $rows = self::runRead($sql, __FUNCTION__, true);
+        $rows = self::runRead(self::boundPagesSql($entityType, $entityId) ?? '', __FUNCTION__, true);
 
         $out = [];
         foreach ($rows as $row) {
             $out[] = (int) $row->page_id;
         }
         return array_values(array_unique($out));
+    }
+
+    /** Legacy projection and strict sentinel share the exact binding relation. */
+    private static function boundPagesSql(string $entityType, int $entityId, bool $strict = false): ?string
+    {
+        global $wpdb;
+        $wallets = \BCC\Core\DB\DB::table('wallet_links');
+        $limit = $strict ? 33 : 32;
+        if ($entityType === 'validator') {
+            $validators = \BCC\Core\DB\DB::table('onchain_validators');
+            $walletExtra = $strict ? ', v.id AS entity_id' : '';
+            $metaExtra = $strict ? ', CAST(pm.meta_value AS UNSIGNED) AS entity_id' : '';
+            return $wpdb->prepare(
+                "SELECT w.post_id AS page_id{$walletExtra}
+                   FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
+                  WHERE v.id = %d AND w.post_id > 0
+                 UNION SELECT pm.post_id AS page_id{$metaExtra}
+                   FROM {$wpdb->postmeta} pm
+                  WHERE pm.meta_key = '_bcc_onchain_validator_id'
+                    AND CAST(pm.meta_value AS UNSIGNED) = %d AND pm.post_id > 0
+                  LIMIT {$limit}", $entityId, $entityId
+            );
+        }
+        $collections = \BCC\Core\DB\DB::table('onchain_collections');
+        $extra = $strict ? ', c.id AS entity_id' : '';
+        return $wpdb->prepare(
+            "SELECT w.post_id AS page_id{$extra}
+               FROM {$collections} c JOIN {$wallets} w ON w.id = c.wallet_link_id
+              WHERE c.id = %d AND w.post_id > 0 LIMIT {$limit}", $entityId
+        );
     }
 
     /**

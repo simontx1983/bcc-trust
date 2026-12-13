@@ -460,14 +460,64 @@ final class ValidatorRepository
         return $out;
     }
 
+    /**
+     * Private topology facts from the same resource-binding selection.
+     * @return list<array{source:'wallet'|'meta',validator_id:int,chain_id:int,operator_address:string,wallet_link_id:int|null}>
+     */
+    public static function acquisitionBindingsForPageStrict(int $pageId): array
+    {
+        if ($pageId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Acquisition bindings require a positive page.');
+        }
+        $wallet = true;
+        $rows = self::strictPageBindingRows(self::pageBindingRowsSql($pageId, true, true, true), 32);
+        self::requireAcquisitionRowList();
+        if ($rows === []) {
+            $wallet = false;
+            $rows = self::strictPageBindingRows(self::pageBindingRowsSql($pageId, false, true, true), 1);
+            self::requireAcquisitionRowList();
+        }
+        $seen = [];
+        $out = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $id = self::brandingId($data['validator_id'] ?? null);
+            $chain = self::brandingId($data['chain_id'] ?? null);
+            $page = self::brandingId($data['page_id'] ?? null);
+            $link = $wallet ? self::brandingId($data['wallet_link_id'] ?? null) : null;
+            $operator = $data['operator_address'] ?? null;
+            if ($page !== $pageId || isset($seen[$id]) || !is_string($operator)
+                || !array_key_exists('wallet_link_id', $data) || (!$wallet && $data['wallet_link_id'] !== null)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Acquisition binding is malformed or foreign.');
+            }
+            $seen[$id] = true;
+            $out[] = ['source' => $wallet ? 'wallet' : 'meta', 'validator_id' => $id, 'chain_id' => $chain,
+                'operator_address' => $operator, 'wallet_link_id' => $link];
+        }
+        return $out;
+    }
+
+    private static function requireAcquisitionRowList(): void
+    {
+        global $wpdb;
+        if (!is_array($wpdb->last_result) || !array_is_list($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Acquisition bindings are not a confirmed row list.');
+        }
+    }
+
     /** The exact projection/predicates/order shared by legacy and strict reads. */
-    private static function pageBindingRowsSql(int $pageId, bool $wallet, bool $strict): ?string
+    private static function pageBindingRowsSql(int $pageId, bool $wallet, bool $strict, bool $acquisition = false): ?string
     {
         global $wpdb;
         $table = self::table();
         $chains = ChainRepository::table();
         $limit = $wallet ? ($strict ? 33 : 32) : ($strict ? 2 : 1);
         $select = 'SELECT v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name, v.operator_address AS operator_address';
+        if ($acquisition) {
+            $select = 'SELECT ' . ($wallet ? 'w.post_id' : 'pm.post_id') . ' AS page_id, v.id AS validator_id,'
+                . ' v.chain_id AS chain_id, v.operator_address AS operator_address, '
+                . ($wallet ? 'w.id' : 'NULL') . ' AS wallet_link_id';
+        }
         if ($wallet) {
             $wallets = WalletRepository::table();
             return $wpdb->prepare($select . " FROM {$table} v JOIN {$wallets} w ON w.id = v.wallet_link_id"
