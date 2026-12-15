@@ -28,8 +28,10 @@
  * holder-groups endpoint emits, so the frontend can render heat
  * indicators and the "On-Chain Verified" badge consistently.
  *
- * Cache strategy: 60s public cache. Heat is recomputed on each fetch
- * so cold groups warming up surface within a minute.
+ * Cache: an anonymous read without `mine` is `public, max-age=60` — heat is
+ * recomputed on each fetch, so cold groups warming up surface within a
+ * minute. A signed-in viewer's read, or any `mine=1` read, is
+ * `private, no-store`, an empty list included (see respond()).
  *
  * @package BCC\Trust\Core\REST
  * @since V2 (Verified-has-teeth wiring)
@@ -205,9 +207,16 @@ final class GroupsDiscoveryEndpoint
 
         $viewerId = get_current_user_id();
 
+        // F-671 — one condition for every exit below. A signed-in viewer's
+        // list is viewer-scoped whatever it holds (each card carries
+        // `community_dossier.viewer_is_member`), as is any `mine=1` read.
+        // The empty-list returns used to pass `$mineOnly` alone, so a
+        // signed-in viewer's empty list went out `public, max-age=60`.
+        $perViewer = $mineOnly || $viewerId > 0;
+
         $candidateIds = self::candidateGroupIds($viewerId, $mineOnly, $query);
         if ($candidateIds === []) {
-            return $this->respond([], $page, $pageSize, 0, $mineOnly);
+            return $this->respond([], $page, $pageSize, 0, $perViewer);
         }
 
         $resolver = Plugin::instance()->groupContextResolver();
@@ -216,7 +225,7 @@ final class GroupsDiscoveryEndpoint
         if ($kind !== null) {
             $contexts = self::filterContextsByKind($contexts, $kind);
             if ($contexts === []) {
-                return $this->respond([], $page, $pageSize, 0, $mineOnly);
+                return $this->respond([], $page, $pageSize, 0, $perViewer);
             }
         }
 
@@ -226,7 +235,7 @@ final class GroupsDiscoveryEndpoint
                 static fn(GroupContext $c): bool => $c->isVerified()
             );
             if ($contexts === []) {
-                return $this->respond([], $page, $pageSize, 0, $mineOnly);
+                return $this->respond([], $page, $pageSize, 0, $perViewer);
             }
         }
 
@@ -240,7 +249,7 @@ final class GroupsDiscoveryEndpoint
         if ($chainSlug !== '') {
             $contexts = $this->filterContextsByChain($contexts, $chainSlug);
             if ($contexts === []) {
-                return $this->respond([], $page, $pageSize, 0, $mineOnly);
+                return $this->respond([], $page, $pageSize, 0, $perViewer);
             }
         }
 
@@ -426,11 +435,12 @@ final class GroupsDiscoveryEndpoint
             );
         }
 
-        // Authed responses now carry viewer_is_member inside each item's
-        // card.community_dossier — viewer-scoped data must never sit in
-        // a shared cache. Anon responses stay viewer-agnostic (membership
-        // is always false) and keep the 60s public cache.
-        return $this->respond($items, $page, $pageSize, $total, $mineOnly || $viewerId > 0);
+        // Each item's card carries `community_dossier.viewer_is_member`, so
+        // a signed-in viewer's list is viewer-scoped and must never sit in a
+        // shared cache; an anonymous one is viewer-agnostic (membership is
+        // always false) and keeps the 60s public cache. Same `$perViewer`
+        // as the empty-list returns above.
+        return $this->respond($items, $page, $pageSize, $total, $perViewer);
     }
 
     /**
@@ -447,9 +457,9 @@ final class GroupsDiscoveryEndpoint
                 'total_pages' => $pageSize > 0 ? (int) ceil($total / $pageSize) : 0,
             ],
         ]);
-        // `mine=1` results are viewer-scoped — must NEVER be served from
-        // a shared cache. Other filter combos (verified, no-filter) are
-        // viewer-agnostic and stay on the 60s public cache.
+        // A viewer-scoped list (getList()'s `$perViewer`: a signed-in viewer,
+        // or `mine=1`) must NEVER be served from a shared cache, an empty
+        // list included; a viewer-agnostic one stays on the 60s public cache.
         if ($perViewer) {
             $response->header('Cache-Control', 'private, no-store');
         } else {
