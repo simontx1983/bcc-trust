@@ -67,9 +67,13 @@ final class ValidatorFleetReadService
      * The only signal keys that leave this surface. An allowlist, so a figure
      * the composer gains later (or stake) is never published by accident.
      *
+     * `last_fetched_at` is deliberately absent: this endpoint has never exposed
+     * `fetched_at` (three writers, so it overstates freshness; see
+     * MeValidatorPagesEndpoint), and the shared composer's date is that column.
+     *
      * @var list<string>
      */
-    public const SIGNAL_KEYS = ['status', 'uptime_30d', 'commission_rate', 'voting_power_rank', 'delegator_count', 'jailed_count', 'last_fetched_at'];
+    public const SIGNAL_KEYS = ['status', 'uptime_30d', 'commission_rate', 'voting_power_rank', 'delegator_count', 'jailed_count'];
 
     /**
      * @return list<FleetItem>
