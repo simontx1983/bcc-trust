@@ -368,12 +368,16 @@ final class SecretPageFeedProjectionTest extends TestCase
 
     private function service(): FeedRankingService
     {
+        require_once dirname(__DIR__) . '/Support/NoRepostsSource.php';
+
         return new FeedRankingService(
             new ActivityFeedService(),
             new ReputationRepository(),
             new HiddenActivityRepository(),
             new GroupContextResolver(),
-            new FeedHydrationPipeline()
+            new FeedHydrationPipeline(),
+            null,
+            new \BCC\Trust\Tests\Support\NoRepostsSource()
         );
     }
 

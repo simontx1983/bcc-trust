@@ -142,8 +142,45 @@ final class FeedRankingService
         private readonly HiddenActivityRepository $hiddenRepo,
         private readonly GroupContextResolver $groupContextResolver,
         private readonly FeedHydrationPipeline $hydrationPipeline,
-        private ?FeedItemReportVisibility $reportVisibility = null
+        private ?FeedItemReportVisibility $reportVisibility = null,
+        private ?RepostEngagementSource $repostSource = null
     ) {
+    }
+
+    /**
+     * The hydration pipeline, then the repost read side (F-346).
+     *
+     * ⚠ EVERY surface goes through here, so a repost reads the same on the
+     * feed, the hot feed, a profile, a page, a group and the permalink. A
+     * second path that called the pipeline directly would show an empty
+     * card for a plain repost, which is the bug this stage exists to end.
+     *
+     * The one exception is the loader for a repost's ROOT, which uses the
+     * pipeline alone ({@see RepostReadSide}): a root is never itself a
+     * repost, and the second pass would only be a wasted statement.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     * @throws ActivityReadFailedException only for viewer 0, see {@see RepostReadSide}
+     */
+    private function hydrateFeedItems(array $items, int $viewerId): array
+    {
+        $items = $this->hydrationPipeline->hydrate($items, $viewerId);
+
+        // One memoised exclusions probe per page: the root loader below
+        // runs the permalink ladder once per distinct root, and each run
+        // would otherwise re-read the viewer's block, hide and caution lists.
+        $exclusions = null;
+
+        return (new RepostReadSide(
+            function (int $rootActId, int $forViewer) use (&$exclusions): ?array {
+                $exclusions ??= $this->viewerExclusions($forViewer);
+
+                return $this->visibleActivity($rootActId, $forViewer, null, $exclusions);
+            },
+            fn(array $roots, int $forViewer): array => $this->hydrationPipeline->hydrate($roots, $forViewer),
+            $this->repostSource ?? new PostEngagementRepostSource()
+        ))->apply($items, $viewerId);
     }
 
     /**
@@ -344,11 +381,27 @@ final class FeedRankingService
             if (!is_array($cached) || !isset($cached['items'], $cached['pagination']) || !is_array($cached['items'])) {
                 continue;
             }
-            $kept = array_values(array_filter(
-                $cached['items'],
-                static fn ($item): bool => !(is_array($item) && ($item['id'] ?? null) === $deletedId)
-            ));
-            if (count($kept) === count($cached['items'])) {
+            // F-346: the deleted post may also be the ROOT nested inside a
+            // cached repost. A plain repost of it goes with it; a quote
+            // stays, neutral, with none of the root's numbers.
+            $kept    = [];
+            $touched = false;
+            foreach ($cached['items'] as $item) {
+                if (is_array($item) && ($item['id'] ?? null) === $deletedId) {
+                    $touched = true;
+                    continue;
+                }
+                $root = is_array($item) ? ($item['repost_of'] ?? null) : null;
+                if (is_array($item) && is_array($root) && ($root['id'] ?? null) === $deletedId) {
+                    $touched = true;
+                    $item    = self::withoutRepostRoot($item);
+                    if ($item === null) {
+                        continue;
+                    }
+                }
+                $kept[] = $item;
+            }
+            if (!$touched) {
                 continue; // not on this cached page
             }
             $cached['items'] = $kept;
@@ -543,7 +596,7 @@ final class FeedRankingService
 
         // viewerId=0 — anonymous; reaction hydration fills counts but
         // skips viewer_reaction (always null for anon).
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], 0);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], 0);
 
         if ($authoredOnly) {
             $payload = self::keepAuthoredPage($payload, $limit);
@@ -820,7 +873,7 @@ final class FeedRankingService
         // never have been shared with a globally cached anonymous feed.
         // The exact filter runs inside fetchPastBlockedPages() above.
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -891,7 +944,7 @@ final class FeedRankingService
             $viewerId
         );
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -992,7 +1045,7 @@ final class FeedRankingService
             $viewerId
         );
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -1103,7 +1156,7 @@ final class FeedRankingService
             return null;
         }
 
-        $hydrated = $this->hydrationPipeline->hydrate([$item], $viewerId);
+        $hydrated = $this->hydrateFeedItems([$item], $viewerId);
         return $hydrated[0] ?? null;
     }
 
@@ -1523,7 +1576,7 @@ final class FeedRankingService
             $viewerId
         );
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -1671,7 +1724,7 @@ final class FeedRankingService
         // the endpoint already 404s a hidden page before this runs.
         $payload['items'] = self::dropFilteredItems($payload['items'], $viewerId);
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -1830,7 +1883,7 @@ final class FeedRankingService
             $viewerId
         );
 
-        $payload['items'] = $this->hydrationPipeline->hydrate($payload['items'], $viewerId);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
     }
 
@@ -1867,6 +1920,10 @@ final class FeedRankingService
             // A SECRET page's announcements (§4.32.8 projection): only the
             // page's author, admins, and its members and invitees see them.
             AnnouncementPageAccess::keepVisible(...),
+            // F-346: a repost's ROOT may be an author this viewer blocks.
+            // The root loader already applies it for a real viewer; this is
+            // for the shared hot payload, built for nobody.
+            self::keepRepostRootsVisibleOrNull(...),
         ];
     }
 
@@ -2087,6 +2144,108 @@ final class FeedRankingService
         }
 
         return array_keys($ids);
+    }
+
+    /**
+     * F-346: an item that republishes a root nobody may show any more.
+     *
+     * A PLAIN repost (empty body text) carries nothing of its own, so it is
+     * dropped (null). A QUOTE keeps the reposter's words with the neutral
+     * marker, and none of the root's numbers. Used by the post-cache block
+     * filter and by the cached-page delete sweep, so the two cannot disagree.
+     *
+     * @param array<string, mixed> $item
+     * @return array<string, mixed>|null
+     */
+    private static function withoutRepostRoot(array $item): ?array
+    {
+        $body = is_array($item['body'] ?? null) ? $item['body'] : [];
+        $text = is_string($body['text'] ?? null) ? $body['text'] : '';
+        if (trim($text) === '') {
+            return null;
+        }
+
+        $item['repost_of']             = null;
+        $item['repost_of_unavailable'] = true;
+        $item['repost_count']          = null;
+        $item['quote_count']           = null;
+        $item['viewer_has_reposted']   = false;
+
+        return $item;
+    }
+
+    /**
+     * F-346: for each item that carries a repost's root, apply the viewer's
+     * mutual blocks to the ROOT's author.
+     *
+     * ⚠ WHY THIS EXISTS IN ADDITION TO THE ROOT LOADER. Every feed except
+     * `/feed/hot` hydrates for the real viewer, so the loader's permalink
+     * ladder has already applied this viewer's blocks to the root. The hot
+     * feed is built once, for nobody (viewer 0), and cached for everyone, so
+     * the root it embeds is the one an ANONYMOUS reader may see. A signed-in
+     * reader who blocked (or is blocked by) that root's author must not read
+     * the root through someone else's repost; this runs after the cache, on
+     * the reader's own copy, and applies the same two outcomes as the
+     * stage: a PLAIN repost is dropped whole, a QUOTE is kept with the
+     * neutral marker and none of the root's numbers.
+     *
+     * Plain vs quote is told by the item's own body text here (empty = plain),
+     * the same rule PeepSo and the counts apply to the stored content.
+     *
+     * ⚠ FAIL CLOSED like {@see keepUnblockedOrNull()}: null means the block
+     * read failed, and the page is dropped rather than risk showing a blocked
+     * author. No query at all when the page carries no repost root.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>|null
+     */
+    private static function keepRepostRootsVisibleOrNull(array $items, int $viewerId): ?array
+    {
+        if ($viewerId <= 0 || $items === []) {
+            return $items;
+        }
+
+        $rootAuthorIds = [];
+        foreach ($items as $item) {
+            $root = $item['repost_of'] ?? null;
+            if (is_array($root)) {
+                $uid = self::authorIdOf($root);
+                if ($uid > 0) {
+                    $rootAuthorIds[$uid] = $uid;
+                }
+            }
+        }
+        if ($rootAuthorIds === []) {
+            return $items;
+        }
+
+        $blocked = [];
+        foreach (array_chunk(array_values($rootAuthorIds), self::BLOCK_PROBE_CHUNK) as $chunk) {
+            $set = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($viewerId, $chunk);
+            if ($set === null) {
+                return null;
+            }
+            foreach ($set as $id => $_) {
+                $blocked[(int) $id] = true;
+            }
+        }
+        if ($blocked === []) {
+            return $items;
+        }
+
+        $kept = [];
+        foreach ($items as $item) {
+            $root = $item['repost_of'] ?? null;
+            if (is_array($root) && isset($blocked[self::authorIdOf($root)])) {
+                $item = self::withoutRepostRoot($item);
+                if ($item === null) {
+                    continue;
+                }
+            }
+            $kept[] = $item;
+        }
+
+        return $kept;
     }
 
     /** @param array<string, mixed> $item */
