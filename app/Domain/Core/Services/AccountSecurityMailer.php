@@ -63,6 +63,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Security\IpResolver;
+use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
@@ -436,6 +437,76 @@ final class AccountSecurityMailer
         } catch (\Throwable $e) {
             \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', 'validator_team_changed_send_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] Validator team owner email unavailable', ['page_id' => $pageId]);
+        }
+    }
+
+    /** Invite emails one invitee gets per page per window, and per window across all pages. */
+    private const TEAM_INVITE_MAIL_PER_PAGE   = 1;
+    private const TEAM_INVITE_MAIL_PAGE_WINDOW = 7 * 86400;
+    private const TEAM_INVITE_MAIL_PER_INVITEE = 3;
+    private const TEAM_INVITE_MAIL_INVITEE_WINDOW = 86400;
+
+    /**
+     * The invited member learns of the invitation by email (the bell is
+     * NotificationDispatcher::onValidatorTeamInvited). Runs after commit.
+     *
+     * An invitation is written whenever the inviter is allowed to invite, and
+     * this mails a person the inviter chose, so the mail is throttled: at most
+     * one per invitee and page per 7 days, and three per invitee per 24 hours
+     * across pages. A throttled invitation still exists and still rings the
+     * bell; only this email is skipped. The throttle is read through
+     * RateLimiter without counting denied calls, so a burst does not extend
+     * its own window.
+     *
+     * Plain text, a static subject, no request IP, no free text from anyone:
+     * the page title, the role and a display name the invitee may see (staff
+     * are "BCC staff"). The link opens a screen that asks, never a write; no
+     * deadline or count is stated. Mail failure uses the team-change failure
+     * event (already shown on /system/health). Never throws.
+     *
+     * @param 'member'|'staff'|'system' $actorKind
+     */
+    public static function validatorTeamInvitee(int $pageId, int $inviteeId, int $actorId, string $actorKind, string $role, int $eventId = 0): void
+    {
+        if ($pageId <= 0 || $inviteeId <= 0 || ($actorKind === 'member' && $actorId === $inviteeId)) {
+            return;
+        }
+        try {
+            $user = get_userdata($inviteeId);
+            if (!$user instanceof \WP_User || !$user->user_email) {
+                return;
+            }
+            if (!RateLimiter::allowByKey('validator_team_invite_mail:p' . $inviteeId . ':' . $pageId, self::TEAM_INVITE_MAIL_PER_PAGE, self::TEAM_INVITE_MAIL_PAGE_WINDOW, false)
+                || !RateLimiter::allowByKey('validator_team_invite_mail:u' . $inviteeId, self::TEAM_INVITE_MAIL_PER_INVITEE, self::TEAM_INVITE_MAIL_INVITEE_WINDOW, false)) {
+                \BCC\Core\Log\Logger::info('[bcc-trust] Validator team invite email throttled', ['page_id' => $pageId, 'event_id' => $eventId]);
+                return;
+            }
+            PrivacySettings::prime($actorKind === 'member' ? [$actorId] : []);
+            $actor     = $actorKind === 'member' && $actorId > 0 ? self::teamMailName($actorId, $inviteeId) : 'BCC staff';
+            $roleLabel = $role === 'administrator' ? 'administrator' : 'representative';
+            $title     = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title     = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+            $origin    = FrontendRedirect::firstOrigin();
+            $link      = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages';
+            $siteName  = get_bloginfo('name') ?: 'BCC';
+
+            $body = sprintf(
+                "Hello %s,\n\n%s invited you to join the team of %s as %s.\n\nWhen: %s UTC\n",
+                $user->display_name,
+                $actor,
+                $title,
+                $roleLabel === 'administrator' ? 'an administrator' : 'a representative',
+                gmdate('Y-m-d H:i:s')
+            );
+            if ($link !== '') {
+                $body .= "\nReview the invitation: " . $link . "\n";
+            }
+            $body .= "\nNothing changes unless you accept the invitation on that page. If you do not recognise it, you can decline it there or leave it.\n\n— The " . $siteName . ' Team';
+
+            self::send($user->user_email, sprintf('[%s] You have been invited to a validator team', $siteName), $body, 'validator_team_changed_send_failed', $inviteeId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', 'validator_team_changed_send_failed');
+            \BCC\Core\Log\Logger::error('[bcc-trust] Validator team invitee email unavailable', ['page_id' => $pageId]);
         }
     }
 

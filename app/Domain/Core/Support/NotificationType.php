@@ -200,6 +200,16 @@ final class NotificationType
     public const VALIDATOR_OWNERSHIP_REMOVED        = 'bcc_validator_ownership_removed';
 
     /**
+     * Validator team: a member (or staff) invited the recipient to join a
+     * validator page's team. Recipient = the invitee, actor = the inviter
+     * (the system sender for a staff add). Bell only, and an email goes out
+     * beside it (ValidatorTeamInviteNotifier). external_id = the page; the
+     * link opens the member's validator pages, where the invitation is
+     * answered.
+     */
+    public const VALIDATOR_TEAM_INVITED             = 'bcc_validator_team_invited';
+
+    /**
      * F-345 — the reviewed party replied to the member's review. Recipient =
      * the reviewer, actor = the replier. Bell only (no push, kept out of the
      * digest). external_id is the reviewed page, so the row links to its
@@ -228,6 +238,7 @@ final class NotificationType
         self::VALIDATOR_OWNER_LINK_CANCELLED,
         self::VALIDATOR_OWNERSHIP_GRANTED,
         self::VALIDATOR_OWNERSHIP_REMOVED,
+        self::VALIDATOR_TEAM_INVITED,
         self::REVIEW_REPLY,
     ];
 
@@ -278,6 +289,7 @@ final class NotificationType
         self::VALIDATOR_OWNER_LINK_CANCELLED,
         self::VALIDATOR_OWNERSHIP_GRANTED,
         self::VALIDATOR_OWNERSHIP_REMOVED,
+        self::VALIDATOR_TEAM_INVITED,
         self::REVIEW_REPLY,
     ];
 

@@ -15,4 +15,12 @@ namespace BCC\Trust\Core\Services {
             $GLOBALS['team_boot']['delivered'][] = [$event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role, $eventId];
         }
     }
+
+    final class ValidatorTeamInviteNotifier
+    {
+        public static function onTeamChanged(string $event, int $pageId, int $memberId, int $actorId, string $actorKind, int $membershipId, string $role, int $eventId = 0): void
+        {
+            $GLOBALS['team_boot']['delivered'][] = [$event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role, $eventId];
+        }
+    }
 }
