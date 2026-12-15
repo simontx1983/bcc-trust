@@ -156,7 +156,7 @@ final class CardsSearchIncompleteTest extends TestCase
         self::assertSame(200, $res->get_status());
         self::assertSame(['items', 'incomplete'], array_keys($res->get_data()['data']), 'the flag is always present');
         self::assertFalse($res->get_data()['data']['incomplete']);
-        self::assertSame(['Cache-Control' => 'private, max-age=15'], $res->get_headers());
+        self::assertSame(['Cache-Control' => 'private, max-age=15', 'Vary' => 'Authorization, Cookie'], $res->get_headers());
     }
 
     private static function assertIncomplete(\WP_REST_Response $res): void
@@ -164,7 +164,7 @@ final class CardsSearchIncompleteTest extends TestCase
         self::assertSame(200, $res->get_status(), 'still 200: autocomplete never blocks mid-type');
         self::assertSame(['items', 'incomplete'], array_keys($res->get_data()['data']));
         self::assertTrue($res->get_data()['data']['incomplete']);
-        self::assertSame(['Cache-Control' => 'private, no-store'], $res->get_headers(), 'an incomplete answer is never replayed');
+        self::assertSame(['Cache-Control' => 'private, no-store', 'Vary' => 'Authorization, Cookie'], $res->get_headers(), 'an incomplete answer is never replayed');
     }
 
     /** @return list<string> */
