@@ -97,6 +97,8 @@ final class MeReliabilityEndpoint
         $response = ApiResponse::ok($data);
         // §J.5 cache: private, 60s. Per-user payload — never shared.
         $response->header('Cache-Control', 'private, max-age=60');
+        // Per-user body: key the stored copy on the credential too.
+        $response->header('Vary', 'Authorization, Cookie');
         return $response;
     }
 

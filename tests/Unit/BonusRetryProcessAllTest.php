@@ -82,4 +82,35 @@ final class BonusRetryProcessAllTest extends TestCase
         self::assertSame([], self::queued(), 'the poison entry must leave the queue');
         self::assertArrayHasKey(202, \BonusRetryWorld::$options[self::QUARANTINE] ?? [], 'and be quarantined for an admin');
     }
+
+    /**
+     * quarantine() gives up when its 5 s advisory lock times out. The caller
+     * still listed the page as exhausted and step 3 removed it from the queue,
+     * so the entry ended up in neither the queue nor the quarantine. A failed
+     * quarantine must leave the entry pending; the next cycle retries it.
+     */
+    public function testAnExhaustedEntryStaysQueuedWhenTheQuarantineLockTimesOut(): void
+    {
+        self::queue([101 => 20]);
+        // acquire() on the queue lock: 1 = step-1 snapshot, 2 = quarantine(), 3 = step-3 write-back.
+        \BonusRetryWorld::$denyAcquire = ['bcc_bonus_retry' => [2]];
+
+        BonusRetryService::processAll();
+
+        self::assertSame([101], array_keys(self::queued()), 'not quarantined, so it must not leave the queue');
+        self::assertSame([], \BonusRetryWorld::$options[self::QUARANTINE] ?? [], 'nothing was quarantined yet');
+
+        $logged = array_values(array_filter(
+            \BonusRetryWorld::$errors,
+            static fn (array $e): bool => $e[0] === '[bcc-onchain-signals] bonus_retry_quarantine_failed'
+        ));
+        self::assertCount(1, $logged, 'the failed quarantine is logged');
+        self::assertSame(101, $logged[0][1]['page_id']);
+
+        // Contention cleared: the next cycle quarantines it and only then releases it from the queue.
+        BonusRetryService::processAll();
+
+        self::assertSame([], self::queued());
+        self::assertArrayHasKey(101, \BonusRetryWorld::$options[self::QUARANTINE] ?? []);
+    }
 }

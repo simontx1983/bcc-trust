@@ -293,6 +293,13 @@ namespace BCC\Trust\Core\Tests\Unit {
 
             self::assertSame('private, max-age=60', $resp->get_headers()['Cache-Control'] ?? null);
         }
+
+        public function testTheResponseKeysOnTheCredential(): void
+        {
+            $resp = self::call(['chain' => 'cosmos']);
+
+            self::assertSame('Authorization, Cookie', $resp->get_headers()['Vary'] ?? null);
+        }
     }
 
     /**
