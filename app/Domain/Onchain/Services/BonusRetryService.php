@@ -141,7 +141,18 @@ final class BonusRetryService
                 }
                 // Quarantine instead of silently dropping. Admin can inspect
                 // and manually retry via wp_options → bcc_onchain_quarantined_bonus.
-                self::quarantine($pageId, $entry);
+                if (!self::quarantine($pageId, $entry)) {
+                    // Lock timed out: the entry is in neither place yet, so
+                    // leave it pending. Step 3 only removes $exhausted pages;
+                    // the next cycle retries the quarantine.
+                    if (class_exists('BCC\\Core\\Log\\Logger')) {
+                        \BCC\Core\Log\Logger::error('[bcc-onchain-signals] bonus_retry_quarantine_failed', [
+                            'page_id'  => $pageId,
+                            'attempts' => $entry['attempts'],
+                        ]);
+                    }
+                    continue;
+                }
                 $exhausted[] = $pageId;
                 continue;
             }
@@ -291,13 +302,18 @@ final class BonusRetryService
      *
      * @param int                                          $pageId
      * @param array{bonus: float, queued_at: int, attempts: int} $entry
+     * @phpstan-impure writes an option under the queue lock, so a lock result
+     *                   narrowed before this call is stale after it
+     * @return bool true when the entry is in the quarantine; false when the
+     *              lock timed out and nothing was written (caller keeps the
+     *              entry queued)
      */
-    private static function quarantine(int $pageId, array $entry): void
+    private static function quarantine(int $pageId, array $entry): bool
     {
         // Acquire advisory lock to prevent concurrent get_option + update_option
         // from losing entries under concurrency (lost-update race).
         if (!\BCC\Core\DB\AdvisoryLock::acquire(self::LOCK_KEY, 5)) {
-            return; // Will be retried next cycle.
+            return false; // Caller leaves the entry queued; retried next cycle.
         }
 
         try {
@@ -310,6 +326,7 @@ final class BonusRetryService
                 'quarantined_at' => time(),
             ];
             update_option(self::QUARANTINE_KEY, $quarantined, false);
+            return true;
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::LOCK_KEY);
         }
