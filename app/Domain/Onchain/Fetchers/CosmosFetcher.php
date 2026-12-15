@@ -106,9 +106,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * Static caches keyed by chain ID — shared across instances within the
      * same PHP process so enrichment batches don't re-fetch identical data.
      *
-     * @var array<int, array<int, array<string, mixed>>> Bonded validators sorted by tokens desc.
+     * Cache the diagnostic with the list: an incomplete [] and a genuine
+     * complete empty list must remain distinguishable across instances.
+     *
+     * @var array<int, array{validators: array<int, array<string, mixed>>, error: ?string}>
      */
     private static array $validatorListCache = [];
+
+    /** Diagnostic for the last complete-index operation, not optional LCD reads. */
+    private ?string $lastError = null;
 
     /**
      * @param ChainRow $chain
@@ -202,9 +208,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     public function last_fetch_error(): ?string
     {
-        // Stub — wire to actual apiGet error tracking when a real
-        // transport-failure UX gap surfaces here.
-        return null;
+        return $this->lastError;
     }
 
     public function supports_feature(string $feature): bool
@@ -498,8 +502,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     public function fetch_all_validators(?ProviderOutcomeReceipt $outcome = null): array
     {
+        $this->lastError = null;
         // Reuse the cached bonded set (also populates cache for enrichment).
         $vals = $this->getBondedValidators($outcome);
+        $this->lastError = self::$validatorListCache[(int) $this->chain->id]['error'];
 
         if (empty($vals)) {
             return [];
@@ -2845,7 +2851,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $chainId = (int) $this->chain->id;
 
         if (isset(self::$validatorListCache[$chainId])) {
-            return self::$validatorListCache[$chainId];
+            return self::$validatorListCache[$chainId]['validators'];
         }
 
         $vals    = [];
@@ -2860,21 +2866,32 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 $params['pagination.key'] = $pageKey;
             }
 
-            $response = $this->lcdGet('/cosmos/staking/v1beta1/validators', $params, $outcome);
-            if ($response === null) {
+            $result = $this->lcdGetResult('/cosmos/staking/v1beta1/validators', $params, false, $outcome);
+            $response = $result['data'];
+            if (!$result['ok'] || $response === null) {
                 // Transport failure on ANY page: earlier pages are not the set.
-                self::$validatorListCache[$chainId] = [];
-                return [];
+                // Never expose an upstream message, body or URL in admin copy.
+                $error = match (true) {
+                    $this->endpoint_refusal !== null => 'Validator list endpoint is missing or unapproved',
+                    $result['http_code'] === 200 => 'Validator list response was unreadable',
+                    $result['http_code'] > 0 => 'Validator list request failed (HTTP ' . $result['http_code'] . ')',
+                    default => 'Validator list request failed (transport unavailable)',
+                };
+                return $this->cacheBondedValidatorsResult([], $error);
             }
 
             $pageVals = self::parseBondedValidatorsPage($response);
-            if ($pageVals === null) {
+            $pagination = $response['pagination'] ?? null;
+            $rawNext = is_array($pagination) ? ($pagination['next_key'] ?? null) : null;
+            if ($pageVals === null
+                || ($pagination !== null && !is_array($pagination))
+                || ($rawNext !== null && !is_string($rawNext))
+            ) {
                 \BCC\Core\Log\Logger::warning('[Cosmos Fetcher] unreadable bonded-validators response; set treated as incomplete', [
                     'chain_id' => $chainId,
                     'page'     => $page,
                 ]);
-                self::$validatorListCache[$chainId] = [];
-                return [];
+                return $this->cacheBondedValidatorsResult([], 'Validator list response was unreadable');
             }
             foreach ($pageVals as $v) {
                 $vals[] = $v;
@@ -2885,11 +2902,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                     'chain_id'       => $chainId,
                     'max_validators' => self::BONDED_MAX_VALIDATORS,
                 ]);
-                self::$validatorListCache[$chainId] = [];
-                return [];
+                return $this->cacheBondedValidatorsResult([], 'Validator list exceeded the validator limit');
             }
 
-            $rawNext = $response['pagination']['next_key'] ?? null;
             $nextKey = is_string($rawNext) ? $rawNext : '';
             $hasMore = $nextKey !== '';
 
@@ -2915,8 +2930,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                     return \BCC\Trust\Onchain\Support\StakeAmount::compareDesc($a, $b, 'tokens');
                 });
 
-                self::$validatorListCache[$chainId] = $vals;
-                return $vals;
+                return $this->cacheBondedValidatorsResult($vals, null);
             }
             $pageKey = $nextKey;
         }
@@ -2926,8 +2940,24 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'max_pages' => self::BONDED_MAX_PAGES,
             'fetched'   => count($vals),
         ]);
-        self::$validatorListCache[$chainId] = [];
-        return [];
+        return $this->cacheBondedValidatorsResult([], 'Validator list exceeded the request limit');
+    }
+
+    /**
+     * Preserve the no-second-walk cache policy together with its outcome.
+     * Only fetch_all_validators() publishes this error to last_fetch_error();
+     * optional enrichment must not overwrite the last index operation.
+     *
+     * @param array<int, array<string, mixed>> $validators
+     * @return array<int, array<string, mixed>>
+     */
+    private function cacheBondedValidatorsResult(array $validators, ?string $error): array
+    {
+        self::$validatorListCache[(int) $this->chain->id] = [
+            'validators' => $validators,
+            'error' => $error,
+        ];
+        return $validators;
     }
 
     /**
