@@ -153,6 +153,9 @@ final class NearFetcherSnapshotTest extends TestCase
         \BccWire::$queue = [['code' => 429, 'body' => ''], self::snapshot([self::validator('alpha.poolv1.near')])];
         $fetcher = self::fetcher();
         $fetcher->enrich_validator('alpha.poolv1.near');
+        $waiting = self::fetcher();
+        self::assertSame([], $waiting->enrich_validator('alpha.poolv1.near'));
+        self::assertNotNull($waiting->last_fetch_error());
         $receipt = new ProviderOutcomeReceipt();
 
         self::assertNotEmpty($fetcher->fetch_all_validators($receipt));
@@ -160,7 +163,8 @@ final class NearFetcherSnapshotTest extends TestCase
         self::assertSame(ProviderOutcomeReceipt::SUCCESS, $receipt->lastOutcome());
         self::assertSame(1, $receipt->successCredits());
         self::assertSame(0, $receipt->failureCharges());
-        self::assertNotEmpty(self::fetcher()->enrich_validator('alpha.poolv1.near'));
+        self::assertNotEmpty($waiting->enrich_validator('alpha.poolv1.near'));
+        self::assertNull($waiting->last_fetch_error());
         self::assertCount(2, \BccWire::$urls);
     }
 
@@ -208,6 +212,7 @@ final class NearFetcherSnapshotTest extends TestCase
 
         self::assertSame([], $first->enrich_validator('alpha.poolv1.near'));
         self::assertNotNull($first->last_fetch_error());
+        self::assertStringNotContainsString('provider detail', $first->last_fetch_error());
         self::assertSame([], $second->enrich_validator('beta.poolv1.near'));
         self::assertSame($first->last_fetch_error(), $second->last_fetch_error());
         self::assertCount(1, \BccWire::$urls);
@@ -221,6 +226,12 @@ final class NearFetcherSnapshotTest extends TestCase
         self::assertSame([], $fetcher->enrich_validator('alpha.poolv1.near'));
         self::assertSame('Transport error for validators', $fetcher->last_fetch_error());
         self::assertStringNotContainsString('test-only-detail', $fetcher->last_fetch_error());
+        $attempts = count(\BccWire::$urls);
+        $next = self::fetcher();
+        self::assertSame([], $next->enrich_validator('beta.poolv1.near'));
+        self::assertSame($fetcher->last_fetch_error(), $next->last_fetch_error());
+        self::assertCount($attempts, \BccWire::$urls);
+        self::assertSame(1, self::failures());
         \BccWire::$always = self::snapshot([]);
 
         self::assertSame([], $fetcher->fetch_all_validators());
