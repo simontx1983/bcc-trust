@@ -290,6 +290,12 @@ final class HallsEndpoint
         $cacheCtl = $viewerId > 0 ? 'private, no-store' : 'public, max-age=300';
         $response->header('Cache-Control', $cacheCtl);
 
+        // F-666 — sent UNCONDITIONALLY, as on the directory above. `private`
+        // keeps the signed-in body out of a shared cache, but says nothing
+        // about an ANONYMOUS body already stored under the same URL being
+        // replayed to a signed-in viewer. Vary is what keys those apart.
+        $response->header('Vary', 'Authorization, Cookie');
+
         return $response;
     }
 
