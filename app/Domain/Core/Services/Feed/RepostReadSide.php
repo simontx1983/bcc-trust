@@ -41,10 +41,11 @@ if (!defined('ABSPATH')) {
  *    not see are never disclosed.
  * 4. The same neutral answer holds when readability could not be VERIFIED
  *    (a failed gate read): an unverified root is never shown.
- *    ⚠ Except on the shared, cached `/feed/hot` build (viewer 0): there a
- *    failed read is rethrown, so a transient failure answers 503 and is
- *    never written into a payload cached for everyone, exactly as the
- *    exclusion lists already behave.
+ *    ⚠ Except for VIEWER 0, which is every anonymous read and in particular
+ *    the shared, cached `/feed/hot` build: there a failed read (of a root,
+ *    or of the lookup that finds the reposts) is rethrown, so a transient
+ *    failure answers 503 and is never written into a payload cached for
+ *    everyone, exactly as the exclusion lists already behave.
  *
  * ── WHAT THE COUNTS ARE ABOUT ───────────────────────────────────────────
  * PeepSo stores the ROOT on every repost, so a repost item's counts are its
@@ -101,9 +102,19 @@ final class RepostReadSide
 
         $links = $this->source->linksFor(array_values($candidates));
         if ($links === null) {
-            // Cannot tell which items are reposts: add nothing, so an
-            // unreadable lookup never presents as "not a repost" with
-            // fields that claim to know.
+            // ⚠ Viewer 0 is the shared, cached hot build (and any anonymous
+            // read): a page built WITHOUT the repost fields would be stored
+            // for everyone, a plain repost showing as the empty card it was
+            // before this stage. Rethrow, so it answers 503 and is not cached,
+            // exactly as a failed root read does.
+            if ($viewerId <= 0) {
+                throw new ActivityReadFailedException(
+                    '[bcc-trust] RepostReadSide: which items of the page are reposts could not be read. An empty answer would cache a page without its repost fields.'
+                );
+            }
+            // A signed-in page is built for one reader and never cached: add
+            // nothing, so an unreadable lookup never presents as "not a
+            // repost" with fields that claim to know.
             return $items;
         }
 

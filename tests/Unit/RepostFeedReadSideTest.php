@@ -172,6 +172,31 @@ final class RepostFeedReadSideTest extends TestCase
         self::assertSame('feed_10', $items[0]['repost_of']['id']);
     }
 
+    // ── the staff "not for public surfaces" list reaches nested roots ────
+
+    public function testTheHotFeedDoesNotNestARootByAStaffExcludedAccount(): void
+    {
+        $GLOBALS['__bcc_spf']['public_excluded'] = [self::AUTHOR];
+
+        $items = $this->service()->getHotFeed(null, 20, 0)['items'];
+
+        self::assertSame(['feed_21', 'feed_30'], array_column($items, 'id'), 'the plain repost goes');
+        self::assertNull($items[0]['repost_of']);
+        self::assertTrue($items[0]['repost_of_unavailable'], 'the quote stays, neutral');
+        self::assertStringNotContainsString('feed_10', (string) json_encode($items));
+        $cached = array_values(array_filter($GLOBALS['__bcc_spf']['cache'], 'is_array'));
+        self::assertStringNotContainsString('feed_10', (string) json_encode($cached[0]['items']), 'nor in the shared page');
+    }
+
+    public function testTheStaffListIsAHotFeedRuleAndNotAFeedRule(): void
+    {
+        $GLOBALS['__bcc_spf']['public_excluded'] = [self::AUTHOR];
+
+        $items = $this->service()->getFeed(self::READER, 'for_you')['items'];
+
+        self::assertSame('feed_10', $items[0]['repost_of']['id'], 'every other surface is unchanged');
+    }
+
     // ── a deleted root ────────────────────────────────────
 
     public function testDeletingTheRootSweepsItOutOfTheCachedHotPage(): void

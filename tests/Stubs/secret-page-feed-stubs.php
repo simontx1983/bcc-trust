@@ -303,7 +303,7 @@ namespace BCC\Trust\Core\Repositories {
             /** @return list<int>|null */
             public static function excludedAuthorIds(): ?array
             {
-                return [];
+                return $GLOBALS['__bcc_spf']['public_excluded'] ?? [];
             }
         }
     }

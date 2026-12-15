@@ -228,6 +228,12 @@ final class RepostReadSideTest extends TestCase
         $this->assertNotContains('mine:10', $src->calls);
     }
 
+    public function testAnUnreadableLookupOnTheSharedHotBuildIsRethrownNotCached(): void
+    {
+        $this->expectException(\BCC\Core\Contracts\ActivityReadFailedException::class);
+        self::side(self::source(null), [])->apply([self::post(20, '')], 0);
+    }
+
     public function testAnUnreadableLookupAddsNothing(): void
     {
         $items = [self::post(20, '')];

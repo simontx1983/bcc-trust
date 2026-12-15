@@ -160,10 +160,11 @@ final class FeedRankingService
      * repost, and the second pass would only be a wasted statement.
      *
      * @param list<array<string, mixed>> $items
+     * @param list<int> $excludedRootAuthorIds authors whose post may not be nested as a repost's root on THIS surface (the hot feed's staff list); empty elsewhere
      * @return list<array<string, mixed>>
      * @throws ActivityReadFailedException only for viewer 0, see {@see RepostReadSide}
      */
-    private function hydrateFeedItems(array $items, int $viewerId): array
+    private function hydrateFeedItems(array $items, int $viewerId, array $excludedRootAuthorIds = []): array
     {
         $items = $this->hydrationPipeline->hydrate($items, $viewerId);
 
@@ -173,10 +174,15 @@ final class FeedRankingService
         $exclusions = null;
 
         return (new RepostReadSide(
-            function (int $rootActId, int $forViewer) use (&$exclusions): ?array {
+            function (int $rootActId, int $forViewer) use (&$exclusions, $excludedRootAuthorIds): ?array {
                 $exclusions ??= $this->viewerExclusions($forViewer);
 
-                return $this->visibleActivity($rootActId, $forViewer, null, $exclusions);
+                $root = $this->visibleActivity($rootActId, $forViewer, null, $exclusions);
+                if ($root !== null && $excludedRootAuthorIds !== [] && in_array(self::authorIdOf($root), $excludedRootAuthorIds, true)) {
+                    return null; // unreadable on this surface: a plain repost drops, a quote goes neutral
+                }
+
+                return $root;
             },
             fn(array $roots, int $forViewer): array => $this->hydrationPipeline->hydrate($roots, $forViewer),
             $this->repostSource ?? new PostEngagementRepostSource()
@@ -530,7 +536,8 @@ final class FeedRankingService
         // /feed/hot and not only the anonymous ones. That is the owner's
         // call (2026-12-02): one payload and one cache entry, rather than a
         // second cached variant for the two postures to drift apart in.
-        $excluded = self::mergeAuthorIds($excluded, $this->excludedAuthorsOrThrow());
+        $staffExcluded = $this->excludedAuthorsOrThrow();
+        $excluded      = self::mergeAuthorIds($excluded, $staffExcluded);
 
         // The authored variant reads more candidates than it will return,
         // because its filter runs on the hydrated page.
@@ -596,7 +603,11 @@ final class FeedRankingService
 
         // viewerId=0 — anonymous; reaction hydration fills counts but
         // skips viewer_reaction (always null for anon).
-        $payload['items'] = $this->hydrateFeedItems($payload['items'], 0);
+        // F-346: the staff list also governs a repost's nested ROOT here. The
+        // root loader's ladder (blocks, caution, hide list) does not know it,
+        // so without this a repost by an ordinary member would carry an
+        // excluded account's post into the shared payload.
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], 0, $staffExcluded);
 
         if ($authoredOnly) {
             $payload = self::keepAuthoredPage($payload, $limit);
@@ -2153,6 +2164,13 @@ final class FeedRankingService
      * dropped (null). A QUOTE keeps the reposter's words with the neutral
      * marker, and none of the root's numbers. Used by the post-cache block
      * filter and by the cached-page delete sweep, so the two cannot disagree.
+     *
+     * ⚠ KNOWN, DELIBERATE DIFFERENCE: the stage and the counts tell plain from
+     * quote by the STORED content (`post_content = ''`, in SQL); this reads the
+     * hydrated body text, because the cached item does not carry the flag. A
+     * quote whose stored content is non-empty but renders to no text (tags
+     * only) is therefore dropped here instead of kept neutral. It errs on the
+     * side of dropping and never discloses the root.
      *
      * @param array<string, mixed> $item
      * @return array<string, mixed>|null
