@@ -62,6 +62,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
     private const PAGE       = 7101;
     private const OTHER_PAGE = 7102;
+    private const GROUP_ID_START = 8000000;
 
     private const VALOPER = 'cosmosvaloper1fixtureaaaa';
 
@@ -93,6 +94,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
             define('BCC_ENCRYPTION_KEY', 'page-claim-integration-test-key');
         }
         require_once dirname(__DIR__) . '/Stubs/delegator-group-stubs.php';
+        require_once dirname(__DIR__) . '/Stubs/delegator-provisioning-account-stubs.php';
         // F-296: the bell reads exclude blocked members, fail-closed.
         $this->ensurePeepSoBlocksTable();
 
@@ -113,7 +115,16 @@ final class DelegatorGroupIntegrationTest extends TestCase
         $GLOBALS['__bcc_lcd']            = [];
         $GLOBALS['__bcc_lcd_calls']      = [];
         $GLOBALS['__bcc_group_creates']  = [];
+        $GLOBALS['__bcc_group_inserted_ids'] = [];
         $GLOBALS['__bcc_group_on_create'] = null;
+        $GLOBALS['__bcc_group_after_insert'] = null;
+        $GLOBALS['__bcc_group_on_publish'] = null;
+        $GLOBALS['__bcc_peepso_roles'] = [];
+        foreach (range(self::OPERATOR, self::WELL_STAKED) as $fixtureUser) {
+            $GLOBALS['__bcc_peepso_roles'][$fixtureUser] = 'member';
+            $wpdb->delete($wpdb->users, ['ID' => $fixtureUser]);
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $fixtureUser, 'user_login' => 'delegator-fixture-' . $fixtureUser]));
+        }
         $GLOBALS['__bcc_throttle_calls'] = [];
         $GLOBALS['__bcc_throttle_denied'] = false;
         $GLOBALS['__bcc_current_user']   = self::OPERATOR;
@@ -171,6 +182,11 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
         $this->insertPage(self::PAGE, 'Fixture Page');
         $this->insertPage(self::OTHER_PAGE, 'Other Page');
+        // Keep native auto-assigned group IDs clear of later explicit page
+        // fixture IDs. Each test owns this disposable, separate-process DB.
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            "ALTER TABLE `{$wpdb->posts}` AUTO_INCREMENT = %d", self::GROUP_ID_START
+        )));
     }
 
     // ── Nothing creates one automatically ───────────────────────────────
@@ -510,20 +526,27 @@ final class DelegatorGroupIntegrationTest extends TestCase
         self::assertSame($before, $this->snapshot());
     }
 
-    public function testATrashedGroupNeitherBlocksANewOneNorShowsOnTheCard(): void
+    public function testATrashedGroupIsHiddenAndItsCompletedCreationIsNotReplayed(): void
     {
         $validatorId = $this->seedClaimedPage();
         $old         = $this->post(self::PAGE, $validatorId, '3')->get_data()['data']['group'];
 
         global $wpdb;
         $wpdb->update($wpdb->posts, ['post_status' => 'trash'], ['ID' => $old['id']]);
+        $reservation = ValidatorGroupRepository::readCreationReservation(self::PAGE);
+        self::assertNotNull($reservation);
+        self::assertSame('complete', json_decode($reservation['meta_value'], true, 16, JSON_THROW_ON_ERROR)['state']);
+        $before = $this->snapshot();
 
         self::assertNull($this->cardFor(self::OPERATOR)['group'], 'a trashed group is not the page group');
-        self::assertTrue($this->cardFor(self::OPERATOR)['can_create']);
+        // The parent Card-control integration must also suppress can_create
+        // for this held state before the delegated tools are release-ready.
 
         $response = $this->post(self::PAGE, $validatorId, '4');
-        self::assertSame(201, $response->get_status());
-        self::assertNotSame($old['id'], $response->get_data()['data']['group']['id']);
+        self::assertSame(503, $response->get_status());
+        self::assertSame($reservation, ValidatorGroupRepository::readCreationReservation(self::PAGE));
+        self::assertSame($before, $this->snapshot());
+        self::assertCount(1, $GLOBALS['__bcc_group_creates']);
     }
 
     public function testASecondGroupOnTheSamePageIsRefusedForADifferentBoundValidator(): void
@@ -710,12 +733,19 @@ final class DelegatorGroupIntegrationTest extends TestCase
         $GLOBALS['__bcc_group_on_create'] = static function (): void {
             throw new \RuntimeException('peepso refused');
         };
-        $before = $this->snapshot();
-
         $response = $this->post(self::PAGE, $validatorId, '1');
 
         self::assertSame(503, $response->get_status());
-        self::assertSame($before, $this->snapshot());
+        // No returned resource ID can prove whether a throwing insert wrote.
+        // The exact private reservation must survive, with no native replay.
+        $reservation = ValidatorGroupRepository::readCreationReservation(self::PAGE);
+        self::assertNotNull($reservation);
+        self::assertSame('reserved', json_decode($reservation['meta_value'], true, 16, JSON_THROW_ON_ERROR)['state']);
+        global $wpdb;
+        self::assertSame(0, (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'peepso-group'"));
+        self::assertSame(503, $this->post(self::PAGE, $validatorId, '1')->get_status());
+        self::assertCount(1, $GLOBALS['__bcc_group_creates']);
+        self::assertSame($reservation, ValidatorGroupRepository::readCreationReservation(self::PAGE));
         self::assertSame(
             '1',
             (string) $this->peerConnection()->query("SELECT IS_FREE_LOCK('bcc_delegator_group:" . self::PAGE . "')")->fetch_row()[0]
@@ -2258,11 +2288,17 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
     private function insertPage(int $pageId, string $title): void
     {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->posts, [
+            'ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => 'publish',
+            'post_title' => $title, 'post_author' => self::OPERATOR,
+        ]));
         $post              = new \WP_Post();
         $post->ID          = $pageId;
         $post->post_type   = 'peepso-page';
         $post->post_status = 'publish';
         $post->post_title  = $title;
+        $post->post_author = self::OPERATOR;
 
         $GLOBALS['__bcc_posts'][$pageId] = $post;
     }

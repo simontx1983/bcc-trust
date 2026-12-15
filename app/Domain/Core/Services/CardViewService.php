@@ -44,6 +44,7 @@ use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Services\ValidatorPublicTeamView;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
@@ -54,6 +55,8 @@ use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
+use BCC\Trust\Core\Support\PageCardPrefetcher;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -75,9 +78,11 @@ if (!defined('ABSPATH')) {
  * @phpstan-import-type PageReadModelRow from PageReadModelRepository
  * @phpstan-import-type ClaimRow from ClaimRepository
  * @phpstan-import-type ValidatorCardRow from ValidatorRepository
+ * @phpstan-import-type CommunityControlFacts from DelegatorGroupView
  * @phpstan-type Flag string
  * @phpstan-type Stat array{key: string, label: string, value: string, raw: int|float|string, format: string}
  * @phpstan-type Permission array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
+ * @phpstan-type PageIdentity array{id:int,card_kind:string,name:string,handle:string,avatar_url:string}
  * @phpstan-type Action array{method: string, href: string, body?: array<string, mixed>, idempotent: bool, requires_auth: bool}
  *
  * The page-card prefetch bundle produced by
@@ -87,6 +92,8 @@ if (!defined('ABSPATH')) {
  * how getSummary treats the MemberSummaryPrefetcher map.
  *
  * @phpstan-type PageCardPrefetch array{
+ *   posts?: array<int,\WP_Post>,
+ *   page_types?: array<int,string>,
  *   read_models?: array<int, PageReadModelRow>,
  *   claimed_pages?: array<int, bool>,
  *   viewer_claims?: array<int, ClaimRow>,
@@ -97,9 +104,11 @@ if (!defined('ABSPATH')) {
  *   attestation_active_counts?: array<int, int>,
  *   attestation_revoked_counts?: array<int, int>,
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
+ *   validator_logos?: array<int,string>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
- *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
+ *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>,
+ *   validator_tool_facts?: array{contexts:array<int,PagePowerContext|null>,community:array<int,CommunityControlFacts>}
  * }
  *
  * Already-loaded group data the community-card composer consumes. Both
@@ -169,17 +178,25 @@ final class CardViewService
 
     /**
      * Build the Card view-model. Returns null when the entity doesn't
-     * resolve.
+     * resolve. Only the private per-viewer detail route opts into its public
+     * team roster; list, share and identity callers keep the default false.
      *
      * @return array<string, mixed>|null
      */
-    public function getCard(string $type, string $id, int $viewerId): ?array
+    public function getCard(string $type, string $id, int $viewerId, bool $perViewerDetail = false): ?array
     {
-        return match ($type) {
+        $card = match ($type) {
             'validator', 'project', 'creator' => $this->getPageCard($type, $id, $viewerId),
             'member'                          => $this->getMemberCard($id, $viewerId),
             default                           => null,
         };
+        if ($perViewerDetail && $type === 'validator' && $card !== null) {
+            $team = ValidatorPublicTeamView::forPage((int) ($card['id'] ?? 0), $viewerId);
+            if ($team !== null) {
+                $card['team'] = $team;
+            }
+        }
+        return $card;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -201,6 +218,32 @@ final class CardViewService
     public function getPageCardForList(string $kind, int $pageId, int $viewerId, ?array $prefetched): ?array
     {
         return $this->getPageCard($kind, (string) $pageId, $viewerId, $prefetched);
+    }
+
+    /**
+     * Only named identity from a caller's already-admitted published pages.
+     * Unlike the full Card this does not resolve any control or authority.
+     * A missing list fact has no single-page fallback read.
+     *
+     * @phpstan-param PageCardPrefetch $prefetched
+     * @return PageIdentity|null
+     */
+    public function getPageIdentityForList(string $kind, int $pageId, array $prefetched): ?array
+    {
+        $post = $prefetched['posts'][$pageId] ?? null;
+        $storedType = $prefetched['page_types'][$pageId] ?? null;
+        if (!$post instanceof \WP_Post || (int) $post->ID !== $pageId
+            || $post->post_type !== 'peepso-page' || $post->post_status !== 'publish'
+            || $storedType === null || PageTypeMap::kindForStoredPageType($storedType) !== $kind
+            || !array_key_exists('validator_rows', $prefetched)
+            || !array_key_exists('validator_logos', $prefetched)
+            || !array_key_exists('operator_profiles', $prefetched)
+        ) {
+            return null;
+        }
+        return self::pageIdentityFromParts($post, $kind, $prefetched['validator_rows'][$pageId] ?? [],
+            $prefetched['validator_logos'][$pageId] ?? null,
+            $kind === 'validator' ? self::operatorProfileLogoUrl($prefetched['operator_profiles'][$pageId] ?? null) : null);
     }
 
     /**
@@ -237,12 +280,7 @@ final class CardViewService
             return null;
         }
 
-        $actualPageType = (string) get_post_meta($post->ID, '_bcc_page_type', true);
-        // The default for legacy pages without the meta is 'builder' —
-        // mirror PageReadModelRepository::COLUMNS default.
-        if ($actualPageType === '') {
-            $actualPageType = 'builder';
-        }
+        $actualPageType = PageTypeMap::effectivePageType((string) get_post_meta($post->ID, '_bcc_page_type', true));
         if ($actualPageType !== $expectedPageType) {
             // URL kind doesn't match the page's actual type — return 404
             // rather than serve a mistyped card.
@@ -432,13 +470,8 @@ final class CardViewService
         // directory pays nothing. Only a single-card read falls through to a
         // query, and only for a validator - a project or creator card must
         // not pay for a lookup that cannot apply to it.
-        if ($kind === 'validator') {
-            $moniker = is_array($validatorRows)
-                ? (isset($validatorRows[0]->moniker) ? (string) $validatorRows[0]->moniker : null)
-                : ValidatorRepository::findMonikerByPageId($pageId);
-
-            $name = self::preferMoniker($moniker, $name);
-        }
+        $identity = self::pageIdentityFromParts($post, $kind, $validatorRows, $validatorLogo, $operatorProfileLogo);
+        $name = $identity['name'];
 
         $claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);
 
@@ -556,7 +589,7 @@ final class CardViewService
                 $name,
                 'tier',
                 $rep['reputation_tier'],
-                self::resolvePageAvatarUrl($pageId, $validatorRows, $validatorLogo, $operatorProfileLogo)
+                $identity['avatar_url']
             ),
             'stats'               => self::buildPageStats($trustScore, $rm),
             // Where a message to this entity would GO — the frontend
@@ -618,7 +651,23 @@ final class CardViewService
         // `decide()` answers `not_a_validator_page` for anything else, so
         // calling it for a builder or nft card would do work to reach null.
         if ($kind === 'validator') {
-            $operatorDecision = ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
+            // A supplied bundle, including an unreadable/empty control map,
+            // never falls back to a fresh query per Card. Direct Cards use
+            // the same bounded producer once for this invocation.
+            $toolFacts = $prefetched !== null
+                ? ($prefetched['validator_tool_facts'] ?? ['contexts' => [], 'community' => []])
+                : PageCardPrefetcher::validatorToolFacts([$pageId], $viewerId);
+            $pageContext = $toolFacts['contexts'][$pageId] ?? null;
+            if ($pageContext !== null && ($pageContext->actorId !== $viewerId || $pageContext->pageId !== $pageId)) {
+                $pageContext = null;
+            }
+            $isOperator = $pageContext !== null && $pageContext->role === PageClaimRolePolicy::ROLE_OPERATOR
+                && $pageContext->ownerUserId === $viewerId;
+            // Compatibility tuple for the unchanged two-argument factory.
+            // Team powers never become a claim or an operator identity.
+            $operatorDecision = ['decision' => $isOperator ? ValidatorPageOperatorAuthority::DECISION_OPERATOR : ValidatorPageOperatorAuthority::DECISION_DENIED,
+                'reason' => $isOperator ? null : ValidatorPageOperatorAuthority::PUBLIC_REASON,
+                'operator_user_id' => $isOperator ? $viewerId : null];
 
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
@@ -659,16 +708,23 @@ final class CardViewService
             // must NOT sit behind the announcements switch above. `can_post`
             // comes from the one decision this card resolves.
             $card['page_stream'] = [
-                'can_post' => $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR,
+                'can_post' => $pageContext?->may('post_feed') === true,
             ];
             // Shares the decision above and the batched rows, so a list surface
             // pays no per-card query for this block.
             $card['delegator_group'] = DelegatorGroupView::forCard(
                 $pageId,
-                $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR,
+                $pageContext?->may('edit_community') === true,
                 $validatorRows,
-                $prefetched['delegator_groups'] ?? null
+                $prefetched !== null ? ($prefetched['delegator_groups'] ?? []) : null,
+                $toolFacts['community'][$pageId] ?? null
             );
+            if ($viewerId > 0) {
+                foreach (['can_post_as_entity' => 'post_feed', 'can_edit_bio' => 'edit_profile', 'can_edit_image' => 'edit_profile',
+                    'can_manage_team' => 'manage_representatives', 'can_edit_links' => 'edit_links', 'can_edit_notifications' => 'edit_notifications'] as $key => $power) {
+                    $card['permissions'][$key] = $pageContext?->may($power) === true ? self::allow() : self::deny(null, 'not_claimer');
+                }
+            }
         }
 
         return $card;
@@ -2198,6 +2254,25 @@ final class CardViewService
         // uploaded before this size existed.
         $url = wp_get_attachment_image_url($attachmentId, 'medium');
         return is_string($url) && $url !== '' ? $url : null;
+    }
+
+    /**
+     * The same composition for a full Card and an identity-only projection.
+     * Null rows are the existing direct-card mode; list mode supplies a map.
+     *
+     * @param list<ValidatorCardRow>|null $rows
+     * @return PageIdentity
+     */
+    private static function pageIdentityFromParts(\WP_Post $post, string $kind, ?array $rows, ?string $logo, ?string $profileLogo): array
+    {
+        $pageId = (int) $post->ID;
+        $name = (string) $post->post_title;
+        if ($kind === 'validator') {
+            $moniker = $rows !== null ? ($rows[0]->moniker ?? null) : ValidatorRepository::findMonikerByPageId($pageId);
+            $name = self::preferMoniker($moniker, $name);
+        }
+        return ['id' => $pageId, 'card_kind' => $kind, 'name' => $name, 'handle' => (string) $post->post_name,
+            'avatar_url' => self::resolvePageAvatarUrl($pageId, $rows, $logo, $profileLogo)];
     }
 
     /**

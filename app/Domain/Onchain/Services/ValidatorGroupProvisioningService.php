@@ -1,348 +1,470 @@
 <?php
 /**
- * Validator/delegator community creation and its minimum delegation.
- *
- * Mirror of {@see GatedGroupProvisioningService} (the NFT holder-group sweep)
- * in what it creates: a closed PeepSo group titled `Delegators: {moniker}`,
- * OWNED BY THE OPERATOR (moderation has an owner; owners are exempt from the
- * gate + revoke by existing guards).
- *
- * Different in what starts it. A community exists because the page's operator
- * asked for one, through {@see \BCC\Trust\Onchain\REST\PageDelegatorGroupEndpoint},
- * and chose the minimum there. No claim event, cron tick or admin action calls
- * this class; `DelegatorGroupNotAutomaticTest` holds that in place.
- *
- * One community per validator PAGE. The gate still verifies one validator, so
- * on a page bound to several the operator picks which at creation. Both writes
- * here run under a per-page advisory lock: the "does one exist" read and the
- * create have to be one step, and an old→new audit needs the old value to still
- * be current when the new one lands.
- *
- * Authorization is the caller's job and is not repeated here.
- *
- * Group creation goes through PeepSoGroup's constructor so PeepSo's
- * member_owner assignment, peepso_action_group_create hook, and
- * default-meta seeding all run (same rationale as the NFT sweep).
+ * Explicit validator/delegator community creation and minimum delegation.
+ * Actual actors use the live page policy; a new native group's owner is the
+ * current verified operator. No claim event or cron creates a community.
  *
  * @package BCC\Trust\Onchain\Services
  */
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Core\DB\AdvisoryLock;
 use BCC\Core\Log\Logger;
+use BCC\Core\PeepSo\PeepSoGroupWriter;
+use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
-use BCC\Core\PeepSo\PeepSoAddPostGuard;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-final class ValidatorGroupProvisioningService {
-
-    public const STATUS_CREATED   = 'created';
-    public const STATUS_EXISTS    = 'exists';
-    public const STATUS_UPDATED   = 'updated';
+/**
+ * @phpstan-type ProvisionResult array{status:string,group_id:int,committed?:true}
+ * @phpstan-type ValidatorSnapshot array{id:int,chain_id:int,chain_type:string,operator_address:string,moniker:?string}
+ * @phpstan-type CreationReservation array{version:1,page_id:int,validator_id:int,owner_user_id:int,actor_user_id:int,nonce:string,state:'reserved'|'draft'|'complete',group_id:int|null}
+ * @phpstan-type PageScope array{bindings:array<int,string>,groups:array<int,int>}
+ */
+final class ValidatorGroupProvisioningService
+{
+    public const STATUS_CREATED = 'created';
+    public const STATUS_EXISTS = 'exists';
+    public const STATUS_UPDATED = 'updated';
     public const STATUS_UNCHANGED = 'unchanged';
-    public const STATUS_NO_GROUP  = 'no_group';
-    public const STATUS_BUSY      = 'busy';
-    public const STATUS_ERROR     = 'error';
+    public const STATUS_NO_GROUP = 'no_group';
+    public const STATUS_BUSY = 'busy';
+    public const STATUS_ERROR = 'error';
 
     private const TITLE_PREFIX = 'Delegators: ';
-
-    /** Whole-token ceiling on a minimum. */
     private const MIN_STAKE_CEILING = '1000000000';
-
-    /**
-     * Seconds a second request waits for the page lock. Long enough to outlast
-     * a group create, so the loser of a double-click gets the 409 naming the
-     * group the winner just made rather than a retry prompt.
-     */
     private const LOCK_WAIT_SECONDS = 5;
+    private const MAX_GROUP_TEXT_BYTES = 4096;
+    private const RESERVATION_KEYS = ['version', 'page_id', 'validator_id', 'owner_user_id', 'actor_user_id', 'nonce', 'state', 'group_id'];
 
     /**
-     * A minimum as we store it, or null when it isn't one we accept: a plain
-     * positive decimal string of at most 6 decimal places, not above the ceiling.
-     * Six is not arbitrary: `CosmosFetcher::tokensToDisplay()` reports stake at
-     * 6 places, so a finer minimum could never be compared honestly.
-     *
-     * The comparison is on the digits, never a float, so the ceiling is exact
-     * and `1000000000.000001` can't round its way under it. Trailing fractional
-     * zeros are dropped so `1.50` and `1.5` are the same stored value.
+     * A plain positive decimal string, at most 6 places and at most the
+     * ceiling. Comparison is exact on digits; trailing fractional zeros drop.
      *
      * @param mixed $raw Anything a request body can carry.
      */
-    public static function parseMinStake($raw): ?string {
-        // \z, not $: `$` would accept a trailing newline.
+    public static function parseMinStake($raw): ?string
+    {
         if (!is_string($raw) || preg_match('/\A(0|[1-9][0-9]*)(?:\.([0-9]{1,6}))?\z/', $raw, $m) !== 1) {
             return null;
         }
-
-        $whole    = $m[1];
+        $whole = $m[1];
         $fraction = rtrim($m[2] ?? '', '0');
-
         if ($whole === '0' && $fraction === '') {
             return null;
         }
-
         $ceiling = self::MIN_STAKE_CEILING;
         if (strlen($whole) > strlen($ceiling)
             || (strlen($whole) === strlen($ceiling) && strcmp($whole, $ceiling) > 0)
-            || ($whole === $ceiling && $fraction !== '')
-        ) {
+            || ($whole === $ceiling && $fraction !== '')) {
             return null;
         }
-
         return $fraction === '' ? $whole : $whole . '.' . $fraction;
     }
 
     /**
-     * Create the page's community unless it already has one.
+     * The first argument is the actual actor, never a client-supplied owner.
+     * Native hooks run under page→group locks, without a claim transaction.
      *
-     * @param int    $operatorUserId The acting operator (becomes group owner).
-     * @param int    $pageId         The validator page.
-     * @param int    $validatorId    A validator bound to that page.
-     * @param string $minStake       Output of {@see parseMinStake()}.
-     * @return array{status: string, group_id: int}
-     *         status ∈ {created, exists, busy, error}.
+     * @return ProvisionResult
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal
      */
-    public function createForPage(int $operatorUserId, int $pageId, int $validatorId, string $minStake): array {
-        if (!class_exists('\\PeepSoGroup')) {
-            \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'peepso_absent');
-            return ['status' => self::STATUS_ERROR, 'group_id' => 0];
+    public function createForPage(int $actorUserId, int $pageId, int $validatorId, string $minStake): array
+    {
+        self::requireActor($actorUserId);
+        if ($pageId <= 0 || $validatorId <= 0 || self::parseMinStake($minStake) !== $minStake) {
+            return self::result(self::STATUS_ERROR);
         }
-
-        $lock = self::lockName($pageId);
-        if (!self::acquire($lock)) {
-            return ['status' => self::STATUS_BUSY, 'group_id' => 0];
-        }
-
-        // ⚠ EXACTLY ONE RELEASE FOR THE ONE ACQUIRE ABOVE. GET_LOCK is
-        // reentrant per session, so an unmatched pair leaks the lock for the
-        // rest of the request. The `finally` covers every return path below.
-        try {
-            $existing = self::groupIdForPage($pageId);
-            if ($existing !== null) {
-                return ['status' => self::STATUS_EXISTS, 'group_id' => $existing];
-            }
-
-            return $this->create($operatorUserId, $pageId, $validatorId, $minStake);
-        } finally {
-            \BCC\Core\DB\AdvisoryLock::release($lock);
-        }
+        return PagePowerAccess::write($pageId, $actorUserId, 'edit_community', function (PagePowerContext $context) use ($actorUserId, $pageId, $validatorId, $minStake): array {
+            return self::withGroupLock($pageId, function () use ($context, $actorUserId, $pageId, $validatorId, $minStake): array {
+                $ownerId = self::verifiedOwner($context, $pageId, $actorUserId);
+                $scope = self::scope($pageId);
+                $held = ValidatorGroupRepository::readCreationReservation($pageId);
+                if ($held !== null) {
+                    $reservation = self::decodeReservation($held['meta_value'], $pageId);
+                    if ($reservation['state'] === 'complete'
+                        && $reservation['group_id'] !== null
+                        && ($scope['groups'][$reservation['validator_id']] ?? null) === $reservation['group_id']) {
+                        return self::result(self::STATUS_EXISTS, $reservation['group_id']);
+                    }
+                    return self::result(self::STATUS_ERROR, $reservation['group_id'] ?? 0, true);
+                }
+                if ($scope['groups'] !== []) {
+                    return self::result(self::STATUS_EXISTS, min($scope['groups']));
+                }
+                $snapshot = self::selectedSnapshot($validatorId, $scope['bindings']);
+                if ($snapshot === null) {
+                    return self::result(self::STATUS_ERROR);
+                }
+                $name = trim($snapshot['moniker'] ?? '');
+                if ($name === '') {
+                    $name = trim(ValidatorRepository::publishedPageTitleStrict($pageId) ?? '');
+                }
+                $title = self::TITLE_PREFIX . $name;
+                $description = sprintf('Delegation-verified community for %s delegators.', $name);
+                if ($name === '' || !self::boundedText($title) || !self::boundedText($description) || !self::creationAvailable()) {
+                    return self::result(self::STATUS_ERROR);
+                }
+                try {
+                    $reservation = ['version' => 1, 'page_id' => $pageId, 'validator_id' => $validatorId,
+                        'owner_user_id' => $ownerId, 'actor_user_id' => $actorUserId, 'nonce' => bin2hex(random_bytes(16)),
+                        'state' => 'reserved', 'group_id' => null];
+                    $raw = self::encodeReservation($reservation);
+                } catch (\Throwable) {
+                    return self::result(self::STATUS_ERROR);
+                }
+                return $this->createReserved($reservation, $raw, $snapshot, $title, $description, $minStake);
+            });
+        });
     }
 
     /**
-     * Change the minimum on the page's community. Takes effect on the next join
-     * and the next sweep; nothing is removed here.
+     * Update only the minimum. Existing native ownership/membership stays
+     * unchanged even when the page has since gained a different operator.
      *
-     * @param string $minStake Output of {@see parseMinStake()}.
-     * @return array{status: string, group_id: int}
-     *         status ∈ {updated, unchanged, no_group, busy, error}.
+     * @return ProvisionResult
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal
      */
-    public function updateMinStake(int $actorUserId, int $pageId, string $minStake): array {
-        $lock = self::lockName($pageId);
-        if (!self::acquire($lock)) {
-            return ['status' => self::STATUS_BUSY, 'group_id' => 0];
+    public function updateMinStake(int $actorUserId, int $pageId, string $minStake): array
+    {
+        self::requireActor($actorUserId);
+        if ($pageId <= 0 || self::parseMinStake($minStake) !== $minStake) {
+            return self::result(self::STATUS_ERROR);
         }
+        return PagePowerAccess::write($pageId, $actorUserId, 'edit_community', static function (PagePowerContext $context) use ($actorUserId, $pageId, $minStake): array {
+            return self::withGroupLock($pageId, static function () use ($context, $actorUserId, $pageId, $minStake): array {
+                $ownerId = self::verifiedOwner($context, $pageId, $actorUserId);
+                $scope = self::scope($pageId);
+                if ($scope['groups'] === []) {
+                    return self::result(self::STATUS_NO_GROUP);
+                }
+                $groupId = min($scope['groups']);
+                $current = self::currentMinimum(ValidatorGroupRepository::readMinStakeValuesStrict($groupId));
+                if ($current === $minStake) {
+                    return self::result(self::STATUS_UNCHANGED, $groupId);
+                }
+                self::sameOwner($pageId, $actorUserId, $ownerId);
+                $fresh = self::scope($pageId);
+                if ($fresh['groups'] === [] || min($fresh['groups']) !== $groupId) {
+                    return self::result(self::STATUS_ERROR);
+                }
+                try {
+                    // The existing writer's cached return is not saved-state
+                    // proof. Every actual row must contain the requested bytes.
+                    ValidatorGroupRepository::writeMinStake($groupId, $minStake);
+                    $values = ValidatorGroupRepository::readMinStakeValuesStrict($groupId);
+                    if ($values === [] || array_filter($values, static fn (string $value): bool => $value !== $minStake) !== []) {
+                        return self::result(self::STATUS_ERROR, $groupId, true);
+                    }
+                    AuditLogger::log('validator_group_min_stake_changed', $groupId, [
+                        'page_id' => $pageId, 'old_min_stake' => $current, 'new_min_stake' => $minStake,
+                    ], 'group', $actorUserId);
+                    return self::result(self::STATUS_UPDATED, $groupId, true);
+                } catch (\Throwable) {
+                    return self::result(self::STATUS_ERROR, $groupId, true);
+                }
+            });
+        });
+    }
 
+    /**
+     * A confirmed reservation is required before invoking Core once. From
+     * the first possible write, unknown outcomes retain their saved-result marker.
+     *
+     * @param CreationReservation $reservation
+     * @param ValidatorSnapshot $snapshot
+     * @return ProvisionResult
+     */
+    private function createReserved(array $reservation, string $raw, array $snapshot, string $title, string $description, string $minimum): array
+    {
+        $pageId = $reservation['page_id'];
+        $groupId = 0;
         try {
-            $groupId = self::groupIdForPage($pageId);
-            if ($groupId === null) {
-                return ['status' => self::STATUS_NO_GROUP, 'group_id' => 0];
+            if (!ValidatorGroupRepository::reserveCreationIfAbsent($pageId, $raw)) {
+                return self::result(self::STATUS_ERROR, 0, true);
             }
-
-            $stored  = ValidatorGroupRepository::readMinStake($groupId);
-            $current = self::parseMinStake($stored) ?? $stored;
-            if ($current === $minStake) {
-                return ['status' => self::STATUS_UNCHANGED, 'group_id' => $groupId];
+            $held = ValidatorGroupRepository::readCreationReservation($pageId);
+            if ($held === null || $held['meta_value'] !== $raw) {
+                return self::result(self::STATUS_ERROR, 0, true);
             }
-
-            if (!ValidatorGroupRepository::writeMinStake($groupId, $minStake)) {
-                Logger::error('[bcc-trust] delegator community minimum was not stored', [
-                    'group_id' => $groupId,
-                    'page_id'  => $pageId,
-                ]);
-                return ['status' => self::STATUS_ERROR, 'group_id' => $groupId];
-            }
-
-            AuditLogger::log('validator_group_min_stake_changed', $groupId, [
-                'page_id'       => $pageId,
-                'old_min_stake' => $current,
-                'new_min_stake' => $minStake,
-            ], 'group', $actorUserId);
-
-            return ['status' => self::STATUS_UPDATED, 'group_id' => $groupId];
-        } finally {
-            \BCC\Core\DB\AdvisoryLock::release($lock);
-        }
-    }
-
-    /**
-     * The page's community, across every validator bound to it.
-     */
-    private static function groupIdForPage(int $pageId): ?int {
-        $ids = [];
-        foreach (ValidatorRepository::findAllByPageId($pageId) as $row) {
-            $ids[] = $row->validator_id;
-        }
-
-        $groups = ValidatorGroupRepository::findGroupIdsForValidators($ids);
-
-        return $groups === [] ? null : min($groups);
-    }
-
-    /**
-     * @return array{status: string, group_id: int}
-     */
-    private function create(int $operatorUserId, int $pageId, int $validatorId, string $minStake): array {
-        $validator = ValidatorRepository::getByIdWithChain($validatorId);
-        if ($validator === null) {
-            return ['status' => self::STATUS_ERROR, 'group_id' => 0];
-        }
-
-        $chainId  = (int) $validator->chain_id;
-        $operator = strtolower((string) $validator->operator_address);
-
-        $name = trim((string) ($validator->moniker ?? ''));
-        if ($name === '') {
-            $post = get_post($pageId);
-            $name = $post instanceof \WP_Post ? trim($post->post_title) : '';
-        }
-
-        if ($chainId <= 0 || $operator === '' || $name === '') {
-            Logger::error('[bcc-trust] delegator community cannot be created from this validator row', [
-                'validator_id' => $validatorId,
-                'page_id'      => $pageId,
-            ]);
-            return ['status' => self::STATUS_ERROR, 'group_id' => 0];
-        }
-
-        $groupId = $this->createPeepSoGroup($operatorUserId, $name);
-        if ($groupId === 0) {
-            \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'group_create_failed');
-            return ['status' => self::STATUS_ERROR, 'group_id' => 0];
-        }
-
-        ValidatorGroupRepository::writeGateConfig($groupId, $chainId, $validatorId, $operator, $minStake);
-
-        // Without its gate this would be an ordinary closed group the exists
-        // check can't see, so a retry would make a second. Prove the gate
-        // landed or take the group back out.
-        wp_cache_delete($groupId, 'post_meta');
-        $config = ValidatorGroupRepository::getGateConfig($groupId);
-        if ($config === null || !ValidatorGroupRepository::minStakeIsStored($groupId, $minStake)) {
-            $this->undoCreate($groupId, $operatorUserId, $validatorId);
-            return ['status' => self::STATUS_ERROR, 'group_id' => 0];
-        }
-
-        AuditLogger::log('validator_group_created', $groupId, [
-            'page_id'      => $pageId,
-            'validator_id' => $validatorId,
-            'chain_id'     => $chainId,
-            'min_stake'    => $minStake,
-        ], 'group', $operatorUserId);
-
-        Logger::info('[bcc-trust] Created delegator community', [
-            'group_id'     => $groupId,
-            'page_id'      => $pageId,
-            'validator_id' => $validatorId,
-            'chain_id'     => $chainId,
-            'owner_id'     => $operatorUserId,
-        ]);
-
-        return ['status' => self::STATUS_CREATED, 'group_id' => $groupId];
-    }
-
-    /**
-     * Take back a group whose gate didn't land. Same order and reasons as
-     * GatedGroupProvisioningService::compensate, for the one failure this class
-     * can reach: PeepSo's group delete leaves the member row behind.
-     */
-    private function undoCreate(int $groupId, int $ownerId, int $validatorId): void {
-        ValidatorGroupRepository::deleteGateConfig($groupId);
-
-        if (class_exists('\\PeepSoGroupUser')) {
-            try {
-                (new \PeepSoGroupUser($groupId, $ownerId))->member_leave();
-            } catch (\Throwable $e) {
-                Logger::warning('[bcc-trust] delegator community owner row not removed', [
-                    'group_id' => $groupId,
-                    'error'    => $e->getMessage(),
-                ]);
-            }
-        }
-
-        $deleted = wp_delete_post($groupId, true);
-
-        \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'group_create_failed');
-        Logger::error('[bcc-trust] delegator community gate did not land; group removed', [
-            'group_id'     => $groupId,
-            'validator_id' => $validatorId,
-            'deleted'      => (bool) $deleted,
-        ]);
-    }
-
-    private static function lockName(int $pageId): string {
-        return 'bcc_delegator_group:' . $pageId;
-    }
-
-    /**
-     * Fails CLOSED when bcc-core's AdvisoryLock primitive is unavailable: the
-     * check-then-create never runs unlocked. NULL-vs-0 handling lives inside
-     * AdvisoryLock::acquire; both are false here.
-     */
-    private static function acquire(string $lock): bool {
-        return class_exists('\\BCC\\Core\\DB\\AdvisoryLock')
-            && \BCC\Core\DB\AdvisoryLock::acquire($lock, self::LOCK_WAIT_SECONDS);
-    }
-
-    /**
-     * Returns 0 on failure. Going through PeepSoGroup's constructor
-     * ensures member_owner assignment + peepso_action_group_create.
-     * Deliberate mirror of GatedGroupProvisioningService::createPeepSoGroup
-     * (private there; the title/description/owner semantics differ).
-     */
-    private function createPeepSoGroup(int $ownerId, string $name): int {
-        $data = [
-            'owner_id'    => $ownerId,
-            'name'        => self::TITLE_PREFIX . $name,
-            'description' => sprintf('Delegation-verified community for %s delegators.', $name),
-            'meta' => [
-                'privacy'                     => 1, // PeepSoGroupPrivacy::PRIVACY_CLOSED
-                'is_joinable'                 => true,
-                'is_invitable'                => false,
-                'is_readonly'                 => false,
-                'is_auto_accept_join_request' => false,
-            ],
-        ];
-
-        try {
-            // ⚠⚠ F-361 — A PEEPSO MODEL WRITE, and this file already said so
-            // at the top: `new PeepSoGroup(null, $data)` runs
-            // `wp_insert_post()` (peepso-groups group.php:308). TWO arguments
-            // CREATE; one argument only loads, which is why the
-            // `new \PeepSoGroup($groupId)` reads elsewhere in this file are
-            // left alone.
-            //
-            // The constructor therefore reaches the `wp_insert_post`
-            // action, where third-party listeners run, so it must stay
-            // inside `pinOnly`. Rationale: F-361 (private tracker).
-            $group = PeepSoAddPostGuard::pinOnly(
-                [], // provisioning drives nothing through the request
-                /** @phpstan-ignore-next-line — PeepSo classes are runtime-only. */
-                static fn () => new \PeepSoGroup(null, $data)
+            $created = PeepSoGroupWriter::createClosedGroupForOwner(
+                $reservation['actor_user_id'], $reservation['owner_user_id'], $title, $description,
+                static function (int $draftId) use (&$held, $reservation, $snapshot, $minimum): bool {
+                    try {
+                        if ($draftId <= 0) {
+                            return false;
+                        }
+                        $draft = $reservation;
+                        $draft['state'] = 'draft';
+                        $draft['group_id'] = $draftId;
+                        $next = self::encodeReservation($draft);
+                        if (!ValidatorGroupRepository::advanceCreationReservation($reservation['page_id'], $held['meta_id'], $held['meta_value'], $next)) {
+                            return false;
+                        }
+                        $held['meta_value'] = $next;
+                        self::sameOwner($reservation['page_id'], $reservation['actor_user_id'], $reservation['owner_user_id']);
+                        if (!self::sameSnapshot($reservation['page_id'], $snapshot)) {
+                            return false;
+                        }
+                        ValidatorGroupRepository::writeGateConfig($draftId, $snapshot['chain_id'], $snapshot['id'], $snapshot['operator_address'], $minimum);
+                        if (!self::gateMatches($draftId, $snapshot, $minimum)) {
+                            return false;
+                        }
+                        self::sameOwner($reservation['page_id'], $reservation['actor_user_id'], $reservation['owner_user_id']);
+                        return self::sameSnapshot($reservation['page_id'], $snapshot);
+                    } catch (\Throwable) {
+                        // Core alone may compensate its strictly proven draft.
+                        return false;
+                    }
+                }
             );
-            /** @phpstan-ignore-next-line */
-            $id = (int) $group->get('id');
-            return $id > 0 ? $id : 0;
-        } catch (\Throwable $e) {
-            Logger::error('[bcc-trust] PeepSoGroup constructor threw (delegator community)', [
-                'name'  => $name,
-                'error' => $e->getMessage(),
+            $groupId = $created['group_id'];
+            if (!$created['ok']) {
+                \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'group_create_failed');
+                if ($created['compensated'] && $groupId > 0 && self::clearCompensated($reservation, $held['meta_id'], $groupId)) {
+                    return self::result(self::STATUS_ERROR);
+                }
+                return self::result(self::STATUS_ERROR, $groupId, true);
+            }
+            self::sameOwner($pageId, $reservation['actor_user_id'], $reservation['owner_user_id']);
+            $scope = self::scope($pageId);
+            $state = PeepSoGroupRepository::getNewGroupState($groupId);
+            if (!self::sameSnapshot($pageId, $snapshot, $scope, $groupId)
+                || !self::gateMatches($groupId, $snapshot, $minimum) || $state === null
+                || $state['post'] !== ['owner_id' => $reservation['owner_user_id'], 'status' => 'publish', 'type' => 'peepso-group']
+                || $state['members'] !== [$reservation['owner_user_id'] => 'member_owner']) {
+                return self::result(self::STATUS_ERROR, $groupId, true);
+            }
+            $complete = $reservation;
+            $complete['state'] = 'complete';
+            $complete['group_id'] = $groupId;
+            if (!ValidatorGroupRepository::advanceCreationReservation($pageId, $held['meta_id'], $held['meta_value'], self::encodeReservation($complete))) {
+                return self::result(self::STATUS_ERROR, $groupId, true);
+            }
+            AuditLogger::log('validator_group_created', $groupId, [
+                'page_id' => $pageId, 'validator_id' => $snapshot['id'], 'chain_id' => $snapshot['chain_id'], 'min_stake' => $minimum,
+            ], 'group', $reservation['actor_user_id']);
+            Logger::info('[bcc-trust] Created delegator community', [
+                'group_id' => $groupId, 'page_id' => $pageId, 'validator_id' => $snapshot['id'],
+                'chain_id' => $snapshot['chain_id'], 'owner_id' => $reservation['owner_user_id'],
             ]);
-            return 0;
+            return self::result(self::STATUS_CREATED, $groupId, true);
+        } catch (\Throwable) {
+            return self::result(self::STATUS_ERROR, $groupId, true);
         }
+    }
+
+    /** @return PageScope */
+    private static function scope(int $pageId): array
+    {
+        $bindings = [];
+        foreach (ValidatorRepository::findAllByPageIdStrict($pageId) as $row) {
+            $bindings[$row->validator_id] = strtolower($row->operator_address);
+        }
+        return ['bindings' => $bindings, 'groups' => ValidatorGroupRepository::findGroupIdsForValidatorsStrict(array_keys($bindings))];
+    }
+
+    /**
+     * @param array<int,string> $bindings
+     * @return ValidatorSnapshot|null
+     */
+    private static function selectedSnapshot(int $validatorId, array $bindings): ?array
+    {
+        if (!isset($bindings[$validatorId])) {
+            return null;
+        }
+        $snapshot = ValidatorRepository::provisioningByIdStrict($validatorId);
+        if ($snapshot === null || $snapshot['chain_type'] !== 'cosmos' || $snapshot['operator_address'] === ''
+            || strtolower($snapshot['operator_address']) !== $bindings[$validatorId]) {
+            return null;
+        }
+        $snapshot['operator_address'] = strtolower($snapshot['operator_address']);
+        return $snapshot;
+    }
+
+    /**
+     * @param ValidatorSnapshot $expected
+     * @param PageScope|null $scope
+     */
+    private static function sameSnapshot(int $pageId, array $expected, ?array $scope = null, ?int $expectedGroupId = null): bool
+    {
+        $scope ??= self::scope($pageId);
+        if ($expectedGroupId === null ? $scope['groups'] !== [] : array_values(array_unique($scope['groups'])) !== [$expectedGroupId]) {
+            return false;
+        }
+        $actual = self::selectedSnapshot($expected['id'], $scope['bindings']);
+        return $actual !== null && $actual['id'] === $expected['id'] && $actual['chain_id'] === $expected['chain_id']
+            && $actual['chain_type'] === $expected['chain_type'] && $actual['operator_address'] === $expected['operator_address'];
+    }
+
+    /** @param ValidatorSnapshot $snapshot */
+    private static function gateMatches(int $groupId, array $snapshot, string $minimum): bool
+    {
+        $values = ValidatorGroupRepository::readGateValuesStrict($groupId);
+        $expected = [ValidatorGroupRepository::META_KIND => ValidatorGroupRepository::KIND_DELEGATORS,
+            ValidatorGroupRepository::META_CHAIN_ID => (string) $snapshot['chain_id'],
+            ValidatorGroupRepository::META_VALIDATOR_ID => (string) $snapshot['id'],
+            ValidatorGroupRepository::META_OPERATOR => $snapshot['operator_address'],
+            ValidatorGroupRepository::META_MIN_STAKE => $minimum];
+        foreach ($expected as $key => $value) {
+            if (($values[$key] ?? []) === [] || array_filter($values[$key], static fn (string $raw): bool => $raw !== $value) !== []) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param CreationReservation $expected */
+    private static function clearCompensated(array $expected, int $metaId, int $groupId): bool
+    {
+        $state = PeepSoGroupRepository::getNewGroupState($groupId);
+        if ($state === null || $state['post'] !== null || $state['members'] !== []) {
+            return false;
+        }
+        $row = ValidatorGroupRepository::readCreationReservation($expected['page_id']);
+        if ($row === null || $row['meta_id'] !== $metaId) {
+            return false;
+        }
+        $actual = self::decodeReservation($row['meta_value'], $expected['page_id']);
+        if ($actual['state'] === 'complete' || ($actual['state'] === 'draft' && $actual['group_id'] !== $groupId)) {
+            return false;
+        }
+        foreach (['version', 'page_id', 'validator_id', 'owner_user_id', 'actor_user_id', 'nonce'] as $key) {
+            if ($actual[$key] !== $expected[$key]) {
+                return false;
+            }
+        }
+        return ValidatorGroupRepository::clearCompensatedCreationReservation($expected['page_id'], $row['meta_id'], $row['meta_value']);
+    }
+
+    /** @param list<string> $values */
+    private static function currentMinimum(array $values): string
+    {
+        if ($values === []) {
+            return '1';
+        }
+        $current = null;
+        foreach ($values as $raw) {
+            $value = ValidatorGroupRepository::normalizeStoredMinStake($raw);
+            if ($value === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is malformed.');
+            }
+            $normalized = self::parseMinStake($value) ?? $value;
+            if ($current !== null && $normalized !== $current) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is ambiguous.');
+            }
+            $current = $normalized;
+        }
+        return $current;
+    }
+
+    private static function requireActor(int $actorId): void
+    {
+        if ($actorId <= 0 || get_current_user_id() !== $actorId) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+    }
+
+    private static function verifiedOwner(PagePowerContext $context, int $pageId, int $actorId): int
+    {
+        if ($context->pageId !== $pageId || $context->actorId !== $actorId || $context->ownerUserId === null
+            || $context->ownerUserId <= 0 || !ClaimRepository::accountExistsStrict($context->ownerUserId)) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+        return $context->ownerUserId;
+    }
+
+    private static function sameOwner(int $pageId, int $actorId, int $ownerId): void
+    {
+        self::requireActor($actorId);
+        if (self::verifiedOwner(PagePowerAccess::requirePower($pageId, $actorId, 'edit_community'), $pageId, $actorId) !== $ownerId) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+    }
+
+    private static function boundedText(string $text): bool
+    {
+        return strlen($text) <= self::MAX_GROUP_TEXT_BYTES && mb_check_encoding($text, 'UTF-8');
+    }
+
+    private static function creationAvailable(): bool
+    {
+        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUser')) {
+            \BCC\Core\Observability\DegradationMetrics::record('gated_group_provision', 'peepso_absent');
+            return false;
+        }
+        return is_callable([PeepSoGroupWriter::class, 'createClosedGroupForOwner']);
+    }
+
+    /**
+     * @param callable():ProvisionResult $write
+     * @return ProvisionResult
+     */
+    private static function withGroupLock(int $pageId, callable $write): array
+    {
+        $lock = 'bcc_delegator_group:' . $pageId;
+        if (!AdvisoryLock::acquire($lock, self::LOCK_WAIT_SECONDS)) {
+            return self::result(self::STATUS_BUSY);
+        }
+        try { return $write(); }
+        finally { AdvisoryLock::release($lock); }
+    }
+
+    /** @return ProvisionResult */
+    private static function result(string $status, int $groupId = 0, bool $committed = false): array
+    {
+        $result = ['status' => $status, 'group_id' => $groupId];
+        if ($committed) {
+            $result['committed'] = true;
+        }
+        return $result;
+    }
+
+    /** @param CreationReservation $value */
+    private static function encodeReservation(array $value): string
+    {
+        $raw = json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        if (strlen($raw) > ValidatorGroupRepository::MAX_CREATION_RESERVATION_BYTES) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation state exceeds its bound.');
+        }
+        return $raw;
+    }
+
+    /** @return CreationReservation */
+    private static function decodeReservation(string $raw, int $pageId): array
+    {
+        if ($raw === '' || strlen($raw) > ValidatorGroupRepository::MAX_CREATION_RESERVATION_BYTES) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation state exceeds its bound.');
+        }
+        try {
+            $value = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation state is unreadable.');
+        }
+        if (!is_array($value) || array_keys($value) !== self::RESERVATION_KEYS || $value['version'] !== 1
+            || $value['page_id'] !== $pageId || !is_int($value['validator_id']) || $value['validator_id'] <= 0
+            || !is_int($value['owner_user_id']) || $value['owner_user_id'] <= 0 || !is_int($value['actor_user_id']) || $value['actor_user_id'] <= 0
+            || !is_string($value['nonce']) || preg_match('/\A[a-f0-9]{32}\z/', $value['nonce']) !== 1
+            || !in_array($value['state'], ['reserved', 'draft', 'complete'], true)
+            || ($value['state'] === 'reserved' ? $value['group_id'] !== null : !is_int($value['group_id']) || $value['group_id'] <= 0)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation state is malformed.');
+        }
+        $normalized = ['version' => 1, 'page_id' => $pageId, 'validator_id' => $value['validator_id'],
+            'owner_user_id' => $value['owner_user_id'], 'actor_user_id' => $value['actor_user_id'], 'nonce' => $value['nonce'],
+            'state' => $value['state'], 'group_id' => $value['group_id']];
+        if (self::encodeReservation($normalized) !== $raw) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation state bytes are not canonical.');
+        }
+        return $normalized;
     }
 }

@@ -26,6 +26,8 @@ if (!defined('ABSPATH')) {
 
 final class ValidatorGroupRepository {
 
+    use GuardsReadFailures;
+
     public const META_KIND         = '_bcc_group_kind';
     public const META_CHAIN_ID     = '_bcc_gate_chain_id';
     public const META_VALIDATOR_ID = '_bcc_gate_validator_id';
@@ -35,6 +37,184 @@ final class ValidatorGroupRepository {
     public const KIND_DELEGATORS = 'delegators';
 
     private const MAX_VALIDATOR_LOOKUP = 1600;
+
+    /** Private duplicate-prevention state; never a public group field. */
+    public const META_CREATION_RESERVATION = '_bcc_delegator_creation';
+    public const MAX_CREATION_RESERVATION_BYTES = 2048;
+
+    /**
+     * A Card needs exact-key absence only, never reservation state policy.
+     * Every requested page must have one named answer; any retained payload
+     * (including malformed bytes) blocks ordinary creation.
+     * @param list<int> $pageIds
+     * @return array<int,bool>
+     * @throws RepositoryReadFailure
+     */
+    public static function creationAbsenceForPagesStrict(array $pageIds): array
+    {
+        if (count($pageIds) > 50 || array_filter($pageIds, static function (mixed $id): bool {
+            $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            return $parsed === false || $parsed !== $id;
+        }) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence scope exceeds its bound.');
+        }
+        $ids = array_values(array_unique($pageIds));
+        if ($ids === []) { return []; }
+        global $wpdb;
+        $requested = implode(' UNION ALL ', array_map(static fn(int $id): string => "SELECT {$id} AS page_id", $ids));
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT requested.page_id, NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = requested.page_id"
+                . ' AND BINARY meta_key = BINARY %s LIMIT 1) AS reservation_absent'
+                . " FROM ({$requested}) requested LIMIT %d",
+            self::META_CREATION_RESERVATION, count($ids) + 1
+        ), __FUNCTION__, true);
+        $rawRows = $wpdb->last_result;
+        if (!is_array($rawRows) || count($rows) !== count($rawRows) || count($rawRows) !== count($ids)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence facts are incomplete.');
+        }
+        $out = [];
+        foreach ($rawRows as $row) {
+            $id = is_object($row) ? self::reservationPositiveId($row->page_id ?? null) : null;
+            $absent = is_object($row) ? ($row->reservation_absent ?? null) : null;
+            if ($id === null || !in_array($id, $ids, true) || array_key_exists($id, $out)
+                || !in_array($absent, [0, 1, '0', '1'], true)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Creation absence fact is malformed or foreign.');
+            }
+            $out[$id] = $absent === 1 || $absent === '1';
+        }
+        return $out;
+    }
+
+    /**
+     * Exact private reservation row. Null is confirmed absence; unreadable,
+     * duplicate, foreign or malformed results throw and never mean absent.
+     * State/version policy belongs to the provisioning service.
+     *
+     * @return array{meta_id:int,post_id:int,meta_key:string,meta_value:string}|null
+     * @throws RepositoryReadFailure
+     */
+    public static function readCreationReservation(int $pageId): ?array
+    {
+        if ($pageId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation requires a positive page.');
+        }
+        global $wpdb;
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT meta_id, post_id, meta_key, meta_value FROM {$wpdb->postmeta}"
+                . ' WHERE post_id = %d AND BINARY meta_key = BINARY %s ORDER BY meta_id ASC LIMIT 2',
+            $pageId,
+            self::META_CREATION_RESERVATION
+        ), __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > 1) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation rows are not a confirmed single value.');
+        }
+        if ($rows === []) {
+            return null;
+        }
+        $row = $rows[0];
+        $metaId = is_object($row) ? self::reservationPositiveId($row->meta_id ?? null) : null;
+        if ($metaId === null || self::reservationPositiveId($row->post_id ?? null) !== $pageId
+            || ($row->meta_key ?? null) !== self::META_CREATION_RESERVATION
+            || !is_string($row->meta_value ?? null) || !self::reservationBytesAreBounded($row->meta_value)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Reservation row is malformed or foreign.');
+        }
+        return ['meta_id' => $metaId, 'post_id' => $pageId, 'meta_key' => self::META_CREATION_RESERVATION, 'meta_value' => $row->meta_value];
+    }
+
+    /**
+     * Insert only while the exact private key is absent. False means this
+     * request did not confirm its reservation, never permission to create.
+     * The caller must hold the canonical page lock.
+     */
+    public static function reserveCreationIfAbsent(int $pageId, string $raw): bool
+    {
+        if ($pageId <= 0 || !self::reservationBytesAreBounded($raw)) {
+            return false;
+        }
+        global $wpdb;
+        $written = self::writeCreationReservation($pageId, $wpdb->prepare(
+            "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) SELECT %d, %s, %s FROM DUAL"
+                . " WHERE NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = %d AND BINARY meta_key = BINARY %s LIMIT 1)",
+            $pageId, self::META_CREATION_RESERVATION, $raw, $pageId, self::META_CREATION_RESERVATION
+        ));
+        $metaId = self::reservationPositiveId($wpdb->insert_id);
+        return $written && $metaId !== null && self::creationReservationMatches($pageId, $metaId, $raw);
+    }
+
+    /** Exact byte CAS: failure cannot erase the earlier reservation state. */
+    public static function advanceCreationReservation(int $pageId, int $metaId, string $expected, string $next): bool
+    {
+        if ($pageId <= 0 || $metaId <= 0 || $expected === $next
+            || !self::reservationBytesAreBounded($expected) || !self::reservationBytesAreBounded($next)) {
+            return false;
+        }
+        global $wpdb;
+        return self::writeCreationReservation($pageId, $wpdb->prepare(
+            "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d AND post_id = %d"
+                . ' AND BINARY meta_key = BINARY %s AND BINARY meta_value = BINARY %s LIMIT 1',
+            $next, $metaId, $pageId, self::META_CREATION_RESERVATION, $expected
+        )) && self::creationReservationMatches($pageId, $metaId, $next);
+    }
+
+    /**
+     * Caller must first prove same-request compensation of its exact new
+     * draft. False may mean the DELETE happened but its result/readback is
+     * unknown; never claim physical retention or retry creation from it.
+     */
+    public static function clearCompensatedCreationReservation(int $pageId, int $metaId, string $expected): bool
+    {
+        if ($pageId <= 0 || $metaId <= 0 || !self::reservationBytesAreBounded($expected)) {
+            return false;
+        }
+        global $wpdb;
+        if (!self::writeCreationReservation($pageId, $wpdb->prepare(
+            "DELETE FROM {$wpdb->postmeta} WHERE meta_id = %d AND post_id = %d"
+                . ' AND BINARY meta_key = BINARY %s AND BINARY meta_value = BINARY %s LIMIT 1',
+            $metaId, $pageId, self::META_CREATION_RESERVATION, $expected
+        ))) {
+            return false;
+        }
+        try {
+            return self::readCreationReservation($pageId) === null;
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
+    }
+
+    /** Probe actual affected-row count; invalidate cache after any attempt. */
+    private static function writeCreationReservation(int $pageId, string $sql): bool
+    {
+        global $wpdb;
+        $wpdb->last_error = '';
+        $written = $wpdb->query($sql);
+        $error = self::lastReadError();
+        wp_cache_delete($pageId, 'post_meta');
+        return $written === 1 && $error === '';
+    }
+
+    private static function creationReservationMatches(int $pageId, int $metaId, string $raw): bool
+    {
+        try {
+            $row = self::readCreationReservation($pageId);
+            return $row !== null && $row['meta_id'] === $metaId && $row['meta_value'] === $raw;
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
+    }
+
+    private static function reservationBytesAreBounded(string $raw): bool
+    {
+        return $raw !== '' && strlen($raw) <= self::MAX_CREATION_RESERVATION_BYTES;
+    }
+
+    private static function reservationPositiveId(mixed $value): ?int
+    {
+        if (!is_int($value) && (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1)) {
+            return null;
+        }
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return is_int($id) ? $id : null;
+    }
 
     /**
      * Reverse lookup: the delegator community of each validator that has one.
@@ -61,13 +241,85 @@ final class ValidatorGroupRepository {
         $idList = array_slice(array_map('strval', array_keys($ids)), 0, self::MAX_VALIDATOR_LOOKUP);
 
         global $wpdb;
-        $placeholders = implode(',', array_fill(0, count($idList), '%s'));
 
         // Only a published community counts, the same rule the revoke sweep
         // walks by: a trashed group must not block a new one with a 409 or
         // put a dead link on the card.
         /** @var list<object{validator_id: numeric-string, group_id: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
+        $rows = $wpdb->get_results(self::groupsForValidatorsSql($idList, count($idList)));
+
+        $out = [];
+        foreach ($rows ?: [] as $row) {
+            $out[(int) $row->validator_id] = (int) $row->group_id;
+        }
+        return $out;
+    }
+
+    /**
+     * Same published-group/MIN selection, for a mutation's at-most32 bindings.
+     * Confirmed absence is []; malformed/foreign/overflow/unknown throws.
+     *
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     * @throws RepositoryReadFailure
+     */
+    public static function findGroupIdsForValidatorsStrict(array $validatorIds): array
+    {
+        return self::groupIdsStrict($validatorIds, 32);
+    }
+
+    /** Same selection for one Card batch, at most50 pages ×32 bindings.
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     */
+    public static function findGroupIdsForValidatorsBatchStrict(array $validatorIds): array
+    {
+        return self::groupIdsStrict($validatorIds, self::MAX_VALIDATOR_LOOKUP);
+    }
+
+    /**
+     * @param list<int> $validatorIds
+     * @return array<int,int>
+     */
+    private static function groupIdsStrict(array $validatorIds, int $maximum): array
+    {
+        if (count($validatorIds) > $maximum || array_filter($validatorIds, static fn(mixed $id): bool => self::reservationPositiveId($id) !== $id) !== []) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group lookup exceeds its binding scope.');
+        }
+        $ids = array_values(array_unique($validatorIds));
+        if ($ids === []) {
+            return [];
+        }
+        $sql = self::groupsForValidatorsSql(array_map('strval', $ids), count($ids) + 1);
+        if ($sql === null || $sql === '') {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group SQL unavailable.');
+        }
+        global $wpdb;
+        $rows = self::runRead($sql, __FUNCTION__, true);
+        if (!is_array($wpdb->last_result) || count($rows) > count($ids)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group rows unreadable or over bound.');
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $data = is_object($row) ? get_object_vars($row) : [];
+            $validator = self::reservationPositiveId($data['validator_id'] ?? null);
+            $group = self::reservationPositiveId($data['group_id'] ?? null);
+            if ($validator === null || $group === null || !in_array($validator, $ids, true) || isset($out[$validator])) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Validator group projection is malformed or foreign.');
+            }
+            $out[$validator] = $group;
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private static function groupsForValidatorsSql(array $idList, int $limit): ?string
+    {
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($idList), '%s'));
+        return $wpdb->prepare(
             "SELECT pm_validator.meta_value AS validator_id, MIN(pm_validator.post_id) AS group_id
                FROM {$wpdb->postmeta} pm_validator
          INNER JOIN {$wpdb->postmeta} pm_kind ON pm_kind.post_id = pm_validator.post_id
@@ -80,14 +332,8 @@ final class ValidatorGroupRepository {
                 AND p.post_status = %s
               GROUP BY pm_validator.meta_value
               LIMIT %d",
-            ...[self::META_VALIDATOR_ID, ...$idList, self::META_KIND, self::KIND_DELEGATORS, 'peepso-group', 'publish', count($idList)]
-        ));
-
-        $out = [];
-        foreach ($rows ?: [] as $row) {
-            $out[(int) $row->validator_id] = (int) $row->group_id;
-        }
-        return $out;
+            ...[self::META_VALIDATOR_ID, ...$idList, self::META_KIND, self::KIND_DELEGATORS, 'peepso-group', 'publish', $limit]
+        );
     }
 
     /**
@@ -254,12 +500,78 @@ final class ValidatorGroupRepository {
         foreach (array_chunk(array_keys($ids), PostMetaRepository::BATCH_MAX) as $chunk) {
             $rows = PostMetaRepository::valuesOrUnknown($chunk, [self::META_MIN_STAKE]);
             foreach ($chunk as $groupId) {
-                $raw            = $rows === null ? '' : trim((string) ($rows[$groupId][self::META_MIN_STAKE][0] ?? ''));
-                $out[$groupId] = (is_numeric($raw) && (float) $raw > 0.0) ? $raw : '1';
+                $raw = $rows === null ? '' : (string) ($rows[$groupId][self::META_MIN_STAKE][0] ?? '');
+                $out[$groupId] = self::normalizeStoredMinStake($raw) ?? '1';
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Every stored value for a mutation. [] alone is confirmed absence;
+     * unknown/malformed/overflow throws, never the display default.
+     * The service applies its existing comparison normalizer to each value.
+     *
+     * @return list<string>
+     * @throws RepositoryReadFailure
+     */
+    public static function readMinStakeValuesStrict(int $groupId): array
+    {
+        $rows = self::gateValuesStrict($groupId, [self::META_MIN_STAKE]);
+        $values = $rows[self::META_MIN_STAKE] ?? [];
+        foreach ($values as $value) {
+            if (self::normalizeStoredMinStake($value) === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored minimum is malformed.');
+            }
+        }
+        return $values;
+    }
+
+    /**
+     * Actual saved gate values, without first-value or default projections.
+     * The writer proves required presence and exact expected bytes.
+     *
+     * @return array<string,list<string>>
+     * @throws RepositoryReadFailure
+     */
+    public static function readGateValuesStrict(int $groupId): array
+    {
+        return self::gateValuesStrict($groupId, self::GATE_META_KEYS);
+    }
+
+    /**
+     * @param list<string> $keys
+     * @return array<string,list<string>>
+     * @throws RepositoryReadFailure
+     */
+    private static function gateValuesStrict(int $groupId, array $keys): array
+    {
+        if ($groupId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Gate values require a positive group.');
+        }
+        global $wpdb;
+        $rows = PostMetaRepository::valuesOrUnknown([$groupId], $keys);
+        if ($rows === null || !is_array($wpdb->last_result)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored gate values are unreadable.');
+        }
+        // The shared legacy reader normalizes row values. A mutation must
+        // additionally prove its immediate raw projection before using that
+        // normalized map, so malformed IDs/types cannot become valid data.
+        foreach ($wpdb->last_result as $row) {
+            if (!is_object($row) || self::reservationPositiveId($row->post_id ?? null) !== $groupId
+                || !in_array($row->meta_key ?? null, $keys, true) || !is_string($row->meta_value ?? null)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Stored gate projection is malformed or foreign.');
+            }
+        }
+        return $rows[$groupId] ?? [];
+    }
+
+    /** The existing stored-value recognition, without a display fallback. */
+    public static function normalizeStoredMinStake(string $raw): ?string
+    {
+        $trimmed = trim($raw);
+        return is_numeric($trimmed) && (float) $trimmed > 0.0 ? $trimmed : null;
     }
 
     /**

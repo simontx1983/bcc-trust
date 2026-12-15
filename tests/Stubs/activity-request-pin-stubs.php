@@ -159,7 +159,7 @@ namespace BCC\Trust\Core\Repositories {
                 string $moduleId,
                 int $wpPostId
             ): int {
-                unset($actorUserId, $ownerUserId, $moduleId);
+                $GLOBALS['__bcc_pin']['activities'][] = [$actorUserId, $ownerUserId, $moduleId, $wpPostId];
 
                 return 900 + $wpPostId;
             }

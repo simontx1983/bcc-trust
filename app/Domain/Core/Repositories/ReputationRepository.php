@@ -420,6 +420,64 @@ class ReputationRepository {
     }
 
     /**
+     * Required content-safety tiers: validate the raw self-page/owner binding
+     * rather than letting an unreadable row become the neutral baseline.
+     * Confirmed absence alone keeps the existing non-caution default.
+     *
+     * @param list<int> $userIds
+     * @return array<int,string>|null
+     */
+    public function getTiersForUsersStrictOrUnknown(array $userIds): ?array
+    {
+        if (count($userIds) > 100
+            || array_filter($userIds, static fn(mixed $id): bool => self::contentSafetyId($id) !== $id) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($userIds));
+        if ($ids === []) {
+            return [];
+        }
+        if (max($ids) > PHP_INT_MAX - \BCC\Trust\Core\Services\MemberSelfPageService::ID_BASE) {
+            return null;
+        }
+        $sql = $this->tiersForUsersSql($ids, true);
+        if (!is_string($sql) || $sql === '') {
+            return null;
+        }
+        $rows = self::trustedRows($sql);
+        global $wpdb;
+        if ($rows === null || !is_array($wpdb->last_result) || count($rows) > count($ids)) {
+            return null;
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $owner = self::contentSafetyId($row->page_owner_id ?? null);
+            $page = self::contentSafetyId($row->page_id ?? null);
+            $category = $row->category_id ?? null;
+            $tier = $row->reputation_tier ?? null;
+            if ($owner === null || $page === null || !in_array($owner, $ids, true) || isset($out[$owner])
+                || $page !== \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($owner)
+                || ($category !== 0 && $category !== '0') || !is_string($tier)
+                || !in_array($tier, \BCC\Trust\Core\ValueObjects\PageScore::validTiers(), true)) {
+                return null;
+            }
+            $out[$owner] = $tier;
+        }
+        return $out;
+    }
+
+    private static function contentSafetyId(mixed $raw): ?int
+    {
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+        if (!is_string($raw) || !ctype_digit($raw) || (string) (int) $raw !== $raw || (int) $raw <= 0) {
+            return null;
+        }
+        return (int) $raw;
+    }
+
+    /**
      * @param array<int|string, mixed> $userIds
      * @return list<int>
      */
@@ -440,7 +498,7 @@ class ReputationRepository {
      *
      * @param non-empty-list<int> $idList
      */
-    private function tiersForUsersSql(array $idList): ?string {
+    private function tiersForUsersSql(array $idList, bool $strict = false): ?string {
         // Self-page ids (Architecture A); map page_owner_id back to user.
         $pageIds = array_map(
             static fn(int $uid): int => \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($uid),
@@ -449,10 +507,12 @@ class ReputationRepository {
         $placeholders = implode(',', array_fill(0, count($pageIds), '%d'));
 
         global $wpdb;
+        $projection = $strict ? 'page_id, page_owner_id, category_id, reputation_tier' : 'page_owner_id, reputation_tier';
+        $limit = $strict ? ' LIMIT ' . (count($idList) + 1) : '';
         $sql = $wpdb->prepare(
-            "SELECT page_owner_id, reputation_tier
+            "SELECT {$projection}
                FROM {$this->scoreTable}
-              WHERE page_id IN ({$placeholders}) AND category_id = 0",
+              WHERE page_id IN ({$placeholders}) AND category_id = 0{$limit}",
             ...$pageIds
         );
 

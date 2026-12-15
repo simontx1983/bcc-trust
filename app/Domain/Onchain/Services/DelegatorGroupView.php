@@ -22,6 +22,8 @@ use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Repositories\AdminValidatorRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\REST\ValidatorGroupsEndpoint;
 
 if (!defined('ABSPATH')) {
@@ -30,6 +32,8 @@ if (!defined('ABSPATH')) {
 
 /**
  * @phpstan-import-type ValidatorCardRow from ValidatorRepository
+ * @phpstan-type CommunityRow object{validator_id:int,chain_id:int,chain_slug:string,chain_name:string,chain_type:string,operator_address:string,moniker:?string,native_token:?string}
+ * @phpstan-type CommunityControlFacts array{reservation_absent:bool,group_known:bool,group_id:int|null,binding_ids:list<int>,owner_exists:bool,rows?:list<CommunityRow>}
  * @phpstan-type DelegatorGroup array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}
  */
 final class DelegatorGroupView {
@@ -46,6 +50,7 @@ final class DelegatorGroupView {
      *                                or null to read it (single-card path).
      * @phpstan-param list<ValidatorCardRow>|null $rows
      * @phpstan-param array<int, DelegatorGroup>|null $groupsByPage
+     * @param CommunityControlFacts|null $controlFacts Invocation-only strict facts; null never grants a write.
      * @return array{
      *     group: array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}|null,
      *     can_create: bool,
@@ -54,14 +59,15 @@ final class DelegatorGroupView {
      *     unavailable_reason: string|null
      * }
      */
-    public static function forCard(int $pageId, bool $viewerIsOperator, ?array $rows, ?array $groupsByPage): array {
+    public static function forCard(int $pageId, bool $viewerIsOperator, ?array $rows, ?array $groupsByPage, ?array $controlFacts = null): array {
         $rows ??= ValidatorRepository::findCardRowsByPageIds([$pageId])[$pageId] ?? [];
         $groupsByPage ??= self::groupsForPages([$pageId => $rows]);
         $group = $groupsByPage[$pageId] ?? null;
+        $optionRows = $controlFacts['rows'] ?? $rows;
 
         $options     = [];
         $unsupported = [];
-        foreach ($rows as $row) {
+        foreach ($optionRows as $row) {
             if ((string) $row->chain_type !== self::SUPPORTED_CHAIN_TYPE) {
                 $unsupported[] = (string) $row->chain_name;
                 continue;
@@ -75,15 +81,61 @@ final class DelegatorGroupView {
             ];
         }
 
+        $validOptions = array_filter($options, static fn(array $option): bool => in_array($option['validator_id'], $controlFacts['binding_ids'] ?? [], true));
+        $knownOwner = ($controlFacts['owner_exists'] ?? false) === true;
+        $knownGroup = ($controlFacts['group_known'] ?? false) === true;
+        $retained = $controlFacts !== null && !$controlFacts['reservation_absent'];
         return [
             'group'              => $group,
-            'can_create'         => $viewerIsOperator && $options !== [] && $group === null,
-            'can_edit_min_stake' => $viewerIsOperator && $group !== null,
+            'can_create'         => $viewerIsOperator && $knownOwner && $knownGroup && !$retained
+                && $controlFacts !== null && $controlFacts['reservation_absent'] && $validOptions !== []
+                && $controlFacts['group_id'] === null && $group === null,
+            'can_edit_min_stake' => $viewerIsOperator && $knownOwner && $knownGroup && $group !== null
+                && ($controlFacts['group_id'] ?? null) === $group['id'],
             'options'            => $options,
-            'unavailable_reason' => ($options === [] && $unsupported !== [])
+            'unavailable_reason' => $viewerIsOperator && $retained && $group === null
+                ? 'Community setup needs owner review.'
+                : (($options === [] && $unsupported !== [])
                 ? sprintf("Delegator groups aren't available on %s yet.", implode(', ', $unsupported))
-                : null,
+                : null),
         ];
+    }
+
+    /**
+     * Strict controls for pages with a live edit-community grant. Four
+     * bounded reads (five when a placeholder fallback is needed), regardless
+     * of Card count: bindings, groups, reservation absence and owner accounts.
+     * Public display fallback never establishes any of these facts.
+     * @param array<int,int> $ownerByPage Positive canonical verified owners.
+     * @return array<int,CommunityControlFacts>
+     * @throws RepositoryReadFailure
+     */
+    public static function controlFactsForPages(array $ownerByPage): array
+    {
+        if ($ownerByPage === []) { return []; }
+        $rowsByPage = ValidatorRepository::findCommunityRowsByPageIdsStrict(array_keys($ownerByPage));
+        $validatorIds = [];
+        foreach ($rowsByPage as $rows) {
+            foreach ($rows as $row) { $validatorIds[$row->validator_id] = true; }
+        }
+        $groups = ValidatorGroupRepository::findGroupIdsForValidatorsBatchStrict(array_keys($validatorIds));
+        $absence = ValidatorGroupRepository::creationAbsenceForPagesStrict(array_keys($ownerByPage));
+        $owners = AdminValidatorRepository::usersStrictOrUnknown(array_values(array_unique($ownerByPage)));
+        if ($owners === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Community owner accounts are unavailable.');
+        }
+        $out = [];
+        foreach ($ownerByPage as $page => $owner) {
+            $bindings = array_map(static fn(object $row): int => $row->validator_id, $rowsByPage[$page]);
+            $chosen = null;
+            foreach ($bindings as $id) {
+                $group = $groups[$id] ?? null;
+                if ($group !== null && ($chosen === null || $group < $chosen)) { $chosen = $group; }
+            }
+            $out[$page] = ['reservation_absent' => $absence[$page], 'group_known' => true, 'group_id' => $chosen,
+                'binding_ids' => $bindings, 'owner_exists' => isset($owners[$owner]), 'rows' => $rowsByPage[$page]];
+        }
+        return $out;
     }
 
     /**
@@ -244,7 +296,7 @@ final class DelegatorGroupView {
     }
 
     /**
-     * @phpstan-param ValidatorCardRow $row
+     * @phpstan-param ValidatorCardRow|CommunityRow $row
      */
     private static function nativeToken(object $row): ?string {
         $token = (string) ($row->native_token ?? '');
