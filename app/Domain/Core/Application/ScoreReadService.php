@@ -182,7 +182,14 @@ final class ScoreReadService implements ScoreReadServiceInterface
             return $result;
         }
 
-        $rows = $rmRepo->getByPageIds($pageIds);
+        // A failed batch read is NOT "none of these pages is projected": an
+        // empty map here would be cached for CACHE_TTL by the caller and read
+        // as every page having no score. Throw so nothing is cached and the
+        // caller's own degraded path (bcc-search catches \Throwable) runs.
+        $rows = $rmRepo->getByPageIdsOrFail($pageIds);
+        if ($rows === null) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('ScoreReadService', 'getEnrichedFromReadModel', 'the page read model batch read did not run');
+        }
 
         $result = [];
         foreach ($rows as $pageId => $row) {
