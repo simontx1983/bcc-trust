@@ -29,6 +29,17 @@ class NearFetcher implements FetcherInterface
     private object $chain;
     private string $rpc_url;
     private int    $timeout = 20;
+    private ?string $lastError = null;
+
+    /**
+     * Enrichment shares one network snapshot across instances in this process.
+     * Failures remain failures, so later rows defer without another RPC call.
+     * The chain and configured endpoint both belong in the cache key.
+     * No receipt or breaker settlement is stored or replayed here.
+     *
+     * @var array<string, array{validators: array<int, array<string, mixed>>, error: ?string}>
+     */
+    private static array $validatorListCache = [];
 
     /** @param ChainRow $chain */
     public function __construct(object $chain)
@@ -45,9 +56,7 @@ class NearFetcher implements FetcherInterface
 
     public function last_fetch_error(): ?string
     {
-        // Stub — wire to actual apiGet error tracking when a real
-        // transport-failure UX gap surfaces here.
-        return null;
+        return $this->lastError;
     }
 
     public function supports_feature(string $feature): bool
@@ -62,7 +71,7 @@ class NearFetcher implements FetcherInterface
      */
     public function fetch_validator(string $address): array
     {
-        $validators = $this->getCurrentValidators();
+        $validators = $this->getCurrentValidators(null, true);
 
         foreach ($validators as $v) {
             if (($v['account_id'] ?? '') === $address) {
@@ -155,11 +164,35 @@ class NearFetcher implements FetcherInterface
      *
      * @return array<int, array<string, mixed>>
      */
-    private function getCurrentValidators(?ProviderOutcomeReceipt $outcome = null): array
+    private function getCurrentValidators(?ProviderOutcomeReceipt $outcome = null, bool $reuseEnrichmentSnapshot = false): array
     {
+        $cacheKey = (int) $this->chain->id . ':' . hash('sha256', $this->rpc_url);
+        if ($reuseEnrichmentSnapshot && isset(self::$validatorListCache[$cacheKey])) {
+            $snapshot = self::$validatorListCache[$cacheKey];
+            $this->lastError = $snapshot['error'];
+            return $snapshot['validators'];
+        }
+
+        // Every bulk refresh, including admin calls without a receipt, observes
+        // the provider again. It can replace an earlier enrichment failure or
+        // success, but its caller-owned receipt is never reused by a cache hit.
+        $validators = $this->requestCurrentValidators($outcome);
+        self::$validatorListCache[$cacheKey] = [
+            'validators' => $validators,
+            'error' => $this->lastError,
+        ];
+
+        return $validators;
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function requestCurrentValidators(?ProviderOutcomeReceipt $outcome = null): array
+    {
+        $this->lastError = null;
         $result = $this->rpcCall('validators', [null], $outcome);
 
         if (!is_array($result) || !isset($result['current_validators'])) {
+            $this->lastError ??= 'Unreadable validators response';
             return [];
         }
 
@@ -170,10 +203,12 @@ class NearFetcher implements FetcherInterface
         // partial signal.
         $list = $result['current_validators'];
         if (!is_array($list) || !array_is_list($list)) {
+            $this->lastError = 'Unreadable validators response';
             return [];
         }
         foreach ($list as $v) {
             if (!is_array($v) || !is_string($v['account_id'] ?? null) || $v['account_id'] === '') {
+                $this->lastError = 'Unreadable validators response';
                 \BCC\Core\Log\Logger::warning('[NEAR Fetcher] unreadable validators response; index treated as incomplete');
                 return [];
             }
@@ -263,23 +298,26 @@ class NearFetcher implements FetcherInterface
         ]);
 
         if (is_wp_error($response)) {
+            $this->lastError = 'Transport error for ' . $method;
             \BCC\Core\Log\Logger::error('[NEAR Fetcher] RPC error for ' . $method . ': ' . $response->get_error_message());
             return null;
         }
 
         $code = wp_remote_retrieve_response_code($response);
         if ($code !== 200) {
+            $this->lastError = 'HTTP ' . $code . ' for ' . $method;
             \BCC\Core\Log\Logger::error('[NEAR Fetcher] HTTP ' . $code . ' for ' . $method);
             return null;
         }
 
         $json = json_decode(wp_remote_retrieve_body($response), true);
 
-        if (!is_array($json) || isset($json['error'])) {
-            \BCC\Core\Log\Logger::error('[NEAR Fetcher] RPC error: ' . ($json['error']['message'] ?? 'unknown'));
+        if (!is_array($json) || isset($json['error']) || !is_array($json['result'] ?? null)) {
+            $this->lastError = 'Unusable RPC response for ' . $method;
+            \BCC\Core\Log\Logger::error('[NEAR Fetcher] ' . $this->lastError);
             return null;
         }
 
-        return $json['result'] ?? null;
+        return $json['result'];
     }
 }
