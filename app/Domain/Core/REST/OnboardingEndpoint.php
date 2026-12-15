@@ -385,6 +385,10 @@ final class OnboardingEndpoint
         // but stable enough for short browser caching during the wizard.
         // `?chain=` is part of the URL, so each chain caches separately.
         $resp->header('Cache-Control', 'private, max-age=60');
+        // `private` is per cache, not per sign-in: a browser that signs out and
+        // in as someone else would reuse this member's stored response for the
+        // TTL. Vary keys the stored copy on the credential.
+        $resp->header('Vary', 'Authorization, Cookie');
         return $resp;
     }
 

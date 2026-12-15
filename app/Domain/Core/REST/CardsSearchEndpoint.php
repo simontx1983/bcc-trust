@@ -557,6 +557,10 @@ final class CardsSearchEndpoint
     {
         $response = ApiResponse::ok(['items' => $items, 'incomplete' => $incomplete]);
         $response->header('Cache-Control', $incomplete ? 'private, no-store' : 'private, max-age=15');
+        // `private` is per cache, not per sign-in, and the route is
+        // auth-optional: key the stored copy on the credential, on BOTH variants,
+        // like the other per-viewer `private, max-age` responses.
+        $response->header('Vary', 'Authorization, Cookie');
         return $response;
     }
 
