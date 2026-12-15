@@ -41,7 +41,7 @@ final class MeFindingAppealEndpoint
         register_rest_route(self::ROUTE_NAMESPACE, self::ROUTE_PATH, [
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => [new self(), 'handle'],
-            // Auth in-handler (MeProgressionEndpoint pattern) — bearer
+            // Auth in-handler (MeAttestationsEndpoint pattern) — bearer
             // resolution happens upstream; anonymous gets a clean 401.
             'permission_callback' => '__return_true',
             'args'                => [

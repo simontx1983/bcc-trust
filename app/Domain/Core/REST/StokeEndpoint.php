@@ -92,7 +92,7 @@ final class StokeEndpoint
         // §M suspension-gate parity — participation writes opt out of
         // the suspension admin-bypass: a suspended member, admin
         // included, cannot stoke. Throttle stays FIRST (throttle-
-        // before-credentials rule). Mirrors ReactionsEndpoint.
+        // before-credentials rule).
         if (!\BCC\Core\Permissions\Permissions::is_not_suspended($userId, false)) {
             return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403);
         }
@@ -181,7 +181,7 @@ final class StokeEndpoint
     }
 
     /**
-     * Same `reactions` shape ReactionsEndpoint returns (so the frontend
+     * Same `reactions` shape as the FeedItem `reactions` block (so the frontend
      * cache patch never drops the legacy kind_grammar/counts/
      * viewer_reaction trio it still carries, even though the rail no
      * longer renders them), extended with heat_stage + viewer_has_stoked

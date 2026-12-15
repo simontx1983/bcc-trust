@@ -16,7 +16,6 @@ use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Core\REST\PhotoAltEndpoint;
 use BCC\Trust\Core\REST\WatchingEndpoint;
 use BCC\Trust\Onchain\Services\ClaimService;
-use BCC\Trust\Core\REST\ReactionsEndpoint;
 use BCC\Trust\Core\REST\StokeEndpoint;
 use BCC\Trust\Core\Services\CommentService;
 use BCC\Trust\Core\Services\ContentReportService;
@@ -45,7 +44,6 @@ use ReflectionClass;
  * …and (2026-08-06 sweep) on the participation-write surfaces that were
  * still ungated after #162's parity pass:
  *
- *   - POST/DELETE /reactions            (ReactionsEndpoint)
  *   - POST/DELETE /feed/{id}/stoke      (StokeEndpoint)
  *   - POST/DELETE /comments/{id}/stoke  (CommentStokeEndpoint)
  *   - POST /feed|comments/{id}/helpful  (HelpfulMarkEndpoint — the
@@ -129,18 +127,6 @@ final class SuspensionGateParityTest extends TestCase
     }
 
     // ── 2026-08-06 sweep: participation-write surfaces ──────────────────
-
-    public function testReactionSetRejectsSuspendedUser(): void
-    {
-        $response = self::endpoint(ReactionsEndpoint::class)->setReaction(new \WP_REST_Request());
-        self::assertSuspendedRejection($response);
-    }
-
-    public function testReactionRemoveRejectsSuspendedUser(): void
-    {
-        $response = self::endpoint(ReactionsEndpoint::class)->removeReaction(new \WP_REST_Request());
-        self::assertSuspendedRejection($response);
-    }
 
     public function testStokeAddRejectsSuspendedUser(): void
     {
@@ -413,13 +399,6 @@ final class SuspensionGateParityTest extends TestCase
     {
         $GLOBALS['__bcc_susp_fixture']['throttled'] = true;
         $response = self::endpoint(MyGroupsEndpoint::class)->postCreate(new \WP_REST_Request());
-        self::assertThrottledBeforeSuspension($response);
-    }
-
-    public function testReactionSetThrottleRunsBeforeSuspension(): void
-    {
-        $GLOBALS['__bcc_susp_fixture']['throttled'] = true;
-        $response = self::endpoint(ReactionsEndpoint::class)->setReaction(new \WP_REST_Request());
         self::assertThrottledBeforeSuspension($response);
     }
 

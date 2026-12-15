@@ -96,7 +96,7 @@ class RankStateService
     }
 
     /**
-     * The §2.5 / GET /me/progression block — canonical, backend-built
+     * The §2.5 own-profile `progression` block — canonical, backend-built
      * (the frontend derives NO thresholds, labels, or permissions from
      * this; it renders). §22.2's do-not-expose list is honored by
      * construction: no per-action point formulas, no fraud/cluster
@@ -201,8 +201,7 @@ class RankStateService
      * §15 own-view findings block (Phase 8): active findings plus
      * reversals from the last 30 days. OWN VIEW ONLY — §22.3 keeps
      * everything recovery/finding-related off public surfaces; this
-     * method is reached solely through progressionFor (self-scoped by
-     * the /me/progression endpoint). Empty list when clean.
+     * method is reached solely through progressionFor (self-scoped: own profile only). Empty list when clean.
      *
      * F-539: a list that could not be loaded is never shown as "no
      * findings". When either read fails (both throw on failure, logged by

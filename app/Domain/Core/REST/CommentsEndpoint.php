@@ -260,7 +260,7 @@ final class CommentsEndpoint
     }
 
     /**
-     * Map BCC error codes to HTTP statuses. Mirrors ReactionsEndpoint /
+     * Map BCC error codes to HTTP statuses. Mirrors StokeEndpoint /
      * PostsEndpoint conventions so the frontend's error handling stays
      * uniform across endpoints.
      */

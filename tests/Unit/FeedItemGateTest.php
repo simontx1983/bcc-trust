@@ -236,7 +236,7 @@ final class FeedItemGateTest extends TestCase
             GateOrder::assertNoWorkBefore($body, 'return $notFeedItem;', $h['writes'], $label);
             $checked++;
         }
-        self::assertSame(5, $checked, 'reactions set/remove, stoke add/remove, helpful mark');
+        self::assertSame(3, $checked, 'stoke add/remove, helpful mark');
     }
 
     public function testTheServicePathsReadTheSamePredicate(): void
