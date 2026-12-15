@@ -195,6 +195,25 @@ final class CosmosFetcherIndexDiagnosticsTest extends TestCase
         self::assertCount(2, ApiRetry::$calls);
     }
 
+    public function testOptionalSuccessDoesNotClearAnIncompleteIndexDiagnostic(): void
+    {
+        ApiRetry::$queue[] = ['code' => 403, 'body' => '{}'];
+        $fetcher = $this->fetcher();
+        self::assertSame([], $fetcher->fetch_all_validators());
+        $error = $fetcher->last_fetch_error();
+        self::assertNotNull($error);
+        $validator = self::validator();
+        $this->queueJson(['validator' => $validator]);
+        $this->queueJson(['pagination' => ['total' => '1']]);
+        $this->queueJson(['delegation_response' => ['balance' => ['amount' => '1']]]);
+
+        self::assertNotSame([], $fetcher->fetch_validator($validator['operator_address']));
+        self::assertSame($error, $fetcher->last_fetch_error());
+        self::assertSame([], $fetcher->fetch_all_validators());
+        self::assertSame($error, $fetcher->last_fetch_error());
+        self::assertCount(4, ApiRetry::$calls);
+    }
+
     /** @return array<string, array{string}> */
     public static function optionalOperations(): array
     {
