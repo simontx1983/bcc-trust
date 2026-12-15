@@ -186,7 +186,7 @@ final class ScoreReadService implements ScoreReadServiceInterface
         // empty map here would be cached for CACHE_TTL by the caller and read
         // as every page having no score. Throw so nothing is cached and the
         // caller's own degraded path (bcc-search catches \Throwable) runs.
-        $rows = $rmRepo->getByPageIdsOrFail($pageIds);
+        $rows = $rmRepo->getByPageIds($pageIds);
         if ($rows === null) {
             throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('ScoreReadService', 'getEnrichedFromReadModel', 'the page read model batch read did not run');
         }
