@@ -179,6 +179,12 @@ namespace {
             public string $prefix   = 'wp_';
             public string $last_error = '';
 
+            public function query(string $query): false
+            {
+                $this->last_error = 'injected driver failure';
+                return false;
+            }
+
             /** @param mixed ...$args */
             public function prepare(string $query, ...$args): string
             {

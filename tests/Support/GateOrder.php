@@ -66,6 +66,33 @@ final class GateOrder
     }
 
     /**
+     * Follow one statically present instance call into its exact method body.
+     * Tokens exclude comments and quoted examples; runtime dispatch and policy
+     * remain the responsibility of the service behaviour tests.
+     */
+    public static function bodyThroughInstanceCall(string $code, string $method, string $called): string
+    {
+        $body = self::body($code, $method);
+        $tokens = array_values(array_filter(
+            \PhpToken::tokenize('<?php ' . $body),
+            static fn (\PhpToken $token): bool => !$token->isIgnorable() && $token->id !== T_OPEN_TAG
+        ));
+        $call = ['$this', '->', $called, '('];
+        $matches = 0;
+        foreach ($tokens as $offset => $token) {
+            if (array_map(
+                static fn (\PhpToken $part): string => $part->text,
+                array_slice($tokens, $offset, count($call))
+            ) === $call) {
+                $matches++;
+            }
+        }
+        Assert::assertSame(1, $matches, "{$method}() must call {$called}() exactly once in executable source.");
+
+        return $body . "\n" . self::body($code, $called);
+    }
+
+    /**
      * Each needle is present, and their FIRST occurrences appear in the
      * given order.
      *

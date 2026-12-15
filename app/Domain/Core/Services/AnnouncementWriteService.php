@@ -4,6 +4,13 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Trust\Onchain\Services\PagePowerAccess;
+use BCC\Trust\Onchain\Services\PagePowerContext;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\RelationshipRefusal;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository as ContentAttribution;
+
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver as Caps;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
@@ -59,6 +66,7 @@ use BCC\Core\PeepSo\PeepSoAddPostGuard;
  * cheapest way to break the no-engagement guarantee is to add a write here that
  * looks like bookkeeping.
  */
+/** @phpstan-import-type Attribution from ContentAttribution */
 final class AnnouncementWriteService
 {
     /** Bounded so a single request's writes stay predictable (§4.32.4 shape). */
@@ -113,9 +121,98 @@ final class AnnouncementWriteService
     }
 
     /**
+     * Genuine legacy owner entrypoints retain their existing signatures.
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function create(int $pageId, array $decision, int $actorId, string $verb, array $input, ?string $nowUtc = null): array
+    {
+        return $this->createAction($pageId, $decision, $actorId, $verb, $input, $nowUtc);
+    }
+
+    /**
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function createForMember(int $pageId, int $actorId, string $verb, array $input, ?string $nowUtc = null): array
+    {
+        return $this->withMemberPower($pageId, $actorId, fn (PagePowerContext $context): array =>
+            $this->createAction($pageId, null, $actorId, $verb, $input, $nowUtc, $context));
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function edit(int $pageId, int $announcementId, array $decision, array $input, ?string $nowUtc = null): array
+    {
+        return $this->editAction($pageId, $announcementId, $decision, self::legacyActor($decision), $input, $nowUtc);
+    }
+
+    /**
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function editForMember(int $pageId, int $announcementId, int $actorId, array $input, ?string $nowUtc = null): array
+    {
+        return $this->withMemberPower($pageId, $actorId, fn (PagePowerContext $context): array =>
+            $this->editAction($pageId, $announcementId, null, $actorId, $input, $nowUtc, $context));
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision
+     * @return array<string,mixed>
+     */
+    public function publish(int $pageId, int $announcementId, array $decision, int $actorId, ?string $nowUtc = null): array
+    {
+        return $this->publishAction($pageId, $announcementId, $decision, $actorId, $nowUtc);
+    }
+
+    /** @return array<string,mixed> */
+    public function publishForMember(int $pageId, int $announcementId, int $actorId, ?string $nowUtc = null): array
+    {
+        return $this->withMemberPower($pageId, $actorId, fn (PagePowerContext $context): array =>
+            $this->publishAction($pageId, $announcementId, null, $actorId, $nowUtc, $context));
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision
+     * @return array<string,mixed>
+     */
+    public function archive(int $pageId, int $announcementId, array $decision, ?string $nowUtc = null, bool $administrator = false, int $actorId = 0): array
+    {
+        return $this->archiveAction($pageId, $announcementId, $decision, $nowUtc, $administrator, $actorId);
+    }
+
+    /** @return array<string,mixed> */
+    public function archiveForMember(int $pageId, int $announcementId, int $actorId, ?string $nowUtc = null): array
+    {
+        return $this->withMemberPower($pageId, $actorId, fn (PagePowerContext $context): array =>
+            $this->archiveAction($pageId, $announcementId, null, $nowUtc, false, $actorId, $context));
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision
+     * @return array<string,mixed>
+     */
+    public function pin(int $pageId, int $announcementId, array $decision, bool $pinned, ?string $nowUtc = null): array
+    {
+        return $this->pinAction($pageId, $announcementId, $decision, self::legacyActor($decision), $pinned, $nowUtc);
+    }
+
+    /** @return array<string,mixed> */
+    public function pinForMember(int $pageId, int $announcementId, int $actorId, bool $pinned, ?string $nowUtc = null): array
+    {
+        return $this->withMemberPower($pageId, $actorId, fn (PagePowerContext $context): array =>
+            $this->pinAction($pageId, $announcementId, null, $actorId, $pinned, $nowUtc, $context));
+    }
+
+    /**
      * Create an announcement under one of the three verbs.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision the authority decision array, passed
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision the authority decision array, passed
      *        in rather than resolved here — the discipline the capability
      *        resolver and the repository already follow. ⚠ §4.32.2 forbids
      *        current_user_can, page authorship, mirror claim rows, PeepSo
@@ -125,17 +222,18 @@ final class AnnouncementWriteService
      *
      * @return array<string,mixed>
      */
-    public function create(
+    private function createAction(
         int $pageId,
-        array $decision,
+        ?array $decision,
         int $actorId,
         string $verb,
         array $input,
-        ?string $nowUtc = null
+        ?string $nowUtc = null,
+        ?PagePowerContext $context = null
     ): array {
         $now = $nowUtc ?? gmdate('Y-m-d H:i:s');
 
-        if (!$this->isOperator($decision)) {
+        if (!$this->mayWrite($pageId, $actorId, $decision, $context)) {
             return self::deny();
         }
         if (!Verb::isVerb($verb)) {
@@ -154,7 +252,7 @@ final class AnnouncementWriteService
                 400
             );
         }
-        $body = self::text((string) ($input['body'] ?? ''), self::MAX_BODY_LEN, true);
+        $body = self::text((string) ($input['body'] ?? ''), self::MAX_BODY_LEN, true, $context?->postedRole() !== null);
         if ($body === null) {
             return self::fail(
                 self::ERR_INVALID,
@@ -232,9 +330,10 @@ final class AnnouncementWriteService
         // write itself. Safe in either order: it reads no request input.
         // This write reaches the `wp_insert_post` action, where third-party
         // listeners run, so it must stay inside `pinOnly`. Rationale: F-361 (private tracker).
-        $postId = self::withPlainTextColumns(static fn () => PeepSoAddPostGuard::pinOnly([], static fn () => wp_insert_post(wp_slash([
+        try {
+            $postId = self::withPlainTextColumns(static fn () => PeepSoAddPostGuard::pinOnly([], static fn () => wp_insert_post(wp_slash([
             'post_type'     => AnnouncementPostType::POST_TYPE,
-            'post_status'   => Verb::statusFor($verb),
+            'post_status'   => $context?->postedRole() !== null ? 'auto-draft' : Verb::statusFor($verb),
             'post_title'    => $title,
             // §4.32.3 — the summary's storage is `post_excerpt`, which is where
             // `AnnouncementViewService` already reads it from. Nothing new is
@@ -247,10 +346,29 @@ final class AnnouncementWriteService
             'post_date'     => $date,
             'post_parent'   => $pageId,
             'post_password' => '',
-        ]), true)));
+            ]), true)));
+        } catch (\Throwable $error) {
+            if ($context !== null) {
+                return self::committedUnavailable();
+            }
+            throw $error;
+        }
 
         if (is_wp_error($postId) || !is_int($postId) || $postId <= 0) {
-            return self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be stored.', 503);
+            return $context === null
+                ? self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be stored.', 503)
+                : self::committedUnavailable();
+        }
+
+        if ($context?->postedRole() !== null) {
+            try {
+                $this->repo->prepareTeamAttribution($postId, $context);
+                if (!Vis::authorScopeMatches($actorId, $pageId, self::savedAttribution($postId), $context)) {
+                    return $this->preparationFailure($pageId, $postId, $context);
+                }
+            } catch (\Throwable) {
+                return $this->preparationFailure($pageId, $postId, $context);
+            }
         }
 
         // ⚠ `comments_enabled` is written ONLY when the operator supplied it.
@@ -260,34 +378,71 @@ final class AnnouncementWriteService
         // Writing a default '1' here would work, but it would also mean every
         // row carried a stored preference nobody expressed — and a later change
         // to the default would then not reach any existing announcement.
-        if (array_key_exists('comments_enabled', $input)) {
-            $this->storeCommentsEnabled($postId, (bool) $input['comments_enabled']);
+        $commentsEnabled = array_key_exists('comments_enabled', $input) ? (bool) $input['comments_enabled'] : null;
+        try {
+            if (array_key_exists('comments_enabled', $input)) {
+                if ($context === null) {
+                    $this->storeCommentsEnabled($postId, (bool) $input['comments_enabled']);
+                } else {
+                    $attempted = false;
+                    if (!$this->storeMemberCommentsEnabled($postId, (bool) $input['comments_enabled'], $attempted)) {
+                        return self::committedUnavailable();
+                    }
+                }
+            }
+        } catch (\Throwable $error) {
+            if ($context !== null) {
+                return self::committedUnavailable();
+            }
+            throw $error;
         }
 
-        return $this->finishPublicationWrite($pageId, $postId, $decision, $actorId, $verb, $now);
+        if ($context !== null) {
+            if ($context->postedRole() === null) {
+                return $this->finishCurrentWrite($pageId, $postId, $actorId, $now, true, false, $commentsEnabled);
+            }
+            return PublicationGuard::withDeferredPublicationEvent($postId, function () use ($pageId, $postId, $actorId, $verb, $now, $commentsEnabled): array {
+                try {
+                    $result = PeepSoAddPostGuard::pinOnly([], static fn () => wp_update_post([
+                        'ID' => $postId,
+                        'post_status' => Verb::statusFor($verb),
+                    ], true));
+                    if (is_wp_error($result) || !is_int($result) || $result !== $postId) {
+                        return self::committedUnavailable();
+                    }
+                    return $this->finishCurrentWrite($pageId, $postId, $actorId, $now, true, false, $commentsEnabled);
+                } catch (\Throwable) {
+                    return self::committedUnavailable();
+                }
+            });
+        }
+
+        return $this->finishPublicationWrite($pageId, $postId, $decision, $actorId, $verb, $now, $context);
     }
 
     /**
      * Edit title and body, and optionally re-schedule.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @param array<string,mixed> $input
      * @return array<string,mixed>
      */
-    public function edit(
+    private function editAction(
         int $pageId,
         int $announcementId,
-        array $decision,
+        ?array $decision,
+        int $actorId,
         array $input,
-        ?string $nowUtc = null
+        ?string $nowUtc = null,
+        ?PagePowerContext $context = null
     ): array {
         $now = $nowUtc ?? gmdate('Y-m-d H:i:s');
 
-        if (!$this->isOperator($decision)) {
+        if (!$this->mayWrite($pageId, $actorId, $decision, $context)) {
             return self::deny();
         }
 
-        $row = $this->ownRowOrNull($pageId, $decision, $announcementId);
+        $row = $this->ownRowOrNull($pageId, $decision, $announcementId, $context);
         if ($row === null) {
             return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
         }
@@ -312,7 +467,7 @@ final class AnnouncementWriteService
             $update['post_title'] = $title;
         }
         if (array_key_exists('body', $input)) {
-            $body = self::text((string) $input['body'], self::MAX_BODY_LEN, true);
+            $body = self::text((string) $input['body'], self::MAX_BODY_LEN, true, $context?->postedRole() !== null);
             if ($body === null) {
                 return self::fail(
                     self::ERR_INVALID,
@@ -389,44 +544,81 @@ final class AnnouncementWriteService
         // draft or a scheduled one: closing comments ahead of publication is a
         // legitimate operator choice, and the capability gate already refuses
         // commenting on anything not yet public.
-        if (array_key_exists('comments_enabled', $input)) {
-            $this->storeCommentsEnabled($announcementId, (bool) $input['comments_enabled']);
+        $commentsEnabled = array_key_exists('comments_enabled', $input) ? (bool) $input['comments_enabled'] : null;
+        $preferenceAttempted = false;
+        try {
+            if (array_key_exists('comments_enabled', $input)) {
+                if ($context === null) {
+                    $this->storeCommentsEnabled($announcementId, (bool) $input['comments_enabled']);
+                } elseif (!$this->storeMemberCommentsEnabled($announcementId, (bool) $input['comments_enabled'], $preferenceAttempted)) {
+                    return self::committedUnavailable();
+                }
+            }
+        } catch (\Throwable $error) {
+            if ($context !== null) {
+                return $preferenceAttempted ? self::committedUnavailable()
+                    : self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+            }
+            throw $error;
         }
 
         // F-151: same slashing / plain-text-column handling as create().
         // F-361 — pinned, same reasoning as create().
-        $res = self::withPlainTextColumns(
+        $write = static fn () => self::withPlainTextColumns(
             static fn () => PeepSoAddPostGuard::pinOnly(
                 [],
                 static fn () => wp_update_post(wp_slash($update), true)
             )
         );
+        if ($context !== null) {
+            return PublicationGuard::withDeferredPublicationEvent($announcementId, function () use ($write, $pageId, $announcementId, $actorId, $now, $input, $row, $commentsEnabled): array {
+                try {
+                    $result = $write();
+                    if (is_wp_error($result) || !is_int($result) || $result !== $announcementId) {
+                        return self::committedUnavailable();
+                    }
+                    return $this->finishCurrentWrite(
+                        $pageId,
+                        $announcementId,
+                        $actorId,
+                        $now,
+                        $row->post_status === Verb::STATUS_FUTURE,
+                        array_key_exists('body', $input),
+                        $commentsEnabled
+                    );
+                } catch (\Throwable) {
+                    return self::committedUnavailable();
+                }
+            });
+        }
+        $res = $write();
         if (is_wp_error($res)) {
             return self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be updated.', 503);
         }
 
-        return $this->readBackOrFail($pageId, $announcementId, $decision);
+        return $this->readBackOrFail($pageId, $announcementId, $decision, $context);
     }
 
     /**
      * Promote an existing draft to published.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @return array<string,mixed>
      */
-    public function publish(
+    private function publishAction(
         int $pageId,
         int $announcementId,
-        array $decision,
+        ?array $decision,
         int $actorId,
-        ?string $nowUtc = null
+        ?string $nowUtc = null,
+        ?PagePowerContext $context = null
     ): array {
         $now = $nowUtc ?? gmdate('Y-m-d H:i:s');
 
-        if (!$this->isOperator($decision)) {
+        if (!$this->mayWrite($pageId, $actorId, $decision, $context)) {
             return self::deny();
         }
-        $row = $this->ownRowOrNull($pageId, $decision, $announcementId);
+        $row = $this->ownRowOrNull($pageId, $decision, $announcementId, $context);
         if ($row === null) {
             return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
         }
@@ -438,7 +630,7 @@ final class AnnouncementWriteService
         }
 
         // F-361 — pinned. This is the operator's publish request.
-        $res = PeepSoAddPostGuard::pinOnly(
+        $write = static fn () => PeepSoAddPostGuard::pinOnly(
             [],
             static fn () => wp_update_post([
                 'ID'            => $announcementId,
@@ -447,6 +639,21 @@ final class AnnouncementWriteService
                 'post_date'     => $now,
             ], true)
         );
+        if ($context !== null) {
+            return PublicationGuard::withDeferredPublicationEvent($announcementId, function () use ($write, $pageId, $announcementId, $actorId, $now): array {
+                try {
+                    $result = $write();
+                    if (is_wp_error($result) || !is_int($result) || $result !== $announcementId) {
+                        return self::committedUnavailable();
+                    }
+                    PublicationGuard::clearBlock($announcementId);
+                    return $this->finishCurrentWrite($pageId, $announcementId, $actorId, $now, true);
+                } catch (\Throwable) {
+                    return self::committedUnavailable();
+                }
+            });
+        }
+        $res = $write();
         if (is_wp_error($res)) {
             return self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be published.', 503);
         }
@@ -465,7 +672,8 @@ final class AnnouncementWriteService
             $decision,
             $actorId,
             Verb::VERB_PUBLISH,
-            $now
+            $now,
+            $context
         );
     }
 
@@ -491,30 +699,43 @@ final class AnnouncementWriteService
      * the §4.32.1 public predicate, so it can only reach a published,
      * authorised notice on THIS page — never a draft, never another page's.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @param bool $administrator the route's `manage_options` check; never derived here
      * @param int  $actorId       for the audit row only
      * @return array<string,mixed>
      */
-    public function archive(
+    private function archiveAction(
         int $pageId,
         int $announcementId,
-        array $decision,
+        ?array $decision,
         ?string $nowUtc = null,
         bool $administrator = false,
-        int $actorId = 0
+        int $actorId = 0,
+        ?PagePowerContext $context = null
     ): array {
         $now = $nowUtc ?? gmdate('Y-m-d H:i:s');
 
-        $isOperator = $this->isOperator($decision);
-        if (!$isOperator && !$administrator) {
+        if (!self::hasOneAuthority($decision, $context) || ($context !== null && $administrator)) {
+            return self::deny();
+        }
+        if ($context !== null && !$this->mayWrite($pageId, $actorId, $decision, $context)) {
+            return self::deny();
+        }
+        $isOperator = $context !== null
+            ? PageClaimRolePolicy::isOwnerRole($context->role) && $context->ownerUserId === $context->actorId
+            : $decision !== null && $this->isOperator($decision);
+        $mayManage = $context !== null && $this->mayWrite($pageId, $actorId, $decision, $context);
+        if (!$isOperator && !$administrator && !$mayManage) {
             return self::deny();
         }
         // ⚠ The row is now BOUND, not merely null-checked: the state gate below
         // reads `post_status` off it.
-        $row = $isOperator ? $this->ownRowOrNull($pageId, $decision, $announcementId) : null;
+        $row = ($isOperator || $mayManage) ? $this->ownRowOrNull($pageId, $decision, $announcementId, $context) : null;
         $notAuthor = false;
         if ($row === null) {
+            if ($context !== null && !$isOperator) {
+                return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
+            }
             $row       = $this->publicRowOrNull($pageId, $announcementId);
             $notAuthor = $row !== null;
         }
@@ -572,6 +793,10 @@ final class AnnouncementWriteService
             );
         }
 
+        if ($context !== null) {
+            return $this->memberMetadataChange($pageId, $announcementId, $row, $context, 'archive', $now, $notAuthor);
+        }
+
         if (update_post_meta($announcementId, Vis::META_ARCHIVED_AT, $now) === false) {
             return self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be archived.', 503);
         }
@@ -606,22 +831,24 @@ final class AnnouncementWriteService
      * Pin or unpin. §4.32.12 allows at most one pinned row per page, so pinning
      * clears any other pin first.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @return array<string,mixed>
      */
-    public function pin(
+    private function pinAction(
         int $pageId,
         int $announcementId,
-        array $decision,
+        ?array $decision,
+        int $actorId,
         bool $pinned,
-        ?string $nowUtc = null
+        ?string $nowUtc = null,
+        ?PagePowerContext $context = null
     ): array {
         $now = $nowUtc ?? gmdate('Y-m-d H:i:s');
 
-        if (!$this->isOperator($decision)) {
+        if (!$this->mayWrite($pageId, $actorId, $decision, $context)) {
             return self::deny();
         }
-        $row = $this->ownRowOrNull($pageId, $decision, $announcementId);
+        $row = $this->ownRowOrNull($pageId, $decision, $announcementId, $context);
         if ($row === null) {
             return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
         }
@@ -629,6 +856,9 @@ final class AnnouncementWriteService
         // archived refusal so a row archived while pinned (before archive()
         // unpinned) can still be cleared.
         if (!$pinned) {
+            if ($context !== null) {
+                return $this->memberMetadataChange($pageId, $announcementId, $row, $context, 'unpin', $now);
+            }
             delete_post_meta($announcementId, AnnouncementRepository::META_PINNED_AT);
 
             return ['ok' => true, 'id' => $announcementId, 'state' => 'unpinned'];
@@ -647,6 +877,10 @@ final class AnnouncementWriteService
         }
         if ((string) ($row->post_status ?? '') !== Verb::STATUS_PUBLIC) {
             return self::fail(self::ERR_CONFLICT, 'Only a published announcement can be pinned.', 409);
+        }
+
+        if ($context !== null) {
+            return $this->memberMetadataChange($pageId, $announcementId, $row, $context, 'pin', $now);
         }
 
         // ⚠⚠ THE CRITICAL SECTION IS LOCKED, AND IT HAD TO BE. Read-then-write
@@ -695,6 +929,255 @@ final class AnnouncementWriteService
     // ── internals ───────────────────────────────────────────────────────────
 
     /**
+     * Called only with the member wrapper's internal, page-locked context.
+     * Pin state is serialized with legacy pin writers too; every uncertainty
+     * after the first possible metadata change carries the saved-result flag.
+     * @param 'archive'|'pin'|'unpin' $action
+     * @return array<string,mixed>
+     */
+    private function memberMetadataChange(
+        int $pageId,
+        int $postId,
+        \stdClass $original,
+        PagePowerContext $context,
+        string $action,
+        string $now,
+        bool $crossAuthor = false
+    ): array {
+        if (!$this->repo->acquirePinLock($pageId)) {
+            return self::fail(self::ERR_CONFLICT, 'Another pin change is in progress for this page.', 409);
+        }
+        $attempted = false;
+        try {
+            $result = (function () use ($pageId, $postId, $original, $context, $action, $now, $crossAuthor, &$attempted): array {
+                $existing = $this->pinnedIdsFor($pageId);
+                $before = AnnouncementRepository::writeStateFor($postId);
+                if ($action !== 'unpin' && self::hasMetadataValue($before['archived_at'])) {
+                    return self::fail(self::ERR_CONFLICT, 'Already archived.', 409);
+                }
+                if ($action === 'pin' && self::hasMetadataValue($before['moderation_hidden_at'])) {
+                    return self::fail(self::ERR_MODERATION_HIDDEN, 'This announcement was taken down by a moderator and cannot be pinned.', 409);
+                }
+                if ($action === 'archive') {
+                    $attempted = true;
+                    if (update_post_meta($postId, Vis::META_ARCHIVED_AT, $now) === false) {
+                        return self::committedUnavailable();
+                    }
+                    delete_post_meta($postId, AnnouncementRepository::META_PINNED_AT);
+                } elseif ($action === 'unpin') {
+                    $attempted = true;
+                    delete_post_meta($postId, AnnouncementRepository::META_PINNED_AT);
+                } else {
+                    foreach ($existing as $other) {
+                        if ($other !== $postId) {
+                            $attempted = true;
+                            delete_post_meta($other, AnnouncementRepository::META_PINNED_AT);
+                        }
+                    }
+                    $attempted = true;
+                    if (update_post_meta($postId, AnnouncementRepository::META_PINNED_AT, $now) === false) {
+                        return self::committedUnavailable();
+                    }
+                }
+                $current = $this->confirmMemberMetadata($pageId, $postId, $original, $context, $action, $now, $crossAuthor);
+                if ($current === null) {
+                    return self::committedUnavailable();
+                }
+                if ($action === 'archive') {
+                    do_action('bcc_announcement_archived', $postId);
+                    if ($crossAuthor) {
+                        AuditLogger::log(self::AUDIT_ARCHIVED_NOT_AUTHOR, $postId,
+                            ['page_id' => $pageId, 'as' => 'operator'], 'announcement', $context->actorId);
+                    }
+                    // Delivery callbacks may run arbitrary hooks; success is
+                    // confirmed again after them without sending a second event.
+                    $current = $this->confirmMemberMetadata($pageId, $postId, $original, $context, $action, $now, $crossAuthor);
+                    if ($current === null) {
+                        return self::committedUnavailable();
+                    }
+                }
+                return ['ok' => true, 'id' => $postId, 'state' => match ($action) {
+                    'archive' => 'archived', 'pin' => 'pinned', 'unpin' => 'unpinned',
+                }, 'context' => $current];
+            })();
+        } catch (\Throwable) {
+            $result = $attempted ? self::committedUnavailable()
+                : self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+        } finally {
+            try {
+                $this->repo->releasePinLock($pageId);
+            } catch (\Throwable) {
+                $result = $attempted ? self::committedUnavailable()
+                    : self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+            }
+        }
+        return $result;
+    }
+
+    /**
+     * No authority is inferred from saved metadata. The fresh canonical power
+     * and exact original row binding must both hold before the requested state.
+     * @param 'archive'|'pin'|'unpin' $action
+     */
+    private function confirmMemberMetadata(int $pageId, int $postId, \stdClass $original, PagePowerContext $context, string $action, string $now, bool $crossAuthor): ?PagePowerContext
+    {
+        $current = PagePowerAccess::requirePower($pageId, $context->actorId, PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
+        $row = $this->repo->findWrittenAnnouncement($postId);
+        if ($row === null || (int) $row->post_parent !== $pageId
+            || (int) $row->post_author !== (int) $original->post_author
+            || $row->post_status !== $original->post_status
+        ) {
+            return null;
+        }
+        $snapshot = self::savedAttribution($postId);
+        if ($snapshot !== null && ($snapshot['actor_user_id'] !== (int) $row->post_author || $snapshot['page_id'] !== $pageId)) {
+            return null;
+        }
+        if ($crossAuthor) {
+            if (!PageClaimRolePolicy::isOwnerRole($current->role) || $current->ownerUserId !== $current->actorId) {
+                return null;
+            }
+        } elseif (!Vis::authorScopeMatches((int) $row->post_author, $pageId, $snapshot, $current)) {
+            return null;
+        }
+        $state = AnnouncementRepository::writeStateFor($postId);
+        $inventory = $this->pinnedIdsFor($pageId);
+        if ($action === 'pin') {
+            if (!self::metadataMatches($state['pinned_at'], $now) || $inventory !== [$postId]
+                || self::hasMetadataValue($state['archived_at']) || self::hasMetadataValue($state['moderation_hidden_at'])
+            ) {
+                return null;
+            }
+        } elseif ($state['pinned_at'] !== [] || in_array($postId, $inventory, true)
+            || ($action === 'archive' && !self::metadataMatches($state['archived_at'], $now))
+        ) {
+            return null;
+        }
+        return $current;
+    }
+
+    /** @param list<string> $values */
+    private static function hasMetadataValue(array $values): bool
+    {
+        foreach ($values as $value) {
+            if (trim($value) !== '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @param list<string> $values */
+    private static function metadataMatches(array $values, string $expected): bool
+    {
+        if ($values === []) {
+            return false;
+        }
+        foreach ($values as $value) {
+            if ($value !== $expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return Attribution|null */
+    private static function savedAttribution(int $postId): ?array
+    {
+        $snapshots = AnnouncementRepository::attributionsFor([$postId]);
+        if (!array_key_exists($postId, $snapshots)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved attribution is unavailable.');
+        }
+        return $snapshots[$postId];
+    }
+
+    /** @return array<string,mixed> */
+    private function preparationFailure(int $pageId, int $postId, PagePowerContext $context): array
+    {
+        try {
+            if ($this->repo->findPreparedForActor($pageId, $context, $postId) !== null) {
+                return self::fail(self::ERR_UNAVAILABLE, 'The announcement could not be prepared.', 503);
+            }
+        } catch (\Throwable) {
+            // Only a confirmed hidden preparation row permits that answer.
+        }
+        return self::committedUnavailable();
+    }
+
+    /**
+     * Runs inside the member writer's existing page lock after a native write.
+     * It reads authority again; the initial invocation context grants nothing
+     * after native callbacks. Status-only changes never restamp body safety.
+     * @return array<string,mixed>
+     */
+    private function finishCurrentWrite(int $pageId, int $postId, int $actorId, string $now, bool $emit, bool $bodyEdited = false, ?bool $commentsEnabled = null): array
+    {
+        try {
+            $current = PagePowerAccess::requirePower($pageId, $actorId, PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
+            $row = $this->repo->findWrittenAnnouncement($postId);
+            if ($row === null || !in_array($row->post_status, [Verb::STATUS_DRAFT, Verb::STATUS_FUTURE, Verb::STATUS_PUBLIC], true)) {
+                return self::committedUnavailable();
+            }
+            if ((int) $row->post_author !== $actorId || (int) $row->post_parent !== $pageId) {
+                $this->failClosed($pageId, $postId, 'The saved announcement binding changed.');
+                return self::committedUnavailable();
+            }
+            if (!Vis::authorScopeMatches($actorId, $pageId, self::savedAttribution($postId), $current)) {
+                $this->failClosed($pageId, $postId, 'The saved announcement scope changed.');
+                return self::committedUnavailable();
+            }
+            if ($bodyEdited && self::savedAttribution($postId) !== null) {
+                ContentAttribution::restampBody($postId, $current);
+            }
+            if ($row->post_status === Verb::STATUS_PUBLIC) {
+                update_post_meta($postId, Vis::META_AUTHORIZED_AT, $now);
+                update_post_meta($postId, Vis::META_AUTHORIZED_USER_ID, (string) $actorId);
+                $current = PagePowerAccess::requirePower($pageId, $actorId, PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
+                $public = $this->repo->findPublic($pageId, $postId);
+                if ($public === null
+                    || !Vis::authorScopeMatches((int) $public->post_author, (int) $public->post_parent, self::savedAttribution($postId), $current)
+                    || (is_string($public->archived_at) && trim($public->archived_at) !== '')
+                ) {
+                    $this->failClosed($pageId, $postId, 'The publication could not be confirmed.');
+                    return self::committedUnavailable();
+                }
+                if (!self::commentsIntentMatches($postId, $commentsEnabled)) {
+                    return self::committedUnavailable();
+                }
+                if ($emit) {
+                    do_action('bcc_announcement_published', $actorId, $postId);
+                    $current = PagePowerAccess::requirePower($pageId, $actorId, PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
+                    $afterDelivery = $this->repo->findPublic($pageId, $postId);
+                    if ($afterDelivery === null
+                        || !Vis::authorScopeMatches((int) $afterDelivery->post_author, (int) $afterDelivery->post_parent, self::savedAttribution($postId), $current)
+                        || (is_string($afterDelivery->archived_at) && trim($afterDelivery->archived_at) !== '')
+                        || !self::commentsIntentMatches($postId, $commentsEnabled)
+                    ) {
+                        return self::committedUnavailable();
+                    }
+                }
+            } elseif (!self::commentsIntentMatches($postId, $commentsEnabled)) {
+                return self::committedUnavailable();
+            }
+            return ['ok' => true, 'id' => $postId, 'state' => (string) $row->post_status, 'context' => $current];
+        } catch (\Throwable) {
+            return self::committedUnavailable();
+        }
+    }
+
+    /** @return array{ok:false,code:string,message:string,status:503,data:array{reason:'result_unavailable',committed:true}} */
+    private static function committedUnavailable(): array
+    {
+        return [
+            'ok' => false,
+            'code' => self::ERR_UNAVAILABLE,
+            'message' => 'The announcement result could not be confirmed. Refresh before trying again.',
+            'status' => 503,
+            'data' => ['reason' => 'result_unavailable', 'committed' => true],
+        ];
+    }
+
+    /**
      * Marker write and read-back, shared by create(publish|schedule) and publish().
      *
      * ⚠⚠ THE FAIL-CLOSED CORE. If the marker cannot be written, the row is
@@ -703,17 +1186,21 @@ final class AnnouncementWriteService
      * courtesy; the guarantee comes from predicate 3, which an absent marker
      * fails regardless of whether the revert succeeded.
      *
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @return array<string,mixed>
      */
     private function finishPublicationWrite(
         int $pageId,
         int $postId,
-        array $decision,
+        ?array $decision,
         int $actorId,
         string $verb,
-        string $now
+        string $now,
+        ?PagePowerContext $context = null
     ): array {
+        if (!$this->mayWrite($pageId, $actorId, $decision, $context)) {
+            return self::deny();
+        }
         if (!Verb::authorizesPublication($verb)) {
             // ⚠⚠ `draft` AND `schedule` both land here now. Neither writes the
             // publication marker: `draft` never did, and `schedule` stopped,
@@ -726,7 +1213,7 @@ final class AnnouncementWriteService
             // asked for — the Cosmos endpoint-switch lesson — and for
             // `schedule` that confirmation is the only evidence the row really
             // is `future` rather than silently normalised by WordPress.
-            return $this->readBackOrFail($pageId, $postId, $decision);
+            return $this->readBackOrFail($pageId, $postId, $decision, $context);
         }
 
         $okAt   = update_post_meta($postId, Vis::META_AUTHORIZED_AT, $now) !== false;
@@ -736,7 +1223,7 @@ final class AnnouncementWriteService
             return $this->failClosed($pageId, $postId, 'The publication authorization could not be recorded.');
         }
 
-        $result = $this->readBackOrFail($pageId, $postId, $decision);
+        $result = $this->readBackOrFail($pageId, $postId, $decision, $context);
 
         // §4.32.8 FEED PROJECTION — the DIRECT-publish half.
         //
@@ -798,17 +1285,17 @@ final class AnnouncementWriteService
     }
 
     /**
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      * @return array<string,mixed>
      */
-    private function readBackOrFail(int $pageId, int $postId, array $decision): array
+    private function readBackOrFail(int $pageId, int $postId, ?array $decision, ?PagePowerContext $context = null): array
     {
         // ⚠ The precedent is the Cosmos endpoint switch: "no DB error" is also
         // true for zero rows matched, so a write is not confirmed until a read
         // says the row holds the new state.
         try {
-            $row = $this->repo->findForOwner($pageId, $decision, $postId);
-        } catch (RepositoryException $e) {
+            $row = $this->ownRowOrNull($pageId, $decision, $postId, $context);
+        } catch (RepositoryException|RepositoryReadFailure $e) {
             return self::fail(self::ERR_UNAVAILABLE, 'The write could not be confirmed.', 503);
         }
         if ($row === null) {
@@ -819,10 +1306,24 @@ final class AnnouncementWriteService
     }
 
     /**
-     * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
+     * @param array{decision: string, reason: string|null, operator_user_id: int|null}|null $decision
      */
-    private function ownRowOrNull(int $pageId, array $decision, int $announcementId): ?\stdClass
+    private function ownRowOrNull(int $pageId, ?array $decision, int $announcementId, ?PagePowerContext $context = null): ?\stdClass
     {
+        if (!self::hasOneAuthority($decision, $context)) {
+            return null;
+        }
+        if ($context !== null) {
+            $row = $this->repo->findForActor($pageId, $context, $announcementId);
+            if ($row === null) {
+                return null;
+            }
+            $snapshot = self::savedAttribution($announcementId);
+            return Vis::authorScopeMatches((int) $row->post_author, (int) $row->post_parent, $snapshot, $context) ? $row : null;
+        }
+        if ($decision === null) {
+            return null;
+        }
         try {
             return $this->repo->findForOwner($pageId, $decision, $announcementId);
         } catch (RepositoryException $e) {
@@ -880,6 +1381,75 @@ final class AnnouncementWriteService
         $v = get_post_meta($announcementId, Vis::META_ARCHIVED_AT, true);
 
         return is_string($v) && trim($v) !== '';
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null}|null $decision
+     */
+    private static function hasOneAuthority(?array $decision, ?PagePowerContext $context): bool
+    {
+        return ($decision === null) !== ($context === null);
+    }
+
+    /**
+     * @param array{decision:string,reason:string|null,operator_user_id:int|null}|null $decision
+     */
+    private function mayWrite(int $pageId, int $actorId, ?array $decision, ?PagePowerContext $context): bool
+    {
+        if (!self::hasOneAuthority($decision, $context) || $pageId <= 0 || $actorId <= 0) {
+            return false;
+        }
+        if ($context !== null) {
+            return $context->actorId === $actorId && $context->pageId === $pageId
+                && (!PageClaimRolePolicy::isOwnerRole($context->role) || $context->ownerUserId === $actorId)
+                && $context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
+        }
+        return $decision !== null && $this->isOperator($decision) && self::legacyActor($decision) === $actorId;
+    }
+
+    /** @param array{decision:string,reason:string|null,operator_user_id:int|null} $decision */
+    private static function legacyActor(array $decision): int
+    {
+        return (int) ($decision['operator_user_id'] ?? 0);
+    }
+
+    /**
+     * @param callable(PagePowerContext):array<string,mixed> $write
+     * @return array<string,mixed>
+     */
+    private function withMemberPower(int $pageId, int $actorId, callable $write): array
+    {
+        $committed = false;
+        try {
+            return PagePowerAccess::write($pageId, $actorId, PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS,
+                static function (PagePowerContext $context) use ($write, &$committed): array {
+                    try {
+                        $result = $write($context);
+                    } catch (RepositoryException) {
+                        return self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+                    }
+                    $data = $result['data'] ?? null;
+                    $committed = ($result['ok'] ?? false) === true
+                        || (is_array($data) && ($data['committed'] ?? false) === true);
+                    if (($result['ok'] ?? false) === true) {
+                        if (!(($result['context'] ?? null) instanceof PagePowerContext)) {
+                            $result['context'] = $context;
+                        }
+                    }
+                    return $result;
+                });
+        } catch (RelationshipRefusal $e) {
+            if ($committed) {
+                return self::committedUnavailable();
+            }
+            return $e->status === 403 ? self::deny()
+                : self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+        } catch (RepositoryReadFailure) {
+            if ($committed) {
+                return self::committedUnavailable();
+            }
+            return self::fail(self::ERR_UNAVAILABLE, 'Announcements are temporarily unavailable.', 503);
+        }
     }
 
     /**
@@ -979,12 +1549,12 @@ final class AnnouncementWriteService
     }
 
     /**
-     * Announcement BODY (Markdown source). Keeps wp_kses_post — see
-     * withPlainTextColumns() for why the body stays HTML-filtered.
+     * Owner Markdown keeps the existing filter. Team text uses the same
+     * multiline sanitizer as delegated replies and is rendered as text.
      */
-    private static function text(string $raw, int $max, bool $allowEmpty = false): ?string
+    private static function text(string $raw, int $max, bool $allowEmpty = false, bool $plain = false): ?string
     {
-        $clean = trim(wp_kses_post($raw));
+        $clean = trim($plain ? sanitize_textarea_field($raw) : wp_kses_post($raw));
         if ($clean === '' && !$allowEmpty) {
             return null;
         }
@@ -1004,9 +1574,33 @@ final class AnnouncementWriteService
      * preference, and erasing it would make that indistinguishable from never
      * having chosen.
      */
-    private function storeCommentsEnabled(int $postId, bool $enabled): void
+    private function storeCommentsEnabled(int $postId, bool $enabled): bool
     {
-        update_post_meta($postId, Vis::META_COMMENTS_ENABLED, $enabled ? '1' : '0');
+        return update_post_meta($postId, Vis::META_COMMENTS_ENABLED, $enabled ? '1' : '0') !== false;
+    }
+
+    /** Confirms an explicit preference without inventing a stored default. */
+    private function storeMemberCommentsEnabled(int $postId, bool $enabled, bool &$attempted): bool
+    {
+        $expected = $enabled ? '1' : '0';
+        $before = AnnouncementRepository::writeStateFor($postId)['comments_enabled'];
+        $attempted = true;
+        $stored = $this->storeCommentsEnabled($postId, $enabled);
+        $after = AnnouncementRepository::writeStateFor($postId)['comments_enabled'];
+        return ($stored || self::metadataMatches($before, $expected)) && self::metadataMatches($after, $expected);
+    }
+
+    /**
+     * Re-reads saved state: delivery hooks may change the same preference
+     * between confirmations with otherwise identical arguments.
+     * @phpstan-impure
+     */
+    private static function commentsIntentMatches(int $postId, ?bool $enabled): bool
+    {
+        return $enabled === null || self::metadataMatches(
+            AnnouncementRepository::writeStateFor($postId)['comments_enabled'],
+            $enabled ? '1' : '0'
+        );
     }
 
     /** @return array<string,mixed> */

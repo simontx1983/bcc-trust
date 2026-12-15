@@ -69,12 +69,18 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\PostMetaRepository;
+use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Support\KeysetCursor;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository as ContentAttribution;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerContext;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 
 if (!defined('ABSPATH')) {
@@ -82,13 +88,16 @@ if (!defined('ABSPATH')) {
 }
 
 /**
+ * @phpstan-import-type Attribution from ContentAttribution
  * @phpstan-type Row object{
  *     ID: int|numeric-string,
  *     post_title: string,
  *     post_excerpt: string,
  *     post_content: string,
  *     post_status: string,
+ *     post_type?: string,
  *     post_author: int|numeric-string,
+ *     post_parent: int|numeric-string,
  *     post_date_gmt: string,
  *     post_modified_gmt: string,
  *     is_pinned: int|numeric-string,
@@ -100,6 +109,66 @@ if (!defined('ABSPATH')) {
  */
 final class AnnouncementRepository
 {
+    use ProbesReads;
+
+    private const META_ACTIVITY_MODULE = '_bcc_activity_module';
+    private const TEAM_ACTIVITY_MODULE = 'page_announcement';
+
+    /** Store both immutable attribution and page classification while hidden. */
+    public function prepareTeamAttribution(int $announcementId, PagePowerContext $context): void
+    {
+        if ($context->postedRole() === null) {
+            throw new \InvalidArgumentException('Team attribution requires a team author.');
+        }
+        if ($this->findPreparedForActor($context->pageId, $context, $announcementId) === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'The hidden preparation row is unavailable.');
+        }
+        ContentAttribution::store($announcementId, $context);
+        if (!PostMetaRepository::replaceWithOneRow($announcementId, self::META_ACTIVITY_MODULE, self::TEAM_ACTIVITY_MODULE)) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+        }
+        self::attributionsFor([$announcementId]);
+    }
+
+    /**
+     * One bounded paired read for a collection. Confirmed generic absence is
+     * legacy owner content only when no team classification contradicts it.
+     * @param list<int> $announcementIds
+     * @return array<int,Attribution|null>
+     * @throws RepositoryReadFailure
+     */
+    public static function attributionsFor(array $announcementIds): array
+    {
+        if ($announcementIds === []) {
+            return [];
+        }
+        $snapshots = ContentAttribution::forPosts($announcementIds);
+        $modules = PostMetaRepository::valuesOrUnknown($announcementIds, [self::META_ACTIVITY_MODULE]);
+        if ($modules === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+        }
+        foreach ($announcementIds as $id) {
+            if (!array_key_exists($id, $snapshots)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved attribution is unavailable.');
+            }
+            $snapshot = $snapshots[$id];
+            $values = $modules[$id][self::META_ACTIVITY_MODULE] ?? [];
+            if ($snapshot !== null && $snapshot['role'] !== null) {
+                if ($values === []) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+                }
+                foreach ($values as $value) {
+                    if ($value !== self::TEAM_ACTIVITY_MODULE) {
+                        throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+                    }
+                }
+            } elseif (in_array(self::TEAM_ACTIVITY_MODULE, $values, true)) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved classification is unavailable.');
+            }
+        }
+        return $snapshots;
+    }
+
     /**
      * §4.32.4 limits. `DEFAULT` when the caller sends none, `MAX` as the
      * clamp — never an unbounded read (§2, and arch-guardrails checks
@@ -323,6 +392,32 @@ final class AnnouncementRepository
             return ['rows' => [], 'has_more' => false];
         }
 
+        return $this->listForAuthor($pageId, $operatorId, $statuses, $limit, $cursor);
+    }
+
+    /**
+     * Private rows for the actual authorized actor, never another author's
+     * drafts. Context is invocation-only and comes from the live page gate.
+     * @param list<string> $statuses
+     * @return Page
+     * @throws RepositoryException
+     */
+    public function listForActor(int $pageId, PagePowerContext $context, array $statuses, int $limit, ?string $cursor): array
+    {
+        if (!self::contextAllowsActor($pageId, $context)) {
+            return ['rows' => [], 'has_more' => false];
+        }
+        return $this->listForAuthor($pageId, $context->actorId, $statuses, $limit, $cursor);
+    }
+
+    /**
+     * One bounded SQL builder for owner and team author scopes.
+     * @param list<string> $statuses
+     * @return Page
+     * @throws RepositoryException
+     */
+    private function listForAuthor(int $pageId, int $authorId, array $statuses, int $limit, ?string $cursor): array
+    {
         $wanted = self::ownerStatuses($statuses);
         if ($wanted === []) {
             return ['rows' => [], 'has_more' => false];
@@ -335,14 +430,14 @@ final class AnnouncementRepository
         // error check lives in exactly one place.
         $limit  = self::clampLimit($limit);
         $fetch  = $limit + 1;
-        $params = [AnnouncementPostType::POST_TYPE, $pageId, $operatorId];
+        $params = [AnnouncementPostType::POST_TYPE, $pageId, $authorId];
 
         $where = [
             'p.post_type = %s',
             'p.post_parent = %d',
             'p.post_author = %d',
             // ⚠ NOT the public predicate — this read exists to return rows
-            // the public predicate refuses. The ownership binding above is
+            // the public predicate refuses. The author binding above is
             // what replaces it.
             AnnouncementVisibility::notArchivedSql($this->metaTable, 'p'),
         ];
@@ -407,7 +502,7 @@ final class AnnouncementRepository
                  LIMIT %d';
         $params[] = $fetch;
 
-        return $this->runPage($sql, $params, $limit);
+        return $this->runPage($sql, $params, $limit, $pageId, $authorId);
     }
 
     // ── Single-row reads, for the detail route (§4.32.4) ─────────────────
@@ -447,7 +542,9 @@ final class AnnouncementRepository
 
         return $this->findOne(
             $where,
-            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId]
+            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId],
+            $pageId,
+            $announcementId
         );
     }
 
@@ -467,10 +564,8 @@ final class AnnouncementRepository
      *     check on the row, not an authorization input — it can only
      *     narrow.
      *
-     * ⚠ No `post_status` filter. The owner may read their own row in any
-     * state, including a `blocked` one they cannot yet be shown as blocked
-     * (see {@see self::ownerStatuses()}). Withholding it would hide an
-     * operator's own content from them.
+     * Accepted announcement states remain readable, including blocked rows.
+     * Native auto-draft preparation is excluded until attribution is ready.
      *
      * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
      *
@@ -492,17 +587,89 @@ final class AnnouncementRepository
             return null;
         }
 
+        return $this->findForAuthor($pageId, $operatorId, $announcementId);
+    }
+
+    /**
+     * Actual-actor detail/readback after the live page-power gate. Native
+     * preparation rows remain unavailable even through the owner fallback.
+     * @throws RepositoryException
+     */
+    public function findForActor(int $pageId, PagePowerContext $context, int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0 || !self::contextAllowsActor($pageId, $context)) {
+            return null;
+        }
+        return $this->findForAuthor($pageId, $context->actorId, $announcementId);
+    }
+
+    /**
+     * Internal write preparation only. Every member/detail collection keeps
+     * excluding this native state until the saved attribution is confirmed.
+     * @throws RepositoryException
+     */
+    public function findPreparedForActor(int $pageId, PagePowerContext $context, int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0 || !self::contextAllowsActor($pageId, $context)) {
+            return null;
+        }
+        $row = $this->findForAuthor($pageId, $context->actorId, $announcementId, true);
+        if ($row !== null && $row->post_status !== 'auto-draft') {
+            throw new RepositoryException('announcement_read_failed');
+        }
+        return $row;
+    }
+
+    /**
+     * Internal confirmation after an already-authorized native write. Unlike
+     * an authorization lookup, it observes changed author/page bindings so
+     * the writer can retire a marker on that exact saved announcement only.
+     * @throws RepositoryException
+     */
+    public function findWrittenAnnouncement(int $announcementId): ?\stdClass
+    {
+        if ($announcementId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $sql = 'SELECT ' . $this->columns('NULL') . ', p.post_type
+                  FROM ' . $this->postsTable . ' p
+                  ' . $this->metaJoins() . '
+                 WHERE p.ID = %d AND p.post_type = %s
+                 LIMIT 1';
+        $row = $this->readSingleProjection($wpdb->prepare($sql, $announcementId, AnnouncementPostType::POST_TYPE));
+        if ($row !== null && ((int) $row->ID !== $announcementId
+            || !isset($row->post_type) || $row->post_type !== AnnouncementPostType::POST_TYPE)
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
+        return $row;
+    }
+
+    /** @throws RepositoryException */
+    private function findForAuthor(int $pageId, int $authorId, int $announcementId, bool $preparation = false): ?\stdClass
+    {
         $where = [
             'p.post_type = %s',
             'p.post_parent = %d',
             'p.ID = %d',
             'p.post_author = %d',
+            $preparation ? "p.post_status = 'auto-draft'" : "p.post_status <> 'auto-draft'",
         ];
 
         return $this->findOne(
             $where,
-            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $operatorId]
+            [AnnouncementPostType::POST_TYPE, $pageId, $announcementId, $authorId],
+            $pageId,
+            $announcementId,
+            $authorId
         );
+    }
+
+    private static function contextAllowsActor(int $pageId, PagePowerContext $context): bool
+    {
+        return $pageId > 0 && $context->pageId === $pageId && $context->actorId > 0
+            && $context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS);
     }
 
     /**
@@ -515,7 +682,7 @@ final class AnnouncementRepository
      * @return \stdClass|null the row as the driver returns it
      * @throws RepositoryException when the read fails
      */
-    private function findOne(array $where, array $params): ?\stdClass
+    private function findOne(array $where, array $params, int $pageId, int $announcementId, ?int $authorId = null): ?\stdClass
     {
         global $wpdb;
 
@@ -529,15 +696,31 @@ final class AnnouncementRepository
         // present as "no such announcement" — the route turns null into a
         // 404, and a 404 caused by a DB fault is indistinguishable from a
         // genuine one.
-        $wpdb->last_error = '';
-        $row = $wpdb->get_row($wpdb->prepare($sql, ...$params));
+        $row = $this->readSingleProjection($wpdb->prepare($sql, ...$params));
+        if ($row !== null) {
+            self::verifyBinding($row, $pageId, $authorId, $announcementId);
+        }
+        return $row;
+    }
 
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
+    /**
+     * Every returned field is checked by requireProjectedRow below.
+     * @return (\stdClass&Row)|null
+     * @throws RepositoryException
+     */
+    private function readSingleProjection(string $sql): ?\stdClass
+    {
+        global $wpdb;
+        $rows = self::trustedRows($sql);
+        if ($rows === null || !is_array($wpdb->last_result)) {
             throw new RepositoryException('announcement_read_failed');
         }
-
-        return $row instanceof \stdClass ? $row : null;
+        if ($rows === []) {
+            return null;
+        }
+        $row = $rows[0];
+        self::requireProjectedRow($row);
+        return $row;
     }
 
     // ── Batched comment counts (batch-then-shape, never per row) ─────────
@@ -691,32 +874,77 @@ final class AnnouncementRepository
 
         global $wpdb;
 
-        $sql = 'SELECT p.ID
+        $sql = 'SELECT p.ID, p.post_parent, p.post_type
                   FROM ' . $this->postsTable . ' p
                   INNER JOIN ' . $this->metaTable . ' m ON m.post_id = p.ID
                  WHERE p.post_type = %s
                    AND p.post_parent = %d
                    AND m.meta_key = %s
-                 LIMIT 50';
+                 LIMIT 51';
 
-        $wpdb->last_error = '';
-        $ids = $wpdb->get_col($wpdb->prepare(
+        $rows = self::trustedRows($wpdb->prepare(
             $sql,
             AnnouncementPostType::POST_TYPE,
             $pageId,
             self::META_PINNED_AT
         ));
 
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
-            // ⚠ Fail closed, like every other read here. An errored query
-            // returning [] would tell the writer "nothing is pinned", and it
-            // would then pin a second row — breaking the very invariant this
-            // method exists to hold.
+        if ($rows === null || !is_array($wpdb->last_result) || count($rows) > 50) {
             throw new RepositoryException('announcement_pinned_ids_failed');
         }
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = self::positiveRawIdentity($row->ID ?? null);
+            if (!$row instanceof \stdClass || $id === null
+                || self::positiveRawIdentity($row->post_parent ?? null) !== $pageId
+                || ($row->post_type ?? null) !== AnnouncementPostType::POST_TYPE
+            ) {
+                throw new RepositoryException('announcement_pinned_ids_failed');
+            }
+            $ids[] = $id;
+        }
+        return array_values(array_unique($ids));
+    }
 
-        return array_values(array_map('intval', is_array($ids) ? $ids : []));
+    /** Canonical integer columns may be returned as decimal driver strings. */
+    private static function positiveRawIdentity(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value) || $value === '' || !ctype_digit($value)) {
+            return null;
+        }
+        $id = (int) $value;
+        return $id > 0 && (string) $id === $value ? $id : null;
+    }
+
+    /**
+     * Strict raw metadata for member write confirmations; absence stays absence.
+     * @phpstan-impure
+     * @return array{archived_at:list<string>,pinned_at:list<string>,comments_enabled:list<string>,moderation_hidden_at:list<string>}
+     * @throws RepositoryReadFailure
+     */
+    public static function writeStateFor(int $postId): array
+    {
+        if ($postId <= 0) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved state is unavailable.');
+        }
+        $values = PostMetaRepository::valuesOrUnknown([$postId], [
+            AnnouncementVisibility::META_ARCHIVED_AT,
+            self::META_PINNED_AT,
+            AnnouncementVisibility::META_COMMENTS_ENABLED,
+            AnnouncementVisibility::META_MODERATION_HIDDEN_AT,
+        ]);
+        if ($values === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'Saved state is unavailable.');
+        }
+        return [
+            'archived_at' => $values[$postId][AnnouncementVisibility::META_ARCHIVED_AT] ?? [],
+            'pinned_at' => $values[$postId][self::META_PINNED_AT] ?? [],
+            'comments_enabled' => $values[$postId][AnnouncementVisibility::META_COMMENTS_ENABLED] ?? [],
+            'moderation_hidden_at' => $values[$postId][AnnouncementVisibility::META_MODERATION_HIDDEN_AT] ?? [],
+        ];
     }
 
     /**
@@ -896,7 +1124,7 @@ final class AnnouncementRepository
                  LIMIT %d';
         $params[] = $fetch;
 
-        return $this->runPage($sql, $params, $limit);
+        return $this->runPage($sql, $params, $limit, $pageId);
     }
 
     /**
@@ -911,30 +1139,67 @@ final class AnnouncementRepository
      * @return Page
      * @throws RepositoryException when the read fails
      */
-    private function runPage(string $sql, array $params, int $limit): array
+    private function runPage(string $sql, array $params, int $limit, int $pageId, ?int $authorId = null): array
     {
         global $wpdb;
 
         // ⚠⚠ FAIL-CLOSED. An errored read must not present as "this
         // validator has no announcements" — an empty bar looks normal, so
         // the failure would be invisible.
-        $wpdb->last_error = '';
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params));
-
-        // Local copy + strlen: PHPStan's wpdb stub narrows last_error to the
-        // literal '' (same note as PageReadModelRepository).
-        $lastError = (string) $wpdb->last_error;
-        if (strlen($lastError) > 0) {
+        $rows = self::trustedRows($wpdb->prepare($sql, ...$params));
+        if ($rows === null || !is_array($wpdb->last_result)) {
             throw new RepositoryException('announcement_read_failed');
         }
-
-        $rows    = is_array($rows) ? array_values($rows) : [];
-        $hasMore = count($rows) > $limit;
+        $projected = [];
+        foreach ($rows as $row) {
+            self::requireProjectedRow($row);
+            self::verifyBinding($row, $pageId, $authorId);
+            $projected[] = $row;
+        }
+        $hasMore = count($projected) > $limit;
 
         return [
-            'rows'     => $hasMore ? array_slice($rows, 0, $limit) : $rows,
+            'rows'     => $hasMore ? array_slice($projected, 0, $limit) : $projected,
             'has_more' => $hasMore,
         ];
+    }
+
+    /**
+     * Confirm the canonical SQL projection without replacing its objects or
+     * dropping additional state, moderation and pagination columns.
+     * @phpstan-assert \stdClass&Row $row
+     */
+    private static function requireProjectedRow(mixed $row): void
+    {
+        if (!$row instanceof \stdClass
+            || (!is_int($row->ID ?? null) && (!is_string($row->ID ?? null) || !is_numeric($row->ID)))
+            || !is_string($row->post_title ?? null)
+            || !is_string($row->post_excerpt ?? null)
+            || !is_string($row->post_content ?? null)
+            || !is_string($row->post_status ?? null)
+            || (property_exists($row, 'post_type') && !is_string($row->post_type))
+            || (!is_int($row->post_author ?? null) && (!is_string($row->post_author ?? null) || !is_numeric($row->post_author)))
+            || (!is_int($row->post_parent ?? null) && (!is_string($row->post_parent ?? null) || !is_numeric($row->post_parent)))
+            || !is_string($row->post_date_gmt ?? null)
+            || !is_string($row->post_modified_gmt ?? null)
+            || (!is_int($row->is_pinned ?? null) && (!is_string($row->is_pinned ?? null) || !is_numeric($row->is_pinned)))
+            || !property_exists($row, 'archived_at') || ($row->archived_at !== null && !is_string($row->archived_at))
+            || !property_exists($row, 'comments_enabled') || ($row->comments_enabled !== null && !is_string($row->comments_enabled))
+            || !property_exists($row, 'publish_at') || ($row->publish_at !== null && !is_string($row->publish_at))
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
+    }
+
+    /** @param Row $row */
+    private static function verifyBinding(object $row, int $pageId, ?int $authorId = null, ?int $announcementId = null): void
+    {
+        if ((int) $row->post_parent !== $pageId
+            || ($authorId !== null && (int) $row->post_author !== $authorId)
+            || ($announcementId !== null && (int) $row->ID !== $announcementId)
+        ) {
+            throw new RepositoryException('announcement_read_failed');
+        }
     }
 
     /**
@@ -971,6 +1236,7 @@ final class AnnouncementRepository
                 p.post_content,
                 p.post_status,
                 p.post_author,
+                p.post_parent,
                 p.post_date_gmt,
                 p.post_modified_gmt,
                 ' . self::PINNED_EXPR . ' AS is_pinned,

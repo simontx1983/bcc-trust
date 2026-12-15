@@ -6,6 +6,8 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
 use BCC\Trust\Core\REST\AnnouncementsEndpoint;
+use BCC\Trust\Tests\Support\CoreSibling;
+use BCC\Trust\Tests\Stubs\ValidatorTeamReadWpdb;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -677,7 +679,7 @@ final class AnnouncementsEndpointTest extends TestCase
         $gate  = strpos($body, 'AnnouncementFeature::isEnabled()');
         self::assertIsInt($gate, $handler . ' does not consult the switch at all');
 
-        foreach (['Authority::decide', 'new AnnouncementRepository'] as $later) {
+        foreach (['PagePowerAccess::read', 'Authority::decide', 'new AnnouncementRepository'] as $later) {
             $at = strpos($body, $later);
             if ($at === false) {
                 continue;   // not every handler resolves ownership
@@ -719,10 +721,38 @@ final class AnnouncementsEndpointTest extends TestCase
         }
     }
 
+    #[DataProvider('unknownPowerReads')]
+    public function testAnUnreadableLivePowerReadReturns503FromOwnerList(string $mode): void
+    {
+        require_once __DIR__ . '/../Stubs/validator-team-read-repository-stubs.php';
+        require_once CoreSibling::require('src/DB/DB.php');
+        $GLOBALS['__bcc_options'] = [AnnouncementFeature::OPTION => '1'];
+        $GLOBALS['__bcc_current_user'] = 7;
+        $driver = new ValidatorTeamReadWpdb();
+        $driver->fail = $mode === 'unreadable';
+        $driver->rows = [['ID' => '4471', 'post_id' => '4471', 'post_author' => '7', 'post_type' => 'peepso-page']];
+        $GLOBALS['wpdb'] = $driver;
+        try {
+            // Real endpoint, PagePowerAccess and strict authority repository;
+            // only the driver fails. This is not WordPress REST dispatch.
+            $response = (new AnnouncementsEndpoint())->ownerList(new \WP_REST_Request(['pageId' => 4471]));
+            self::assertSame(503, $response->get_status());
+            self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
+            self::assertArrayNotHasKey('data', $response->get_data());
+        } finally {
+            unset($GLOBALS['wpdb']);
+        }
+    }
+
+    public static function unknownPowerReads(): array
+    {
+        return [['unreadable'], ['malformed']];
+    }
+
     /**
      * ⚠ MUST-NOT-HAPPEN #5 — a read failure is 503, and the handler must
      * never return an empty page on error. Four `catch (RepositoryException)`
-     * arms, one per read, each returning the same 503.
+     * arms, one per content read, plus two strict current-authority catches; all return the same 503.
      */
     public function testEveryReadCatchesARepositoryFailureAndReturns503(): void
     {
@@ -733,7 +763,7 @@ final class AnnouncementsEndpointTest extends TestCase
             substr_count($code, 'catch (RepositoryException)'),
             'one guarded read per route'
         );
-        self::assertSame(4, substr_count($code, 'self::unavailable()'));
+        self::assertSame(6, substr_count($code, 'self::unavailable()'), 'four content reads plus two current-authority reads');
         self::assertSame(1, substr_count($code, "'bcc_unavailable'"), 'one 503 producer');
     }
 
@@ -748,8 +778,8 @@ final class AnnouncementsEndpointTest extends TestCase
      * making the 503 unreachable. Counting the pieces is not reaching the
      * answer.
      *
-     * This drives the REAL repository against a `$wpdb` whose reads set
-     * `last_error`, which is exactly what `runPage()` and `findOne()` inspect.
+     * This drives the real repository against a `$wpdb` read failure
+     * through the canonical probe used by both executors.
      * So the throw is the production throw.
      *
      * ⚠ The owner list is absent from this provider on purpose, not by

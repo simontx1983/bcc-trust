@@ -278,8 +278,11 @@ final class ActivityStreamWriter
      *
      * @return array{post_id: int, act_id: int}|null null when either write failed
      */
-    public function publishReviewReply(int $replierId, int $voteId, string $body): ?array
+    public function publishReviewReply(int $replierId, int $voteId, string $body, ?\BCC\Trust\Onchain\Services\PagePowerContext $context = null): ?array
     {
+        if ($context !== null && $context->actorId !== $replierId) {
+            return null;
+        }
         $module = \BCC\Trust\Core\Repositories\ReviewReplyRepository::MODULE_NAME;
 
         $postId = $this->createBackingPost($replierId, $module, $voteId);
@@ -301,6 +304,17 @@ final class ActivityStreamWriter
         if (is_wp_error($updated) || (int) $updated <= 0) {
             wp_delete_post($postId, true);
             return null;
+        }
+
+        // Readers join the activity, so attribution must exist before that
+        // final publication step. A failed snapshot leaves no readable reply.
+        if ($context !== null) {
+            try {
+                \BCC\Trust\Onchain\Repositories\ValidatorContentAttributionRepository::store($postId, $context);
+            } catch (\Throwable) {
+                wp_delete_post($postId, true);
+                return null;
+            }
         }
 
         $actId = $this->insertActivityOnce($replierId, $replierId, $module, $postId);

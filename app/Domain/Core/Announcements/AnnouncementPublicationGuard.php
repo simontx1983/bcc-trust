@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Announcements;
 
 use BCC\Core\Log\Logger;
-use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Core\PeepSo\PeepSoAddPostGuard;
+use BCC\Trust\Core\Repositories\AnnouncementRepository;
+use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
+use BCC\Trust\Onchain\Services\PagePowerAccess;
+use BCC\Trust\Onchain\Services\PagePowerContext;
+use BCC\Trust\Onchain\Services\RelationshipRefusal;
 
 /**
  * Publication-time authority re-check — reconciler arm C.
@@ -62,6 +67,33 @@ use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
  */
 final class AnnouncementPublicationGuard
 {
+    /** @var array<int,int> Invocation-only event deferral, never authority. */
+    private static array $eventDeferrals = [];
+
+    /**
+     * Native transitions still run their fresh authorization backstop. Their
+     * custom publication event waits for the caller's final saved-row proof.
+     * @template T
+     * @param callable():T $write
+     * @return T
+     */
+    public static function withDeferredPublicationEvent(int $postId, callable $write): mixed
+    {
+        if ($postId <= 0) {
+            throw new \InvalidArgumentException('A saved announcement is required.');
+        }
+        self::$eventDeferrals[$postId] = (self::$eventDeferrals[$postId] ?? 0) + 1;
+        try {
+            return $write();
+        } finally {
+            if (self::$eventDeferrals[$postId] === 1) {
+                unset(self::$eventDeferrals[$postId]);
+            } else {
+                --self::$eventDeferrals[$postId];
+            }
+        }
+    }
+
     /**
      * Set when arm C has withheld publication. Presence IS the `blocked` read
      * state, which until now had no producer and so was unreachable.
@@ -111,28 +143,85 @@ final class AnnouncementPublicationGuard
             return;
         }
 
-        if (self::stillAuthorized($row)) {
-            // ⚠⚠ THE MARKER IS WRITTEN HERE, AT PROMOTION — not at schedule
-            // time. This is the second of the three moments the CRUD design
-            // doc's §6.1 named, chosen on measured evidence: writing it at
-            // schedule time left an OVERDUE scheduled row (past date, marker
-            // present) publicly readable in the interval between core's status
-            // write and the backstop, because predicate 2 had stopped
-            // refusing. A row that is not yet public now carries no marker at
-            // all, so predicate 3 refuses throughout that interval.
-            //
-            // ⚠ Written BEFORE core publishes (this hook is priority 1, core's
-            // is 10), and only after stillAuthorized() has just re-resolved
-            // the SAME operator authority for the user the row records. The
-            // guard mints no authority of its own.
-            self::affirm($row);
-
+        $due = strtotime($row->post_date_gmt . ' GMT');
+        if ($due !== false && $due > time()) {
+            // Core's priority10 callback retains its native early reschedule.
             return;
         }
+        if ($due === false) {
+            self::block($row, self::REASON_UNVERIFIABLE);
+            return;
+        }
+        try {
+            PagePowerAccess::write((int) $row->post_parent, (int) $row->post_author,
+                PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS,
+                static function (PagePowerContext $context) use ($row): void {
+                    self::publishDueUnderLock($row, $context);
+                });
+        } catch (RelationshipRefusal $error) {
+            self::block($row, $error->status === 403 ? self::REASON_AUTHORITY_LOST : self::REASON_UNVERIFIABLE);
+        } catch (\Throwable) {
+            self::block($row, self::REASON_UNVERIFIABLE);
+        }
+    }
 
-        // ⚠ Blocking here means core's callback sees a non-`future` status and
-        // returns without publishing. The notice is never public.
-        self::block($row, self::reasonFor($row));
+    /** The existing page lock is held; synchronous transitions take no lock. */
+    private static function publishDueUnderLock(\WP_Post $original, PagePowerContext $context): void
+    {
+        $postId = (int) $original->ID;
+        $repo = new AnnouncementRepository();
+        $saved = $repo->findWrittenAnnouncement($postId);
+        if ($saved === null || $saved->post_status !== 'future') {
+            return;
+        }
+        $post = new \WP_Post($saved);
+        $snapshots = AnnouncementRepository::attributionsFor([$postId]);
+        if (!AnnouncementVisibility::authorScopeMatches((int) $post->post_author, (int) $post->post_parent, $snapshots[$postId], $context)) {
+            self::block($post, self::REASON_AUTHORITY_LOST);
+            return;
+        }
+        $due = strtotime($post->post_date_gmt . ' GMT');
+        if ($due !== false && $due > time()) {
+            return;
+        }
+        if ($due === false) {
+            self::block($post, self::REASON_UNVERIFIABLE);
+            return;
+        }
+        self::withDeferredPublicationEvent($postId, static function () use ($repo, $post, $postId, $context): void {
+            // Affirm only at promotion, after fresh locked power and immutable
+            // scope proof, before the real native producer changes status.
+            self::affirm($post);
+            clean_post_cache($postId);
+            PeepSoAddPostGuard::pinOnly([], static fn () => check_and_publish_future_post($postId));
+            $saved = $repo->findWrittenAnnouncement($postId);
+            if ($saved === null) {
+                return;
+            }
+            $after = new \WP_Post($saved);
+            if ((int) $after->post_author !== $context->actorId || (int) $after->post_parent !== $context->pageId) {
+                self::block($after, self::REASON_UNVERIFIABLE);
+                return;
+            }
+            if ($after->post_status !== 'publish') {
+                if ($after->post_status === 'future') {
+                    self::block($after, self::REASON_UNVERIFIABLE);
+                }
+                return;
+            }
+            if (!self::stillAuthorized($after)) {
+                self::block($after, self::reasonFor($after));
+                return;
+            }
+            $public = $repo->findPublic($context->pageId, $postId);
+            if ($public !== null
+                && (int) $public->post_author === $context->actorId
+                && (int) $public->post_parent === $context->pageId
+                && (!is_string($public->archived_at) || trim($public->archived_at) === '')
+            ) {
+                do_action('bcc_announcement_published', $context->actorId, $postId);
+            }
+        });
     }
 
     /**
@@ -217,7 +306,7 @@ final class AnnouncementPublicationGuard
             // the event itself once both halves are stored. Firing here too
             // would be refused by the projection and would log a misleading
             // refusal for a publish that succeeded.
-            if ($old === 'future') {
+            if ($old === 'future' && !isset(self::$eventDeferrals[(int) $post->ID])) {
                 do_action('bcc_announcement_published', (int) $post->post_author, (int) $post->ID);
             }
             return;
@@ -227,59 +316,47 @@ final class AnnouncementPublicationGuard
     }
 
     /**
-     * Re-resolve authority FRESH for the row's page and its authorizing user.
-     *
-     * ⚠⚠ The user checked is the one named by the publication marker, falling
-     * back to `post_author`. It is NOT `get_current_user_id()`: on the cron
-     * path there is no current user at all, and using the current user would
-     * make the answer depend on who happened to trigger wp-cron.
+     * Re-resolve current power for the saved author and page, then compare the
+     * immutable attribution and classification. The marker is not authority.
+     * The cron has no authenticated user and never impersonates its author.
      *
      * ⚠ The page is `post_parent`, which is where A3 stores it. A row with no
      * parent cannot be authorized, so it fails closed.
      */
     private static function stillAuthorized(\WP_Post $post): bool
     {
-        $pageId = (int) $post->post_parent;
-        if ($pageId <= 0) {
-            return false;
-        }
-
-        $userId = (int) get_post_meta((int) $post->ID, AnnouncementVisibility::META_AUTHORIZED_USER_ID, true);
-        if ($userId <= 0) {
-            $userId = (int) $post->post_author;
-        }
-        if ($userId <= 0) {
-            return false;
-        }
-
         try {
-            $decision = Authority::decide($pageId, $userId);
-        } catch (\Throwable $e) {
-            // ⚠ An unreadable authority answer is NOT permission. The read
-            // side established the same rule for an unreadable repository: a
-            // verification that cannot be completed is a verification that
-            // failed.
+            return self::authorizedContext($post) !== null;
+        } catch (\Throwable) {
             return false;
         }
+    }
 
-        return ($decision['decision'] ?? null) === Authority::DECISION_OPERATOR;
+    private static function authorizedContext(\WP_Post $post): ?PagePowerContext
+    {
+        $pageId = (int) $post->post_parent;
+        $actorId = (int) $post->post_author;
+        if ($pageId <= 0 || $actorId <= 0) {
+            return null;
+        }
+        $context = PagePowerAccess::read($pageId, $actorId);
+        if ($context === null || !$context->may(PageClaimRolePolicy::POWER_PUBLISH_ANNOUNCEMENTS)) {
+            return null;
+        }
+        $snapshots = AnnouncementRepository::attributionsFor([(int) $post->ID]);
+        return AnnouncementVisibility::authorScopeMatches($actorId, $pageId, $snapshots[(int) $post->ID], $context)
+            ? $context : null;
     }
 
     /** @return string one of the two bounded reasons */
     private static function reasonFor(\WP_Post $post): string
     {
-        $pageId = (int) $post->post_parent;
-        $userId = (int) get_post_meta((int) $post->ID, AnnouncementVisibility::META_AUTHORIZED_USER_ID, true);
-        if ($userId <= 0) {
-            $userId = (int) $post->post_author;
-        }
-
-        if ($pageId <= 0 || $userId <= 0) {
+        if ((int) $post->post_parent <= 0 || (int) $post->post_author <= 0) {
             return self::REASON_UNVERIFIABLE;
         }
 
         try {
-            Authority::decide($pageId, $userId);
+            self::authorizedContext($post);
         } catch (\Throwable $e) {
             return self::REASON_UNVERIFIABLE;
         }

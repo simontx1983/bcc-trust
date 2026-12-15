@@ -51,8 +51,67 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/** @phpstan-import-type UserRef from ValidatorContentAttribution */
 final class MemberSummaryPrefetcher
 {
+    /**
+     * Optional poster references for the ACTUAL request viewer. Admission and
+     * names stay in the existing profile policy/summary producers. Call once
+     * per response, never once per row; missing facts leave a generic byline.
+     *
+     * @param list<int> $userIds
+     * @return array<int,UserRef>
+     */
+    public static function visibleUserRefs(array $userIds, int $viewerId): array
+    {
+        if ($viewerId <= 0 || $userIds === [] || count($userIds) > 100
+            || !function_exists('get_current_user_id') || $viewerId !== get_current_user_id()
+        ) {
+            return [];
+        }
+        $requested = [];
+        foreach ($userIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                return [];
+            }
+            $requested[$id] = true;
+        }
+        try {
+            $visible = ProfileAccess::filterVisible(array_keys($requested), false);
+            $admitted = [];
+            foreach ($visible as $id) {
+                if (!isset($requested[$id]) || isset($admitted[$id])) {
+                    return [];
+                }
+                $admitted[$id] = true;
+            }
+            if ($admitted === []) {
+                return [];
+            }
+            $prefetched = self::primeFor(array_keys($admitted), $viewerId);
+            $users = Plugin::instance()->userViewService();
+            $out = [];
+            foreach ($admitted as $id => $_allowed) {
+                // Do not let a failed WP/rank-state primer turn a list into
+                // per-user fallback reads in getSummary().
+                if (!is_object(wp_cache_get($id, 'users')) || !isset($prefetched['member_states'][$id])) {
+                    continue;
+                }
+                try {
+                    $summary = $users->getSummary($id, $viewerId, $prefetched);
+                } catch (RepositoryReadFailure) {
+                    continue;
+                }
+                if ($summary !== null && $summary['id'] === $id) {
+                    $out[$id] = ValidatorContentAttribution::userRef($summary);
+                }
+            }
+            return $out;
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+    }
+
     /**
      * Prime the per-user-signal map UserViewService reads on
      * `getSummary($userId, $viewerId, $prefetched)`.

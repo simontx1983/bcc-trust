@@ -173,14 +173,14 @@ mutate "$VIEW" '
 $f = $argv[1]; $s = file_get_contents($f);
 $E = substr_count($s, "\r\n") > 0 ? "\r\n" : "\n";
 $q = chr(39);
-$old = "        \$model[" . $q . "capabilities" . $q . "] = AnnouncementCapabilityResolver::forRow(";
-$new = "        \$model[" . $q . "capabilities" . $q . "] = array_slice(AnnouncementCapabilityResolver::forRow(";
+$old = "        \$model[" . $q . "capabilities" . $q . "] = \$contextProvided" . $E
+     . "            ? AnnouncementCapabilityResolver::forRow(\$decision, \$capabilityRow, \$viewer, \$featureEnabled, \$context)" . $E
+     . "            : AnnouncementCapabilityResolver::forRow(\$decision, \$capabilityRow, \$viewer, \$featureEnabled);";
+$new = "        \$model[" . $q . "capabilities" . $q . "] = array_slice(\$contextProvided" . $E
+     . "            ? AnnouncementCapabilityResolver::forRow(\$decision, \$capabilityRow, \$viewer, \$featureEnabled, \$context)" . $E
+     . "            : AnnouncementCapabilityResolver::forRow(\$decision, \$capabilityRow, \$viewer, \$featureEnabled), 0, 2, true);";
 if (substr_count($s, $old) !== 1) { exit(1); }
-$s = str_replace($old, $new, $s);
-$old2 = "            \$featureEnabled" . $E . "        );";
-$new2 = "            \$featureEnabled" . $E . "        ), 0, 2, true);";
-if (substr_count($s, $old2) !== 1) { exit(1); }
-file_put_contents($f, str_replace($old2, $new2, $s));
+file_put_contents($f, str_replace($old, $new, $s));
 ' 'testCapabilitiesArePassedThroughFromTheResolverVerbatim' 'M4 capabilities are filtered rather than passed through'
 
 # ── M5. `updated_at` ECHOES `published_at` ─────────────────────────────────

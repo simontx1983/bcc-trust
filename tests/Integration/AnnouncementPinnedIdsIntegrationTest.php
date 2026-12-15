@@ -215,6 +215,37 @@ final class AnnouncementPinnedIdsIntegrationTest extends TestCase
         self::assertContainsOnlyInt($got);
     }
 
+    public function testTheCompleteRawBoundIsValidatedBeforeDuplicatePinsAreCollapsed(): void
+    {
+        global $wpdb;
+
+        $id = $this->seed(self::PAGE, 'publish', true);
+        for ($index = 1; $index < 50; ++$index) {
+            self::assertNotFalse($wpdb->insert(self::META, [
+                'post_id' => $id,
+                'meta_key' => AnnouncementRepository::META_PINNED_AT,
+                'meta_value' => '2026-10-02 00:00:00',
+            ]));
+        }
+        self::assertSame([$id], $this->repo->pinnedIdsFor(self::PAGE));
+    }
+
+    public function testRawOverflowCannotBecomeACompleteInventoryByDeduplication(): void
+    {
+        global $wpdb;
+
+        $id = $this->seed(self::PAGE, 'publish', true);
+        for ($index = 1; $index < 51; ++$index) {
+            self::assertNotFalse($wpdb->insert(self::META, [
+                'post_id' => $id,
+                'meta_key' => AnnouncementRepository::META_PINNED_AT,
+                'meta_value' => '2026-10-02 00:00:00',
+            ]));
+        }
+        $this->expectException(RepositoryException::class);
+        $this->repo->pinnedIdsFor(self::PAGE);
+    }
+
     /**
      * ⚠⚠ FAIL CLOSED. A read failure must THROW, never come back as []. An
      * empty list means "nothing is pinned", and the writer acting on that would

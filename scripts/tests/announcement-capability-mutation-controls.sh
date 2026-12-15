@@ -137,16 +137,17 @@ file_put_contents($f, str_replace($old, $new, $s));
 
 # ── M2. ⚠ ARCHIVAL CLOSES MODERATION TOO — reads as consistency ─────────────
 #
-# Route can_manage_comments through the same ladder as edit and archive. Every
+# Preserve current operator/team eligibility, but incorrectly add the archived
+# denial to can_manage_comments. The owner and team cases must both catch it. Every
 # other archived assertion still passes; what breaks is the ability to clean up
 # a discussion that can no longer be edited.
 mutate "$CAPS" '
 $f = $argv[1]; $s = file_get_contents($f);
-$old = "self::manageComments(\$isOperator, \$featureEnabled)";
-$new = "self::ownerAction(\$isOperator, \$archived, \$featureEnabled)";
+$old = "self::manageComments(\$isOperator || \$teamMayPublish, \$featureEnabled)";
+$new = "self::ownerAction(\$isOperator || \$teamMayPublish, \$archived, \$featureEnabled)";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
-' 'testArchivalClosesEditPinAndCommentButLeavesModerationOpen' 'M2 archival closes operator moderation'
+' 'testArchivalClosesEditPinAndCommentButLeavesModerationOpen|testArchivalKeepsCurrentTeamCommentModeration' 'M2 archival closes operator moderation'
 
 # ── M3. ⚠ THE PIN RUNGS ARE REORDERED — reads as cheapest-check-first ───────
 #

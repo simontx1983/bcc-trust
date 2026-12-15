@@ -263,6 +263,19 @@ namespace BCC\Trust\Core\Repositories {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    // This fixture isolates announcement privacy from live relationship SQL.
+    // The actual PagePowerAccess/strict repository failure path is covered by
+    // AnnouncementsEndpointTest with a driver double, not by this source.
+    if (!class_exists(PagePowerAccess::class, false)) {
+        final class PagePowerAccess
+        {
+            public static function read(int $pageId, int $actorId): ?PagePowerContext
+            {
+                return $GLOBALS['__bcc_ann']['contexts'][$pageId . ':' . $actorId] ?? null;
+            }
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\ValidatorPageOperatorAuthority', false)) {
         /** Nobody in this world is an operator; that is not what is under test. */
         final class ValidatorPageOperatorAuthority

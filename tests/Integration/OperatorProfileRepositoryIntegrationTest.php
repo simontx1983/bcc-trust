@@ -110,6 +110,22 @@ final class OperatorProfileRepositoryIntegrationTest extends TestCase
         $this->repo = new OperatorProfileRepository();
     }
 
+    public function testStrictPublicBrandingMatchesCanonicalOverridesWithRealSql(): void
+    {
+        self::assertTrue($this->repo->updateProfile(self::OPERATOR_A, ['brand_name' => 'Shared fixture', 'bio' => 'Shared bio', 'website_url' => 'https://example.test']));
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_A, self::PAGE_ONE, ['brand_name' => '', 'bio' => null]));
+        $operators = [
+            self::PAGE_ONE => ['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::OPERATOR_A],
+            self::PAGE_TWO => ['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::OPERATOR_A],
+        ];
+        $legacy = $this->repo->findPublicForResolvedPages($operators);
+        $strict = $this->repo->findPublicForResolvedPagesStrict($operators);
+        self::assertSame($legacy, $strict);
+        self::assertSame('', $strict[self::PAGE_ONE]['brand_name']);
+        self::assertSame('Shared bio', $strict[self::PAGE_ONE]['bio']);
+        self::assertSame('Shared fixture', $strict[self::PAGE_TWO]['brand_name']);
+    }
+
     // ── 0. anti-vacuity ───────────────────────────────────────────────
 
     /**

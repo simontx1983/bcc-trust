@@ -25,6 +25,7 @@ if (!class_exists('AnnouncementArchiveFakeWpdb')) {
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';
+        public array $last_result = [];
         public int $insert_id = 0;
         /** @var list<array{table: string, data: array<string, mixed>}> */
         public array $inserts = [];
@@ -38,12 +39,31 @@ if (!class_exists('AnnouncementArchiveFakeWpdb')) {
         {
             $GLOBALS['__bcc_arch_queries'][] = $sql;
             if (str_contains($sql, 'p.post_author = %d')) {
-                return $GLOBALS['__bcc_arch_own'];
+                return self::projection($GLOBALS['__bcc_arch_own']);
             }
             if (str_contains($sql, "post_status = 'publish'")) {
-                return $GLOBALS['__bcc_arch_public'];
+                return self::projection($GLOBALS['__bcc_arch_public']);
             }
             return null;
+        }
+
+        public function query(string $sql): int
+        {
+            $row = $this->get_row($sql);
+            $this->last_result = $row === null ? [] : [$row];
+            return count($this->last_result);
+        }
+
+        private static function projection(?\stdClass $row): ?\stdClass
+        {
+            if ($row === null) { return null; }
+            foreach (['post_title' => 'Fixture', 'post_excerpt' => 'Summary', 'post_content' => 'Body',
+                'post_author' => '42', 'post_parent' => '500', 'post_date_gmt' => '2026-01-01 00:00:00',
+                'post_modified_gmt' => '2026-01-01 00:00:00', 'is_pinned' => '0',
+                'archived_at' => null, 'comments_enabled' => '1', 'publish_at' => null] as $key => $value) {
+                if (!property_exists($row, $key)) { $row->{$key} = $value; }
+            }
+            return $row;
         }
 
         /** @param array<string, mixed> $data */

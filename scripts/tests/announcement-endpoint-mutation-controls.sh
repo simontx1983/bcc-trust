@@ -139,27 +139,20 @@ file_put_contents($f, str_replace($old, $new, $s));
 mutate "$ENDPOINT" '
 $f = $argv[1]; $s = file_get_contents($f);
 $E = substr_count($s, "\r\n") > 0 ? "\r\n" : "\n";
-$q = chr(39);
+$method = "    public function ownerList(WP_REST_Request \$request): WP_REST_Response";
+if (substr_count($s, $method) !== 1) { exit(1); }
+$start = strpos($s, $method);
+$prefix = substr($s, 0, $start);
+$body = substr($s, $start);
 $gate = "        if (!AnnouncementFeature::isEnabled()) {" . $E
       . "            return AnnouncementFeature::notFound();" . $E
-      . "        }" . $E . $E
-      . "        \$pageId = (int) \$request->get_param(" . $q . "pageId" . $q . ");" . $E
-      . "        if (\$pageId <= 0) {" . $E
-      . "            return self::notFound();" . $E
-      . "        }" . $E . $E
-      . "        \$viewerId = get_current_user_id();" . $E
-      . "        \$decision = Authority::decide(\$pageId, \$viewerId);";
-$moved = "        \$pageId = (int) \$request->get_param(" . $q . "pageId" . $q . ");" . $E
-      . "        if (\$pageId <= 0) {" . $E
-      . "            return self::notFound();" . $E
-      . "        }" . $E . $E
-      . "        \$viewerId = get_current_user_id();" . $E
-      . "        \$decision = Authority::decide(\$pageId, \$viewerId);" . $E . $E
-      . "        if (!AnnouncementFeature::isEnabled()) {" . $E
-      . "            return AnnouncementFeature::notFound();" . $E
-      . "        }";
-if (substr_count($s, $gate) !== 1) { exit(1); }
-file_put_contents($f, str_replace($gate, $moved, $s));
+      . "        }" . $E . $E;
+$authority = "            \$context = PagePowerAccess::read(\$pageId, \$viewerId);" . $E
+           . "            \$decision = Authority::decide(\$pageId, \$viewerId);";
+if (substr_count($body, $gate) !== 1 || substr_count($body, $authority) !== 1) { exit(1); }
+$body = str_replace($gate, "", $body);
+$body = str_replace($authority, $authority . $E . $E . rtrim($gate, "\r\n"), $body);
+file_put_contents($f, $prefix . $body);
 ' 'testTheFeatureCheckPrecedesAuthorityAndAnyRepository' 'M2 the feature check moves below the authority call'
 
 # ── M3. ⚠⚠ THE PUBLIC LIST GAINS A `status` PARAMETER ──────────────────

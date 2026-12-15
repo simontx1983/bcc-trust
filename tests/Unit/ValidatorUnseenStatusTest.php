@@ -293,7 +293,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 $code .= is_array($t) ? (in_array($t[0], [T_COMMENT, T_DOC_COMMENT], true) ? '' : $t[1]) : $t;
             }
 
-            foreach (['findCardRowsByPageIds', 'findSignalsByPageId', 'findCommunityStatsByIds'] as $method) {
+            // Full and strict card readers share this one SQL workhorse.
+            foreach (['cardRowsForPages', 'findSignalsByPageId', 'findCommunityStatsByIds'] as $method) {
                 $at = strpos($code, 'function ' . $method . '(');
                 self::assertNotFalse($at, $method);
                 $next = strpos($code, 'public static function', $at + 10);

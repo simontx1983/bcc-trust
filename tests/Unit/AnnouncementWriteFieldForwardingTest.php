@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\AnnouncementWriteService;
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -66,14 +67,17 @@ final class AnnouncementWriteFieldForwardingTest extends TestCase
 
     private static function body(string $rel, string $method): string
     {
-        $code  = self::code($rel);
-        $start = strpos($code, 'function ' . $method . '(');
-        self::assertIsInt($start, $method . ' not found in ' . $rel);
-
-        $rest = substr($code, $start + 1);
-        $next = strpos($rest, 'function ');
-
-        return $next === false ? $rest : substr($rest, 0, $next);
+        $code = self::code($rel);
+        $body = GateOrder::body($code, $method);
+        if ($rel === self::SERVICE && in_array($method, ['create', 'edit'], true)) {
+            // Both genuine-owner compatibility and actual-member wrappers must
+            // reach the shared field consumer. Runtime domain cases exercise
+            // those dispatches; this remains a static forwarding inventory.
+            $action = $method . 'Action';
+            $body = GateOrder::bodyThroughInstanceCall($code, $method, $action);
+            GateOrder::bodyThroughInstanceCall($code, $method . 'ForMember', $action);
+        }
+        return $body;
     }
 
     // ── 1. the contract's own numbers ────────────────────────────────────
