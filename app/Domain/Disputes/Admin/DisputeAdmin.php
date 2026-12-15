@@ -332,6 +332,12 @@ class DisputeAdmin
             ]);
             $query_args['resolve_queued'] = $action;
         } else {
+            // The claim was won but no job was queued (false return or a
+            // throw). Release it so an admin retry, or the vote-close path,
+            // can claim again; otherwise only the daily backstop re-drives
+            // the dispute. We own the claim we just won. Same as the REST
+            // force-resolve.
+            DisputeRepository::releaseResolutionEnqueue($dispute_id);
             $query_args['resolve_failed'] = 1;
         }
 
