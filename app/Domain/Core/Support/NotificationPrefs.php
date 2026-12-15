@@ -259,9 +259,12 @@ final class NotificationPrefs
     }
 
     /**
-     * Email-digest opt-in gate used by the weekly cron.
+     * Email-digest opt-in gate used by the weekly cron: true, false, or
+     * null when the preference could not be read (F-649). The cron tells
+     * the two apart — an unreadable preference is counted as Failed, never
+     * as the member's own choice — so there is no bool wrapper here.
      */
-    public static function isEmailDigestEnabled(int $userId): bool
+    public static function isEmailDigestEnabledOrUnknown(int $userId): ?bool
     {
         if ($userId <= 0) {
             return false;
@@ -377,11 +380,13 @@ final class NotificationPrefs
 
         // WordPress returns false both for a failed write and an identical
         // value. Confirm the persisted state, including duplicate rows.
+        // "Not saved" (false) and "could not read" (null) both mean not
+        // confirmed: the caller answers 503 and the write is idempotent.
         $metaKey = self::META_PREFIX . 'email_digest';
         update_user_meta($userId, $metaKey, $enabled ? '1' : '0');
         return \BCC\Trust\Core\Plugin::instance()
             ->notificationRepository()
-            ->hasUserMetaFlag($userId, $metaKey, $enabled);
+            ->hasUserMetaFlag($userId, $metaKey, $enabled) === true;
     }
 
     /**

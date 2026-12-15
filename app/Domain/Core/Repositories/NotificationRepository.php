@@ -409,22 +409,35 @@ final class NotificationRepository
     }
 
     /**
-     * Read the current preference without using the metadata cache.
-     * Conflicting values cannot confirm consent or a saved opt-out.
+     * Read the current preference without the metadata cache: true when
+     * every stored row says `$enabled`, false when the rows do not confirm
+     * it (none, the other value, or conflicting values), null when the
+     * read cannot be trusted.
+     *
+     * F-649: the read is bcc-core's probed user-meta read. A `last_error`
+     * check sees a driver error but not a bail that returns before
+     * wpdb::flush() — there `last_error` is empty and `last_result` still
+     * holds the PREVIOUS query's rows, so this method used to answer from
+     * another query's data. The probed read answers null for both.
+     *
+     * `$fresh = true` is load-bearing: a consent decision is never served
+     * from the per-request memo, which cannot see a write made by another
+     * process while a cron run is under way.
+     *
+     * The comparison is byte-exact after de-duplication, as the former
+     * `SELECT DISTINCT CAST(... AS BINARY)` was: identical duplicate rows
+     * confirm, different values do not, and no collation can merge two
+     * different stored values into one apparent answer.
      */
-    public function hasUserMetaFlag(int $userId, string $metaKey, bool $enabled): bool
+    public function hasUserMetaFlag(int $userId, string $metaKey, bool $enabled): ?bool
     {
-        global $wpdb;
+        $values = \BCC\Core\Repositories\UserMetaRepository::valuesOrUnknown([$userId], [$metaKey], true);
+        if ($values === null) {
+            return null;
+        }
+        $stored = $values[$userId][$metaKey] ?? [];
 
-        $values = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT CAST(meta_value AS BINARY) FROM {$wpdb->usermeta}
-              WHERE user_id = %d AND meta_key = %s
-              LIMIT 2",
-            $userId,
-            $metaKey
-        ));
-
-        return $wpdb->last_error === '' && $values === [$enabled ? '1' : '0'];
+        return array_values(array_unique($stored)) === [$enabled ? '1' : '0'];
     }
 
     /**
