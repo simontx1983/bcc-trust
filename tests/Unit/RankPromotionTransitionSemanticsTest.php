@@ -53,14 +53,15 @@ final class RankPromotionTransitionSemanticsTest extends TestCase
 
     /**
      * @param array{rank_slug: string, recovery_status: string, recovery_deadline: string|null} $row
+     * @param bool $persistOk what persistEvaluation() returns (false = the UPDATE failed)
      * @return array{0: RankPromotionEngine, 1: object}
      */
-    private function engine(array $row, string $target, bool $suspensionUnknown = false): array
+    private function engine(array $row, string $target, bool $suspensionUnknown = false, bool $persistOk = true): array
     {
-        $state = new class extends RankStateRepository {
+        $state = new class ($persistOk) extends RankStateRepository {
             /** @var list<array{0: int, 1: string, 2: string, 3: string|null}> */
             public array $persisted = [];
-            public function __construct()
+            public function __construct(private readonly bool $ok)
             {
             }
             public function persistEvaluation(
@@ -73,7 +74,7 @@ final class RankPromotionTransitionSemanticsTest extends TestCase
             ): bool {
                 unset($score, $categories);
                 $this->persisted[] = [$userId, $rankSlug, $recoveryStatus, $recoveryDeadline];
-                return true;
+                return $this->ok;
             }
         };
 
@@ -278,5 +279,46 @@ final class RankPromotionTransitionSemanticsTest extends TestCase
 
         self::assertSame([self::USER, 'apprentice', '', null], $state->persisted[0]);
         self::assertSame(['bcc_rank_demoted'], RankUnitWpFakes::firedHooks());
+    }
+
+    /**
+     * A failed persistEvaluation() (DB error) means the member does NOT hold
+     * the new rank. The engine used to ignore the result and still audit and
+     * fire the award / demotion / recovery hooks (and so the bell chain) for
+     * a rank the member did not have. A failed write must fire nothing; the
+     * daily sweep re-evaluates the member.
+     *
+     * @return array<string, array{0: string, 1: string, 2: string, 3: string|null, 4: string}>
+     */
+    public static function failedPersistScenarios(): array
+    {
+        $expired = gmdate('Y-m-d H:i:s', time() - 86400);
+
+        return [
+            'promotion'        => ['evaluate', 'apprentice', '', null, 'journeyman'],
+            'recovery start'   => ['evaluate', 'journeyman', '', null, 'apprentice'],
+            'expired demotion' => ['evaluate', 'journeyman', 'grace', $expired, 'apprentice'],
+            'immediate demote' => ['evaluateImmediate', 'journeyman', '', null, 'apprentice'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('failedPersistScenarios')]
+    public function testAFailedPersistFiresNoRankHook(
+        string $method,
+        string $rank,
+        string $status,
+        ?string $deadline,
+        string $target
+    ): void {
+        [$engine, $state] = $this->engine(
+            ['rank_slug' => $rank, 'recovery_status' => $status, 'recovery_deadline' => $deadline],
+            $target,
+            false,
+            false
+        );
+        $engine->{$method}(self::USER);
+
+        self::assertCount(1, $state->persisted, 'the write was attempted once');
+        self::assertSame([], RankUnitWpFakes::firedHooks(), 'a failed write must not announce a rank the member does not hold');
     }
 }
