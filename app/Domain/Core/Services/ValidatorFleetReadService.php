@@ -39,6 +39,31 @@ if (!defined('ABSPATH')) {
  *
  * A page the viewer both owns and helps manage is one row, as the owner.
  *
+ * @phpstan-import-type ValidatorCardRow from ValidatorRepository
+ * @phpstan-type OwnedRow object{
+ *     claim_role: string,
+ *     claim_status: string,
+ *     validator_id: int|numeric-string,
+ *     chain_id: int|numeric-string,
+ *     chain_slug?: string|null,
+ *     chain_name?: string|null,
+ *     chain_type?: string|null,
+ *     moniker?: string|null,
+ *     operator_address: string,
+ *     validator_status: string,
+ *     status: string,
+ *     uptime_30d: string|null,
+ *     commission_rate: string|null,
+ *     voting_power_rank: string|null,
+ *     total_stake: string|null,
+ *     self_stake: string|null,
+ *     delegator_count: string|null,
+ *     jailed_count: string|null,
+ *     fetched_at: string|null,
+ *     last_indexed_at: string|null,
+ *     page_id?: int|numeric-string|null,
+ *     page_slug?: string|null
+ * }
  * @phpstan-type FleetItem array{
  *     relationship: string,
  *     team_role: string|null,
@@ -132,7 +157,10 @@ final class ValidatorFleetReadService
         ];
     }
 
-    /** @return FleetItem */
+    /**
+     * @phpstan-param OwnedRow $row
+     * @return FleetItem
+     */
     private static function ownedItem(object $row): array
     {
         $pageId = isset($row->page_id) ? (int) $row->page_id : 0;
