@@ -20,7 +20,13 @@ namespace BCC\Trust\Onchain\Repositories {
         /** @return mixed */
         function get_post_meta(int $postId, string $key = '', bool $single = false)
         {
-            return $single ? (string) ($GLOBALS['__bcc_hj_meta'][$key] ?? '') : [];
+            $value = (string) ($GLOBALS['__bcc_hj_meta'][$key] ?? '');
+            if ($single) {
+                return $value;
+            }
+            // The core post-meta double reads the list shape (single = false):
+            // answer with the stored value as a one-item list, or empty.
+            return $value === '' ? [] : [$value];
         }
     }
 }
