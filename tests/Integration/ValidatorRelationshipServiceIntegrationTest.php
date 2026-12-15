@@ -579,6 +579,29 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame(['owner_revoked', 'system'], [$changed[0][1] ?? null, $changed[0][7] ?? null]);
     }
 
+    /** F-648: a chain-side end announces its reason; ending it again announces nothing. */
+    public function testAChainSideSystemEndAnnouncesItsReasonOnce(): void
+    {
+        foreach (['owner_key_changed', 'validator_row_gone', 'operator_address_mismatch'] as $reason) {
+            $GLOBALS['__actions'] = [];
+            $this->cleanUpClaims();
+            $claimId = $this->seedOwner(self::OWNER, 'wallet');
+
+            self::assertTrue(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, $reason, 'system', null));
+            self::assertFalse(\BCC\Trust\Onchain\Services\ClaimService::revokeClaim($claimId, $reason, 'system', null));
+
+            $changed = self::changedHooks();
+            self::assertCount(1, $changed, $reason);
+            self::assertSame(['system', $reason], [$changed[0][7] ?? null, $changed[0][8] ?? null]);
+        }
+    }
+
+    private function cleanUpClaims(): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id = %d', self::OWNER));
+    }
+
     /**
      * The announcement sits in the same branch as the log row: a revoke
      * that revoked nothing announces nothing. Without this, an
