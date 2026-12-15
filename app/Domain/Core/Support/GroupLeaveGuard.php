@@ -1,8 +1,9 @@
 <?php
 /**
- * GroupLeaveGuard — the one place the three leave routes decide WHY a leave
- * cannot happen (MyGroupsEndpoint, HolderGroupsEndpoint,
- * ValidatorGroupsEndpoint).
+ * GroupLeaveGuard — the one place the leave routes decide WHY a leave cannot
+ * happen (MyGroupsEndpoint, HolderGroupsEndpoint, ValidatorGroupsEndpoint
+ * through precheck(); HallsService::leaveHall through classify(), because a
+ * Hall answers in its own error vocabulary).
  *
  * They used to map ANY PeepSoGroupWriter::leave() false to 403 "Owners cannot
  * leave their own community". Since bcc-core #112, leave() also returns false
@@ -32,6 +33,12 @@ final class GroupLeaveGuard
 {
     public const OWNER_MESSAGE = 'Owners cannot leave their own community. Hand off ownership or delete the group first.';
 
+    /** classify(): the membership read failed. */
+    public const UNAVAILABLE = 'unavailable';
+
+    /** classify(): the caller owns the group. */
+    public const OWNER = 'owner';
+
     /**
      * Read the caller's membership before a leave.
      *
@@ -44,12 +51,34 @@ final class GroupLeaveGuard
      */
     public static function precheck(int $userId, int $groupId): array
     {
-        $status = PeepSoGroupRepository::getMembershipStatusOrFail($userId, $groupId);
-        if ($status === false) {
+        [$refusal, $status] = self::classify($userId, $groupId);
+        if ($refusal === self::UNAVAILABLE) {
             return [self::unavailable(), null];
         }
-        if ($status === 'member_owner') {
+        if ($refusal === self::OWNER) {
             return [ApiResponse::error('bcc_permission_denied', self::OWNER_MESSAGE, 403), null];
+        }
+        return [null, $status];
+    }
+
+    /**
+     * The same fail-closed read and decision as precheck(), without building
+     * a response, for a caller that answers in its own vocabulary.
+     *
+     * Returns [refusal, status]: refusal is UNAVAILABLE (the read failed),
+     * OWNER (the caller owns the group; never call leave()) or null, and
+     * then status is the row's gm_user_status, null when there is no row.
+     *
+     * @return array{0: self::UNAVAILABLE|self::OWNER|null, 1: string|null}
+     */
+    public static function classify(int $userId, int $groupId): array
+    {
+        $status = PeepSoGroupRepository::getMembershipStatusOrFail($userId, $groupId);
+        if ($status === false) {
+            return [self::UNAVAILABLE, null];
+        }
+        if ($status === 'member_owner') {
+            return [self::OWNER, null];
         }
         return [null, $status];
     }
