@@ -97,6 +97,56 @@ final class ValidatorTeamReadRepository
     }
 
     /**
+     * Team sizes per page, as counts only: no user id, name, role or invite
+     * id leaves this read. `active` is the active administrators and
+     * representatives; `pending` is invites that have not expired (the same
+     * rule as pendingInvites()). A page with neither is absent from the map.
+     *
+     * One grouped read per chunk of MAX_LIMIT pages; the result is at most
+     * two rows per page. Fail-closed like the rest of this class.
+     *
+     * @param list<int> $pageIds
+     * @return array<int, array{active: int, pending: int}>
+     * @throws RepositoryReadFailure when a read did not run
+     */
+    public static function countsByPage(array $pageIds, int $now): array
+    {
+        $ids = array_values(array_unique(array_filter($pageIds, static fn (int $id): bool => $id > 0)));
+        $out = [];
+        if ($ids === []) {
+            return $out;
+        }
+
+        global $wpdb;
+        $table = ClaimRepository::table();
+        $until = gmdate('Y-m-d H:i:s', $now);
+        foreach (array_chunk($ids, self::MAX_LIMIT) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
+            $rows = self::rows($wpdb->prepare(
+                "SELECT entity_id, status, COUNT(*) AS member_count FROM {$table}
+                  WHERE entity_type = 'page' AND claim_role IN (%s, %s)
+                    AND entity_id IN ({$placeholders})
+                    AND (status = 'active' OR (status = 'invited' AND invite_expires_at > %s))
+                  GROUP BY entity_id, status
+                  LIMIT %d",
+                ...[...PageClaimRolePolicy::TEAM_ROLES, ...$chunk, $until, count($chunk) * 2]
+            ), __FUNCTION__);
+            foreach ($rows as $row) {
+                $pageId = self::positive($row['entity_id'] ?? null);
+                $count  = filter_var($row['member_count'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                $status = $row['status'] ?? null;
+                if (!is_int($count) || ($status !== 'active' && $status !== 'invited')) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'invalid_team_projection');
+                }
+                $out[$pageId] ??= ['active' => 0, 'pending' => 0];
+                $out[$pageId][$status === 'active' ? 'active' : 'pending'] += $count;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Basic page labels only. Authority and the canonical page-privacy gate
      * remain separate; a missing post is not replaced with a fabricated page.
      *
