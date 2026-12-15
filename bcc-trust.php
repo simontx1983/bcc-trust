@@ -215,6 +215,8 @@ require_once BCC_TRUST_PATH . 'includes/database/cleanup-last-login-usermeta.php
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-feature-override-usermeta.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-last-seen-rank-usermeta.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-dispute-panel.php';
+// Stamps already-claimed reporter-result emails as settled (registered in migration-runner.php).
+require_once BCC_TRUST_PATH . 'includes/database/backfill-dispute-emailed-marker.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-dispute-participations.php';
 require_once BCC_TRUST_PATH . 'includes/database/purge-edge-cache.php';
 require_once BCC_TRUST_PATH . 'includes/database/backfill-display-name-placeholders.php';

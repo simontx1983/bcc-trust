@@ -350,17 +350,20 @@ class DisputeScheduler
         // only picks up rows where the marker is NULL.
         //
         // This phase clears markers older than $stuckClaimCutoff so the
-        // later sweeps can re-enqueue.  Tradeoff: if the original send
-        // DID go through but the worker died before clearing state, the
-        // recipient will be double-emailed — an acceptable price for not
-        // silently dropping resolution notices indefinitely.
+        // later sweeps can re-enqueue.  The reporter-result path records
+        // delivery separately (resolved_emailed_at), and only a claim that
+        // was never settled is released, so a delivered email is not sent
+        // again.  The remaining double-send window is a worker that died
+        // AFTER wp_mail but BEFORE the settled stamp — one repeat, at most,
+        // per such death.
         self::releaseStuckClaims();
 
         // PHASE 0.5: Re-enqueue reporter-result emails that were never sent.
         // Covers silent enqueue failures (AS returned 0,
         // wp_schedule_single_event returned false) AND wp_mail delivery
         // failures, for the "dispute resolved" email to the reporter.
-        // resolved_notified_at is the claim-before-send marker.
+        // resolved_notified_at is the claim-before-send marker and
+        // resolved_emailed_at the settled marker.
         self::reconcilePendingReporterResultEmails();
 
         // PHASE A.5: Alert admins if adjudication has been unavailable for >1 hour.
@@ -523,8 +526,13 @@ class DisputeScheduler
     {
         $cutoff = gmdate('Y-m-d H:i:s', time() - 600); // 10 minutes
 
-        $reporterResultReleased = DisputeRepository::resetStuckReporterResultClaims($cutoff);
-        $reportedUserReleased   = UserReportRepository::resetStuckReportedUserClaims($cutoff);
+        // Held until the resolved_emailed_at backfill has stamped the claims
+        // that already exist; before that, every delivered row would look
+        // stuck and be released.
+        $reporterResultReleased = DisputeRepository::emailedMarkerReady()
+            ? DisputeRepository::resetStuckReporterResultClaims($cutoff)
+            : 0;
+        $reportedUserReleased  = UserReportRepository::resetStuckReportedUserClaims($cutoff);
         $adminReportReleased    = UserReportRepository::resetStuckAdminReportClaims($cutoff);
 
         $total = $reporterResultReleased + $reportedUserReleased + $adminReportReleased;
@@ -554,11 +562,19 @@ class DisputeScheduler
      * DisputeResolver::handle time to fire. Batch size is bounded
      * to keep each reconcile tick under the 5-minute cron interval.
      * emailReporterResult claims resolved_notified_at atomically BEFORE
-     * calling wp_mail (and clears it on failure), so repeated sweeps
+     * calling wp_mail (and clears it on failure), and stamps
+     * resolved_emailed_at once the mail is out, so repeated sweeps
      * cannot double-deliver even when concurrent AS workers race.
+     *
+     * Held until the resolved_emailed_at backfill has completed, so no
+     * already-delivered row can be mistaken for an unsent one.
      */
     private static function reconcilePendingReporterResultEmails(): void
     {
+        if (!DisputeRepository::emailedMarkerReady()) {
+            return;
+        }
+
         $cutoff  = gmdate('Y-m-d H:i:s', time() - 180);
         $pending = DisputeRepository::getPendingReporterResultEmails($cutoff, 20);
 
