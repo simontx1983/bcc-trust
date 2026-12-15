@@ -476,23 +476,28 @@ final class AccountSecurityMailer
             if (!$user instanceof \WP_User || !$user->user_email) {
                 return;
             }
-            if (!RateLimiter::allowByKey('validator_team_invite_mail:p' . $inviteeId . ':' . $pageId, self::TEAM_INVITE_MAIL_PER_PAGE, self::TEAM_INVITE_MAIL_PAGE_WINDOW, false)
-                || !RateLimiter::allowByKey('validator_team_invite_mail:u' . $inviteeId, self::TEAM_INVITE_MAIL_PER_INVITEE, self::TEAM_INVITE_MAIL_INVITEE_WINDOW, false)) {
+            $pageKey = 'validator_team_invite_mail:p' . $inviteeId . ':' . $pageId;
+            if (!RateLimiter::allowByKey($pageKey, self::TEAM_INVITE_MAIL_PER_PAGE, self::TEAM_INVITE_MAIL_PAGE_WINDOW, false)) {
+                \BCC\Core\Log\Logger::info('[bcc-trust] Validator team invite email throttled', ['page_id' => $pageId, 'event_id' => $eventId]);
+                return;
+            }
+            if (!RateLimiter::allowByKey('validator_team_invite_mail:u' . $inviteeId, self::TEAM_INVITE_MAIL_PER_INVITEE, self::TEAM_INVITE_MAIL_INVITEE_WINDOW, false)) {
+                // The daily cap refused this one, so the page's weekly slot it just took is given back: a skip must not also block the next real invite for that page.
+                RateLimiter::releaseByKey($pageKey, self::TEAM_INVITE_MAIL_PAGE_WINDOW);
                 \BCC\Core\Log\Logger::info('[bcc-trust] Validator team invite email throttled', ['page_id' => $pageId, 'event_id' => $eventId]);
                 return;
             }
             PrivacySettings::prime($actorKind === 'member' ? [$actorId] : []);
             $actor     = $actorKind === 'member' && $actorId > 0 ? self::teamMailName($actorId, $inviteeId) : 'BCC staff';
             $roleLabel = $role === 'administrator' ? 'administrator' : 'representative';
-            $title     = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
-            $title     = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+            $title     = self::teamMailText(html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8'), 'a validator page');
             $origin    = FrontendRedirect::firstOrigin();
             $link      = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages';
             $siteName  = get_bloginfo('name') ?: 'BCC';
 
             $body = sprintf(
                 "Hello %s,\n\n%s invited you to join the team of %s as %s.\n\nWhen: %s UTC\n",
-                $user->display_name,
+                self::teamMailText((string) $user->display_name, 'there'),
                 $actor,
                 $title,
                 $roleLabel === 'administrator' ? 'an administrator' : 'a representative',
@@ -514,7 +519,25 @@ final class AccountSecurityMailer
     {
         $user = $userId > 0 ? get_userdata($userId) : false;
 
-        return $user instanceof \WP_User ? mb_substr(PublicIdentity::forUser($user, $viewerId)['display_name'], 0, 80) : 'A member';
+        return $user instanceof \WP_User ? self::teamMailText(PublicIdentity::forUser($user, $viewerId)['display_name'], 'A member') : 'A member';
+    }
+
+    /**
+     * A name or title another person typed, made safe to put in a plain-text
+     * email: control characters and line breaks become single spaces, and
+     * anything a mail client would turn into a link (a scheme URL, a "www."
+     * address, a bare domain, an email address) is dropped. Capped at 80
+     * characters; $fallback stands in when nothing is left.
+     */
+    private static function teamMailText(string $text, string $fallback): string
+    {
+        $text = (string) preg_replace('~(?:[a-z][a-z0-9+.-]*://|www\.)\S*~iu', ' ', $text);
+        $text = (string) preg_replace('~\S+@\S+~u', ' ', $text);
+        $text = (string) preg_replace('~(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/:?#]\S*)?~iu', ' ', $text);
+        $text = (string) preg_replace('~[\p{C}\s]+~u', ' ', $text);
+        $text = trim(mb_substr(trim($text), 0, 80));
+
+        return $text !== '' ? $text : $fallback;
     }
 
     /**
