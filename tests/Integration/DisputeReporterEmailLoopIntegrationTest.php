@@ -190,6 +190,7 @@ final class DisputeReporterEmailLoopIntegrationTest extends TestCase
 
         self::assertFalse(DisputeRepository::markResolvedNotified($id, '2026-01-03 00:00:00'));
         self::assertNull($this->row($id)->resolved_notified_at);
+        self::assertSame([], $this->pendingIds(), 'a settled row is never pending, even with no claim on it');
     }
 
     public function testSettlingIsScopedToTheWorkersOwnClaim(): void
