@@ -62,6 +62,28 @@ final class CardsListTotalTest extends TestCase
         self::assertSame(1, substr_count($body, '$types ='), 'one source for the discovery types');
     }
 
+    /** Active-first is for Explore's validator list under its default ranking, and nothing else. */
+    public function testQuietLastIsOnlyForTheValidatorListUnderTheDefaultRanking(): void
+    {
+        self::assertTrue(CardsListEndpoint::quietLast('validator', 'trust'));
+        foreach (['newest', 'endorsements', 'followers', 'self_stake'] as $sort) {
+            self::assertFalse(CardsListEndpoint::quietLast('validator', $sort), $sort);
+        }
+        foreach (['', 'project', 'creator'] as $kind) {
+            self::assertFalse(CardsListEndpoint::quietLast($kind, 'trust'), "kind '{$kind}'");
+        }
+    }
+
+    /** The route hands discovery the decision of quietLast(), and nothing else decides it. */
+    public function testTheRouteAsksQuietLastForTheFlag(): void
+    {
+        $body = GateOrder::body(GateOrder::code('app/Domain/Core/REST/CardsListEndpoint.php'), 'handle');
+
+        self::assertStringContainsString("'quiet_last'         => self::quietLast(\$kindParam, \$sort),", $body);
+        self::assertSame(1, substr_count($body, 'quiet_last'), 'one place sets it');
+        self::assertStringNotContainsString("get_param('quiet_last')", $body, 'never a request parameter');
+    }
+
     public function testThePaginationCarriesDiscoverysTotal(): void
     {
         self::assertSame(

@@ -136,6 +136,22 @@ namespace BCC\Trust\Core\Tests\Unit {
             self::assertSame($plainValidator, $plainCalls);
         }
 
+        /**
+         * Active-first (`quiet_last`) is Explore's validator list only. Onboarding
+         * suggestions rank by trust and must keep exactly today's ranking, with or
+         * without a chain: no query it issues carries the flag.
+         */
+        public function testNoOnboardingQueryAsksForTheQuietLastTier(): void
+        {
+            self::call();
+            self::call(['chain' => 'cosmos']);
+
+            self::assertNotSame([], $this->discovery->calls, 'precondition: discovery was queried');
+            foreach ($this->discovery->calls as $args) {
+                self::assertArrayNotHasKey('quiet_last', $args);
+            }
+        }
+
         public function testAFullChainBucketBuildsNoPlainCards(): void
         {
             $data = self::data(self::call(['chain' => 'osmosis']));
