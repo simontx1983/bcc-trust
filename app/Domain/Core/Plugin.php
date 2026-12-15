@@ -2761,10 +2761,6 @@ final class Plugin
         // evidence subscribers at 20) so the message can reference any
         // state those subscribers wrote first.
 
-        add_action('bcc_reaction_added', function (int $actorId, int $actId, string $kind): void {
-            $this->notificationDispatcher()->onReactionAdded($actorId, $actId, $kind);
-        }, 30, 3);
-
         // Vouch is no longer a post reaction — it relocated to the first-class
         // per-author byline Vouch toggle (full-weight cast() via
         // /me/attestations). The old reaction→light-attestation subscribers
