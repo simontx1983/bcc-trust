@@ -330,10 +330,13 @@ final class ValidatorPageFacts
             if ($page === null) {
                 continue;
             }
+            // Only an active validator has a stake rank: a stored one on any
+            // other status is left over from when it was active.
+            $ranked = (string) $row->status === 'active' && $row->voting_power_rank !== null && (int) $row->voting_power_rank > 0;
             $out[] = [
                 'chain' => ['slug' => (string) $row->chain_slug, 'name' => (string) $row->chain_name],
                 'name'  => trim((string) $row->moniker),
-                'rank'  => $row->voting_power_rank !== null && (int) $row->voting_power_rank > 0 ? (int) $row->voting_power_rank : null,
+                'rank'  => $ranked ? (int) $row->voting_power_rank : null,
                 'url'   => CardUrlMap::frontendUrl('validator', $page['slug']),
             ];
             if (count($out) === self::ALSO_LISTED_MAX) {

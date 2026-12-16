@@ -290,7 +290,8 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         // Listed: the same name and the same code.
         $this->validator('b1', $b, 'Charlie', rank: 9, identity: 'ID-CHARLIE');
         // Listed: the name differs only in case.
-        $this->validator('f1', $f, 'charlie', rank: null, identity: 'ID-CHARLIE');
+        // Listed, with no rank: it is inactive, so its stored rank is left over.
+        $this->validator('f1', $f, 'charlie', status: 'inactive', rank: 142, identity: 'ID-CHARLIE');
         // Not listed: the name alone (anyone can copy one) ...
         $this->validator('c1', $c, 'Charlie', identity: 'SOMEONE-ELSE');
         $this->validator('d1', $d, 'Charlie', identity: null);
