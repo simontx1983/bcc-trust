@@ -1,7 +1,7 @@
 <?php
 /**
- * Stubs for HallsListCacheHeadersTest (§F-27) and HallDetailCacheHeadersTest
- * (F-666); groups-discovery-cache-stubs.php loads this file too.
+ * Stubs for HallsListCacheHeadersTest (§F-27), HallDetailCacheHeadersTest
+ * (F-666) and RanksCacheHeadersTest; groups-discovery-cache-stubs.php loads this file too.
  *
  * ⚠⚠ SUBPROCESS-ONLY. This declares `\BCC\Trust\Core\Plugin` and
  * `\WP_REST_Request` / `\WP_REST_Response`, and shadows
@@ -105,6 +105,23 @@ namespace BCC\Trust\Core {
         public static function instance(): self
         {
             return self::$instance ??= new self();
+        }
+
+        /**
+         * The rank facade, faked only far enough to return a block that
+         * CARRIES per-viewer state (RanksCacheHeadersTest).
+         */
+        public function rankStateService(): object
+        {
+            return new class {
+                /** @return array<string, string> */
+                public function memberState(int $viewerId): array
+                {
+                    $GLOBALS['__bcc_halls_cache']['calls'][] = $viewerId;
+
+                    return ['member_state' => 'ranked', 'rank' => 'journeyman', 'rank_label' => 'Journeyman'];
+                }
+            };
         }
 
         public function hallsService(): object

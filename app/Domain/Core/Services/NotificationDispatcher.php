@@ -1874,6 +1874,72 @@ final class NotificationDispatcher
         }
     }
 
+    /** How long one invitation's bell stays claimed (a double-fired hook, a retry). */
+    private const TEAM_INVITE_BELL_WINDOW_SECS = 86400;
+
+    /**
+     * A member (or staff) invited $inviteeId to a validator page's team: tell
+     * the invitee. Bell only here; the email is ValidatorTeamInviteNotifier's.
+     *
+     * One bell per invitation. The key is the invitation's own log event, NOT
+     * the membership id: a re-invite after a decline, removal or expiry
+     * rewrites the same membership row, so its id would swallow the new bell.
+     * The window is released if the write fails, so a retry can still ring.
+     *
+     * A member's invitation comes from the member; a staff add comes from the
+     * system sender and names no staff member ("BCC staff"). The inviter's
+     * name is the one the invitee may see (PublicIdentity honours "Hide my
+     * real name"). A PeepSo block or a bell preference turned off is a quiet
+     * no-op in writeBell(). Never throws.
+     *
+     * @param 'member'|'staff'|'system' $actorKind
+     */
+    public function onValidatorTeamInvited(int $pageId, int $inviteeId, int $actorId, string $actorKind, string $role, int $eventId): void
+    {
+        if ($pageId <= 0 || $inviteeId <= 0 || ($actorKind === 'member' && $actorId === $inviteeId)) {
+            return;
+        }
+        try {
+            $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+
+            if ($actorKind === 'member' && $actorId > 0) {
+                $from = $actorId;
+                $user = get_userdata($actorId);
+                $who  = is_object($user)
+                    ? mb_substr(\BCC\Trust\Core\Support\PublicIdentity::forUser($user, $inviteeId)['display_name'], 0, 80)
+                    : 'A member';
+            } else {
+                $from = self::resolveSystemSenderId();
+                $who  = 'BCC staff';
+            }
+            if ($from <= 0) {
+                return;
+            }
+            $roleLabel = $role === 'administrator' ? 'administrator' : 'representative';
+
+            $key = $eventId > 0
+                ? 'bcc_vti_bell_e' . $eventId
+                : 'bcc_vti_bell_p' . $pageId . '_u' . $inviteeId . '_' . (int) floor(time() / 60);
+            if (!self::claimBellWindow($key, $eventId > 0 ? self::TEAM_INVITE_BELL_WINDOW_SECS : 60)) {
+                return;
+            }
+            $written = $this->dispatch(
+                $from,
+                $inviteeId,
+                mb_substr(sprintf('%s invited you to join the team of %s as %s.', $who, $title, $roleLabel === 'administrator' ? 'an administrator' : 'a representative'), 0, 200),
+                NotificationType::VALIDATOR_TEAM_INVITED,
+                $pageId,
+                0
+            );
+            if (!$written) {
+                delete_transient($key);
+            }
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] validator team invite bell failed', ['page_id' => $pageId, 'error' => $e->getMessage()]);
+        }
+    }
+
     private static function groupTitle(int $groupId): string
     {
         $group = PeepSoGroupRepository::findManyByIds([$groupId])[$groupId] ?? null;

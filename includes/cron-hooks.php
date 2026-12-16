@@ -51,6 +51,16 @@ return [
         // Onchain domain
         'bcc_onchain_daily_refresh'             => ['interval' => 'daily',                        'description' => 'onchain holdings refresh sweep'],
         'bcc_onchain_retry_bonus'               => ['interval' => 'hourly',                       'description' => 'onchain bonus-application retry'],
+        // ChainRefreshService::schedule_crons() schedules these three
+        // unconditionally, with exactly these intervals; ChainRefreshServiceCronRegistryTest
+        // keeps the two in step. They were missing here, so the drift detector
+        // never expected them (a missing refresh job was invisible) and
+        // uninstall.php, which only knows this list, left the events behind.
+        // `bcc_refresh_collections` is the wallet-linked refresh only: the
+        // chain-wide discovery sweep is retired (see cleanup_only below).
+        'bcc_refresh_validators'                => ['interval' => 'hourly',                       'description' => 'validator enrichment refresh (ChainRefreshService)'],
+        'bcc_index_validators'                  => ['interval' => 'every_4_hours',                'description' => 'validator index: active set per Cosmos chain (ChainRefreshService)'],
+        'bcc_refresh_collections'               => ['interval' => 'every_4_hours',                'description' => 'wallet-linked collection refresh (ChainRefreshService)'],
         'bcc_gated_group_provision'             => ['interval' => 'daily',                        'description' => 'holder-group provisioning from the requested queue (PeepSo write surface)'],
         // ⚠ `bcc_hall_provision` was here until Halls became
         // administrator-created. It swept the active chain registry daily and

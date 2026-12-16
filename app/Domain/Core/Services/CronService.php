@@ -86,6 +86,10 @@ class CronService
         // content_reports cleanup never touches pending rows.
         Plugin::instance()->scoreEventRepository()->cleanupOld();
         Plugin::instance()->contentReportRepository()->cleanupResolved();
+
+        // GitHub / X link flow: drop expired states and parked results (an
+        // abandoned flow must not leave an encrypted token in user meta).
+        (new OAuthLinkState())->purgeExpired();
         } finally {
             $this->releaseLock('bcc_cron_cleanup_lock');
         }

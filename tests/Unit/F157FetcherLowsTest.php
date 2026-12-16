@@ -120,17 +120,26 @@ final class F157FetcherLowsTest extends TestCase
     public static function callbacks(): array
     {
         return [
-            'x'      => ['app/Domain/Core/Controllers/XController.php', 'x_callback'],
-            'github' => ['app/Domain/Core/Controllers/GitHubController.php', 'github_callback'],
+            'x'      => ['app/Domain/Core/Controllers/XController.php', 'x'],
+            'github' => ['app/Domain/Core/Controllers/GitHubController.php', 'github'],
         ];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('callbacks')]
-    public function testOAuthCallbacksUseTheSubnetAwareLimiter(string $rel, string $action): void
+    public function testOAuthCallbacksUseTheSubnetAwareLimiter(string $rel, string $provider): void
     {
-        $src = (string) file_get_contents(dirname(__DIR__, 2) . '/' . $rel);
-        self::assertStringContainsString("RateLimiter::allow('{$action}', 10, 60)", $src);
-        self::assertStringNotContainsString('allowByKey(', $src);
+        $root = dirname(__DIR__, 2);
+        $src  = (string) file_get_contents($root . '/' . $rel);
+        // The controller hands the callback to OAuthLinkCallback, which owns the limiter.
+        self::assertStringContainsString("OAuthLinkCallback::resolve(\n            '{$provider}'", str_replace("\r\n", "\n", $src));
+        self::assertStringNotContainsString("RateLimiter::allow('{$provider}_callback'", $src, 'the old anonymous-capped call is gone');
+
+        // F-157: a per-subnet key (IPv4 /24, IPv6 /48) from the resolved client
+        // address, never a bare IP, and with a cap above the anonymous 5.
+        $callback = (string) file_get_contents($root . '/app/Domain/Core/Services/OAuthLinkCallback.php');
+        self::assertStringContainsString('RateLimiter::normalizeIpToSubnet(IpResolver::getClientIp())', $callback);
+        self::assertStringContainsString('RateLimiter::allowByKey(', $callback);
+        self::assertGreaterThan(5, \BCC\Trust\Core\Services\OAuthLinkCallback::RATE_LIMIT);
     }
 
     public function testNoControllerKeysALimitByRawIp(): void

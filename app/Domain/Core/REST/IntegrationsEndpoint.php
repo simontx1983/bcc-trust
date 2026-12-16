@@ -102,6 +102,7 @@ final class IntegrationsEndpoint
         if (!class_exists('PeepSo')) {
             $response = ApiResponse::ok(self::disabledConfig());
             $response->header('Cache-Control', 'private, max-age=300');
+            $response->header('Vary', 'Authorization, Cookie');
             return $response;
         }
 
@@ -119,6 +120,10 @@ final class IntegrationsEndpoint
             'display_limit' => $displayLimit > 0 ? $displayLimit : 25,
         ]);
         $response->header('Cache-Control', 'private, max-age=300');
+        // Signed-in only (401 above), and the body carries the Giphy key:
+        // key the stored copy on the credential so it is never replayed to
+        // the next sign-in on a shared browser.
+        $response->header('Vary', 'Authorization, Cookie');
         return $response;
     }
 

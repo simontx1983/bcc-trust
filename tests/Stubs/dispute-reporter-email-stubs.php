@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Suite-only stubs for DisputeReporterEmailSendIntegrationTest.
+ *
+ * get_userdata() and wp_mail() are shared WordPress functions, so they are
+ * defined HERE and required from the suite's setUp(), never from the shared
+ * integration bootstrap. The suite runs in separate processes so the first
+ * definition cannot leak into another suite.
+ *
+ *   $GLOBALS['__bcc_users']   user id => email string ('' = a user with no address)
+ *   $GLOBALS['__bcc_mail']    every wp_mail() call, in order
+ *   $GLOBALS['__bcc_mail_ok'] what wp_mail() returns
+ */
+
+if (!function_exists('get_userdata')) {
+    function get_userdata($id)
+    {
+        $users = $GLOBALS['__bcc_users'] ?? [];
+        if (!array_key_exists((int) $id, $users)) {
+            return false;
+        }
+
+        return (object) ['ID' => (int) $id, 'user_email' => (string) $users[(int) $id]];
+    }
+}
+
+if (!function_exists('wp_mail')) {
+    /** @param string|string[] $to */
+    function wp_mail($to, string $subject, string $message): bool
+    {
+        $GLOBALS['__bcc_mail'][] = ['to' => $to, 'subject' => $subject, 'message' => $message];
+
+        return (bool) ($GLOBALS['__bcc_mail_ok'] ?? true);
+    }
+}

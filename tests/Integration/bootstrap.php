@@ -481,12 +481,22 @@ if (!class_exists('WP_Error')) {
         /** @var array<string, list<string>> */
         private array $errors = [];
 
+        /** @var mixed */
+        private $data;
+
         /** @param mixed $data */
         public function __construct(string $code = '', string $message = '', $data = null)
         {
+            $this->data = $data;
             if ($code !== '') {
                 $this->errors[$code][] = $message;
             }
+        }
+
+        /** @return mixed */
+        public function get_error_data(string $code = '')
+        {
+            return $this->data;
         }
 
         public function get_error_code(): string
