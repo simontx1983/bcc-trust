@@ -267,13 +267,16 @@ final class PageClaimNotPublicTest extends TestCase
 
     private function service(): FeedRankingService
     {
+        require_once dirname(__DIR__) . '/Support/NoRepostsSource.php';
+
         return new FeedRankingService(
             new \BCC\Core\Feed\ActivityFeedService(),
             new \BCC\Trust\Core\Repositories\ReputationRepository(),
             new \BCC\Trust\Core\Repositories\HiddenActivityRepository(),
             new \BCC\Trust\Core\Services\GroupContextResolver(),
             new \BCC\Trust\Core\Services\Feed\FeedHydrationPipeline(),
-            new \BCC\Trust\Core\Services\FeedItemReportVisibility()
+            new \BCC\Trust\Core\Services\FeedItemReportVisibility(),
+            new \BCC\Trust\Tests\Support\NoRepostsSource()
         );
     }
 }

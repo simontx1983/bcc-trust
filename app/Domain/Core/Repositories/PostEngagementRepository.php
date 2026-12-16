@@ -320,6 +320,241 @@ final class PostEngagementRepository
         ));
     }
 
+    // ─────────────────────────────────────────────────────────────────
+    // F-346 read side — the BATCHED forms of the three repost reads.
+    //
+    // ⚠ The single-act reads above answer one card. A feed page needs the
+    // same answers for up to {@see self::BATCH_CAP} cards, and calling the
+    // single forms per card would be an N+1 on the hottest path, so each
+    // has a form that answers the whole page in ONE statement. They apply
+    // the SAME definitions as their single twins — plain = empty
+    // `post_content`, quote = non-empty, both on a published post — and
+    // the tests pin that the SQL fragments agree.
+    //
+    // Every one answers null when the read could not be trusted (never an
+    // empty map), so a caller can tell "nobody reposted" from "unreadable".
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Upper bound on ids per batched read. A feed page is clamped to 50
+     * items upstream; this is a belt for a caller that forgets, and a
+     * larger input is refused (null), never silently truncated.
+     */
+    public const BATCH_CAP = 100;
+
+    /**
+     * Which of these activities ARE reposts, and of what.
+     *
+     * Only reposts appear in the answer; an act id that is an ordinary post
+     * is simply absent. `root` is the ROOT act id (PeepSo stores the root,
+     * never the immediate parent — see {@see repostCount()}); `plain` is the
+     * same empty-content rule the counts use, so a card and its count agree
+     * on what a plain repost is.
+     *
+     * @param list<int> $actIds activity ids (NOT wp_posts.ID)
+     * @return array<int, array{root: int, plain: bool}>|null act_id => link; null when unreadable
+     */
+    public static function repostLinksFor(array $actIds): ?array
+    {
+        $ids = self::cleanIds($actIds);
+        if ($ids === null) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $activities = self::activitiesTable();
+        if (!TableRegistry::exists($activities)) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rows = self::readRows($wpdb->prepare(
+            "SELECT a.act_id, a.act_repost_id, (p.post_content = '') AS is_plain
+               FROM {$activities} a
+               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+              WHERE a.act_id IN (" . self::placeholders($ids) . ")
+                AND a.act_repost_id > 0",
+            ...$ids
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $actId = (int) ($row->act_id ?? 0);
+            $root  = (int) ($row->act_repost_id ?? 0);
+            if ($actId > 0 && $root > 0) {
+                $out[$actId] = ['root' => $root, 'plain' => (int) ($row->is_plain ?? 0) === 1];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * {@see repostCount()} for many roots: distinct MEMBERS with a PLAIN
+     * repost of each. A root nobody reposted is present with 0.
+     *
+     * @param list<int> $rootActIds ROOT act ids
+     * @return array<int, int>|null root act id => count; null when unreadable
+     */
+    public static function repostCountsFor(array $rootActIds): ?array
+    {
+        return self::countsByRoot(
+            $rootActIds,
+            'COUNT(DISTINCT a.act_owner_id)',
+            "p.post_content = ''"
+        );
+    }
+
+    /**
+     * {@see quoteCount()} for many roots: quote posts of each, a RAW total.
+     * A root nobody quoted is present with 0.
+     *
+     * @param list<int> $rootActIds ROOT act ids
+     * @return array<int, int>|null root act id => count; null when unreadable
+     */
+    public static function quoteCountsFor(array $rootActIds): ?array
+    {
+        return self::countsByRoot(
+            $rootActIds,
+            'COUNT(*)',
+            "p.post_content <> ''"
+        );
+    }
+
+    /**
+     * Which of these roots has this member PLAIN-reposted ({@see viewerReposts()}
+     * for many roots). A member who only QUOTED a root is not in the answer.
+     *
+     * @param list<int> $rootActIds ROOT act ids
+     * @return array<int, true>|null root act id => true; null when unreadable
+     */
+    public static function viewerRepostedRootsFor(array $rootActIds, int $ownerId): ?array
+    {
+        $ids = self::cleanIds($rootActIds);
+        if ($ids === null || $ownerId <= 0) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $activities = self::activitiesTable();
+        if (!TableRegistry::exists($activities)) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rows = self::readRows($wpdb->prepare(
+            "SELECT DISTINCT a.act_repost_id AS root_id
+               FROM {$activities} a
+               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+              WHERE a.act_repost_id IN (" . self::placeholders($ids) . ")
+                AND a.act_owner_id = %d
+                AND p.post_status = 'publish'
+                AND p.post_content = ''",
+            ...array_merge($ids, [$ownerId])
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $root = (int) ($row->root_id ?? 0);
+            if ($root > 0) {
+                $out[$root] = true;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * One grouped count per root.
+     *
+     * ⚠ `$aggregate` and `$contentTest` are code-owned constants from the
+     * two callers above; they are interpolated, never fed from input.
+     *
+     * @param list<int> $rootActIds
+     * @return array<int, int>|null
+     */
+    private static function countsByRoot(array $rootActIds, string $aggregate, string $contentTest): ?array
+    {
+        $ids = self::cleanIds($rootActIds);
+        if ($ids === null) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $activities = self::activitiesTable();
+        if (!TableRegistry::exists($activities)) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rows = self::readRows($wpdb->prepare(
+            "SELECT a.act_repost_id AS root_id, {$aggregate} AS n
+               FROM {$activities} a
+               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+              WHERE a.act_repost_id IN (" . self::placeholders($ids) . ")
+                AND p.post_status = 'publish'
+                AND {$contentTest}
+              GROUP BY a.act_repost_id",
+            ...$ids
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = array_fill_keys($ids, 0);
+        foreach ($rows as $row) {
+            $root = (int) ($row->root_id ?? 0);
+            if ($root > 0) {
+                $out[$root] = (int) ($row->n ?? 0);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Positive, de-duplicated ids; null when the list is over the cap.
+     *
+     * @param list<int> $ids
+     * @return list<int>|null
+     */
+    private static function cleanIds(array $ids): ?array
+    {
+        $clean = [];
+        foreach ($ids as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $clean[$id] = $id;
+            }
+        }
+        if (count($clean) > self::BATCH_CAP) {
+            return null;
+        }
+
+        return array_values($clean);
+    }
+
+    /** @param list<int> $ids */
+    private static function placeholders(array $ids): string
+    {
+        return implode(', ', array_fill(0, count($ids), '%d'));
+    }
+
     /**
      * Run a read and return its rows, or null if the read failed.
      *
