@@ -162,8 +162,8 @@ file_put_contents($f, str_replace($old, $new, $s));
 # (it accepts the collection leg) arriving here by omission.
 mutate "$AUTH" '
 $f = $argv[1]; $s = file_get_contents($f);
-$old = "        return \\BCC\\Trust\\Onchain\\Repositories\\ValidatorRepository::findFirstByPageId(\$pageId) !== null;";
-$new = "        return true;";
+$old = "            && \\BCC\\Trust\\Onchain\\Repositories\\ValidatorRepository::findFirstByPageId(\$pageId) !== null;";
+$new = "            && true;";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
 ' 'testAPageWithNoValidatorLegIsOutOfScopeRatherThanUnclaimed' 'M5 any published page is treated as a validator page'
