@@ -54,7 +54,9 @@ final class ClaimRepositoryValidatorPagesColumnsTest extends TestCase
         self::assertCount(1, $queries);
         $sql = $queries[0];
         foreach (['v.status         AS status', 'v.uptime_30d', 'v.commission_rate', 'v.voting_power_rank', 'v.total_stake', 'v.self_stake',
-            'v.delegator_count', 'v.jailed_count', 'v.fetched_at', 'v.last_indexed_at', 'v.chain_id'] as $column) {
+            'v.delegator_count', 'v.jailed_count', 'v.fetched_at', 'v.last_indexed_at', 'v.chain_id',
+            // Without these the served rule reads every owned Cosmos figure as unmeasured.
+            'v.uptime_at', 'v.uptime_window_blocks', 'v.uptime_missed_blocks', 'c.chain_type     AS chain_type'] as $column) {
             self::assertStringContainsString($column, $sql);
         }
         self::assertStringContainsString('cl.user_id     = 7', $sql);
