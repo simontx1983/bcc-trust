@@ -541,6 +541,150 @@ namespace BCC\Trust\Core\Tests\Unit {
                 self::assertStringNotContainsString('v_chain', $sql);
             }
         }
+
+        // ── Explore active-first: `quiet_last` ───────────────────────────
+
+        private static function quietMain(string $sort, bool $quietLast, string $search = ''): string
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], $sort, false, '', 0.0, false, 0, 12, 2, $search, false, '', '', null, [], [], [], [], $quietLast);
+
+            return self::mainSql();
+        }
+
+        /** Without the flag the statement is today's: no quiet tier, for any sort. */
+        public function testWithoutTheFlagNoSortHasAQuietTier(): void
+        {
+            foreach (['trust', '', 'endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                $sql = self::quietMain($sort, false);
+                self::assertStringNotContainsString('cl_quiet', $sql, "sort '{$sort}'");
+                self::assertStringNotContainsString('THEN 0 ELSE 1 END', $sql, "sort '{$sort}'");
+            }
+        }
+
+        /**
+         * With the flag, the default ranking is ordered: quiet tier, THEN the
+         * named-first key, ranking, tiebreak (owner ruling: active first wins
+         * over named first, only for this list).
+         */
+        public function testTheQuietTierLeadsAndTheNamedKeyOrdersInsideIt(): void
+        {
+            foreach (['trust', ''] as $sort) {
+                $sql = self::quietMain($sort, true);
+                self::assertMatchesRegularExpression(
+                    '/ORDER BY CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
+                    trim($sql),
+                    "sort '{$sort}'"
+                );
+            }
+        }
+
+        /** Without the flag the named-first key is still the FIRST key: F-560 is untouched. */
+        public function testWithoutTheFlagTheNamedKeyStillLeads(): void
+        {
+            foreach (['trust', '', 'newest'] as $sort) {
+                self::assertMatchesRegularExpression(
+                    '/ORDER BY COALESCE\(\(.+?\), 0\) ASC,\s+\S/s',
+                    self::quietMain($sort, false),
+                    "sort '{$sort}'"
+                );
+            }
+        }
+
+        /** Every user-chosen sort keeps its meaning: the flag changes nothing for them. */
+        public function testAChosenSortIsUnchangedByTheFlag(): void
+        {
+            foreach (['endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                self::assertSame(self::quietMain($sort, false), self::quietMain($sort, true), "sort '{$sort}'");
+            }
+        }
+
+        /** No COUNT carries the tier: the total is exactly as before. */
+        public function testNoCountCarriesTheQuietTier(): void
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 2, '', false, '', '', null, [], [], [], [], true);
+            $counts = array_values(array_filter($GLOBALS['wpdb']->results, static fn (string $sql): bool => str_contains($sql, 'COUNT(')));
+            self::assertCount(1, $counts);
+            self::assertStringNotContainsString('cl_quiet', $counts[0]);
+            self::assertStringNotContainsString('THEN 0 ELSE 1 END', $counts[0]);
+        }
+
+        /**
+         * The scored half is ScoreState::forReadModel()'s rule: every column that
+         * method reads (found by reading its source, so a counter added there
+         * fails here) is a `<> 0` term, the score is a deviation from the bound
+         * neutral, and nothing else is.
+         */
+        public function testTheScoredBranchHasExactlyScoreStatesFields(): void
+        {
+            $method = new \ReflectionMethod(\BCC\Trust\Core\Support\ScoreState::class, 'forReadModel');
+            $lines  = array_slice(
+                file((string) $method->getFileName(), FILE_IGNORE_NEW_LINES) ?: [],
+                $method->getStartLine() - 1,
+                $method->getEndLine() - $method->getStartLine() + 1
+            );
+            $code = implode("\n", array_filter($lines, static fn (string $l): bool => !preg_match('~^\s*(//|\*|/\*)~', $l)));
+            preg_match_all('/\$row->(\w+) \?\? null/', $code, $found);
+            $fields = array_values(array_unique($found[1]));
+            self::assertContains('trust_score', $fields, 'precondition: ScoreState reads the score');
+            self::assertGreaterThanOrEqual(8, count($fields), 'precondition: and its counters');
+
+            $sql = self::quietMain('trust', true);
+            preg_match('/CASE WHEN \((.+?)\) THEN 0 ELSE 1 END/s', $sql, $m);
+            $condition = $m[1] ?? '';
+            self::assertNotSame('', $condition);
+
+            $counters = array_values(array_diff($fields, ['trust_score']));
+            preg_match_all('/rm\.(\w+) <> 0/', $condition, $terms);
+            sort($counters);
+            $got = $terms[1];
+            sort($got);
+            self::assertSame($counters, $got, 'the <> 0 terms are ScoreState\'s counters, no more, no fewer');
+            self::assertStringContainsString('ABS(rm.trust_score - 50.000000) > 0.0001', $condition);
+        }
+
+        /** The baseline is the writers' accessor, never a literal in the SQL. */
+        public function testTheNeutralBaselineComesFromTheAccessor(): void
+        {
+            // The constant is fixed by the bootstrap, so the value cannot be varied here:
+            // the SQL is checked against the accessor, and the method's source for a literal.
+            $neutral = sprintf('%F', (float) \BCC\Trust\Core\Services\TrustScoreService::neutral());
+            self::assertStringContainsString("ABS(rm.trust_score - {$neutral}) > 0.0001", self::quietMain('trust', true));
+
+            $method = new \ReflectionMethod(PageDiscoveryRepository::class, 'quietSql');
+            $source = implode("\n", array_slice(
+                file((string) $method->getFileName(), FILE_IGNORE_NEW_LINES) ?: [],
+                $method->getStartLine() - 1,
+                $method->getEndLine() - $method->getStartLine() + 1
+            ));
+            self::assertStringContainsString('TrustScoreService::neutral()', $source);
+            self::assertDoesNotMatchRegularExpression('/trust_score\s*-\s*\d/', $source, 'no literal baseline');
+        }
+
+        /** Claimed = a verified owner claim on the page (the source of `is_claimed`), watched = a follower. */
+        public function testClaimedAndWatchedAreTheOtherTwoBranches(): void
+        {
+            $sql = self::quietMain('trust', true);
+
+            self::assertStringContainsString('OR rm.follower_count > 0', $sql);
+            self::assertMatchesRegularExpression(
+                "/EXISTS \(\s*SELECT 1 FROM wp_bcc_onchain_claims cl_quiet\s+WHERE cl_quiet\.entity_type = 'page'\s+AND cl_quiet\.entity_id = p\.ID\s+AND cl_quiet\.status = 'verified'\s+AND cl_quiet\.claim_role IN \('operator','creator'\)\s*\)/",
+                $sql
+            );
+            // Not the read model's wallet-link projection, and a follow is not a ScoreState signal.
+            self::assertStringNotContainsString('has_verified_claim', $sql);
+        }
+
+        /** The tier's placeholders bind after the WHERE's (the search) and before LIMIT/OFFSET. */
+        public function testThePlaceholdersBindInOrder(): void
+        {
+            $sql = self::quietMain('trust', true, 'abc');
+
+            self::assertStringContainsString("p.post_title LIKE '%abc%'", $sql);
+            self::assertStringContainsString("claim_role IN ('operator','creator')", $sql);
+            self::assertMatchesRegularExpression('/LIMIT 12 OFFSET 12$/', trim($sql));
+        }
     }
 
     /** Records every SELECT; reports 30 matches so the paged query runs. */

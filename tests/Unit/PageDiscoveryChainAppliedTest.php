@@ -91,6 +91,27 @@ namespace BCC\Trust\Core\Tests\Unit {
             self::assertFalse(self::query(true, ['chain_slug' => 'cosmos'])['chain_applied']);
             self::assertSame([], $GLOBALS['wpdb']->statements, 'served from the cache');
         }
+
+        /**
+         * `quiet_last` changes the order, so it is part of the cache key: two calls
+         * that differ only in it must not share an entry, and each must still be
+         * served from its own.
+         */
+        public function testTheQuietLastFlagIsPartOfTheCacheKey(): void
+        {
+            self::query(true, ['quiet_last' => false]);
+            self::assertNotSame([], $GLOBALS['wpdb']->statements, 'the first call reads');
+
+            $GLOBALS['wpdb']->statements = [];
+            self::query(true, ['quiet_last' => true]);
+            self::assertNotSame([], $GLOBALS['wpdb']->statements, 'the flag differs, so it is NOT served from the other entry');
+
+            $GLOBALS['wpdb']->statements = [];
+            self::query(true, ['quiet_last' => true]);
+            self::query(true, ['quiet_last' => false]);
+            self::query(true);
+            self::assertSame([], $GLOBALS['wpdb']->statements, 'each is served from its own entry (an absent flag is false)');
+        }
     }
 
     /** Records every statement and finds nothing, on both discovery paths. */

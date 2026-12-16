@@ -43,7 +43,9 @@ final class PageDiscoveryRepository
      * any page that is not a validator's.
      *
      * Both discovery lists order by it FIRST, so named validators lead under
-     * every sort. Without it, unnamed validators tied under every sort, and
+     * every sort. The one exception is Explore's validator list under its
+     * default ranking (`quiet_last`): there the active-first tier (quietSql())
+     * leads, and this key orders inside each tier. Without it, unnamed validators tied under every sort, and
      * the `p.ID DESC` tiebreak handed the tie to the newest pages: the
      * Solana mints.
      *
@@ -64,6 +66,67 @@ final class PageDiscoveryRepository
                   AND pm_named.meta_key = '_bcc_onchain_validator_id'
                 LIMIT 1
             ), 0)";
+    }
+
+    /**
+     * 1 for a page with nothing to show for itself, 0 for every other page.
+     * The Explore validator list orders by it BEFORE the named-first key
+     * (see {@see self::queryFromReadModel()}'s `$quiet_last`), so a page
+     * somebody has scored, claimed or watched leads the pages nobody has,
+     * named or not; the named-first key then orders inside each tier.
+     *
+     * A page is ACTIVE (0) when ANY of:
+     *   - it is SCORED, by exactly the rule of
+     *     {@see \BCC\Trust\Core\Support\ScoreState::forReadModel()}: its
+     *     stored trust score has moved off the neutral baseline, or one of
+     *     vote_count / unique_voters / endorsement_count / positive_score /
+     *     negative_score / attestation_bonus / onchain_bonus is non-zero. The
+     *     baseline is bound from TrustScoreService::neutral(), never a
+     *     literal 50. A NULL column is not a signal, as in ScoreState, because
+     *     a NULL comparison is never true;
+     *   - it is CLAIMED, by the source the card's `is_claimed` and its
+     *     UNCLAIMED ribbon read: a verified owner claim (operator or creator,
+     *     PageClaimRolePolicy::OWNER_ROLES) on the page. NOT the read model's
+     *     `has_verified_claim`, which is projected from the validator's
+     *     wallet link and is a different fact;
+     *   - it is WATCHED: somebody follows it. A follow is deliberately NOT a
+     *     ScoreState signal (it moves no score), so it counts here and only
+     *     here.
+     *
+     * Appends its placeholders' values to $params in the order they appear:
+     * the neutral baseline, then the two owner roles.
+     *
+     * @param array<int|float|string> $params the statement's values so far, in placeholder order
+     */
+    private static function quietSql(array &$params): string
+    {
+        $claims = \BCC\Core\DB\DB::table('onchain_claims');
+        $roles  = \BCC\Trust\Onchain\Services\PageClaimRolePolicy::OWNER_ROLES;
+
+        $params[] = (float) \BCC\Trust\Core\Services\TrustScoreService::neutral();
+        foreach ($roles as $role) {
+            $params[] = $role;
+        }
+        $role_placeholders = implode(',', array_fill(0, count($roles), '%s'));
+
+        return "CASE WHEN (
+                ABS(rm.trust_score - %f) > 0.0001
+                OR rm.vote_count <> 0
+                OR rm.unique_voters <> 0
+                OR rm.endorsement_count <> 0
+                OR rm.positive_score <> 0
+                OR rm.negative_score <> 0
+                OR rm.attestation_bonus <> 0
+                OR rm.onchain_bonus <> 0
+                OR rm.follower_count > 0
+                OR EXISTS (
+                    SELECT 1 FROM {$claims} cl_quiet
+                    WHERE cl_quiet.entity_type = 'page'
+                      AND cl_quiet.entity_id = p.ID
+                      AND cl_quiet.status = 'verified'
+                      AND cl_quiet.claim_role IN ({$role_placeholders})
+                )
+            ) THEN 0 ELSE 1 END";
     }
 
     /**
@@ -183,7 +246,8 @@ final class PageDiscoveryRepository
         array $status_chain_ids = [],
         array $status_unseen_cutoffs = [],
         array $stake_chain_ids = [],
-        array $stake_unseen_cutoffs = []
+        array $stake_unseen_cutoffs = [],
+        bool $quiet_last = false
     ): array {
         global $wpdb;
 
@@ -400,6 +464,18 @@ final class PageDiscoveryRepository
 
         $unnamed_first = self::unnamedValidatorSql() . ' ASC';
 
+        // Active-first (Explore's validator list): a page with a score,
+        // a claim or a follower leads the pages with none, under the
+        // DEFAULT ranking only, and it leads BEFORE the F-560 named-first
+        // key: active named, active unnamed, quiet named, quiet unnamed.
+        // Every chosen sort keeps its meaning, so the tier is not applied
+        // to them. Its placeholders bind after the WHERE's and before the
+        // sort's (it sits first in the ORDER BY).
+        $quiet_params = [];
+        $quiet_first  = ($quiet_last && ($sort === 'trust' || $sort === ''))
+            ? self::quietSql($quiet_params) . ' ASC, '
+            : '';
+
         $main_sql = "SELECT p.ID, p.post_title, p.post_date, p.post_name,
                 rm.owner_id, rm.trust_score, rm.reputation_tier,
                 rm.confidence_score, rm.onchain_bonus,
@@ -410,8 +486,9 @@ final class PageDiscoveryRepository
             INNER JOIN {$rm_table} rm ON rm.page_id = p.ID
             {$chain_joins}
             WHERE {$where_clause}
-            ORDER BY {$unnamed_first}, {$orderby}, p.ID DESC
+            ORDER BY {$quiet_first}{$unnamed_first}, {$orderby}, p.ID DESC
             LIMIT %d OFFSET %d";
+        // When asked: active pages before quiet ones (quietSql()). Then
         // F-560: named validators first (unnamedValidatorSql()), then the
         // chosen sort, then the tiebreak.
         // F-143: `p.ID DESC` is the unique tiebreak. Every sort key above
@@ -419,7 +496,7 @@ final class PageDiscoveryRepository
         // MySQL returns tied rows in no fixed order, so LIMIT/OFFSET pages
         // skipped or repeated pages that tied across a page boundary.
 
-        $all_params = array_merge($params, $order_params, [$limit, $offset]);
+        $all_params = array_merge($params, $quiet_params, $order_params, [$limit, $offset]);
 
         // The row shape is restated here because trustedRows() takes an
         // arbitrary SQL string and can only promise list<object>; this
