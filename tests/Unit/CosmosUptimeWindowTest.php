@@ -206,6 +206,7 @@ final class CosmosUptimeWindowTest extends TestCase
         return [
             'jailed'    => ['BOND_STATUS_UNBONDING', true],
             'unbonded'  => ['BOND_STATUS_UNBONDED', false],
+            'bonded but flagged jailed' => ['BOND_STATUS_BONDED', true],
         ];
     }
 
@@ -271,7 +272,35 @@ final class CosmosUptimeWindowTest extends TestCase
             self::assertNotLearned($fetcher->enrich_validator(self::VALOPER, $this->row(null)));
         }
 
-        self::assertSame(3, $this->requests('/signing_infos/'), 'one attempt each, three in the run');
+        self::assertSame(2, $this->requests('/signing_infos/'), 'one attempt each, two in the run');
+    }
+
+    /** ⭐ Both optional routes failing together must not rest the chain. */
+    public function testBothOptionalRoutesFailingStayBelowTheBreakerThreshold(): void
+    {
+        $this->arm(self::params('10000'), ['code' => 503, 'body' => '{}']);
+        array_unshift(\BccWire::$routes, ['/delegations', ['code' => 503, 'body' => '{}']]);
+        $fetcher = $this->fetcher();
+        $row     = $this->row(null);
+        $row->delegator_count_at = null; // due
+
+        for ($i = 0; $i < 6; $i++) {
+            $fetcher->enrich_validator(self::VALOPER, $row);
+        }
+
+        self::assertSame(2, $this->requests('/delegations'));
+        self::assertSame(2, $this->requests('/signing_infos/'));
+        self::assertLessThan(5, \BccBreakerStore::counter(self::CHAIN) ?? 0, 'below the breaker threshold');
+        self::assertSame(0, (int) (\BccBreakerStore::state(self::CHAIN)['opened_at'] ?? 0), 'the breaker is not open');
+    }
+
+    /** A window the column cannot hold is refused, not cut down. */
+    public function testAWindowTooLargeToStoreIsNotLearned(): void
+    {
+        $this->arm(self::params('4294967296'), self::signing('50000', '5'));
+
+        self::assertNotLearned($this->fetcher()->enrich_validator(self::VALOPER, $this->row(null)));
+        self::assertSame(0, $this->requests('/signing_infos/'));
     }
 
     /** The single-validator read (a claim or a manual refresh) follows the same rules. */

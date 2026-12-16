@@ -89,6 +89,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $lastIndexedAt,
+                // A chain whose stored percentage is served as it is.
+                'chain_type' => 'near',
             ]);
 
             /** @var array<string, mixed>|null */

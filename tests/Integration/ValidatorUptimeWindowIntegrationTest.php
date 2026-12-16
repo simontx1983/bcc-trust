@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -196,6 +199,43 @@ final class ValidatorUptimeWindowIntegrationTest extends TestCase
             self::assertNotEmpty($row->uptime_at);
             self::assertNotEmpty($row->chain_type);
         }
+    }
+
+    /** ⭐ A verified operator's dashboard row and the public card show the same figure. */
+    public function testTheCardAndTheDashboardQueriesGiveTheSameFigure(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->insert(WalletRepository::table(), [
+            'user_id' => 89, 'post_id' => 990417, 'wallet_address' => 'uptimewallet', 'chain_id' => $this->chainId,
+        ], ['%d', '%d', '%s', '%d']);
+        $id = ValidatorRepository::upsert($this->indexed() + $this->measured(), (int) $wpdb->insert_id);
+        self::assertIsInt($id);
+        $wpdb->query($wpdb->prepare(
+            'INSERT INTO `' . ClaimRepository::table() . "` (user_id, entity_type, entity_id, chain_id, wallet_address, claim_role, status)
+             VALUES (89, 'validator', %d, %d, 'uptimewallet', 'operator', 'verified')",
+            $id,
+            $this->chainId
+        ));
+        self::assertSame('', (string) $wpdb->last_error);
+
+        $card  = ValidatorRepository::findCardRowsByPageIds([990417])[990417][0] ?? null;
+        $owned = ClaimRepository::listVerifiedValidatorPagesForUser(89, 10)[0] ?? null;
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id = 89 AND entity_id = %d', $id));
+
+        self::assertIsObject($card);
+        self::assertIsObject($owned);
+        // A Cosmos chain type, so that the measured-window rule is the one
+        // applied, on a chain that is current (a stale one hides the figure).
+        $card->chain_type = $owned->chain_type = 'cosmos';
+        update_option('bcc_onchain_last_success_' . $this->chainId, time() - 60, false);
+        ValidatorStatusProjection::reset();
+        $figure = static function (object $row): array {
+            $s = ValidatorSignalsComposer::compose($row);
+
+            return [$s['uptime_30d'], $s['uptime_window_blocks'], $s['uptime_missed_blocks']];
+        };
+        self::assertSame([0.9987, 80000, 104], $figure($card));
+        self::assertSame($figure($card), $figure($owned));
     }
 
     public function testTheSchemaDeclaresTheThreeColumnsNullable(): void

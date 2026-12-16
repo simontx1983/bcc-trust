@@ -96,7 +96,7 @@ final class HallsChainPreviewTest extends TestCase
 
     public function testValidatorPreviewNeverProjectsWalletOrOperatorAddress(): void
     {
-        $out = HallsService::previewFromRows([self::validatorRow()], []);
+        $out = HallsService::previewFromRows([self::validatorRow()], [], 'cosmos');
         $projected = $out['validators'][0];
 
         self::assertArrayNotHasKey('wallet_link_id', $projected, 'v1.51: wallet linkage must never reach a public read');
@@ -113,7 +113,7 @@ final class HallsChainPreviewTest extends TestCase
 
     public function testValidatorPreviewExposesExactlyTheAgreedFields(): void
     {
-        $out = HallsService::previewFromRows([self::validatorRow()], []);
+        $out = HallsService::previewFromRows([self::validatorRow()], [], 'cosmos');
 
         self::assertSame(
             ['commission_rate', 'delegator_count', 'id', 'logo_url', 'moniker', 'total_stake', 'uptime_30d', 'voting_power_rank'],
@@ -124,7 +124,7 @@ final class HallsChainPreviewTest extends TestCase
 
     public function testCollectionPreviewExposesExactlyTheAgreedFields(): void
     {
-        $out = HallsService::previewFromRows([], [self::collectionRow()]);
+        $out = HallsService::previewFromRows([], [self::collectionRow()], 'cosmos');
 
         self::assertSame(
             // F-187 (contract additive): image_fallback_url, the ipfs.io copy of an IPFS cover.
@@ -139,7 +139,7 @@ final class HallsChainPreviewTest extends TestCase
     {
         // $wpdb hands every column back as a string; ids and counts must
         // not reach the client quoted.
-        $v = HallsService::previewFromRows([self::validatorRow()], [])['validators'][0];
+        $v = HallsService::previewFromRows([self::validatorRow()], [], 'cosmos')['validators'][0];
 
         self::assertSame(12, $v['id']);
         self::assertSame(942, $v['delegator_count']);
@@ -154,7 +154,7 @@ final class HallsChainPreviewTest extends TestCase
         // image from the site root.
         $v = HallsService::previewFromRows(
             [self::validatorRow(['logo_url' => '', 'commission_rate' => ''])],
-            []
+            [], 'cosmos'
         )['validators'][0];
 
         self::assertNull($v['logo_url']);
@@ -165,7 +165,7 @@ final class HallsChainPreviewTest extends TestCase
     {
         $v = HallsService::previewFromRows(
             [self::validatorRow(['logo_url' => null, 'delegator_count' => null, 'voting_power_rank' => null])],
-            []
+            [], 'cosmos'
         )['validators'][0];
 
         self::assertNull($v['logo_url']);
@@ -180,14 +180,14 @@ final class HallsChainPreviewTest extends TestCase
         $row = self::validatorRow();
         unset($row->moniker);
 
-        self::assertSame('', HallsService::previewFromRows([$row], [])['validators'][0]['moniker']);
+        self::assertSame('', HallsService::previewFromRows([$row], [], 'cosmos')['validators'][0]['moniker']);
     }
 
     // ── Degradation ──────────────────────────────────────────────────────
 
     public function testNoRowsYieldsEmptyListsNotNull(): void
     {
-        $out = HallsService::previewFromRows([], []);
+        $out = HallsService::previewFromRows([], [], 'cosmos');
 
         self::assertSame(['validators' => [], 'collections' => []], $out);
         // Lists, so they serialise as JSON arrays rather than objects.
@@ -198,7 +198,7 @@ final class HallsChainPreviewTest extends TestCase
     {
         $out = HallsService::previewFromRows(
             [self::validatorRow(), self::validatorRow(['id' => '13'])],
-            [self::collectionRow(), self::collectionRow(['id' => '6'])]
+            [self::collectionRow(), self::collectionRow(['id' => '6'])], 'cosmos'
         );
 
         self::assertSame([0, 1], array_keys($out['validators']));

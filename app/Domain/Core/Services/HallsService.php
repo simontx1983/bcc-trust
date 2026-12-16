@@ -489,7 +489,7 @@ final class HallsService
      *   collections: list<array{id: int, name: string|null, image_url: string|null, image_fallback_url: string|null, contract_address: string}>
      * }
      */
-    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows, string $chainType = ''): array
+    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows, string $chainType): array
     {
         $validators = [];
         foreach ($validatorRows as $v) {

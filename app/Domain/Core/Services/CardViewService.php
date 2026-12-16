@@ -65,7 +65,7 @@ use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
-use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
+use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -1767,56 +1767,7 @@ final class CardViewService
             return null;
         }
 
-        // DB stores uptime/commission as DECIMAL(5,2) which the driver
-        // returns as a string like "98.73" — divide by 100 here so the
-        // frontend always gets a 0..1 ratio and never has to remember
-        // the unit convention.
-        $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
-
-        // F-584: the status reads `unknown` while the chain has stopped
-        // answering, or once its clean index runs no longer list this
-        // validator. F-635: the rank, stake and delegator figures are as old
-        // as that status (the index writes them only on rows it returns), so
-        // the same decision serves them as null.
-        $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
-        $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
-
-        return [
-            'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
-            'uptime_30d'        => $signed['percent'] !== null ? $signed['percent'] / 100.0 : null,
-            // Cosmos: the blocks that figure covers, and how many were missed.
-            'uptime_window_blocks' => $signed['window_blocks'],
-            'uptime_missed_blocks' => $signed['missed_blocks'],
-            'commission_rate'   => $comm,
-            'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
-            // Stakes are DECIMAL(30,8); preserve precision by passing
-            // through as strings. The frontend formats with a chain-aware
-            // helper rather than parsing as float (which would clip
-            // precision for large Cosmos stake amounts).
-            'total_stake'       => $hidden ? null : $row->total_stake,
-            'self_stake'        => $hidden ? null : $row->self_stake,
-            'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
-            'jailed_count'      => $row->jailed_count !== null ? (int) $row->jailed_count : null,
-            'last_fetched_at'   => self::formatIso8601($row->fetched_at),
-        ];
-    }
-
-    /**
-     * Normalize a MySQL DATETIME (UTC) to ISO-8601 with a trailing Z.
-     * Returns null when the input is empty / unparseable, so the
-     * frontend can collapse "never fetched" into "—" rather than
-     * trying to format an empty string.
-     */
-    private static function formatIso8601(?string $mysqlDateTime): ?string
-    {
-        if ($mysqlDateTime === null || $mysqlDateTime === '' || $mysqlDateTime === '0000-00-00 00:00:00') {
-            return null;
-        }
-        $ts = strtotime($mysqlDateTime . ' UTC');
-        if ($ts === false) {
-            return null;
-        }
-        return gmdate('Y-m-d\TH:i:s\Z', $ts);
+        return ValidatorSignalsComposer::compose($row);
     }
 
     /**

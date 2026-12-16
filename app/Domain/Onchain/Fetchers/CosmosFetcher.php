@@ -582,16 +582,23 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     /**
      * Failed delegator-count reads one process tolerates per chain before it
-     * stops asking (see enrich_validator()). Kept BELOW the circuit breaker's
-     * FAILURE_THRESHOLD (5) so this one optional read cannot trip it alone.
+     * stops asking (see enrich_validator()). This and the signing figure's
+     * ceiling TOGETHER stay below the circuit breaker's FAILURE_THRESHOLD (5),
+     * so the two optional reads cannot trip it even when both routes fail.
      */
-    private const COUNT_READ_FAILURE_CEILING = 3;
+    private const COUNT_READ_FAILURE_CEILING = 2;
 
     /** @var array<int, int> failed count reads this process, by chain id */
     private static array $countReadFailures = [];
 
-    /** The same ceiling for the signing figure's reads, counted separately. */
-    private const UPTIME_READ_FAILURE_CEILING = 3;
+    /**
+     * The same ceiling for the signing figure's reads, counted separately so
+     * that one broken route does not stop the other.
+     */
+    private const UPTIME_READ_FAILURE_CEILING = 2;
+
+    /** Largest value the INT UNSIGNED block columns hold. */
+    private const MAX_STORED_BLOCKS = 4294967295;
 
     private const SIGNED_WINDOW_CACHE_PREFIX = 'bcc_cos_signed_window_';
 
@@ -2792,9 +2799,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return [];
         }
 
-        // Same per-run ceiling as the delegator count, counted separately: a
-        // provider that fails only these routes can neither use up the run's
-        // time budget nor alone charge the breaker up to its threshold.
+        // Same per-run ceiling as the delegator count, counted separately (see
+        // the constants): a provider that fails these routes can neither use up
+        // the run's time budget nor charge the breaker up to its threshold.
         $chainId = (int) $this->chain->id;
         if ((self::$uptimeReadFailures[$chainId] ?? 0) >= self::UPTIME_READ_FAILURE_CEILING) {
             self::logReadsPausedOnce('uptime', $chainId, self::UPTIME_READ_FAILURE_CEILING);
@@ -2849,7 +2856,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $window = $result['ok']
             ? self::wholeNumber($result['data']['params']['signed_blocks_window'] ?? null)
             : null;
-        if ($window === null || $window <= 0) {
+        // Refused, not cut down, when the column could not hold it.
+        if ($window === null || $window <= 0 || $window > self::MAX_STORED_BLOCKS) {
             return null;
         }
 

@@ -231,7 +231,9 @@ final class ValidatorStatusProjection
     {
         $none    = ['percent' => null, 'window_blocks' => null, 'missed_blocks' => null];
         $percent = $row->uptime_30d ?? null;
-        if ($percent === null) {
+        // An unknown chain type serves nothing: which rule applies to the
+        // figure cannot be told.
+        if ($percent === null || $chainType === '') {
             return $none;
         }
         if ($chainType !== 'cosmos') {

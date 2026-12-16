@@ -3,9 +3,13 @@
  * GET /bcc/v1/me/validator-pages — the operator dashboard's data source.
  *
  * Every validator page the signed-in member holds a VERIFIED operator
- * claim on, across every chain. Authenticated members only, and each
- * member sees ONLY their own claims: the repository read is user-scoped
- * and there is no parameter that could widen it.
+ * claim on, across every chain, then every page the member helps manage as an
+ * ACTIVE administrator or representative. Authenticated members only, and each
+ * member sees ONLY their own relationships: the reads are user-scoped and
+ * there is no parameter that could widen them. Each row says which it is
+ * (`relationship`: `owner` | `team_member`); a client labels from that field,
+ * never from `claim_role`, which on a team row is the member's own team claim.
+ * The row-building rules live in {@see ValidatorFleetReadService}.
  *
  * ⭐ MULTI-CHAIN IS THE POINT. An operator running validators on several
  * chains gets one row per claimed page here, each carrying its own
@@ -45,7 +49,8 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Support\ApiResponse;
-use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Core\Services\ValidatorFleetReadService;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -88,44 +93,12 @@ final class MeValidatorPagesEndpoint
             );
         }
 
-        $rows  = ClaimRepository::listVerifiedValidatorPagesForUser($userId, self::MAX_ITEMS);
-        $items = [];
-
-        foreach ($rows as $row) {
-            $pageId = isset($row->page_id) ? (int) $row->page_id : 0;
-
-            $items[] = [
-                // The claim itself — the only thing that authorizes management.
-                'claim_role'   => (string) $row->claim_role,
-                'claim_status' => (string) $row->claim_status,
-
-                // The public page. page_id 0 / page_slug null means the
-                // claim is held but the page is missing — surfaced rather
-                // than dropped, so the operator can see the discrepancy.
-                'page_id'   => $pageId > 0 ? $pageId : null,
-                'page_slug' => isset($row->page_slug) && (string) $row->page_slug !== ''
-                    ? (string) $row->page_slug
-                    : null,
-
-                // Chain identity. Each claimed page keeps its own chain.
-                'chain' => [
-                    'slug' => isset($row->chain_slug) ? (string) $row->chain_slug : null,
-                    'name' => isset($row->chain_name) ? (string) $row->chain_name : null,
-                    'type' => isset($row->chain_type) ? (string) $row->chain_type : null,
-                ],
-
-                'validator' => [
-                    'id'               => (int) $row->validator_id,
-                    'moniker'          => isset($row->moniker) && (string) $row->moniker !== ''
-                        ? (string) $row->moniker
-                        : null,
-                    'operator_address' => (string) $row->operator_address,
-                ],
-
-                // ⚠ See the class docblock: the LAST STATUS A PROVIDER
-                // REPORTED, not a statement about current set membership.
-                'chain_reported_status' => (string) $row->validator_status,
-            ];
+        try {
+            $items = ValidatorFleetReadService::forViewer($userId, self::MAX_ITEMS);
+        } catch (RepositoryReadFailure) {
+            // The team read did not run: say so, never answer a list that
+            // silently leaves out the pages the member helps manage.
+            return ApiResponse::error('bcc_unavailable', 'The requested information could not be read. Try again.', 503);
         }
 
         $response = ApiResponse::ok([

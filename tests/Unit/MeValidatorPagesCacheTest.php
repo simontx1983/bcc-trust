@@ -18,8 +18,8 @@ use PHPUnit\Framework\TestCase;
  * response listing the caller's own verified claims. It now sends
  * `private, no-store`, like the other /me reads.
  *
- * The real handler and the real ClaimRepository read run over a fake
- * `$wpdb` (tests/Stubs/cards-search-throttle-stubs.php).
+ * The real handler runs; the fleet service behind it is a stub (it has its own
+ * tests), so only the response headers are under test here.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -31,12 +31,14 @@ final class MeValidatorPagesCacheTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/cards-search-throttle-stubs.php';
         $GLOBALS['__bcc_cst'] = ['user_id' => 7, 'rows' => []];
-        $GLOBALS['wpdb']      = new \BccCardsSearchFakeWpdb();
+        // The header is the endpoint's own; the rows come from the fleet
+        // service, which has its own tests.
+        eval('namespace BCC\\Trust\\Core\\Services; final class ValidatorFleetReadService { public static function forViewer(int $viewerId, int $limit = 100): array { return $GLOBALS["__bcc_cst"]["rows"]; } }');
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_cst'], $GLOBALS['wpdb']);
+        unset($GLOBALS['__bcc_cst']);
         parent::tearDown();
     }
 
@@ -47,21 +49,7 @@ final class MeValidatorPagesCacheTest extends TestCase
 
     public function testTheListIsNeverStored(): void
     {
-        $GLOBALS['__bcc_cst']['rows'] = [(object) [
-            'claim_id'         => '11',
-            'claim_role'       => 'operator',
-            'claim_status'     => 'verified',
-            'validator_id'     => '21',
-            'chain_id'         => '1',
-            'chain_slug'       => 'cosmos',
-            'chain_name'       => 'Cosmos Hub',
-            'chain_type'       => 'cosmos',
-            'moniker'          => 'Example Node',
-            'operator_address' => 'cosmosvaloper1example',
-            'validator_status' => 'active',
-            'page_id'          => '31',
-            'page_slug'        => 'example-node',
-        ]];
+        $GLOBALS['__bcc_cst']['rows'] = [['page_id' => 31]];
 
         $res = $this->get();
 
