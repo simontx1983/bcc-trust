@@ -43,7 +43,6 @@ PHPUNIT="vendor/bin/phpunit"
 GATE="app/Domain/Core/Support/NoReactionsGate.php"
 STOKE="app/Domain/Core/REST/StokeEndpoint.php"
 HELPFUL="app/Domain/Core/REST/HelpfulMarkEndpoint.php"
-REACTIONS="app/Domain/Core/REST/ReactionsEndpoint.php"
 HYDRATOR="app/Domain/Core/Services/Feed/FeedHydrationPipeline.php"
 # ⚠ M8 mutates the STUB to prove the grammar double is load-bearing, so the stub
 # is snapshotted and restored like any other target. A mutated file never
@@ -51,7 +50,7 @@ HYDRATOR="app/Domain/Core/Services/Feed/FeedHydrationPipeline.php"
 STUBS="tests/Stubs/no-reactions-stubs.php"
 
 SNAPDIR="$(mktemp -d)"
-for f in "$GATE" "$STOKE" "$HELPFUL" "$REACTIONS" "$HYDRATOR" "$STUBS"; do
+for f in "$GATE" "$STOKE" "$HELPFUL" "$HYDRATOR" "$STUBS"; do
     cp "$f" "$SNAPDIR/$(basename "$f").orig" || { echo "FATAL: snapshot failed for $f"; exit 2; }
 done
 
@@ -124,13 +123,9 @@ drop_guard "$STOKE" 2 'NoReactionsGateTest' \
 drop_guard "$HELPFUL" 1 'NoReactionsGateTest' \
   'M2 the HELPFUL-MARK endpoint stops consulting the gate (rank evidence)'
 
-# ── M3. REACTION REMOVAL STAYS OPEN ─────────────────────────────────────────
-#
-# The empty kind set closes set-reaction via kindBelongsToGrammar(). It does
-# NOT close removal, which never consults a grammar — so this half of the
-# toggle is only closed by the gate.
-drop_guard "$REACTIONS" 2 'NoReactionsGateTest' \
-  'M3 the reactions endpoint stops consulting the gate (removal is ungrammared)'
+# (M3, the reactions endpoint stops consulting the gate, retired with POST/DELETE
+# /reactions, which had no caller and was removed. The numbering is kept so the
+# other controls keep their names.)
 
 # ── M4. THE GATE NEVER REFUSES ──────────────────────────────────────────────
 mutate "$GATE" '
@@ -191,7 +186,7 @@ if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
 ' 'NoReactionsGateTest' 'M8 the grammar double stops mapping announcement (observer control)'
 
-for f in "$GATE" "$STOKE" "$HELPFUL" "$REACTIONS" "$HYDRATOR" "$STUBS"; do restore "$f"; done
+for f in "$GATE" "$STOKE" "$HELPFUL" "$HYDRATOR" "$STUBS"; do restore "$f"; done
 rm -rf "$SNAPDIR"
 
 echo "─────────────────────────────────────────────────────────────────────────"

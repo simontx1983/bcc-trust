@@ -8,8 +8,6 @@
  *   POST   /me/conversations                       — start new 1-on-1 with {recipient_id, body}
  *   GET    /me/conversations/{id}/messages         — paginated thread (also marks viewed)
  *   POST   /me/conversations/{id}/messages         — append message {body}
- *   POST   /me/conversations/{id}/read             — mark conversation viewed
- *   GET    /me/messages/unread-count               — global header badge
  *
  * Auth: required on every route (anonymous → 401). All gating logic
  * lives inside MessagesService — endpoints are pure REST glue.
@@ -150,27 +148,6 @@ final class MessagesEndpoint
                     'id'         => self::idArg(),
                     'message_id' => self::idArg(),
                 ],
-            ]
-        );
-
-        register_rest_route(
-            self::ROUTE_NAMESPACE,
-            '/me/conversations/(?P<id>\d+)/read',
-            [
-                'methods'             => WP_REST_Server::CREATABLE,
-                'callback'            => [$instance, 'markRead'],
-                'permission_callback' => '__return_true',
-                'args' => ['id' => self::idArg()],
-            ]
-        );
-
-        register_rest_route(
-            self::ROUTE_NAMESPACE,
-            '/me/messages/unread-count',
-            [
-                'methods'             => WP_REST_Server::READABLE,
-                'callback'            => [$instance, 'unreadCount'],
-                'permission_callback' => '__return_true',
             ]
         );
 
@@ -351,38 +328,6 @@ final class MessagesEndpoint
             return self::errorFromResult($result);
         }
         return self::ok($result);
-    }
-
-    public function markRead(WP_REST_Request $request): WP_REST_Response
-    {
-        $viewerId = (int) get_current_user_id();
-        if ($viewerId <= 0) {
-            return self::unauth();
-        }
-
-        // Per-ACCOUNT limit on cheap self-scoped writes (F-134).
-        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $viewerId)) {
-            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
-        }
-
-        $rootMsgId = (int) $request->get_param('id');
-        $result = $this->service()->markRead($viewerId, $rootMsgId);
-        if (isset($result['error'])) {
-            return self::errorFromResult($result);
-        }
-        return self::ok($result);
-    }
-
-    public function unreadCount(WP_REST_Request $request): WP_REST_Response
-    {
-        unset($request);
-        $viewerId = (int) get_current_user_id();
-        if ($viewerId <= 0) {
-            return self::unauth();
-        }
-
-        $count = $this->service()->getUnreadCount($viewerId);
-        return self::ok(['count' => $count]);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────

@@ -10,7 +10,7 @@
  * Mirrors the membership check in CommentService::gateForParent,
  * reusing the canonical GroupsService::resolveGroupAccess seam.
  *
- * Extracted from ReactionsEndpoint (§11 reuse) so StokeEndpoint
+ * Extracted (§11 reuse) so StokeEndpoint
  * doesn't duplicate the same five lines of post-meta + access lookup.
  *
  * @package BCC\Trust\Core\Support

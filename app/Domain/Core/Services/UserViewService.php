@@ -223,7 +223,7 @@ final class UserViewService
             $payload['living']       = $this->livingService->compose($userId);
             // §2.5 progression — the canonical backend-built block
             // (rank math for ranked members, §5.1 readiness for New
-            // Members). Same source as GET /me/progression.
+            // Members). Same source the removed GET /me/progression served.
             $payload['progression']  = $this->rankStateService->progressionFor($userId);
             // §2.6 capabilities — replaced the retired feature_access
             // block at the Phase 5 atomic cutover.

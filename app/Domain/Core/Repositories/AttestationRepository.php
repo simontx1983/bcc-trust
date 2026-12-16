@@ -1547,7 +1547,7 @@ final class AttestationRepository
     /**
      * Active VOUCH attestations cast by one operator, newest-first — the
      * backing read for the §4.22 / §4.30 "given endorsements" surfaces
-     * (GET /endorsements/mine, GET /users/:handle/endorsements) after the
+     * (GET /users/:handle/endorsements) after the
      * legacy bcc_trust_endorsements read retirement.
      *
      * Sibling of {@see listActiveByAttestor} with three deliberate

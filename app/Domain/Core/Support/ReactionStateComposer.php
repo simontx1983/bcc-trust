@@ -3,7 +3,7 @@
  * Reaction State Composer — builds the grammar-aware `reactions` block
  * (api-contract-v1.md §2.11) for one activity + viewer.
  *
- * Extracted from ReactionsEndpoint::buildStateResponse (§11 reuse) so
+ * Extracted (§11 reuse) from the former POST/DELETE /reactions handler so
  * StokeEndpoint can return the identical kind_grammar/counts/
  * viewer_reaction trio alongside its own heat_stage/viewer_has_stoked/
  * stoke_count fields, without re-implementing the count/viewer-reaction

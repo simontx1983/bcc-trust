@@ -4,7 +4,6 @@
  *
  * Routes:
  *   - GET  /me/notifications                      — paginated list
- *   - GET  /me/notifications/unread-count         — bell badge count
  *   - POST /me/notifications/mark-read            — single + all
  *
  * Why a single mark-read endpoint instead of two:
@@ -74,16 +73,6 @@ final class NotificationsEndpoint
 
         register_rest_route(
             self::ROUTE_NAMESPACE,
-            '/me/notifications/unread-count',
-            [
-                'methods'             => WP_REST_Server::READABLE,
-                'callback'            => [$instance, 'unreadCount'],
-                'permission_callback' => '__return_true',
-            ]
-        );
-
-        register_rest_route(
-            self::ROUTE_NAMESPACE,
             '/me/notifications/mark-read',
             [
                 'methods'             => WP_REST_Server::CREATABLE,
@@ -142,28 +131,6 @@ final class NotificationsEndpoint
     private static function unavailable(): WP_REST_Response
     {
         $response = ApiResponse::error('bcc_unavailable', 'Notifications are temporarily unavailable.', 503);
-        $response->header('Cache-Control', 'private, no-store');
-        return $response;
-    }
-
-    public function unreadCount(WP_REST_Request $request): WP_REST_Response
-    {
-        unset($request);
-
-        $viewerId = get_current_user_id();
-        if ($viewerId <= 0) {
-            return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
-        }
-
-        try {
-            $count = Plugin::instance()
-                ->notificationViewService()
-                ->getUnreadCount($viewerId);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
-            return self::unavailable();
-        }
-
-        $response = ApiResponse::ok(['unread_count' => $count]);
         $response->header('Cache-Control', 'private, no-store');
         return $response;
     }

@@ -3,13 +3,13 @@
  * No-Reactions Gate — refuses an engagement write against an activity
  * whose kind takes no reactions at all.
  *
- * One gate, three callers: {@see \BCC\Trust\Core\REST\ReactionsEndpoint},
- * {@see \BCC\Trust\Core\REST\StokeEndpoint} and
- * {@see \BCC\Trust\Core\REST\HelpfulMarkEndpoint}. Deliberately a sibling
+ * One gate, callers: {@see \BCC\Trust\Core\REST\StokeEndpoint} and
+ * {@see \BCC\Trust\Core\REST\HelpfulMarkEndpoint} (and the repost path).
+ * Deliberately a sibling
  * of {@see GroupInteractionGate} in shape and placement — same
  * `?WP_REST_Response` contract, same position in each handler (after the
- * act id is validated, before any write) — because three copies of a
- * refusal is how the three drift apart.
+ * act id is validated, before any write) — because separate copies of a
+ * refusal are how they drift apart.
  *
  * ## The rule is owned by bcc-core, not duplicated here
  *
