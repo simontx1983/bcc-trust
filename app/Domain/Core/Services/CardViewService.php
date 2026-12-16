@@ -1878,7 +1878,7 @@ final class CardViewService
      *
      * See docs/wallet-privacy-policy.md.
      *
-     * @phpstan-param list<ValidatorCardRow>|null $validatorRows
+     * @phpstan-param list<ValidatorCardRow>|list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string}>|null $validatorRows
      * @return list<array{slug: string, name: string, operator_verified: bool}>|null
      */
     private static function resolveChains(string $kind, int $pageId, ?array $validatorRows = null): ?array

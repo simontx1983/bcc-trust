@@ -133,7 +133,7 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
     {
         $rows = [];
         foreach ([0.05, 0.10, 0.20, 0.30] as $i => $commission) {
-            $rows[] = ['id' => $i + 1, 'name' => 'V' . $i, 'rank' => $i + 1, 'commission' => $commission, 'delegators' => 100 * ($i + 1)];
+            $rows[] = ['id' => $i + 1, 'name' => 'V' . $i, 'rank' => $i + 1, 'commission' => $commission];
         }
 
         $context = ValidatorPageFacts::chainContext($rows);
@@ -148,13 +148,13 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
     {
         self::assertSame(
             ['active_count' => 1, 'median_commission' => 0.07, 'median_delegators' => null],
-            ValidatorPageFacts::chainContext([['id' => 1, 'name' => 'Solo', 'rank' => 1, 'commission' => 0.07, 'delegators' => 3]])
+            ValidatorPageFacts::chainContext([['id' => 1, 'name' => 'Solo', 'rank' => 1, 'commission' => 0.07]])
         );
         self::assertNull(ValidatorPageFacts::chainContext([]), 'nothing to measure is null, never 0');
         // A chain whose validators report no commission: the count stands, the middle is null.
         self::assertSame(
             ['active_count' => 1, 'median_commission' => null, 'median_delegators' => null],
-            ValidatorPageFacts::chainContext([['id' => 1, 'name' => 'NoFee', 'rank' => null, 'commission' => null, 'delegators' => null]])
+            ValidatorPageFacts::chainContext([['id' => 1, 'name' => 'NoFee', 'rank' => null, 'commission' => null]])
         );
     }
 

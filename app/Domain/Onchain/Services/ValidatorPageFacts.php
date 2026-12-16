@@ -46,7 +46,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-type Neighbour array{name: string, rank: int, url: string}
  * @phpstan-type Listed array{chain: ChainRef, name: string, rank: int|null, url: string}
  * @phpstan-type Facts array{chain: ChainRef|null, chain_context: ChainContext|null, neighbours: list<Neighbour>, also_listed: list<Listed>}
- * @phpstan-type ShownRow array{id: int, name: string, rank: int|null, commission: float|null, delegators: int|null}
+ * @phpstan-type ShownRow array{id: int, name: string, rank: int|null, commission: float|null}
  *
  * @package BCC\Trust\Onchain\Services
  */
@@ -63,14 +63,6 @@ final class ValidatorPageFacts
 
     /** Chains where a stake rank means little: no neighbours there. */
     private const NO_NEIGHBOUR_CHAIN_TYPES = ['polkadot'];
-
-    /**
-     * `median_delegators` stays null until the delegator-count fix is released
-     * and the counts have been refreshed: until then the stored counts are
-     * stale on some chains and a middle value over them would be wrong. Flip
-     * this, and nothing else, when that is true.
-     */
-    public const MEDIAN_DELEGATORS_READY = false;
 
     private const CACHE_GROUP = 'bcc_validator_peers';
     private const GEN_KEY     = 'validator_peers_gen';
@@ -151,7 +143,6 @@ final class ValidatorPageFacts
                 'rank'       => $row->voting_power_rank !== null && (int) $row->voting_power_rank > 0 ? (int) $row->voting_power_rank : null,
                 // DECIMAL(5,2) percent as stored; the same 0..1 scale as onchain_signals.commission_rate.
                 'commission' => $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null,
-                'delegators' => $row->delegator_count !== null ? (int) $row->delegator_count : null,
             ];
         }
 
@@ -164,6 +155,11 @@ final class ValidatorPageFacts
      * The chain's figures over its shown active validators. Null when there
      * are none: a figure over nothing is not 0.
      *
+     * `median_delegators` is always null for now: the stored delegator counts
+     * are stale on some chains until the delegator-count fix is released and
+     * the counts have been refreshed. The key is in the shape so it can be
+     * filled in without a contract change.
+     *
      * @param list<ShownRow> $rows
      * @return ChainContext|null
      */
@@ -174,23 +170,18 @@ final class ValidatorPageFacts
         }
 
         $commissions = [];
-        $delegators  = [];
         foreach ($rows as $row) {
             if ($row['commission'] !== null) {
                 $commissions[] = $row['commission'];
             }
-            if ($row['delegators'] !== null) {
-                $delegators[] = (float) $row['delegators'];
-            }
         }
 
         $medianCommission = self::median($commissions);
-        $medianDelegators = self::MEDIAN_DELEGATORS_READY ? self::median($delegators) : null;
 
         return [
             'active_count'      => count($rows),
             'median_commission' => $medianCommission !== null ? round($medianCommission, 4) : null,
-            'median_delegators' => $medianDelegators !== null ? (int) round($medianDelegators) : null,
+            'median_delegators' => null,
         ];
     }
 
