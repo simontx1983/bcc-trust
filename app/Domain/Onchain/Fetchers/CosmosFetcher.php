@@ -2772,7 +2772,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private static function isJailed(array $val): bool
     {
-        return !empty($val['jailed']);
+        return ($val['jailed'] ?? false) === true;
     }
 
     /**
