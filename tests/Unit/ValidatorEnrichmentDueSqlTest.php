@@ -65,7 +65,7 @@ namespace BCC\Trust\Onchain\Repositories\Tests {
 
         public function testDueCheckComparesAgainstUtcNotSessionClock(): void
         {
-            ValidatorRepository::fetchEnrichmentBatch(3, 10);
+            ValidatorRepository::fetchEnrichmentBatch([8 => null], 3, 10);
 
             global $wpdb;
             $sql = (string) preg_replace('/\s+/', ' ', trim($wpdb->prepared[0]));

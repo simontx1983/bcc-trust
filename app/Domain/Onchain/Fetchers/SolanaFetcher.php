@@ -105,7 +105,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     public function supports_feature(string $feature): bool
     {
-        return in_array($feature, ['validator', 'collection', 'top_collections', 'holdings_count', 'holdings_list'], true);
+        return in_array($feature, ['validator', 'validator_list_read', 'collection', 'top_collections', 'holdings_count', 'holdings_list'], true);
     }
 
     // ══════════════════════════════════════════════════════════════════

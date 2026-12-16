@@ -1,0 +1,168 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Onchain\Tests\Unit;
+
+use BCC\Trust\Onchain\Services\EnrichmentScheduler;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Who gets a run's places, and what the run says about the rest. The order of
+ * the rows is the query's, pinned on a real table in
+ * {@see \BCC\Trust\Tests\Integration\ValidatorReadQueueIntegrationTest}.
+ */
+#[CoversClass(EnrichmentScheduler::class)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class EnrichmentSchedulerPlacesTest extends TestCase
+{
+    private const PER_ROW = ['features' => ['validator']];
+    private const LIST    = ['features' => ['validator', 'validator_list_read']];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        require_once __DIR__ . '/../Stubs/enrichment-run-stubs.php';
+    }
+
+    /** $count due rows on a chain, addressed `<chain>-<n>`. */
+    private static function due(int $chain, int $count, int $attempts = 0): void
+    {
+        for ($i = 0; $i < $count; $i++) {
+            \EnrichmentRun::$due[$chain][] = (object) [
+                'id' => $chain * 1000 + $i, 'chain_id' => (string) $chain, 'operator_address' => "{$chain}-{$i}",
+                'wallet_link_id' => null, 'enrichment_attempts' => (string) $attempts,
+            ];
+        }
+    }
+
+    private static function readOn(int $chain): int
+    {
+        return count(array_filter(\EnrichmentRun::$read, static fn (string $a): bool => str_starts_with($a, $chain . '-')));
+    }
+
+    public function testListChainsHaveTheirOwnPlacesAndAreNotCharged(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW, 3 => self::PER_ROW, 9 => self::LIST];
+        foreach ([1, 2, 3, 9] as $chain) {
+            self::due($chain, 100);
+        }
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame([40, 40, 40, 100], [self::readOn(1), self::readOn(2), self::readOn(3), self::readOn(9)]);
+        self::assertSame(120, $result['api_calls'], 'the list rows cost no request of their own');
+        self::assertSame(220, $result['processed']);
+        self::assertSame(0, EnrichmentScheduler::getChainApiCount(9));
+        self::assertSame('batch_complete', $result['stopped_reason']);
+    }
+
+    public function testOneChainTakesAtMostItsShareEvenWhenPlacesAreLeft(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW];
+        self::due(1, 100);
+        self::due(2, 3);
+
+        EnrichmentScheduler::run();
+
+        self::assertSame([50, 3], [self::readOn(1), self::readOn(2)]);
+    }
+
+    /** Failed reads cost a request, so a chain whose reads all fail cannot run past its share either. */
+    public function testFailedReadsCountAgainstTheChainsShare(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW];
+        self::due(1, 80);
+        \EnrichmentRun::$failing = array_map(static fn (int $i): string => "1-{$i}", range(0, 79));
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame([0, 50], [$result['processed'], $result['failed']]);
+        self::assertSame(50, $result['chains'][1]['failed']);
+    }
+
+    public function testChainsThatCannotBeReadAreLeftOutOfTheSelection(): void
+    {
+        \EnrichmentRun::$chains = [
+            1 => self::PER_ROW,
+            2 => self::PER_ROW + ['resting' => true],
+            3 => self::PER_ROW + ['driver' => false],
+            4 => ['features' => ['holdings_count']],
+            9 => self::LIST,
+        ];
+        foreach ([1, 2, 3, 4, 9] as $chain) {
+            self::due($chain, 2);
+        }
+
+        $result = EnrichmentScheduler::run();
+
+        // The list chain gets no clean-run instant: its read cannot find an unlisted row.
+        self::assertSame([[[9 => null], 100, 200], [[1 => '2026-12-01 00:00:00'], 50, 100]], \EnrichmentRun::$batches);
+        self::assertSame(['9-0', '9-1', '1-0', '1-1'], \EnrichmentRun::$read);
+        self::assertSame(0, $result['skipped']);
+    }
+
+    /** The rows of a chain that starts resting mid-run are passed over, and others take the places. */
+    public function testASkippedRowTakesNoPlace(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW, 3 => self::PER_ROW, 4 => self::PER_ROW];
+        foreach ([1, 2, 3, 4] as $chain) {
+            self::due($chain, 60);
+        }
+        \EnrichmentRun::$restAfter = ['1-4'];
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame(5, self::readOn(1));
+        self::assertSame(120, $result['processed']);
+        self::assertGreaterThan(0, $result['skipped']);
+    }
+
+    public function testARowThatGaveUpIsTriedAgainInAWeekAndItsCountStops(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW];
+        self::due(1, 1, 8);
+        self::due(1, 1, 9);
+        self::due(1, 1, 10);
+        \EnrichmentRun::$failing = ['1-0'];
+
+        EnrichmentScheduler::run();
+
+        $attempts = array_column(\EnrichmentRun::$failures, 1);
+        $waits    = array_map(static fn (array $f): int => (int) strtotime($f[2] . ' UTC') - time(), \EnrichmentRun::$failures);
+        self::assertSame([9, 10, 10], $attempts);
+        self::assertEqualsWithDelta(DAY_IN_SECONDS, $waits[0], 5);
+        self::assertEqualsWithDelta(7 * DAY_IN_SECONDS, $waits[1], 5);
+        self::assertEqualsWithDelta(7 * DAY_IN_SECONDS, $waits[2], 5);
+    }
+
+    public function testTheStatsSayWhatIsStillWaitingAndALongWaitIsLogged(): void
+    {
+        \EnrichmentRun::$chains  = [1 => self::PER_ROW, 2 => self::PER_ROW, 9 => self::LIST];
+        \EnrichmentRun::$backlog = [1 => ['waiting' => 7, 'longest_wait' => 90000], 2 => ['waiting' => 1, 'longest_wait' => 86399]];
+        self::due(1, 2);
+
+        $chains = EnrichmentScheduler::run()['chains'];
+
+        self::assertEquals(['processed' => 2, 'failed' => 0, 'waiting' => 7, 'longest_wait' => 90000], $chains[1]);
+        self::assertEquals(['processed' => 0, 'failed' => 0, 'waiting' => 0, 'longest_wait' => 0], $chains[9]);
+        self::assertSame(['[Enrichment] chain 1: 7 validator(s) still waiting, the longest for 25h'], \EnrichmentRun::$warnings);
+    }
+
+    /** A backlog that could not be read is left unknown, never shown as nothing waiting. */
+    public function testAnUnreadBacklogIsNotANothingWaiting(): void
+    {
+        \EnrichmentRun::$chains  = [1 => self::PER_ROW];
+        \EnrichmentRun::$backlog = null;
+        self::due(1, 1);
+
+        self::assertSame(
+            [1 => ['processed' => 1, 'failed' => 0, 'waiting' => null, 'longest_wait' => null]],
+            EnrichmentScheduler::run()['chains']
+        );
+    }
+}
