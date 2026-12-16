@@ -74,6 +74,9 @@ final class EnrichmentScheduler
     // transient outage; without this cap a full batch can exceed
     // LOCK_TTL and PHP max_execution_time mid-write.
     const BATCH_TIME_BUDGET = 480;                     // 8 min
+    // What the logo batch after the queue may need of that budget: its own
+    // 60 s plus one fetch already under way.
+    const LOGO_TIME_RESERVE = 90;
 
     /**
      * Run the enrichment scheduler. Called by the hourly cron hook.
@@ -130,6 +133,7 @@ final class EnrichmentScheduler
             if ($listRows === [] && $rows === []) {
                 $result['stopped_reason'] = 'no_work';
                 self::log('Scheduler: no validators due for enrichment.');
+                self::fetchPublishedLogos($runStartedAt);
                 return $result;
             }
 
@@ -143,6 +147,9 @@ final class EnrichmentScheduler
             $result['api_calls'] = max(0, self::getApiCount() - self::$apiBaseline);
             $result['seconds']   = (int) round(microtime(true) - $runStartedAt);
             self::recordBacklog($perRowChains + $listChains, $result);
+
+            // Last, so that pictures never take a validator read's place.
+            self::fetchPublishedLogos($runStartedAt);
 
         } catch (RepositoryReadFailure $e) {
             $result['stopped_reason'] = 'queue_read_failed';
@@ -180,6 +187,19 @@ final class EnrichmentScheduler
         ));
 
         return $result;
+    }
+
+    /**
+     * Fetch some of the logos operators published, when the run has time left
+     * for the whole batch inside its own budget.
+     */
+    private static function fetchPublishedLogos(float $runStartedAt): void
+    {
+        if ((microtime(true) - $runStartedAt) >= self::BATCH_TIME_BUDGET - self::LOGO_TIME_RESERVE) {
+            return;
+        }
+
+        ValidatorLogoService::fetchPublished();
     }
 
     /**
@@ -463,10 +483,13 @@ final class EnrichmentScheduler
             );
         }
 
-        // Auto-import the validator's logo (Phase 1: Cosmos Keybase identity).
+        // Auto-import the validator's logo (Cosmos Keybase identity).
         // Best-effort + throttled + self-swallowing — a logo miss is cosmetic
-        // and must never fail or slow the signal enrichment above.
-        ValidatorLogoService::maybeRefresh((int) $row->id);
+        // and must never fail or slow the signal enrichment above. Solana's
+        // are fetched after the queue instead (fetchPublishedLogos()).
+        if ($chain->chain_type !== 'solana') {
+            ValidatorLogoService::maybeRefresh((int) $row->id);
+        }
 
         return true;
     }

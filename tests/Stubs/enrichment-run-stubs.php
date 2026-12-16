@@ -14,7 +14,7 @@ namespace {
 
     final class EnrichmentRun
     {
-        /** @var array<int, array{features: list<string>, resting?: bool, driver?: bool}> chain id => script */
+        /** @var array<int, array{features: list<string>, resting?: bool, driver?: bool, type?: string}> chain id => script */
         public static array $chains = [];
         /** @var array<int, list<object>> chain id => due rows */
         public static array $due = [];
@@ -35,6 +35,14 @@ namespace {
         public static array $warnings = [];
         /** @var list<string> */
         public static array $errors = [];
+        /** @var list<int> rows whose logo was refreshed after their read */
+        public static array $logosRefreshed = [];
+        /** How many times the published-logo batch ran. */
+        public static int $logoBatches = 0;
+        /** @var list<int> rows whose logo was refreshed after their read */
+        public static array $logosRefreshed = [];
+        /** How many times the published-logo batch ran. */
+        public static int $logoBatches = 0;
     }
 
     function wp_cache_incr(string $k, int $by, string $g): bool { return false; }
@@ -77,7 +85,8 @@ namespace BCC\Trust\Onchain\Support {
 namespace BCC\Trust\Onchain\Services {
     final class ValidatorLogoService
     {
-        public static function maybeRefresh(int $id): void {}
+        public static function maybeRefresh(int $id): void { \EnrichmentRun::$logosRefreshed[] = $id; }
+        public static function fetchPublished(): void { \EnrichmentRun::$logoBatches++; }
     }
 }
 
@@ -124,7 +133,9 @@ namespace BCC\Trust\Onchain\Repositories {
 
         private static function chain(int $id): object
         {
-            return (object) ['id' => $id, 'chain_type' => (string) $id, 'name' => 'chain ' . $id];
+            $type = \EnrichmentRun::$chains[$id]['type'] ?? (string) $id;
+
+            return (object) ['id' => $id, 'chain_type' => $type, 'name' => 'chain ' . $id];
         }
     }
 

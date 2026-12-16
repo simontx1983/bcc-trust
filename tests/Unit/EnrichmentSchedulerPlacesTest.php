@@ -106,6 +106,28 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame(0, $result['skipped']);
     }
 
+    public function testSolanaLogosComeAfterTheQueueNotOnEachRowsRead(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 9 => self::LIST + ['type' => 'solana']];
+        self::due(1, 2);
+        self::due(9, 2);
+
+        EnrichmentScheduler::run();
+
+        self::assertSame([1000, 1001], \EnrichmentRun::$logosRefreshed);
+        self::assertSame(1, \EnrichmentRun::$logoBatches);
+    }
+
+    public function testARunWithNothingDueStillFetchesLogos(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW];
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame('no_work', $result['stopped_reason']);
+        self::assertSame(1, \EnrichmentRun::$logoBatches);
+    }
+
     /** The rows of a chain that starts resting mid-run are passed over, and others take the places. */
     public function testASkippedRowTakesNoPlace(): void
     {

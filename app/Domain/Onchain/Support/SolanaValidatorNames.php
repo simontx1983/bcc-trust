@@ -13,6 +13,10 @@ namespace BCC\Trust\Onchain\Support;
  * publish any string under their own key. Everything here is written by
  * strangers, so nothing in this class trusts it.
  *
+ * The same read also carries the icon address and Keybase name an operator
+ * published; they are kept (bounded, unchecked) for the logo step, which is
+ * where they are judged.
+ *
  * Three jobs, all pure (no WordPress, no network):
  *
  *  - {@see fromConfigAccounts()}: read the parsed accounts into
@@ -55,6 +59,9 @@ final class SolanaValidatorNames
     /** Longest name kept. The chain's own limit is the same order of size. */
     public const MAX_LENGTH = 64;
 
+    /** Longest icon address kept: the column it ends up in holds no more. */
+    private const MAX_ICON_LENGTH = 2048;
+
     /**
      * Characters that draw nothing but are NOT in the control or format
      * classes (some count as letters or marks), as a character-class body:
@@ -94,7 +101,11 @@ final class SolanaValidatorNames
      * different answer ("read fine, nobody has a name") and is not null.
      *
      * @param  mixed $result the decoded JSON-RPC `result`
-     * @return array{names: array<string, string>, accounts: int, ambiguous: int}|null
+     * `logos` holds, per identity, what it published for a picture: an icon
+     * address and/or a Keybase name. Same rule as the names: two info
+     * accounts for one identity give neither.
+     *
+     * @return array{names: array<string, string>, logos: array<string, array{icon: string, keybase: string}>, accounts: int, ambiguous: int}|null
      */
     public static function fromConfigAccounts(mixed $result): ?array
     {
@@ -102,7 +113,7 @@ final class SolanaValidatorNames
             return null;
         }
 
-        /** @var array<string, list<string>> $byIdentity */
+        /** @var array<string, list<array{identity: string, name: string, icon: string, keybase: string}>> $byIdentity */
         $byIdentity = [];
         $accounts   = 0;
 
@@ -112,7 +123,7 @@ final class SolanaValidatorNames
                 continue;
             }
             $accounts++;
-            $byIdentity[$info['identity']][] = $info['name'];
+            $byIdentity[$info['identity']][] = $info;
         }
 
         if ($accounts === 0) {
@@ -120,25 +131,29 @@ final class SolanaValidatorNames
         }
 
         $names     = [];
+        $logos     = [];
         $ambiguous = 0;
         foreach ($byIdentity as $identity => $published) {
             if (count($published) > 1) {
                 $ambiguous++;
                 continue;
             }
-            if ($published[0] !== '') {
-                $names[$identity] = $published[0];
+            if ($published[0]['name'] !== '') {
+                $names[$identity] = $published[0]['name'];
+            }
+            if ($published[0]['icon'] !== '' || $published[0]['keybase'] !== '') {
+                $logos[$identity] = ['icon' => $published[0]['icon'], 'keybase' => $published[0]['keybase']];
             }
         }
 
-        return ['names' => $names, 'accounts' => $accounts, 'ambiguous' => $ambiguous];
+        return ['names' => $names, 'logos' => $logos, 'accounts' => $accounts, 'ambiguous' => $ambiguous];
     }
 
     /**
-     * One entry of the result as `{identity, name}`, or null when it is not a
-     * validator-info account signed by exactly one key.
+     * One entry of the result as `{identity, name, icon, keybase}`, or null
+     * when it is not a validator-info account signed by exactly one key.
      *
-     * @return array{identity: string, name: string}|null
+     * @return array{identity: string, name: string, icon: string, keybase: string}|null
      */
     private static function validatorInfo(mixed $entry): ?array
     {
@@ -175,9 +190,20 @@ final class SolanaValidatorNames
         }
 
         $data = $parsed['info']['configData'] ?? null;
-        $name = is_array($data) && is_string($data['name'] ?? null) ? $data['name'] : '';
+        $data = is_array($data) ? $data : [];
+        $name = is_string($data['name'] ?? null) ? $data['name'] : '';
 
-        return ['identity' => $signers[0], 'name' => $name];
+        $icon = is_string($data['iconUrl'] ?? null) ? trim($data['iconUrl']) : '';
+        if (strlen($icon) > self::MAX_ICON_LENGTH) {
+            $icon = '';
+        }
+
+        $keybase = is_string($data['keybaseUsername'] ?? null) ? trim($data['keybaseUsername']) : '';
+        if (preg_match('/^[A-Za-z0-9_]{1,16}$/', $keybase) !== 1) {
+            $keybase = '';
+        }
+
+        return ['identity' => $signers[0], 'name' => $name, 'icon' => $icon, 'keybase' => $keybase];
     }
 
     /**
