@@ -954,6 +954,53 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
+     * The page-detail facts are on the SINGLE card only. A list card leaves
+     * the keys absent and runs none of their reads; the single card after it
+     * is the control that the same fault does fire.
+     */
+    public function testTheChainFactsAndTheIndexableFlagAreOnTheSingleCardOnly(): void
+    {
+        global $wpdb;
+        // The page rule joins the read model; create it when no earlier
+        // suite has, as the sibling suites do.
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $cards = Plugin::instance()->cardViewService();
+        $keys  = ['chain', 'chain_context', 'neighbours', 'also_listed', 'indexable'];
+
+        $single = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($single);
+        foreach ($keys as $key) {
+            self::assertArrayHasKey($key, $single, $key);
+        }
+        $chain = $wpdb->get_row("SELECT slug, name FROM `{$wpdb->prefix}bcc_chains` WHERE id = " . $this->chainId);
+        self::assertSame(['slug' => $chain->slug, 'name' => $chain->name], $single['chain'], 'a claimed page sends its chain');
+        self::assertTrue($single['indexable']);
+
+        // The reads behind those keys, by their own column names.
+        $GLOBALS['wpdb']->failQueriesMatching = '/AS kept_out|END AS unnamed/';
+        $before = $GLOBALS['wpdb']->injectedFailures;
+
+        $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, []);
+
+        self::assertIsArray($listed);
+        foreach ($keys as $key) {
+            self::assertArrayNotHasKey($key, $listed, $key);
+        }
+        self::assertSame($before, $GLOBALS['wpdb']->injectedFailures, 'a list card runs none of these reads');
+
+        $failed = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($failed, 'the card still answers');
+        self::assertNull($failed['chain'], 'a failed read is not guessed');
+        self::assertNull($failed['indexable'], 'null, never false');
+        self::assertGreaterThan($before, $GLOBALS['wpdb']->injectedFailures, 'the control: the fault does fire');
+    }
+
+    /**
      * `can_post_as_entity` reads the mirror row and post_author moves with the
      * claim flow. Neither may open the composer, or the write gate behind it.
      */

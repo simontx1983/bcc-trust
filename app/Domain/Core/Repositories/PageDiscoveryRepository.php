@@ -52,7 +52,7 @@ final class PageDiscoveryRepository
      * A scalar subquery, not a join, so a page with a duplicate validator
      * meta row is still listed once. The COUNT queries never carry it.
      */
-    private static function unnamedValidatorSql(): string
+    public static function unnamedValidatorSql(): string
     {
         global $wpdb;
         $validators = \BCC\Core\DB\DB::table('onchain_validators');
@@ -66,6 +66,18 @@ final class PageDiscoveryRepository
                   AND pm_named.meta_key = '_bcc_onchain_validator_id'
                 LIMIT 1
             ), 0)";
+    }
+
+    /**
+     * The same placeholder-name test as {@see self::unnamedValidatorSql()}
+     * (UNNAMED_MONIKER_SQL), for a validators table aliased `$alias`: true
+     * when the row's moniker is not a real name. One definition: a fetcher
+     * that adds another placeholder shape adds it to the constant, and every
+     * reader follows.
+     */
+    public static function unnamedMonikerSql(string $alias): string
+    {
+        return str_replace('v_named.', $alias . '.', self::UNNAMED_MONIKER_SQL);
     }
 
     /**
@@ -98,7 +110,7 @@ final class PageDiscoveryRepository
      *
      * @param array<int|float|string> $params the statement's values so far, in placeholder order
      */
-    private static function quietSql(array &$params): string
+    public static function quietSql(array &$params): string
     {
         $claims = \BCC\Core\DB\DB::table('onchain_claims');
         $roles  = \BCC\Trust\Onchain\Services\PageClaimRolePolicy::OWNER_ROLES;
