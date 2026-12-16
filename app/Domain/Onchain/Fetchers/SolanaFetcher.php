@@ -1741,21 +1741,22 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $chainId  = (int) $this->chain->id;
         $body     = wp_json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params]);
 
+        $options = ['label' => 'Solana RPC ' . $method, 'chain_id' => $chainId, 'outcome' => $outcome];
+        if ($breakerFree) {
+            // NO chain id: ApiRetry then has no breaker to charge or credit,
+            // so an optional read (the validator names) that a provider
+            // refuses cannot rest the chain the index run depends on. One
+            // retry only.
+            $options['chain_id']    = 0;
+            $options['max_retries'] = 1;
+        }
+
         $response = ApiRetry::post($this->rpcUrl(), [
             'timeout'   => self::HTTP_TIMEOUT,
             'headers'   => ['Content-Type' => 'application/json'],
             'body'      => $body,
             'sslverify' => true,
-        ], [
-            'label'    => 'Solana RPC ' . $method,
-            // A breaker-free call has NO chain id: ApiRetry then has no
-            // breaker to charge or credit, so an optional read (the validator
-            // names) that a provider refuses cannot rest the chain the index
-            // run depends on. One retry only.
-            'chain_id'    => $breakerFree ? 0 : $chainId,
-            'max_retries' => $breakerFree ? 1 : ApiRetry::DEFAULT_MAX_RETRIES,
-            'outcome'     => $outcome,
-        ]);
+        ], $options);
 
         if (is_wp_error($response)) {
             \BCC\Core\Log\Logger::error('[Solana Fetcher] RPC error for ' . $method . ': ' . $response->get_error_message());
