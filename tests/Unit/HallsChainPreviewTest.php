@@ -144,6 +144,12 @@ final class HallsChainPreviewTest extends TestCase
         self::assertSame(12, $v['id']);
         self::assertSame(942, $v['delegator_count']);
         self::assertSame(1, $v['voting_power_rank']);
+
+        foreach (['jailed', 'inactive'] as $status) {
+            $out = HallsService::previewFromRows([self::validatorRow(['status' => $status])], [], 'cosmos')['validators'][0];
+            self::assertNull($out['voting_power_rank'], "a {$status} validator is shown with no rank");
+            self::assertSame($v['commission_rate'], $out['commission_rate'], 'only the rank is left out');
+        }
         // Stake stays a STRING on purpose — it exceeds float precision.
         self::assertSame('67355405.19476300', $v['total_stake']);
     }

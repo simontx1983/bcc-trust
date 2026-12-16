@@ -493,6 +493,10 @@ final class HallsService
     {
         $validators = [];
         foreach ($validatorRows as $v) {
+            // Only an active validator is shown with a rank. A jailed one is
+            // still listed here, with whatever rank it last held left out.
+            $unranked = in_array((string) ($v->status ?? ''), ['inactive', 'jailed'], true);
+
             // Preview rows are already filtered for a stale chain and for
             // unlisted rows (previewValidatorRows), so none is hidden here.
             $signed = ValidatorStatusProjection::servedUptime($v, $chainType, false);
@@ -505,7 +509,7 @@ final class HallsService
                 'total_stake'       => self::nonEmptyString($v->total_stake ?? null),
                 'delegator_count'   => isset($v->delegator_count) ? (int) $v->delegator_count : null,
                 'uptime_30d'        => $signed['percent'] !== null ? self::nonEmptyString($v->uptime_30d ?? null) : null,
-                'voting_power_rank' => isset($v->voting_power_rank) ? (int) $v->voting_power_rank : null,
+                'voting_power_rank' => !$unranked && isset($v->voting_power_rank) ? (int) $v->voting_power_rank : null,
                 'commission_rate'   => self::nonEmptyString($v->commission_rate ?? null),
             ];
         }

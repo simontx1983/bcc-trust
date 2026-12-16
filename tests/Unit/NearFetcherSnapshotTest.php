@@ -72,9 +72,26 @@ final class NearFetcherSnapshotTest extends TestCase
 
         self::assertSame('alpha.poolv1.near', $first['operator_address']);
         self::assertSame('beta.poolv1.near', $second['operator_address']);
-        self::assertSame(1, $first['voting_power_rank']);
-        self::assertSame(1, $second['voting_power_rank'], 'Single-validator mapping retains its existing rank behavior.');
+        self::assertArrayNotHasKey('voting_power_rank', $first, 'one validator alone has no rank to report');
+        self::assertArrayNotHasKey('voting_power_rank', $second);
         self::assertSame([self::ENDPOINT], \BccWire::$urls);
+    }
+
+    public function testOnlyTheWholeListCarriesAStakeRank(): void
+    {
+        \BccWire::$always = self::snapshot([
+            self::validator('small.poolv1.near', '1000000000000000000000000'),
+            self::validator('large.poolv1.near', '9000000000000000000000000'),
+        ]);
+        $fetcher = self::fetcher();
+
+        $list = array_column($fetcher->fetch_all_validators(), 'voting_power_rank', 'operator_address');
+        self::assertSame(['large.poolv1.near' => 1, 'small.poolv1.near' => 2], $list);
+
+        foreach (['small.poolv1.near', 'large.poolv1.near'] as $account) {
+            self::assertArrayNotHasKey('voting_power_rank', $fetcher->fetch_validator($account), $account);
+            self::assertArrayNotHasKey('voting_power_rank', $fetcher->enrich_validator($account), $account);
+        }
     }
 
     public function testSnapshotIsScopedToBothChainAndConfiguredEndpoint(): void
