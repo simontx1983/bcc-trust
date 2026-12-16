@@ -143,7 +143,7 @@ final class CollectionImageGatewayTest extends TestCase
             (object) ['id' => 1, 'collection_name' => 'A', 'image_url' => self::CANON, 'contract_address' => '0xa'],
             (object) ['id' => 2, 'collection_name' => 'B', 'image_url' => 'https://cdn.example/b.png', 'contract_address' => '0xb'],
             (object) ['id' => 3, 'collection_name' => 'C', 'image_url' => '', 'contract_address' => '0xc'],
-        ]);
+        ], 'cosmos');
 
         self::assertSame(self::PRESENTED, $out['collections'][0]['image_url']);
         self::assertSame(self::CANON, $out['collections'][0]['image_fallback_url']);

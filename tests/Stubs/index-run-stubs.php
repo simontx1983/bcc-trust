@@ -267,6 +267,16 @@ namespace BCC\Trust\Onchain\Support {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    if (!class_exists(__NAMESPACE__ . '\\ValidatorPageFacts', false)) {
+        final class ValidatorPageFacts
+        {
+            public static function bumpGeneration(): void
+            {
+                \IndexRunRecorder::record('pageFacts.bumpGeneration');
+            }
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\EnrichmentScheduler', false)) {
         final class EnrichmentScheduler
         {
