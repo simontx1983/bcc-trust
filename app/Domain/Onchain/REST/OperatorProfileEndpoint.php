@@ -491,7 +491,7 @@ final class OperatorProfileEndpoint
      */
     private static function profileForWire(?array $profile): ?array
     {
-        if ($profile === null) {
+        if ($profile === null || !OperatorProfileRepository::hasContent($profile)) {
             return null;
         }
 

@@ -7,6 +7,7 @@ namespace BCC\Trust\Onchain\Tests\Unit;
 use BCC\Trust\Core\Services\Admin\ModerationService;
 use BCC\Trust\Onchain\REST\OperatorProfileEndpoint;
 use PHPUnit\Framework\Attributes\CoversNothing;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -137,6 +138,53 @@ final class OperatorProfileTakedownTest extends TestCase
         self::assertSame([], \TakedownWorld::$audit);
     }
 
+    /** @return array<string, array{string, string}> post key, the write it must make */
+    public static function moderationButtons(): array
+    {
+        return [
+            'Hide' => ['hide_operator_profile', 'hide'],
+            'Show' => ['show_operator_profile', 'unhide'],
+        ];
+    }
+
+    #[DataProvider('moderationButtons')]
+    public function testEachModerationButtonGoesItsOwnWay(string $postKey, string $write): void
+    {
+        require_once __DIR__ . '/../Stubs/moderation-router-wp-stubs.php';
+        require_once dirname(__DIR__, 2) . '/includes/admin/moderation.php';
+        $_POST = [$postKey => '1', 'user_id' => '7'];
+        // The router runs the action and then draws a view, which needs a
+        // whole wp-admin. The action is what is under test.
+        $_GET = ['user_id' => '7'];
+
+        ob_start();
+        try {
+            bcc_trust_render_moderation();
+        } catch (\Error) {
+        } finally {
+            ob_end_clean();
+            $_POST = [];
+            $_GET  = [];
+        }
+
+        self::assertSame([[$write, 7]], \TakedownWorld::$writes);
+    }
+
+    public function testARowWithNothingInItIsNoProfile(): void
+    {
+        $empty = self::profile('2026-12-10 08:30:00');
+        foreach (['brand_name', 'bio', 'website_url'] as $field) {
+            $empty[$field] = '';
+        }
+        $empty['logo_attachment_id'] = null;
+        \TakedownWorld::$profile = $empty;
+
+        $data = $this->read();
+
+        self::assertNull($data['profile']);
+        self::assertSame('2026-12-10T08:30:00Z', $data['hidden_at'], 'the take-down is still reported');
+    }
+
     // ── The wp-admin panel ──────────────────────────────────────────────
 
     /**
@@ -172,6 +220,7 @@ final class OperatorProfileTakedownTest extends TestCase
         self::assertStringContainsString('name="hide_operator_profile"', $showing);
         self::assertStringNotContainsString('name="show_operator_profile"', $showing);
         self::assertStringContainsString('value="bcc_trust_moderation"', $showing);
+        self::assertStringContainsString('delete it in the Media Library', $showing);
 
         $hidden = $this->panel(self::profile('2026-12-10 08:30:00'));
         self::assertStringContainsString('name="show_operator_profile"', $hidden);

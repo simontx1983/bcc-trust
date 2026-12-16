@@ -596,6 +596,7 @@ function bcc_trust_render_operator_profile_panel( int $user_id, ?array $profile,
                 Showing on this operator's validator pages.
             <?php endif; ?>
         </strong></p>
+        <p>Hiding does not delete the logo file, so its direct address keeps working. To remove a picture for good, delete it in the Media Library.</p>
         <p>What the operator has saved now:</p>
         <table class="form-table">
             <?php foreach ( $labels as $field => $label ): ?>

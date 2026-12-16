@@ -94,6 +94,24 @@ final class OperatorProfileRepository
     }
 
     /**
+     * Whether a saved row holds any text or a logo. A take-down on its own is
+     * not content: hiding an operator who only has page overrides leaves a
+     * row with nothing in it.
+     *
+     * @param array<string, mixed> $profile
+     */
+    public static function hasContent(array $profile): bool
+    {
+        foreach (self::PROFILE_FIELDS as $field) {
+            if (($profile[$field] ?? '') !== '') {
+                return true;
+            }
+        }
+
+        return ($profile['logo_attachment_id'] ?? null) !== null;
+    }
+
+    /**
      * @param list<int> $pageIds
      * @return array<int, array<string, string|null>> keyed by page id
      */
@@ -183,8 +201,15 @@ final class OperatorProfileRepository
         $profilesTable  = TableRegistry::operatorProfiles();
         $overridesTable = TableRegistry::operatorProfileOverrides();
 
+        // A probe that could not run is not a missing table: the take-down is
+        // in that table.
+        $profilesExist = TableRegistry::existsOrUnknown($profilesTable);
+        if ($profilesExist === null) {
+            return [];
+        }
+
         $profiles = [];
-        if (TableRegistry::exists($profilesTable)) {
+        if ($profilesExist) {
             $profileIds  = array_keys($userIds);
             $profilePh   = implode(',', array_fill(0, count($profileIds), '%d'));
             $profileCols = implode(', ', self::PROFILE_COLUMNS);
@@ -249,6 +274,9 @@ final class OperatorProfileRepository
         $resolved = [];
         foreach ($pairs as $pageId => $userId) {
             $profile = $profiles[$userId] ?? null;
+            if ($profile !== null && !self::hasContent($profile)) {
+                $profile = null;
+            }
             $override = $overrides[$pageId] ?? null;
             if ($profile === null && $override === null) {
                 continue;

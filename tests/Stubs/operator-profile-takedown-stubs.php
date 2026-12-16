@@ -68,6 +68,27 @@ namespace {
     }
 }
 
+namespace BCC\Trust\Core {
+    /** Only what the moderation router needs before it picks a view. */
+    final class Plugin
+    {
+        public static function instance(): self
+        {
+            return new self();
+        }
+
+        public function moderationService(): object
+        {
+            return new class {
+                public function setOperatorProfileHidden(int $userId, bool $hidden): void
+                {
+                    \TakedownWorld::$writes[] = [$hidden ? 'hide' : 'unhide', $userId];
+                }
+            };
+        }
+    }
+}
+
 namespace BCC\Core\Permissions {
     final class Permissions
     {
@@ -113,6 +134,18 @@ namespace BCC\Trust\Onchain\Repositories {
     final class OperatorProfileRepository
     {
         public const PROFILE_FIELDS = ['brand_name', 'bio', 'website_url', 'x_url', 'discord_url', 'telegram_url'];
+
+        /** @param array<string, mixed> $profile */
+        public static function hasContent(array $profile): bool
+        {
+            foreach (self::PROFILE_FIELDS as $field) {
+                if (($profile[$field] ?? '') !== '') {
+                    return true;
+                }
+            }
+
+            return ($profile['logo_attachment_id'] ?? null) !== null;
+        }
 
         /** @return array<string, mixed>|null */
         public function findProfileForUser(int $userId): ?array

@@ -157,6 +157,19 @@ final class OperatorProfileTakedownIntegrationTest extends TestCase
 
         self::assertTrue($this->repo->unhide(self::OPERATOR));
         self::assertSame('Page only.', $this->public()[self::PAGE_ONE]['bio']);
+        self::assertSame([self::PAGE_ONE], array_keys($this->public()), 'the empty row left behind shows nowhere');
+    }
+
+    public function testATableThatCannotBeProbedShowsNoProfile(): void
+    {
+        $this->seed();
+        self::assertTrue($this->repo->hide(self::OPERATOR));
+        $table = TableRegistry::operatorProfiles();
+        (new \ReflectionProperty(TableRegistry::class, 'existsMemo'))->setValue(null, []);
+        wp_cache_delete('exists_' . $table, (string) (new \ReflectionClassConstant(TableRegistry::class, 'EXISTS_CACHE_GROUP'))->getValue());
+        $GLOBALS['wpdb']->failQueriesMatching = '/^SHOW TABLES LIKE .*operator_profiles\'/';
+
+        self::assertSame([], $this->public());
     }
 
     public function testASuspendedOperatorIsLeftOutUntilTheSuspensionEnds(): void
