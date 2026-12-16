@@ -69,13 +69,16 @@ final class DelegatorCountFailSafeTest extends TestCase
     /** Reach the private fetch seam without going through a full enrichment. */
     private function fetchCount(?int $previous): ?int
     {
-        $m = new \ReflectionMethod(CosmosFetcher::class, 'fetchDelegatorCount');
+        $m = new \ReflectionMethod(CosmosFetcher::class, 'readDelegatorCount');
         $m->setAccessible(true);
 
-        /** @var int|null $out */
-        $out = $m->invoke($this->fetcher(), self::VALOPER, $previous);
+        /** @var int|null $read */
+        $read = $m->invoke($this->fetcher(), self::VALOPER);
 
-        return $out;
+        // The fallback to the stored value is the SAME one the enrichment
+        // makes (DelegatorCount::resolve), so these scenarios still pin the
+        // stored number an unusable read leaves behind.
+        return DelegatorCount::resolve($read, $previous);
     }
 
     private function charges(): int

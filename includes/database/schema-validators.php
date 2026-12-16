@@ -38,6 +38,7 @@ function bcc_onchain_create_validators_table(): void {
         total_stake DECIMAL(30,8) DEFAULT NULL,
         self_stake DECIMAL(30,8) DEFAULT NULL,
         delegator_count INT UNSIGNED DEFAULT NULL,
+        delegator_count_at DATETIME DEFAULT NULL,
         uptime_30d DECIMAL(5,2) DEFAULT NULL,
         jailed_count INT UNSIGNED DEFAULT 0,
         voting_power_rank INT UNSIGNED DEFAULT NULL,
