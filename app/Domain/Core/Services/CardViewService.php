@@ -1777,6 +1777,8 @@ final class CardViewService
      * @return array{
      *     status: string,
      *     uptime_30d: float|null,
+     *     uptime_window_blocks: int|null,
+     *     uptime_missed_blocks: int|null,
      *     commission_rate: float|null,
      *     voting_power_rank: int|null,
      *     total_stake: string|null,

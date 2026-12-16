@@ -23,6 +23,9 @@ if (!defined('ABSPATH')) {
  *     delegator_count: string|null,
  *     delegator_count_at: string|null,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     jailed_count: string|null,
  *     voting_power_rank: string|null,
  *     fetched_at: string,
@@ -84,6 +87,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -108,6 +114,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -178,7 +187,8 @@ final class ValidatorRepository
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
                  commission_rate, total_stake, self_stake, delegator_count, delegator_count_at,
-                 uptime_30d, jailed_count, voting_power_rank, fetched_at, expires_at,
+                 uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
+                 jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
 
@@ -512,7 +522,8 @@ final class ValidatorRepository
         // for it. Both SELECTs below share this list.
         $selectCols =
             "v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name,
-             v.operator_address, v.status, v.uptime_30d, v.commission_rate,
+             v.operator_address, v.status, v.uptime_30d, v.uptime_at,
+             v.uptime_window_blocks, v.uptime_missed_blocks, v.commission_rate,
              v.voting_power_rank, v.total_stake, v.self_stake,
              v.delegator_count, v.jailed_count, v.fetched_at, v.logo_url,
              v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at,
@@ -641,9 +652,16 @@ final class ValidatorRepository
             'wallet_link_id'   => $walletLinkId,
             'operator_address' => $data['operator_address'],
             'chain_id'         => (int) $data['chain_id'],
-            'moniker'          => isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null,
         ];
-        $format = ['%d', '%s', '%d', '%s'];
+        $format = ['%d', '%s', '%d'];
+
+        // `keep_moniker`: a fetcher whose names could not be read this run
+        // (Solana) asks for a stored moniker to be left exactly as it is. A
+        // NEW row still starts from the moniker it sent.
+        if (!($existing !== null && ($data['keep_moniker'] ?? false) === true)) {
+            $row['moniker'] = isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null;
+            $format[]       = '%s';
+        }
 
         // A fetch that could not read the status leaves it out (the Polkadot
         // single-validator call keeps only the values it can map). An UPDATE
@@ -694,6 +712,13 @@ final class ValidatorRepository
             $format[]                  = '%s';
         }
 
+        // The signing figure's window, missed count and clock (see
+        // uptimeColumns()). wpdb writes a null value as NULL.
+        foreach (self::uptimeColumns($data, $row['fetched_at']) as $col => $val) {
+            $row[$col] = $val;
+            $format[]  = '%s';
+        }
+
         if ($existing !== null) {
             if ($wpdb->update($table, $row, ['id' => $existing], $format, ['%d']) === false) {
                 return false;
@@ -740,11 +765,28 @@ final class ValidatorRepository
             'identity'         => '%s',
         ];
 
+        // `keep_moniker` (see upsert()): the fetcher could not read names this
+        // call, so the moniker it carries is a placeholder. This is an UPDATE
+        // of an existing row, so the stored moniker is simply left alone.
+        $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
         foreach ($enrichable as $col => $fmt) {
+            if ($col === 'moniker' && $keepMoniker) {
+                continue;
+            }
             if (isset($data[$col])) {
                 $sets[]   = "{$col} = {$fmt}";
                 $params[] = $data[$col];
             }
+        }
+
+        foreach (self::uptimeColumns($data, current_time('mysql', true)) as $col => $val) {
+            if ($val === null) {
+                $sets[] = "{$col} = NULL";
+                continue;
+            }
+            $sets[]   = "{$col} = %s";
+            $params[] = $val;
         }
 
         if (empty($sets)) {
@@ -796,6 +838,44 @@ final class ValidatorRepository
     {
         return ($data['delegator_count_read'] ?? false) === true
             && isset($data['delegator_count']);
+    }
+
+    /**
+     * The signing figure's columns to write beside `uptime_30d`:
+     *  - the fetcher measured it this call (`uptime_read`): the block window it
+     *    covers, the missed count, and `uptime_at` = $now;
+     *  - there is nothing to measure (`uptime_clear`): all four NULL;
+     *  - otherwise nothing, so the stored figure and its clock stay.
+     *
+     * `uptime_30d` itself is written by the callers' own value handling, which
+     * also serves fetchers that report no block window (NEAR).
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, int|string|null>
+     */
+    private static function uptimeColumns(array $data, string $now): array
+    {
+        if (($data['uptime_clear'] ?? false) === true) {
+            return [
+                'uptime_30d'           => null,
+                'uptime_at'            => null,
+                'uptime_window_blocks' => null,
+                'uptime_missed_blocks' => null,
+            ];
+        }
+
+        if (
+            ($data['uptime_read'] ?? false) !== true
+            || !isset($data['uptime_30d'], $data['uptime_window_blocks'], $data['uptime_missed_blocks'])
+        ) {
+            return [];
+        }
+
+        return [
+            'uptime_at'            => $now,
+            'uptime_window_blocks' => (int) $data['uptime_window_blocks'],
+            'uptime_missed_blocks' => (int) $data['uptime_missed_blocks'],
+        ];
     }
 
     /** Rows per statement when stamping last_indexed_at. */
@@ -969,6 +1049,12 @@ final class ValidatorRepository
                 : null;
             $sqlVoteNew  = $voteAccount !== null ? $wpdb->prepare('%s', $voteAccount) : 'NULL';
 
+            // A fetcher whose names could not be read this run (Solana) sends
+            // `keep_moniker`: a stored moniker is then neither compared nor
+            // rewritten, so a failed, refused or empty names read can never
+            // blank a stored name. A NEW row still starts from its moniker.
+            $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
             if ($prev === null) {
                 // ── NEW ─────────────────────────────────────────────────
                 $jitterSec        = crc32($addr) & 0x3FFF;
@@ -1007,7 +1093,7 @@ final class ValidatorRepository
             }
 
             // ── EXISTING: check if anything the indexer owns has changed ─
-            $changed = ($data['moniker'] ?? null)           !== ($prev->moniker ?? null)
+            $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
                 || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
                 || round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2)
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
@@ -1049,6 +1135,12 @@ final class ValidatorRepository
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
 
+            // The moniker is stranger-written text, so it goes through the
+            // outer prepare() as an ARGUMENT, never spliced in as a fragment
+            // (a `%` in a name must not become a placeholder). Keeping it is
+            // writing the stored value back.
+            $monikerToWrite = $keepMoniker ? ($prev->moniker ?? null) : ($data['moniker'] ?? null);
+
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$table}
                  SET moniker             = %s,
@@ -1063,7 +1155,7 @@ final class ValidatorRepository
                      enrichment_attempts = 0,
                      retry_after         = NULL
                  WHERE id = %d",
-                $data['moniker'] ?? null,
+                $monikerToWrite,
                 $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
                 $now,
@@ -1775,6 +1867,10 @@ final class ValidatorRepository
      * @return object{
      *     status: string,
      *     uptime_30d: string|null,
+     *     uptime_at: string|null,
+     *     uptime_window_blocks: string|null,
+     *     uptime_missed_blocks: string|null,
+     *     chain_type: string,
      *     commission_rate: string|null,
      *     voting_power_rank: string|null,
      *     total_stake: string|null,
@@ -1801,7 +1897,8 @@ final class ValidatorRepository
         $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         $selectCols =
-            "v.status, v.uptime_30d, v.commission_rate, v.voting_power_rank,
+            "v.status, v.uptime_30d, v.uptime_at, v.uptime_window_blocks,
+             v.uptime_missed_blocks, c.chain_type, v.commission_rate, v.voting_power_rank,
              v.total_stake, v.self_stake, v.delegator_count, v.jailed_count,
              v.fetched_at, c.slug AS chain_slug, c.name AS chain_name, v.chain_id,
              v.last_indexed_at";
@@ -1810,6 +1907,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,
@@ -1843,6 +1944,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,

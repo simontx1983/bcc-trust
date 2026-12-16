@@ -603,6 +603,68 @@ final class PagePostsIntegrationTest extends TestCase
         self::assertGreaterThan(0, $GLOBALS['wpdb']->silentFailures);
     }
 
+    /**
+     * F-518 on real item shapes: the permalink of a member's post follows
+     * that member's search opt-out, a post made through a page included.
+     */
+    public function testThePermalinkSaysWhetherItsPageMayBeIndexed(): void
+    {
+        global $wpdb;
+
+        // This suite's PeepSo user table has no role column; the rule reads one.
+        $users = $wpdb->prefix . 'peepso_users';
+        if ($wpdb->get_var($wpdb->prepare(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s',
+            $users,
+            'usr_role'
+        )) === null) {
+            self::assertNotFalse($wpdb->query("ALTER TABLE {$users} ADD COLUMN usr_role VARCHAR(20) NOT NULL DEFAULT 'member'"), $wpdb->last_error);
+        }
+
+        $members = [self::OPERATOR, self::STRANGER];
+        try {
+            // Listed members first: a handle is memoized for the request once
+            // read, and these rows are written past the hooks that reset it.
+            foreach ($members as $userId) {
+                $this->removeListedMember($userId);
+                self::assertNotFalse($wpdb->insert($wpdb->users, [
+                    'ID' => $userId, 'user_login' => 'permalink_' . $userId,
+                    'user_email' => $userId . '@example.test', 'display_name' => 'Permalink ' . $userId,
+                ]), $wpdb->last_error);
+                self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => 'bcc_handle', 'meta_value' => 'permalink-' . $userId]), $wpdb->last_error);
+                self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_users', ['usr_id' => $userId]), $wpdb->last_error);
+            }
+
+            $acts = [
+                self::OPERATOR => $this->postedActId(self::OPERATOR, self::PAGE_A),
+                self::STRANGER => $this->postedActId(self::STRANGER),
+            ];
+            $indexable = static fn (int $actId): mixed => (new FeedEndpoint())
+                ->feedItem(new \WP_REST_Request(['id' => $actId]))->get_data()['data']['indexable'] ?? 'absent';
+            $GLOBALS['__bcc_current_user'] = 0;
+
+            foreach ($acts as $userId => $actId) {
+                self::assertTrue($indexable($actId), "member {$userId}, listed");
+
+                self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => 'peepso_is_hide_profile_from_user_listing', 'meta_value' => '1']), $wpdb->last_error);
+                self::assertFalse($indexable($actId), "member {$userId}, opted out");
+            }
+        } finally {
+            foreach ($members as $userId) {
+                $this->removeListedMember($userId);
+            }
+        }
+    }
+
+    private function removeListedMember(int $userId): void
+    {
+        global $wpdb;
+
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d", $userId));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE ID = %d", $userId));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id = %d", $userId));
+    }
+
     /** A read that did not run is not "this post does not exist". */
     public function testAFailedPermalinkReadIsA503NotA404(): void
     {

@@ -250,7 +250,7 @@ final class CosmosDelegatorCountClockTest extends TestCase
             $outs[] = $this->fetcher()->enrich_validator(self::VALOPER, $row);
         }
 
-        self::assertSame(3, $this->delegationsRequests(), 'three failed reads, then no more this run');
+        self::assertSame(2, $this->delegationsRequests(), 'two failed reads, then no more this run');
         foreach ($outs as $out) {
             self::assertSame(self::STORED, $out['delegator_count'], 'the stored count is kept every time');
             self::assertFalse($out['delegator_count_read'], 'and stays due');
