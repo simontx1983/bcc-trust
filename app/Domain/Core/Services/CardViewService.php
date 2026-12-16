@@ -1777,8 +1777,14 @@ final class CardViewService
      *     self_stake: string|null,
      *     delegator_count: int|null,
      *     jailed_count: int|null,
-     *     last_fetched_at: string|null
+     *     last_fetched_at: string|null,
+     *     chain: array{slug: string, name: string}|null
      * }|null
+     *
+     * `chain` is the chain THESE figures belong to, on every validator card,
+     * list cards and claimed pages included. Two figures mean different
+     * things by chain (`jailed_count` is a lockout mark on a Cosmos-type
+     * chain and slash points on THORChain), so a client needs it to name them.
      *
      * `$validatorRows` (when non-null) is the page's slice of the
      * PageCardPrefetcher batch — its first row replaces the
@@ -1800,7 +1806,16 @@ final class CardViewService
             return null;
         }
 
-        return ValidatorSignalsComposer::compose($row);
+        $signals = ValidatorSignalsComposer::compose($row);
+        $slug    = (string) $row->chain_slug;
+
+        // Read off the row the figures came from, so on a page backed by
+        // several chains the two cannot name different validators.
+        $signals['chain'] = $slug !== ''
+            ? ['slug' => $slug, 'name' => (string) $row->chain_name]
+            : null;
+
+        return $signals;
     }
 
     /**
