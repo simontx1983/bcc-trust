@@ -740,7 +740,15 @@ final class ValidatorRepository
             'identity'         => '%s',
         ];
 
+        // `keep_moniker` (see upsert()): the fetcher could not read names this
+        // call, so the moniker it carries is a placeholder. This is an UPDATE
+        // of an existing row, so the stored moniker is simply left alone.
+        $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
         foreach ($enrichable as $col => $fmt) {
+            if ($col === 'moniker' && $keepMoniker) {
+                continue;
+            }
             if (isset($data[$col])) {
                 $sets[]   = "{$col} = {$fmt}";
                 $params[] = $data[$col];

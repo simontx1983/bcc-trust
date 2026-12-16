@@ -104,6 +104,19 @@ final class SolanaValidatorNamesTest extends TestCase
             'www link'                 => ['www.evil.example', null],
             'non ascii kept'           => ['Validator Ünïcode 日本', 'Validator Ünïcode 日本'],
             'invalid utf8'             => ["Bad\xC3\x28Name", null],
+            'hangul filler removed'    => ["Real\u{3164}", 'Real'],
+            'halfwidth filler removed' => ["Re\u{FFA0}al\u{115F}\u{1160}", 'Real'],
+            'only fillers'             => ["\u{3164}\u{115F}\u{1160}\u{FFA0}", null],
+            'grapheme joiner removed'  => ["Re\u{034F}al", 'Real'],
+            'variation selector'       => ["Real\u{FE0F}\u{E0100}", 'Real'],
+            'braille blank only'       => ["\u{2800}\u{2800}", null],
+            'percent bytes removed'    => ['Real%20%2%200Name', 'RealName'],
+            'a suffix of its own'      => ['Real (Iden...aaaa)', 'Real'],
+            'a suffix, ellipsis char'  => ["Real \u{FF08}Iden\u{2026}aaaa\u{FF09}", 'Real'],
+            'two suffixes'             => ['Real (ab..cd) [Iden...aaaa]', 'Real'],
+            'nothing but a suffix'     => ['(Iden...aaaa)', null],
+            'ordinary brackets kept'   => ['Real (EU)', 'Real (EU)'],
+            'a bare domain kept'       => ['Stakewiz.com', 'Stakewiz.com'],
         ];
     }
 
@@ -120,11 +133,46 @@ final class SolanaValidatorNamesTest extends TestCase
         self::assertSame(Names::MAX_LENGTH, mb_strlen((string) $out));
     }
 
-    public function testCleanKeepsHtmlAsTextForTheOutputLayerToEscape(): void
+    public function testCleanDropsAngleBracketsAndKeepsOtherPunctuation(): void
     {
-        // Escaping is the output layer's job. The name is stored as text, not
-        // as markup; stripping would corrupt a legitimate "A&B Staking".
-        self::assertSame('A&B <Staking>', Names::clean('A&B <Staking>'));
+        // One writer sanitizes and one does not: with no angle brackets both
+        // store the same text. A legitimate "A&B Staking" stays as written.
+        self::assertSame('A&B Staking', Names::clean('A&B <Staking>'));
+    }
+
+    public function testANameThatDiffersOnlyByABlankCharacterIsShared(): void
+    {
+        $a = 'AAAA1111111111111111111111111111111111aaaa';
+        $b = 'BBBB2222222222222222222222222222222222bbbb';
+
+        $out = Names::resolve([$a => 'Real', $b => "Real\u{3164}"], [$a, $b]);
+
+        self::assertSame('Real (AAAA...aaaa)', $out['monikers'][$a]);
+        self::assertSame('Real (BBBB...bbbb)', $out['monikers'][$b]);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function forgedSuffixes(): array
+    {
+        return [
+            'the exact form'       => ['Real (AAAA...aaaa)'],
+            'with a trailing dot'  => ['Real (AAAA...aaaa).'],
+            'other dots'           => ["Real (AAAA\u{00B7}\u{00B7}\u{00B7}aaaa)"],
+            'no brackets'          => ['Real AAAA...aaaa'],
+        ];
+    }
+
+    #[DataProvider('forgedSuffixes')]
+    public function testAThirdNameCannotDisplayAsAGenuineMarkedName(string $forged): void
+    {
+        $a = 'AAAA1111111111111111111111111111111111aaaa';
+        $b = 'BBBB2222222222222222222222222222222222bbbb';
+        $c = 'CCCC3333333333333333333333333333333333cccc';
+
+        $out = Names::resolve([$a => 'Real', $b => 'Real', $c => $forged], [$a, $b, $c]);
+
+        self::assertSame('Real (AAAA...aaaa)', $out['monikers'][$a]);
+        self::assertStringEndsWith(' (CCCC...cccc)', $out['monikers'][$c], 'the copy carries its OWN address');
     }
 
     // ── resolve ──────────────────────────────────────────────────────────

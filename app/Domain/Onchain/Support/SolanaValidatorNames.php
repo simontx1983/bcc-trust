@@ -21,14 +21,17 @@ namespace BCC\Trust\Onchain\Support;
  *    account that is not a one-signer validator-info account is skipped.
  *
  *  - {@see clean()}: make one name displayable, or refuse it. Control,
- *    zero-width and bidirectional-override characters are removed (they let a
- *    name print as something else, or reorder the text around it), whitespace
+ *    zero-width, bidirectional-override and other blank-drawing characters are
+ *    removed (they let a name print as something else, reorder the text around
+ *    it, or look empty), so are angle brackets and a trailing shortened-address
+ *    group (that form is how THIS class marks a shared name), whitespace
  *    collapses, the length is capped, and a name that is an address or a link
  *    is refused. NOT a verification of anything.
  *
  *  - {@see resolve()}: when two or more identities publish the same name, EVERY
  *    one of them is shown with its short address, none is hidden. Hiding the
- *    duplicates would let a copycat blank the original.
+ *    duplicates would let a copycat blank the original. A name written to look
+ *    like one of those marked names is marked too.
  *
  * ── WHAT THE COMPARISON COVERS ──────────────────────────────────────────
  * Names are compared after Unicode compatibility folding (when the intl
@@ -51,6 +54,19 @@ final class SolanaValidatorNames
 
     /** Longest name kept. The chain's own limit is the same order of size. */
     public const MAX_LENGTH = 64;
+
+    /**
+     * Characters that draw nothing but are NOT in the control or format
+     * classes (some count as letters or marks), as a character-class body:
+     * combining grapheme joiner, Hangul and Khmer fillers, Mongolian and other
+     * variation selectors, braille blank, blank hieroglyphs, tag characters.
+     */
+    private const BLANK = '\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2800}'
+        . '\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{13441}\x{13442}\x{E0000}-\x{E0FFF}';
+
+    /** A trailing bracketed group holding an ellipsis: the shortened-address form. */
+    private const TRAILING_FRAGMENT =
+        '/\s*\p{Ps}[^\p{Ps}\p{Pe}]*(?:\.{2,}|[\x{2025}\x{2026}\x{22EF}])[^\p{Ps}\p{Pe}]*\p{Pe}$/u';
 
     /**
      * Look-alikes folded together for the collision test only. Lower case,
@@ -169,15 +185,24 @@ final class SolanaValidatorNames
      *
      * Refuses: invalid UTF-8; an empty result once stripped; a name that is an
      * address (base58, 32-44 characters, no spaces); a name that is, or
-     * contains, a link.
+     * contains, a URL with a scheme or `www.` (a bare domain such as
+     * `name.com` is shown as plain text: operators use it as their name).
+     *
+     * Angle brackets and percent-encoded bytes are removed so that every
+     * writer stores the same text, whether or not it sanitizes.
      */
     public static function clean(string $raw): ?string
     {
         // preg with /u fails on invalid UTF-8 (returns null): refuse it whole.
-        $stripped = preg_replace('/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}]+/u', '', $raw);
+        $stripped = preg_replace('/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}' . self::BLANK . ']+/u', '', $raw);
         if (!is_string($stripped)) {
             return null;
         }
+
+        $stripped = str_replace(['<', '>'], '', $stripped);
+        do {
+            $stripped = (string) preg_replace('/%[a-f0-9]{2}/i', '', $stripped, -1, $removed);
+        } while ($removed > 0);
 
         $collapsed = preg_replace('/\p{Z}+/u', ' ', $stripped);
         if (!is_string($collapsed)) {
@@ -190,6 +215,10 @@ final class SolanaValidatorNames
         }
 
         $name = trim(mb_substr($name, 0, self::MAX_LENGTH, 'UTF-8'));
+        // After the cap, so that cutting a longer name cannot leave one behind.
+        do {
+            $name = trim((string) preg_replace(self::TRAILING_FRAGMENT, '', $name, -1, $removed));
+        } while ($removed > 0);
         if ($name === '') {
             return null;
         }
@@ -259,6 +288,19 @@ final class SolanaValidatorNames
             $groups[self::skeleton($name)][] = $identity;
         }
 
+        // How the marked forms of the shared names compare. A name published
+        // by one identity only, but written to look like one of them, is
+        // marked as well.
+        $marked = [];
+        foreach ($groups as $skeleton => $members) {
+            if ($skeleton === '' || count($members) === 1) {
+                continue;
+            }
+            foreach ($members as $identity) {
+                $marked[self::skeleton(self::withShortAddress($cleaned[$identity], $identity))] = true;
+            }
+        }
+
         $monikers = [];
         $shared   = 0;
         foreach ($groups as $skeleton => $members) {
@@ -267,7 +309,7 @@ final class SolanaValidatorNames
                 $rejected += count($members);
                 continue;
             }
-            if (count($members) === 1) {
+            if (count($members) === 1 && !isset($marked[$skeleton])) {
                 $monikers[$members[0]] = $cleaned[$members[0]];
                 continue;
             }

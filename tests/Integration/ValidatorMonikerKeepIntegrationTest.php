@@ -18,7 +18,8 @@ use PHPUnit\Framework\TestCase;
  *     quote survives the write byte for byte;
  *   - without the flag the chain's answer wins (an operator removing a name);
  *   - a NEW row still starts from the moniker it carries;
- *   - upsert() (the wallet-link seed) honours the flag for an existing row.
+ *   - upsert() (the wallet-link seed) honours the flag for an existing row;
+ *   - enrichByOperator() (the enrichment run) honours it too.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -134,6 +135,23 @@ final class ValidatorMonikerKeepIntegrationTest extends TestCase
 
         ValidatorRepository::upsert($this->incoming('keepF', 'Renamed'), $link);
         self::assertSame('Renamed', $this->moniker('keepF'), 'without the flag it is written');
+    }
+
+    public function testEnrichmentKeepsAStoredNameWhenAskedAndWritesItOtherwise(): void
+    {
+        global $wpdb;
+        ValidatorRepository::bulkUpsert([$this->incoming('keepG', 'Alpha Staking')], 3600);
+
+        self::assertTrue(ValidatorRepository::enrichByOperator($this->incoming('keepG', 'keepG...', true, 250.0)));
+        self::assertSame('Alpha Staking', $this->moniker('keepG'), 'the placeholder did not overwrite the name');
+        self::assertEquals(250.0, (float) $wpdb->get_var($wpdb->prepare(
+            'SELECT total_stake FROM `' . $this->table() . '` WHERE chain_id = %d AND operator_address = %s',
+            self::CHAIN,
+            'keepG'
+        )), 'everything else was still written');
+
+        ValidatorRepository::enrichByOperator($this->incoming('keepG', 'Renamed'));
+        self::assertSame('Renamed', $this->moniker('keepG'), 'without the flag it is written');
     }
 
     private function table(): string

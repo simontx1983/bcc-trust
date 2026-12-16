@@ -1644,8 +1644,11 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 return null;
             }
 
+            // EVERY published name, not only this run's validators: one that
+            // is listed later in the day must find its name here, or its
+            // stored name would be overwritten with the short address.
             $stats = [
-                'raw'       => array_intersect_key($parsed['names'], array_flip($identities)),
+                'raw'       => $parsed['names'],
                 'accounts'  => $parsed['accounts'],
                 'ambiguous' => $parsed['ambiguous'],
             ];

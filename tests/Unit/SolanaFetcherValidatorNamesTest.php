@@ -47,14 +47,14 @@ final class SolanaFetcherValidatorNamesTest extends TestCase
         \BccBreakerStore::reset();
     }
 
-    private function fetcher(): SolanaFetcher
+    private function fetcher(string $rpcUrl = 'https://rpc.solana.test'): SolanaFetcher
     {
         return new SolanaFetcher((object) [
             'id'         => self::CHAIN,
             'slug'       => 'solana',
             'chain_type' => 'solana',
             'rest_url'   => '',
-            'rpc_url'    => 'https://rpc.solana.test',
+            'rpc_url'    => $rpcUrl,
             'is_active'  => 1,
             'decimals'   => 9,
         ]);
@@ -236,6 +236,27 @@ final class SolanaFetcherValidatorNamesTest extends TestCase
         $log = $this->namesLog();
         self::assertCount(2, $log);
         self::assertStringContainsString('source=cache', $log[1]);
+    }
+
+    public function testAValidatorListedAfterTheNamesWereReadStillGetsItsName(): void
+    {
+        $two = ['code' => 200, 'body' => (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'result' => [
+            'current'    => [['nodePubkey' => self::ID_A, 'votePubkey' => self::VOTE_A, 'activatedStake' => 3000, 'commission' => 5]],
+            'delinquent' => [],
+        ]])];
+        \BccWire::$queue = [$two, self::infoAccounts([self::ID_A => 'Alpha', self::ID_B => 'Beta'])];
+        $this->index();
+
+        // A later run: the vote-account list is cached per process by URL, so
+        // a second URL stands in for the next run's fresh read.
+        \BccWire::$queue = [self::voteAccounts()];
+        $rows = [];
+        foreach ($this->fetcher('https://rpc2.solana.test')->fetch_all_validators() as $row) {
+            $rows[(string) $row['operator_address']] = $row;
+        }
+
+        self::assertSame('Beta', $rows[self::ID_B]['moniker']);
+        self::assertFalse($rows[self::ID_B]['keep_moniker']);
     }
 
     public function testAFailedReadIsNotRetriedStraightAway(): void
