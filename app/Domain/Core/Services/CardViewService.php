@@ -1736,6 +1736,8 @@ final class CardViewService
      * @return array{
      *     status: string,
      *     uptime_30d: float|null,
+     *     uptime_window_blocks: int|null,
+     *     uptime_missed_blocks: int|null,
      *     commission_rate: float|null,
      *     voting_power_rank: int|null,
      *     total_stake: string|null,
@@ -1769,7 +1771,6 @@ final class CardViewService
         // returns as a string like "98.73" — divide by 100 here so the
         // frontend always gets a 0..1 ratio and never has to remember
         // the unit convention.
-        $uptime = $row->uptime_30d !== null ? (float) $row->uptime_30d / 100.0 : null;
         $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
 
         // F-584: the status reads `unknown` while the chain has stopped
@@ -1778,10 +1779,14 @@ final class CardViewService
         // as that status (the index writes them only on rows it returns), so
         // the same decision serves them as null.
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
+        $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
 
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
-            'uptime_30d'        => $uptime,
+            'uptime_30d'        => $signed['percent'] !== null ? $signed['percent'] / 100.0 : null,
+            // Cosmos: the blocks that figure covers, and how many were missed.
+            'uptime_window_blocks' => $signed['window_blocks'],
+            'uptime_missed_blocks' => $signed['missed_blocks'],
             'commission_rate'   => $comm,
             'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             // Stakes are DECIMAL(30,8); preserve precision by passing

@@ -81,15 +81,15 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         }
 
         /** @return array<string, mixed>|null */
-        private static function signals(?string $lastIndexedAt, string $status = 'active'): ?array
+        private static function signals(?string $lastIndexedAt, string $status = 'active', array $over = []): ?array
         {
             $method = new \ReflectionMethod(CardViewService::class, 'resolveOnchainSignals');
             $method->setAccessible(true);
-            $row = (object) [
+            $row = (object) ($over + [
                 'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $lastIndexedAt,
-            ];
+            ]);
 
             /** @var array<string, mixed>|null */
             return $method->invoke(null, 'validator', 9, [$row]);
@@ -169,6 +169,29 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
             // Uptime, commission and jailed count are not part of F-635 and keep showing.
             self::assertSame([0.995, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+        }
+
+        /** A Cosmos signing figure reaches the card with the blocks it covers, and not from a hidden row. */
+        public function testTheCardCarriesACosmosSigningFigureWithItsBlocks(): void
+        {
+            self::current();
+            self::threeCleanRuns();
+            $cosmos = [
+                'chain_type' => 'cosmos', 'uptime_at' => gmdate('Y-m-d H:i:s'),
+                'uptime_window_blocks' => '10000', 'uptime_missed_blocks' => '50',
+            ];
+
+            $listed = self::signals(self::R0, 'active', $cosmos);
+            $hidden = self::signals(self::R2, 'active', $cosmos);
+            $old    = self::signals(self::R0, 'active', ['chain_type' => 'cosmos']);
+
+            self::assertIsArray($listed);
+            self::assertIsArray($hidden);
+            self::assertIsArray($old);
+            $keys = static fn (array $s): array => [$s['uptime_30d'], $s['uptime_window_blocks'], $s['uptime_missed_blocks']];
+            self::assertSame([0.995, 10000, 50], $keys($listed));
+            self::assertSame([null, null, null], $keys($hidden));
+            self::assertSame([null, null, null], $keys($old), 'a figure measured before the window was read');
         }
 
         public function testEveryRowOnAStaleChainShowsNoRankStakeOrDelegators(): void

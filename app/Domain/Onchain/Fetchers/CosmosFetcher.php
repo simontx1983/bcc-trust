@@ -267,7 +267,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // NULL ("unknown") rather than becoming a fabricated 0.
         $delegator_count = $this->readDelegatorCount($valoper);
 
-        $uptime            = $this->fetchUptime($val);
+        $uptime            = $this->readUptime($val);
         $voting_power_rank = $this->fetchVotingPowerRank($valoper);
 
         $commission_rate = isset($val['commission']['commission_rates']['rate'])
@@ -296,11 +296,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             // otherwise, so false here): the repository stamps the count's own
             // clock from it.
             'delegator_count_read'     => $delegator_count !== null,
-            'uptime_30d'               => $uptime,
 
             'jailed_count'             => $jailed_count,
             'voting_power_rank'        => $voting_power_rank,
-        ];
+        ] + $uptime;
     }
 
     /**
@@ -355,10 +354,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             ? $this->tokensToDisplay($val['tokens'])
             : null;
 
-        // Age of the existing row — used by all skip-if-fresh checks below.
-        $fetchedAt = $existingRow->fetched_at ?? null;
-        $rowAge    = $fetchedAt ? (time() - strtotime($fetchedAt)) : PHP_INT_MAX;
-
         // Deterministic jitter (0.0–1.0) seeded from the operator address.
         // Spreads refresh times evenly across the window so validators don't
         // all expire on the same cron tick (thundering herd prevention).
@@ -410,7 +405,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // below FAILURE_THRESHOLD). The stored count is kept and stays due.
         if ($delegatorsStale && (self::$countReadFailures[(int) $this->chain->id] ?? 0) >= self::COUNT_READ_FAILURE_CEILING) {
             $delegatorsStale = false;
-            self::logCountReadsPausedOnce((int) $this->chain->id);
+            self::logReadsPausedOnce('delegator count', (int) $this->chain->id, self::COUNT_READ_FAILURE_CEILING);
         }
 
         $previousDelegatorCount = $previousDelegators === null
@@ -433,19 +428,16 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $delegator_count = $previousDelegatorCount;
         }
 
-        // ── Uptime: skip if fetched < 18–30h ago ────────────────────────
-        // Base window 24h ± 6h of jitter per validator.
-        $previousUptime = $existingRow ? ($existingRow->uptime_30d ?? null) : null;
-        $uptimeTtl      = (int) ((18 + $jitter * 12) * HOUR_IN_SECONDS);
-        // Treat 0 as "never fetched" — a bonded validator with 0% uptime would be
-        // slashed/jailed long before we see it. Fixes stale 0.00 from bulkUpsert bug.
-        $uptimeStale    = $previousUptime === null || (float) $previousUptime === 0.0 || $rowAge >= $uptimeTtl;
-
-        if ($uptimeStale) {
-            $uptime = $this->fetchUptime($val);
-        } else {
-            $uptime = (float) $previousUptime;
-        }
+        // ── Uptime: skip if READ < 18–30h ago ───────────────────────────
+        // Base window 24h ± 6h of jitter per validator. Aged from the figure's
+        // own clock (`uptime_at`), not `fetched_at`, which every sweep and
+        // enrichment re-stamps. NULL (never read with the chain's real window)
+        // is due. A validator that is not signing is judged every visit, with
+        // no request, so its stored figure is cleared.
+        $uptimeReadAt = $existingRow->uptime_at ?? null;
+        $uptimeAge    = $uptimeReadAt ? (time() - (int) strtotime((string) $uptimeReadAt)) : PHP_INT_MAX;
+        $uptimeTtl    = (int) ((18 + $jitter * 12) * HOUR_IN_SECONDS);
+        $uptime       = !self::isSigning($val) || $uptimeAge >= $uptimeTtl ? $this->readUptime($val) : [];
 
         $status       = $this->parseStatus($val['status'] ?? '');
         $jailed_count = $this->fetchJailedCount($val);
@@ -461,11 +453,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'self_stake'               => $self_stake,
             'delegator_count'          => $delegator_count,
             'delegator_count_read'     => $countRead,
-            'uptime_30d'               => $uptime,
 
             'jailed_count'             => $jailed_count,
             'voting_power_rank'        => $voting_power_rank,
-        ];
+        ] + $uptime;
     }
 
     /**
@@ -588,7 +579,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     /** Per-(wallet, contract) defensive page-walk ceiling (matches EVM/SOL pattern). */
     private const PER_CONTRACT_TOKEN_CAP = 100;
-    private const DEFAULT_SIGNED_BLOCKS_WINDOW = 10000;
 
     /**
      * Failed delegator-count reads one process tolerates per chain before it
@@ -600,19 +590,29 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /** @var array<int, int> failed count reads this process, by chain id */
     private static array $countReadFailures = [];
 
-    /** @var array<int, true> chains whose pause has been logged this process */
-    private static array $countReadsPauseLogged = [];
+    /** The same ceiling for the signing figure's reads, counted separately. */
+    private const UPTIME_READ_FAILURE_CEILING = 3;
 
-    private static function logCountReadsPausedOnce(int $chainId): void
+    private const SIGNED_WINDOW_CACHE_PREFIX = 'bcc_cos_signed_window_';
+
+    /** @var array<int, int> failed signing-figure reads this process, by chain id */
+    private static array $uptimeReadFailures = [];
+
+    /** @var array<string, true> reads whose pause has been logged this process */
+    private static array $readsPauseLogged = [];
+
+    private static function logReadsPausedOnce(string $what, int $chainId, int $failures): void
     {
-        if (isset(self::$countReadsPauseLogged[$chainId])) {
+        $key = $what . ':' . $chainId;
+        if (isset(self::$readsPauseLogged[$key])) {
             return;
         }
-        self::$countReadsPauseLogged[$chainId] = true;
+        self::$readsPauseLogged[$key] = true;
         \BCC\Core\Log\Logger::warning(sprintf(
-            '[Cosmos Fetcher] delegator count reads paused for chain %d this run after %d failed reads; stored counts kept',
+            '[Cosmos Fetcher] %s reads paused for chain %d this run after %d failed reads; stored values kept',
+            $what,
             $chainId,
-            self::COUNT_READ_FAILURE_CEILING
+            $failures
         ));
     }
 
@@ -2742,39 +2742,130 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         return $map[$status] ?? 'unknown';
     }
 
-    /** @param array<string, mixed> $val */
-    private function fetchUptime(array $val): ?float
+    /**
+     * Is the validator signing blocks now (bonded and not jailed)? A jailed or
+     * unbonded validator has no current signing figure: its counter is frozen,
+     * or was reset to 0 when it was jailed for downtime.
+     *
+     * @param array<string, mixed> $val
+     */
+    private static function isSigning(array $val): bool
     {
-        $cons_key = $val['consensus_pubkey']['key'] ?? null;
-        if (!$cons_key) {
+        return ($val['status'] ?? '') === 'BOND_STATUS_BONDED' && empty($val['jailed']);
+    }
+
+    /**
+     * What share of its recent blocks the validator signed, as the row fields
+     * the repository writes. Three outcomes:
+     *
+     *  - READ: `uptime_30d` (percent), `uptime_window_blocks` (how many blocks
+     *    the figure covers), `uptime_missed_blocks` and `uptime_read` = true.
+     *  - NOTHING TO MEASURE: `uptime_clear` = true. The validator is not
+     *    signing, or its counter has covered no block yet.
+     *  - NOT LEARNED: `[]`. The window or the signing record could not be read,
+     *    or they disagree. The stored figure and its clock are left alone, and
+     *    readers stop serving it once it is too old.
+     *
+     * The window is the chain's own `signed_blocks_window`, never assumed. The
+     * SDK counts `index_offset` blocks since the counter last started (it
+     * restarts at 0 after a downtime jailing), so a validator that has not yet
+     * covered a whole window is measured over the blocks it has. Nothing is
+     * clamped: an impossible pair is "not learned".
+     *
+     * @param array<string, mixed> $val
+     * @return array<string, mixed>
+     */
+    private function readUptime(array $val): array
+    {
+        if (!self::isSigning($val)) {
+            return ['uptime_clear' => true];
+        }
+
+        $consKey = $val['consensus_pubkey']['key'] ?? null;
+        if (!is_string($consKey) || $consKey === '') {
+            return [];
+        }
+
+        // Cosmos SDK: valcons = bech32(prefix + "valcons", SHA256(pubkey)[:20]).
+        $consAddress = $this->deriveConsensusAddress($consKey, (string) ($val['operator_address'] ?? ''));
+        if (!$consAddress) {
+            return [];
+        }
+
+        // Same per-run ceiling as the delegator count, counted separately: a
+        // provider that fails only these routes can neither use up the run's
+        // time budget nor alone charge the breaker up to its threshold.
+        $chainId = (int) $this->chain->id;
+        if ((self::$uptimeReadFailures[$chainId] ?? 0) >= self::UPTIME_READ_FAILURE_CEILING) {
+            self::logReadsPausedOnce('uptime', $chainId, self::UPTIME_READ_FAILURE_CEILING);
+            return [];
+        }
+
+        $window = $this->readSignedBlocksWindow();
+        $result = $window === null ? null : $this->lcdGetResult(
+            "/cosmos/slashing/v1beta1/signing_infos/{$consAddress}",
+            [], false, null, false, null, 0
+        );
+        $info   = $result !== null && $result['ok'] ? ($result['data']['val_signing_info'] ?? null) : null;
+        $offset = is_array($info) ? self::wholeNumber($info['index_offset'] ?? null) : null;
+        $missed = is_array($info) ? self::wholeNumber($info['missed_blocks_counter'] ?? null) : null;
+
+        if ($window === null || $offset === null || $missed === null) {
+            self::$uptimeReadFailures[$chainId] = (self::$uptimeReadFailures[$chainId] ?? 0) + 1;
+            return [];
+        }
+
+        $blocks = min($window, $offset);
+        if ($blocks === 0) {
+            return ['uptime_clear' => true];
+        }
+        if ($missed > $blocks) {
+            return [];
+        }
+
+        return [
+            // Rounded DOWN, so it reads 100 only when nothing was missed.
+            'uptime_30d'           => intdiv(($blocks - $missed) * 10000, $blocks) / 100,
+            'uptime_window_blocks' => $blocks,
+            'uptime_missed_blocks' => $missed,
+            'uptime_read'          => true,
+        ];
+    }
+
+    /**
+     * The chain's `signed_blocks_window` slashing parameter, cached for a day.
+     * Null when it cannot be read; a failure is not cached and no default is
+     * assumed.
+     */
+    private function readSignedBlocksWindow(): ?int
+    {
+        $key    = self::SIGNED_WINDOW_CACHE_PREFIX . (int) $this->chain->id;
+        $cached = self::wholeNumber(get_transient($key));
+        if ($cached !== null && $cached > 0) {
+            return $cached;
+        }
+
+        $result = $this->lcdGetResult('/cosmos/slashing/v1beta1/params', [], false, null, false, null, 0);
+        $window = $result['ok']
+            ? self::wholeNumber($result['data']['params']['signed_blocks_window'] ?? null)
+            : null;
+        if ($window === null || $window <= 0) {
             return null;
         }
 
-        // Derive the valcons address from the consensus pubkey so we can
-        // match against the signing_infos "address" field.
-        // Cosmos SDK: valcons_address = bech32(prefix + "valcons", SHA256(pubkey)[:20])
-        $cons_address = $this->deriveConsensusAddress($cons_key, $val['operator_address'] ?? '');
-        if (!$cons_address) {
-            return null;
+        set_transient($key, $window, DAY_IN_SECONDS);
+
+        return $window;
+    }
+
+    /** A non-negative integer as the LCD sends one (a decimal string), or null. */
+    private static function wholeNumber(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value >= 0 ? $value : null;
         }
 
-        // Use the single-validator signing info endpoint (no pagination needed).
-        $signing_info = $this->lcdGet("/cosmos/slashing/v1beta1/signing_infos/{$cons_address}");
-
-        if (!$signing_info || !isset($signing_info['val_signing_info'])) {
-            return null;
-        }
-
-        $missed = (int) ($signing_info['val_signing_info']['missed_blocks_counter'] ?? 0);
-
-        // Cosmos `signed_blocks_window` varies per chain (e.g. Osmosis 10k,
-        // Injective 20k). 10k is the most common default; chains with a
-        // different window will read inaccurately until we fetch
-        // `/cosmos/slashing/v1beta1/params` per chain (deferred).
-        $window = self::DEFAULT_SIGNED_BLOCKS_WINDOW;
-        $uptime = round((1 - ($missed / $window)) * 100, 2);
-
-        return max(0, min(100, $uptime));
+        return is_string($value) && strlen($value) <= 12 && ctype_digit($value) ? (int) $value : null;
     }
 
     /**

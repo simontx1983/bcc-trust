@@ -209,6 +209,56 @@ final class ValidatorStatusProjection
         return $cutoffs;
     }
 
+    /**
+     * The signing figure a reader may show for a stored row.
+     *
+     * On a Cosmos chain the figure is "signed X% of N blocks, M missed", so it
+     * is served only when all of this holds: it was measured over the chain's
+     * own block window (the window, missed count and read time are stored), it
+     * was read within STALE_AFTER, the row reads `active`, and the row is not
+     * hidden. A row written before the window was read has none of the three
+     * and serves nothing until it is read again.
+     *
+     * Other chains serve the stored percentage with no block counts: their
+     * fetchers measure something else (NEAR: the current epoch) or nothing.
+     *
+     * @param object $row    carries uptime_30d and, for Cosmos, uptime_at,
+     *                       uptime_window_blocks, uptime_missed_blocks, status
+     * @param bool   $hidden hidesStoredRow() for this row
+     * @return array{percent: float|null, window_blocks: int|null, missed_blocks: int|null}
+     */
+    public static function servedUptime(object $row, string $chainType, bool $hidden): array
+    {
+        $none    = ['percent' => null, 'window_blocks' => null, 'missed_blocks' => null];
+        $percent = $row->uptime_30d ?? null;
+        if ($percent === null) {
+            return $none;
+        }
+        if ($chainType !== 'cosmos') {
+            return ['percent' => (float) $percent] + $none;
+        }
+
+        $readAt = $row->uptime_at ?? null;
+        $window = $row->uptime_window_blocks ?? null;
+        $missed = $row->uptime_missed_blocks ?? null;
+        if (
+            $hidden
+            || ($row->status ?? '') !== 'active'
+            || $readAt === null
+            || $window === null
+            || $missed === null
+            || (int) strtotime($readAt . ' UTC') < time() - self::STALE_AFTER
+        ) {
+            return $none;
+        }
+
+        return [
+            'percent'       => (float) $percent,
+            'window_blocks' => (int) $window,
+            'missed_blocks' => (int) $missed,
+        ];
+    }
+
     /** Forget this request's answers (tests, long-running CLI). */
     public static function reset(): void
     {
