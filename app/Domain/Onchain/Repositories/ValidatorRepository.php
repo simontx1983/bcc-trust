@@ -1443,6 +1443,9 @@ final class ValidatorRepository
      * The caller now passes the chains it actually indexed this run. An
      * empty list marks nothing.
      *
+     * A `jailed` row is left alone: that is what the chain last said about
+     * it, and `inactive` would say less.
+     *
      * @param list<int> $chainIds
      * @return int Number of rows updated.
      */
@@ -1466,7 +1469,7 @@ final class ValidatorRepository
                  next_enrichment_at = NULL
              WHERE enrichment_attempts >= %d
                AND fetched_at < DATE_SUB(NOW(), INTERVAL 30 DAY)
-               AND status != 'inactive'
+               AND status NOT IN ('inactive', 'jailed')
                AND chain_id IN ({$placeholders})",
             $maxAttempts,
             ...$ids
@@ -1681,8 +1684,8 @@ final class ValidatorRepository
     // ── Admin queries (ChainsPage) ──────────────────────────────────────────
 
     /**
-     * A chain's validators that are not stored as inactive, largest stake
-     * first. Read by the Hall chain preview (HallsService).
+     * A chain's validators that are not stored as inactive or jailed, largest
+     * stake first. Read by the Hall chain preview (HallsService).
      *
      * $listedSince, when given, keeps only rows a clean index run of the
      * chain returned at or after that instant (`last_indexed_at >= it`). The
@@ -1709,7 +1712,7 @@ final class ValidatorRepository
         /** @var list<ValidatorRow>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE chain_id = %d AND status != 'inactive'{$listedSql}
+             WHERE chain_id = %d AND status NOT IN ('inactive', 'jailed'){$listedSql}
              ORDER BY total_stake DESC
              LIMIT %d",
             ...$params

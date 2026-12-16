@@ -288,6 +288,29 @@ final class ValidatorReadQueueIntegrationTest extends TestCase
         self::assertSame(['again'], self::batch([self::SMALL => null]));
     }
 
+    /** The queue reads only the due time, and no failure path writes a status. */
+    public function testAJailedRowGetsItsTurnAndFailedReadsLeaveItsStatus(): void
+    {
+        global $wpdb;
+        $long   = self::at(40 * 86400);
+        $jailed = self::row(self::SMALL, 'jailed', ['status' => 'jailed', 'next_enrichment_at' => self::at(2 * 86400), 'last_indexed_at' => $long, 'fetched_at' => $long]);
+        self::row(self::SMALL, 'before', ['next_enrichment_at' => self::at(3 * 86400)]);
+        self::row(self::SMALL, 'after', ['next_enrichment_at' => self::at(86400)]);
+
+        $chain = [self::SMALL => self::at(self::CLEAN_RUN)];
+        self::assertSame(['before', 'jailed', 'after'], self::batch($chain));
+
+        for ($attempt = 1; $attempt <= 10; $attempt++) {
+            ValidatorRepository::markEnrichmentFailure($jailed, $attempt, self::at(60));
+        }
+        EnrichmentScheduler::markDeadValidators([self::SMALL]);
+        ValidatorRepository::retireUnlisted(self::SMALL, self::at(self::CLEAN_RUN), 100);
+
+        $row = $wpdb->get_row('SELECT status, enrichment_attempts FROM `' . ValidatorRepository::table() . "` WHERE id = {$jailed}");
+        self::assertSame(['jailed', '10'], [$row->status, (string) $row->enrichment_attempts]);
+        self::assertSame(['before', 'after', 'jailed'], self::batch($chain), 'tried again once its retry time has passed');
+    }
+
     /** Scheduled for tomorrow, but the last clean run left it out: due now, unless it was read since. */
     public function testAnActiveRowItsChainStoppedListingIsDueAtOnce(): void
     {
