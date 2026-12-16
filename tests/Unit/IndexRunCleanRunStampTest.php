@@ -121,15 +121,32 @@ final class IndexRunCleanRunStampTest extends TestCase
     private const EARLIER = '2026-11-11 08:00:00'; // four hours before the run
     private const HORIZON = '2026-11-08 12:00:00'; // 72 h before the run
 
-    private function withAnEarlierCleanRun(int $chainId, string $at = self::EARLIER): void
+    /**
+     * One clean run short of what retiring takes, so the run under test
+     * completes the count. $oldest is the earliest of them.
+     *
+     * @return list<string> newest first
+     */
+    private static function history(string $oldest = self::EARLIER, int $count = ChainRefreshService::RETIRE_RUNS - 1): array
     {
-        \IndexRunRecorder::$options[self::OPTION] = [$chainId => [$at]];
+        $runs = [];
+        for ($i = 1; $i < $count; $i++) {
+            $runs[] = sprintf('2026-11-11 11:%02d:00', 60 - $i);
+        }
+        $runs[] = $oldest;
+
+        return $runs;
     }
 
-    private function runTheSecondCleanRun(): void
+    private function withEarlierCleanRuns(int $chainId, string $oldest = self::EARLIER): void
+    {
+        \IndexRunRecorder::$options[self::OPTION] = [$chainId => self::history($oldest)];
+    }
+
+    private function runTheDecidingCleanRun(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        $this->withEarlierCleanRuns(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
 
         ChainRefreshService::index_validators();
@@ -144,12 +161,12 @@ final class IndexRunCleanRunStampTest extends TestCase
         ));
     }
 
-    public function testTwoRunsHoursApartRetireOnlyWhatHasBeenOffTheListFor72Hours(): void
+    public function testRunsCloseTogetherRetireOnlyWhatHasBeenOffTheListFor72Hours(): void
     {
         \IndexRunRecorder::$unlisted = ['active' => 100, 'recent' => 2, 'unread' => 40];
         \IndexRunRecorder::$retired  = 42;
 
-        $this->runTheSecondCleanRun();
+        $this->runTheDecidingCleanRun();
 
         self::assertSame([[self::CHAIN_A, self::HORIZON, self::HORIZON]], \IndexRunRecorder::callsOf('validators.countUnlisted'));
         self::assertSame([[self::CHAIN_A, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
@@ -159,10 +176,10 @@ final class IndexRunCleanRunStampTest extends TestCase
         );
     }
 
-    public function testAnOlderPreviousRunIsItselfTheCutoff(): void
+    public function testAnOlderOldestCountedRunIsItselfTheCutoff(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A, '2026-11-01 08:00:00');
+        $this->withEarlierCleanRuns(self::CHAIN_A, '2026-11-01 08:00:00');
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
 
         ChainRefreshService::index_validators();
@@ -189,7 +206,7 @@ final class IndexRunCleanRunStampTest extends TestCase
     {
         \IndexRunRecorder::$unlisted = ['active' => $active, 'recent' => $recent, 'unread' => $unread];
 
-        $this->runTheSecondCleanRun();
+        $this->runTheDecidingCleanRun();
 
         self::assertCount($retires ? 1 : 0, \IndexRunRecorder::callsOf('validators.retireUnlisted'));
         $skipped = self::logged('warning', 'over the limit, none retired');
@@ -204,10 +221,25 @@ final class IndexRunCleanRunStampTest extends TestCase
     {
         \IndexRunRecorder::$unlisted = null;
 
-        $this->runTheSecondCleanRun();
+        $this->runTheDecidingCleanRun();
 
         self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
         self::assertCount(1, self::logged('warning', 'Could not count unlisted validators for Chain-a'));
+    }
+
+    public function testOneCleanRunShortOfTheCountRetiresNothing(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        \IndexRunRecorder::$options[self::OPTION] = [
+            self::CHAIN_A => self::history(self::EARLIER, ChainRefreshService::RETIRE_RUNS - 2),
+        ];
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+
+        ChainRefreshService::index_validators();
+
+        self::assertCount(ChainRefreshService::RETIRE_RUNS - 1, \IndexRunRecorder::$options[self::OPTION][self::CHAIN_A]);
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.countUnlisted'));
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
     }
 
     public function testTheFirstCleanRunRetiresNothing(): void
@@ -237,7 +269,7 @@ final class IndexRunCleanRunStampTest extends TestCase
     public function testAReadThatIsNotCompleteRetiresNothing(string $case): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        $this->withEarlierCleanRuns(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = match ($case) {
             'partial'   => self::validators(10),
             'empty'     => [],
@@ -260,7 +292,7 @@ final class IndexRunCleanRunStampTest extends TestCase
     public function testAFailedRetireWriteIsLogged(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        $this->withEarlierCleanRuns(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
         \IndexRunRecorder::$retired = null;
 
@@ -273,14 +305,14 @@ final class IndexRunCleanRunStampTest extends TestCase
     public function testAnEmptyAnswerAfterAnErrorIsNotACleanRunAndSaysWhy(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        $this->withEarlierCleanRuns(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = [];
         \IndexRunRecorder::$fetchErrors[self::CHAIN_A]  = 'Validator list request failed (HTTP 403)';
 
         ChainRefreshService::index_validators();
 
         self::assertSame([], \IndexRunRecorder::callsOf('validators.markIndexed'));
-        self::assertSame([self::CHAIN_A => [self::EARLIER]], \IndexRunRecorder::$options[self::OPTION]);
+        self::assertSame([self::CHAIN_A => self::history()], \IndexRunRecorder::$options[self::OPTION]);
         self::assertCount(1, self::logged('warning', 'returned empty for Chain-a: Validator list request failed (HTTP 403)'));
         self::assertCount(1, self::logged('info', '(Chain-a: Validator list request failed (HTTP 403))'));
     }
@@ -288,7 +320,7 @@ final class IndexRunCleanRunStampTest extends TestCase
     public function testAChainTheBreakerSkipsGetsNoCleanRun(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
-        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        $this->withEarlierCleanRuns(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
         \IndexRunRecorder::$resting = [self::CHAIN_A];
 
@@ -296,7 +328,7 @@ final class IndexRunCleanRunStampTest extends TestCase
 
         self::assertSame([], \IndexRunRecorder::callsOf('validators.markIndexed'));
         self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
-        self::assertSame([self::CHAIN_A => [self::EARLIER]], \IndexRunRecorder::$options[self::OPTION]);
+        self::assertSame([self::CHAIN_A => self::history()], \IndexRunRecorder::$options[self::OPTION]);
         self::assertCount(1, self::logged('info', 'Skipping index for Chain-a — circuit breaker open'));
     }
 
@@ -304,7 +336,7 @@ final class IndexRunCleanRunStampTest extends TestCase
     {
         $this->chain(self::CHAIN_A, 'chain-a');
         $this->chain(self::CHAIN_B, 'chain-b');
-        \IndexRunRecorder::$options[self::OPTION] = [self::CHAIN_A => [self::EARLIER], self::CHAIN_B => [self::EARLIER]];
+        \IndexRunRecorder::$options[self::OPTION] = [self::CHAIN_A => self::history(), self::CHAIN_B => self::history()];
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(10);
         \IndexRunRecorder::$fetchResults[self::CHAIN_B] = self::validators(40);
 
@@ -312,7 +344,7 @@ final class IndexRunCleanRunStampTest extends TestCase
 
         self::assertSame([[self::CHAIN_B, 40, self::RUN_AT]], \IndexRunRecorder::callsOf('validators.markIndexed'));
         self::assertSame(
-            [self::CHAIN_A => [self::EARLIER], self::CHAIN_B => [self::RUN_AT, self::EARLIER]],
+            [self::CHAIN_A => self::history(), self::CHAIN_B => array_merge([self::RUN_AT], self::history())],
             \IndexRunRecorder::$options[self::OPTION]
         );
         self::assertSame([[self::CHAIN_B, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));

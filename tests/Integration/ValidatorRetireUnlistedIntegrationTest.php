@@ -27,6 +27,7 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
     private const RETIRED = [
         'status' => 'inactive', 'voting_power_rank' => null, 'total_stake' => null, 'self_stake' => null,
         'delegator_count' => null, 'delegator_count_at' => null, 'uptime_30d' => null,
+        'uptime_at' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
         'fetched_at' => '2026-12-01 00:00:00',
     ];
 
@@ -47,6 +48,7 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
     private function purge(): void
     {
         global $wpdb;
+        update_option(ValidatorIndexCleanRuns::OPTION, [], false);
         $wpdb->query($wpdb->prepare(
             'DELETE FROM `' . ValidatorRepository::table() . '` WHERE chain_id IN (%d, %d)',
             self::CHAIN,
@@ -78,6 +80,7 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         $wpdb->query(
             'UPDATE `' . ValidatorRepository::table() . "` SET self_stake = 5, delegator_count = 7, uptime_30d = 99.5,
                     delegator_count_at = '2026-12-01 00:00:00',
+                    uptime_at = '2026-12-01 00:00:00', uptime_window_blocks = 10000, uptime_missed_blocks = 50,
                     fetched_at = '2026-12-01 00:00:00', last_indexed_at = {$seenSql}"
             . $wpdb->prepare(' WHERE chain_id = %d AND operator_address = %s', $chain, $addr)
         );
@@ -90,7 +93,7 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         global $wpdb;
         $row = $wpdb->get_row($wpdb->prepare(
             'SELECT status, voting_power_rank, total_stake, self_stake, delegator_count, delegator_count_at,
-                    uptime_30d, fetched_at
+                    uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks, fetched_at
                FROM `' . ValidatorRepository::table() . '` WHERE chain_id = %d AND operator_address = %s',
             $chain,
             $addr
@@ -162,18 +165,18 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
     }
 
     /**
-     * 20 active rows, 14 the list still returns and 6 it left out five days
-     * ago: a list that has stayed short for longer than the 72 h.
+     * 20 active rows last returned together at $seen, of which the list now
+     * returns 14.
      *
-     * @return list<string> the 6
+     * @return list<string> the 6 it leaves out
      */
-    private function aListThatStayedShort(): array
+    private function aListThatIsNowShort(int $seen): array
     {
         $listed  = [];
         $dropped = [];
         for ($i = 0; $i < 20; $i++) {
             $addr = 'v' . $i;
-            $this->seed($addr, gmdate('Y-m-d H:i:s', time() - 5 * DAY_IN_SECONDS));
+            $this->seed($addr, gmdate('Y-m-d H:i:s', $seen));
             if ($i < 14) {
                 $listed[] = $addr;
             } else {
@@ -185,23 +188,37 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         return $dropped;
     }
 
-    /** What a clean run does after its stamps: two recorded runs, then the retire step. */
-    private function retireAfterTwoCleanRuns(): void
+    private function recordCleanRun(int $at): void
     {
-        $now = gmdate('Y-m-d H:i:s');
-        ValidatorIndexCleanRuns::record(self::CHAIN, gmdate('Y-m-d H:i:s', time() - 3600));
-        ValidatorIndexCleanRuns::record(self::CHAIN, $now);
-        (new \ReflectionMethod(ChainRefreshService::class, 'retireUnlisted'))->invoke(null, self::CHAIN, 'Test', $now);
+        self::assertTrue(ValidatorIndexCleanRuns::record(self::CHAIN, gmdate('Y-m-d H:i:s', $at)));
+    }
+
+    /** What a clean run does after its stamps: record itself, then the retire step. */
+    private function cleanRunThatRetires(int $now): void
+    {
+        $this->recordCleanRun($now);
+        (new \ReflectionMethod(ChainRefreshService::class, 'retireUnlisted'))
+            ->invoke(null, self::CHAIN, 'Test', gmdate('Y-m-d H:i:s', $now));
+    }
+
+    /** Enough clean runs, an hour apart and ending now, then the retire step. */
+    private function retireAfterADayOfCleanRuns(): void
+    {
+        $now = time();
+        for ($i = ChainRefreshService::RETIRE_RUNS - 1; $i > 0; $i--) {
+            $this->recordCleanRun($now - $i * 3600);
+        }
+        $this->cleanRunThatRetires($now);
     }
 
     public function testAShortListRetiresNobodyWhileTheValidatorsAreStillReadOneByOne(): void
     {
-        $dropped = $this->aListThatStayedShort();
+        $dropped = $this->aListThatIsNowShort(time() - 5 * DAY_IN_SECONDS);
         foreach ($dropped as $addr) {
             ValidatorRepository::enrichByOperator(['chain_id' => self::CHAIN, 'operator_address' => $addr, 'status' => 'active']);
         }
 
-        $this->retireAfterTwoCleanRuns();
+        $this->retireAfterADayOfCleanRuns();
 
         foreach ($dropped as $addr) {
             self::assertSame('active', $this->row($addr)['status'], $addr);
@@ -210,10 +227,43 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
 
     public function testRowsNobodyHasReadSinceAreRetiredHoweverManyThereAre(): void
     {
-        $dropped = $this->aListThatStayedShort();
+        $dropped = $this->aListThatIsNowShort(time() - 5 * DAY_IN_SECONDS);
 
-        $this->retireAfterTwoCleanRuns();
+        $this->retireAfterADayOfCleanRuns();
 
+        foreach ($dropped as $addr) {
+            self::assertSame('inactive', $this->row($addr)['status'], $addr);
+        }
+        self::assertSame('active', $this->row('v0')['status']);
+    }
+
+    public function testAGapWithNoCleanRunIsNotTimeSpentOffTheList(): void
+    {
+        $now  = time();
+        $seen = $now - 5 * DAY_IN_SECONDS;
+        // Full lists up to five days ago, nothing clean since, then short ones.
+        for ($i = ChainRefreshService::RETIRE_RUNS - 1; $i >= 0; $i--) {
+            $this->recordCleanRun($seen - $i * 4 * 3600);
+        }
+        $dropped = $this->aListThatIsNowShort($seen);
+
+        $this->recordCleanRun($now - 4 * 3600);
+        $this->cleanRunThatRetires($now);
+        foreach ($dropped as $addr) {
+            self::assertSame('active', $this->row($addr)['status'], "two short runs: {$addr}");
+        }
+
+        // Every counted run but one is short.
+        for ($i = 1; $i <= ChainRefreshService::RETIRE_RUNS - 3; $i++) {
+            $this->recordCleanRun($now - $i * 600);
+        }
+        $this->cleanRunThatRetires($now);
+        foreach ($dropped as $addr) {
+            self::assertSame('active', $this->row($addr)['status'], "one short of the count: {$addr}");
+        }
+
+        $this->recordCleanRun($now - 3 * 3600);
+        $this->cleanRunThatRetires($now);
         foreach ($dropped as $addr) {
             self::assertSame('inactive', $this->row($addr)['status'], $addr);
         }

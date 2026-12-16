@@ -979,8 +979,8 @@ final class ValidatorRepository
      * The rank, stake, delegator and uptime figures go with the status: the
      * index writes them only on rows it returns, so on these rows they are as
      * old as the status, and a kept rank collides with the validator that
-     * holds it now. The delegator count's read clock goes too, so a returning
-     * validator is read again at once. A validator that returns is written
+     * holds it now. The delegator count's and uptime's read clocks go too, so
+     * a returning validator is read again at once. A validator that returns is written
      * back by the next index run. `fetched_at` is left alone: nothing was read.
      *
      * @return int|null rows changed; null when the write failed
@@ -1002,7 +1002,10 @@ final class ValidatorRepository
                     self_stake = NULL,
                     delegator_count = NULL,
                     delegator_count_at = NULL,
-                    uptime_30d = NULL
+                    uptime_30d = NULL,
+                    uptime_at = NULL,
+                    uptime_window_blocks = NULL,
+                    uptime_missed_blocks = NULL
               WHERE chain_id = %d
                 AND status = 'active'
                 AND (last_indexed_at IS NULL OR last_indexed_at < %s)",
