@@ -236,6 +236,12 @@ class ChainRefreshService
      */
     private const SMALL_BASELINE_MAX = 10;
 
+    /** The most recently read rows one run may retire: this share of the chain's active rows, */
+    private const RETIRE_RECENT_PERCENT = 5;
+
+    /** and never less than this many, so a small chain can still lose a few. */
+    private const RETIRE_RECENT_MIN = 3;
+
     /**
      * Is this fetch partial? The whole detection rule, in one testable place.
      *
@@ -486,27 +492,55 @@ class ChainRefreshService
     // ── Validator Indexing (bulk — all validators per chain) ────────────────
 
     /**
-     * Stored `active` rows that the last UNSEEN_RUNS clean runs all left out
-     * are no longer in the chain's list, so store that. The cutoff is the one
-     * the read side already judges by ({@see ValidatorStatusProjection}).
+     * Stored `active` rows that the last UNSEEN_RUNS clean runs all left out,
+     * and that no list has returned for STALE_AFTER, are no longer in the
+     * chain's list, so store that. The run count is the one the read side
+     * already judges by ({@see ValidatorStatusProjection}).
      */
-    private static function retireUnlisted(int $chainId, string $chainName): void
+    private static function retireUnlisted(int $chainId, string $chainName, string $runAt): void
     {
         $cutoff = ValidatorIndexCleanRuns::forChain($chainId)[ValidatorStatusProjection::UNSEEN_RUNS - 1] ?? null;
         if ($cutoff === null) {
             return;
         }
 
-        $changed = ValidatorRepository::retireUnlisted($chainId, $cutoff);
+        // Two short answers can be hours apart, so a row must also have been
+        // off the list for as long as a chain may go unread.
+        $horizon     = gmdate('Y-m-d H:i:s', (int) strtotime($runAt . ' UTC') - ValidatorStatusProjection::STALE_AFTER);
+        $listedSince = min($cutoff, $horizon);
+
+        $counts = ValidatorRepository::countUnlisted($chainId, $listedSince, $horizon);
+        if ($counts === null) {
+            \BCC\Core\Log\Logger::warning('[Onchain] Could not count unlisted validators for ' . $chainName . '; none retired this run.');
+            return;
+        }
+
+        // ⚠ A validator read on its own recently and still `active` is in doubt,
+        // not gone. Many of those at once means the list is short, so the run
+        // retires nothing. Rows nobody has read or listed for that long are not
+        // counted, or a backlog larger than the limit would never clear.
+        $limit   = max(self::RETIRE_RECENT_MIN, intdiv($counts['active'] * self::RETIRE_RECENT_PERCENT, 100));
+        $summary = sprintf(
+            '[Onchain] %s: unlisted among %d active validator(s): %d read in the last 72 h (limit %d), %d not read',
+            $chainName,
+            $counts['active'],
+            $counts['recent'],
+            $limit,
+            $counts['unread']
+        );
+
+        if ($counts['recent'] > $limit) {
+            \BCC\Core\Log\Logger::warning($summary . '; over the limit, none retired');
+            return;
+        }
+
+        $changed = ValidatorRepository::retireUnlisted($chainId, $listedSince);
         if ($changed === null) {
             \BCC\Core\Log\Logger::warning('[Onchain] Could not retire unlisted validators for ' . $chainName . '; they are tried again next run.');
-        } elseif ($changed > 0) {
-            \BCC\Core\Log\Logger::info(sprintf(
-                '[Onchain] %s: %d validator(s) no longer listed, marked inactive',
-                $chainName,
-                $changed
-            ));
+            return;
         }
+
+        \BCC\Core\Log\Logger::info(sprintf('%s; %d marked inactive', $summary, $changed));
     }
 
     /**
@@ -762,7 +796,7 @@ class ChainRefreshService
                                     && $mintBaselineVerified
                                     && $listed !== []
                                 ) {
-                                    self::retireUnlisted($chainId, (string) $chain->name);
+                                    self::retireUnlisted($chainId, (string) $chain->name, $runAt);
                                 }
                             } else {
                                 \BCC\Core\Log\Logger::warning('[Onchain] Could not stamp last_indexed_at for ' . $chain->name . '; this run is not counted as a clean run.');

@@ -22,7 +22,8 @@ use PHPUnit\Framework\TestCase;
  * never make rows the chain still lists read unseen.
  *
  * Once a chain has two clean runs, the second one also retires the rows both
- * left out; nothing else does.
+ * left out that no list has returned for 72 h; nothing else does. It retires
+ * none when too many of those rows were read on their own lately.
  */
 #[CoversClass(ChainRefreshService::class)]
 #[RunTestsInSeparateProcesses]
@@ -117,25 +118,96 @@ final class IndexRunCleanRunStampTest extends TestCase
 
     // ── Retiring what the list no longer returns ───────────────────────
 
-    private const EARLIER = '2026-11-11 08:00:00';
+    private const EARLIER = '2026-11-11 08:00:00'; // four hours before the run
+    private const HORIZON = '2026-11-08 12:00:00'; // 72 h before the run
 
-    private function withAnEarlierCleanRun(int $chainId): void
+    private function withAnEarlierCleanRun(int $chainId, string $at = self::EARLIER): void
     {
-        \IndexRunRecorder::$options[self::OPTION] = [$chainId => [self::EARLIER]];
+        \IndexRunRecorder::$options[self::OPTION] = [$chainId => [$at]];
     }
 
-    public function testTheSecondCleanRunRetiresWhatBothRunsLeftOut(): void
+    private function runTheSecondCleanRun(): void
     {
         $this->chain(self::CHAIN_A, 'chain-a');
         $this->withAnEarlierCleanRun(self::CHAIN_A);
         \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
-        \IndexRunRecorder::$retired = 3;
+
+        ChainRefreshService::index_validators();
+    }
+
+    /** @return list<string> */
+    private static function logged(string $level, string $containing): array
+    {
+        return array_values(array_filter(
+            array_map('strval', \IndexRunRecorder::callsOf('log.' . $level)),
+            static fn (string $m): bool => str_contains($m, $containing)
+        ));
+    }
+
+    public function testTwoRunsHoursApartRetireOnlyWhatHasBeenOffTheListFor72Hours(): void
+    {
+        \IndexRunRecorder::$unlisted = ['active' => 100, 'recent' => 2, 'unread' => 40];
+        \IndexRunRecorder::$retired  = 42;
+
+        $this->runTheSecondCleanRun();
+
+        self::assertSame([[self::CHAIN_A, self::HORIZON, self::HORIZON]], \IndexRunRecorder::callsOf('validators.countUnlisted'));
+        self::assertSame([[self::CHAIN_A, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame(
+            ['[Onchain] Chain-a: unlisted among 100 active validator(s): 2 read in the last 72 h (limit 5), 40 not read; 42 marked inactive'],
+            self::logged('info', 'unlisted among')
+        );
+    }
+
+    public function testAnOlderPreviousRunIsItselfTheCutoff(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A, '2026-11-01 08:00:00');
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
 
         ChainRefreshService::index_validators();
 
-        self::assertSame([[self::CHAIN_A, self::EARLIER]], \IndexRunRecorder::callsOf('validators.retireUnlisted'), 'the cutoff is the run before this one');
-        $info = array_map('strval', \IndexRunRecorder::callsOf('log.info'));
-        self::assertCount(1, array_filter($info, static fn (string $m): bool => str_contains($m, '3 validator(s) no longer listed')));
+        self::assertSame([[self::CHAIN_A, '2026-11-01 08:00:00']], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+    }
+
+    /** @return array<string, array{int, int, int, bool}> active, recently read, not read, retires */
+    public static function limits(): array
+    {
+        return [
+            '5% of 100, at the limit'      => [100, 5, 0, true],
+            '5% of 100, one over'          => [100, 6, 0, false],
+            'over, with a backlog waiting' => [100, 6, 80, false],
+            'small chain, three'           => [10, 3, 0, true],
+            'small chain, four'            => [10, 4, 0, false],
+            'the share is rounded down'    => [139, 7, 0, false],
+            'a backlog is not counted'     => [100, 0, 80, true],
+        ];
+    }
+
+    #[DataProvider('limits')]
+    public function testTooManyRecentlyReadRowsRetireNothing(int $active, int $recent, int $unread, bool $retires): void
+    {
+        \IndexRunRecorder::$unlisted = ['active' => $active, 'recent' => $recent, 'unread' => $unread];
+
+        $this->runTheSecondCleanRun();
+
+        self::assertCount($retires ? 1 : 0, \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        $skipped = self::logged('warning', 'over the limit, none retired');
+        self::assertCount($retires ? 0 : 1, $skipped);
+        if (!$retires) {
+            self::assertStringContainsString("{$recent} read in the last 72 h", $skipped[0]);
+            self::assertStringContainsString("{$unread} not read", $skipped[0]);
+        }
+    }
+
+    public function testAFailedCountRetiresNothing(): void
+    {
+        \IndexRunRecorder::$unlisted = null;
+
+        $this->runTheSecondCleanRun();
+
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertCount(1, self::logged('warning', 'Could not count unlisted validators for Chain-a'));
     }
 
     public function testTheFirstCleanRunRetiresNothing(): void

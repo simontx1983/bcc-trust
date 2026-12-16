@@ -47,6 +47,9 @@ namespace {
         /** @var list<int> chain ids whose last_indexed_at stamp fails */
         public static array $stampFails = [];
 
+        /** @var array{active: int, recent: int, unread: int}|null what countUnlisted() answers */
+        public static ?array $unlisted = ['active' => 100, 'recent' => 0, 'unread' => 0];
+
         /** What retireUnlisted() answers: rows changed, or null for a failed write. */
         public static ?int $retired = 0;
 
@@ -61,6 +64,7 @@ namespace {
             self::$calls        = [];
             self::$resting      = [];
             self::$stampFails   = [];
+            self::$unlisted     = ['active' => 100, 'recent' => 0, 'unread' => 0];
             self::$retired      = 0;
             self::$refusals     = [];
         }
@@ -165,6 +169,13 @@ namespace BCC\Trust\Onchain\Repositories {
             {
                 \IndexRunRecorder::record('validators.markIndexed', [$chainId, count($operatorAddresses), $runAt]);
                 return !in_array($chainId, \IndexRunRecorder::$stampFails, true);
+            }
+
+            /** @return array{active: int, recent: int, unread: int}|null */
+            public static function countUnlisted(int $chainId, string $listedSince, string $readSince): ?array
+            {
+                \IndexRunRecorder::record('validators.countUnlisted', [$chainId, $listedSince, $readSince]);
+                return \IndexRunRecorder::$unlisted;
             }
 
             public static function retireUnlisted(int $chainId, string $listedSince): ?int
