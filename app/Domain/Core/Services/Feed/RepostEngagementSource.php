@@ -49,4 +49,14 @@ interface RepostEngagementSource
      * @return array<int, true>|null
      */
     public function viewerRepostedFor(array $rootActIds, int $viewerId): ?array;
+
+    /**
+     * Whether this member may repost / quote each post (the page's
+     * `can_repost` / `can_quote`): the write routes' own publicness and
+     * group-membership rules, answered for the whole page.
+     *
+     * @param list<int> $actIds the posts the page's buttons act on
+     * @return array<int, bool>|null act id => allowed; null when unreadable
+     */
+    public function repostableFor(array $actIds, int $viewerId): ?array;
 }

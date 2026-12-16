@@ -558,6 +558,32 @@ class FeedItemReportVisibility
             return false;
         }
 
+        return self::isPublicGivenGroupFacts($activity, PostGroupFactsRepository::forPost($postId));
+    }
+
+    /**
+     * {@see isPublicToEveryMember()} when the post's group facts have
+     * ALREADY been read (the batched form on a feed page, which reads the
+     * facts of every card in one statement). The ONE implementation of the
+     * rule: `isPublicToEveryMember()` is this with its own read, so the
+     * batched and the single answer cannot disagree.
+     *
+     * ⚠⚠ `$groupFacts` is the answer of {@see PostGroupFactsRepository},
+     * and a `null` there is "the facts could not be read": it REFUSES, it
+     * is never read as "no group". A caller handing over a batch's entry
+     * must pass the entry as it is, null included.
+     *
+     * @param object $activity a PeepSoActivityRepository::getById()-shaped row
+     * @param array<string, mixed>|null $groupFacts
+     * @phpstan-param PostGroupFacts|null $groupFacts
+     */
+    public static function isPublicGivenGroupFacts(object $activity, ?array $groupFacts): bool
+    {
+        $authorId = (int) ($activity->act_user_id ?? 0);
+        if ((int) ($activity->act_external_id ?? 0) <= 0 || $authorId <= 0) {
+            return false;
+        }
+
         // 1. the group half.
         //
         // ⚠⚠ THROUGH PostGroupFactsRepository, NEVER get_post_meta(), and
@@ -573,8 +599,8 @@ class FeedItemReportVisibility
         // ⚠ ONE read for both halves of the group question (the
         // `public_all` marker and the syndication gate), so they cannot
         // disagree about the same post — and so a second probe cannot fail
-        // where the first succeeded.
-        $groupFacts = PostGroupFactsRepository::forPost($postId);
+        // where the first succeeded. (The caller read it: see the
+        // parameter.)
         if ($groupFacts === null) {
             return false;
         }
