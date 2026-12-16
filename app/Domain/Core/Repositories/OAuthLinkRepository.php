@@ -20,7 +20,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-final class OAuthLinkRepository
+class OAuthLinkRepository
 {
     /**
      * Replace the record for ($userId, $key) with $value.

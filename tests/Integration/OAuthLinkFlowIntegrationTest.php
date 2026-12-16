@@ -248,6 +248,35 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         self::assertSame(0, $this->rows('_bcc_github_link_pending'));
     }
 
+    /**
+     * Two callers with the same valid ticket: the one that loses the
+     * conditional delete must get nothing, even though its read succeeded.
+     */
+    public function testALosingConcurrentClaimGetsNothing(): void
+    {
+        $ticket = $this->links->park('github', self::MEMBER, self::exchanged());
+
+        // The repository reads the row, then a concurrent request claims it.
+        $racing = new class extends OAuthLinkRepository {
+            public function get(int $userId, string $key): ?array
+            {
+                $row = parent::get($userId, $key);
+                if ($row !== null) {
+                    parent::delete($userId, $key);
+                }
+                return $row;
+            }
+        };
+        $loser = new OAuthLinkState($racing, fn (): int => $this->now);
+
+        try {
+            $loser->claim('github', self::MEMBER, $ticket);
+            self::fail('the loser of the race must not receive the result');
+        } catch (OAuthLinkException $e) {
+            self::assertSame(OAuthLinkException::NO_PENDING, $e->reason);
+        }
+    }
+
     public function testAnExpiredPendingResultFailsAndIsRemoved(): void
     {
         $ticket = $this->links->park('github', self::MEMBER, self::exchanged());
