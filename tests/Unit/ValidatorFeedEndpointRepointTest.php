@@ -17,6 +17,7 @@ namespace BCC\Core\DB {
 
 namespace BCC\Trust\Onchain\Tests\Unit {
 
+    use BCC\Trust\Onchain\Fetchers\NearFetcher;
     use BCC\Trust\Onchain\Fetchers\PolkadotFetcher;
     use BCC\Trust\Onchain\Fetchers\ThorchainFetcher;
     use PHPUnit\Framework\Attributes\DataProvider;
@@ -186,6 +187,61 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame(BCC_TRUST_MIGRATION_MORE, $fn());
         }
 
+        // ── NEAR: the same move on `rpc_url` ────────────────────────────
+
+        private static function near(?string $rpcUrl, int $isActive = 1, string $type = 'near'): object
+        {
+            return (object) ['id' => '11', 'slug' => 'near', 'chain_type' => $type, 'rpc_url' => $rpcUrl, 'rest_url' => null, 'is_active' => (string) $isActive];
+        }
+
+        public function testNearOnItsRetiredSeedMovesToTheNewDefault(): void
+        {
+            $GLOBALS['wpdb']->row = self::near('https://rpc.mainnet.near.org');
+
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
+
+            $updates = self::updates();
+            self::assertCount(1, $updates);
+            self::assertStringContainsString("SET rpc_url = '" . NearFetcher::DEFAULT_RPC_URL . "'", $updates[0]);
+            self::assertStringContainsString("CAST(rpc_url AS BINARY) = CAST('https://rpc.mainnet.near.org' AS BINARY)", $updates[0]);
+            self::assertStringContainsString("CAST(slug AS BINARY) = CAST('near' AS BINARY)", $updates[0]);
+            self::assertStringNotContainsString('rest_url', $updates[0]);
+        }
+
+        /** @return iterable<string, array{0: ?string, 1?: string}> */
+        public static function nearUntouched(): iterable
+        {
+            yield 'an operator\'s own node'  => ['https://node.example.org'];
+            yield 'the second choice'        => ['https://near.drpc.org'];
+            yield 'already the new default'  => ['https://rpc.mainnet.fastnear.com'];
+            yield 'NULL (the code default)'  => [null];
+            yield 'the old one with a slash' => ['https://rpc.mainnet.near.org/'];
+            yield 'the old one with a space' => ['https://rpc.mainnet.near.org '];
+            yield 'the old one in upper case' => ['HTTPS://RPC.MAINNET.NEAR.ORG'];
+            yield 'not a NEAR row'           => ['https://rpc.mainnet.near.org', 'cosmos'];
+        }
+
+        #[DataProvider('nearUntouched')]
+        public function testNearOnAnyOtherAddressIsNeverTouched(?string $rpcUrl, string $type = 'near'): void
+        {
+            $GLOBALS['wpdb']->row = self::near($rpcUrl, 1, $type);
+
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
+            self::assertSame([], self::updates());
+        }
+
+        public function testTheNearSeedAndFetcherDefaultAreTheNewAddress(): void
+        {
+            $seed = (string) file_get_contents(dirname(__DIR__, 2) . '/includes/database/schema-chains.php');
+            self::assertSame(1, preg_match("/'slug'\\s*=>\\s*'near',.*?'rpc_url'\\s*=>\\s*'([^']+)'/s", $seed, $m));
+            self::assertSame(NearFetcher::DEFAULT_RPC_URL, $m[1]);
+            self::assertNotContains(NearFetcher::DEFAULT_RPC_URL, NearFetcher::RETIRED_RPC_URLS);
+
+            $url = new \ReflectionProperty(NearFetcher::class, 'rpc_url');
+            self::assertSame(NearFetcher::DEFAULT_RPC_URL, $url->getValue(new NearFetcher(self::near(null))));
+            self::assertSame('https://node.example.org', $url->getValue(new NearFetcher(self::near('https://node.example.org'))));
+        }
+
         // ── Registered, loaded, and one source for each URL ─────────────
 
         /** @return iterable<string, array{0: string, 1: string, 2: string}> */
@@ -193,6 +249,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             yield 'thorchain' => ['repoint_thorchain_endpoint_v1', 'bcc_trust_thorchain_endpoint_repointed_v1', 'bcc_trust_repoint_thorchain_endpoint'];
             yield 'polkadot'  => ['repoint_polkadot_endpoint_v1', 'bcc_trust_polkadot_endpoint_repointed_v1', 'bcc_trust_repoint_polkadot_endpoint'];
+            yield 'near'      => ['repoint_near_endpoint_v1', 'bcc_trust_near_endpoint_repointed_v1', 'bcc_trust_repoint_near_endpoint'];
         }
 
         #[DataProvider('registry')]

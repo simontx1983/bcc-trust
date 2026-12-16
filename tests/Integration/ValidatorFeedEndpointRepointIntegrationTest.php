@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Onchain\Fetchers\NearFetcher;
 use BCC\Trust\Onchain\Fetchers\PolkadotFetcher;
 use BCC\Trust\Onchain\Fetchers\ThorchainFetcher;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
@@ -33,8 +34,8 @@ final class ValidatorFeedEndpointRepointIntegrationTest extends TestCase
 
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
-        $this->saved = (array) $wpdb->get_results("SELECT * FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot')", ARRAY_A);
-        $wpdb->query("DELETE FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot')");
+        $this->saved = (array) $wpdb->get_results("SELECT * FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot', 'near')", ARRAY_A);
+        $wpdb->query("DELETE FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot', 'near')");
         $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE id = %d", self::ID));
         ChainRepository::clearCache();
     }
@@ -44,7 +45,7 @@ final class ValidatorFeedEndpointRepointIntegrationTest extends TestCase
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
         $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE id = %d", self::ID));
-        $wpdb->query("DELETE FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot')");
+        $wpdb->query("DELETE FROM `{$table}` WHERE slug IN ('thorchain', 'polkadot', 'near')");
         foreach ($this->saved as $row) {
             $wpdb->insert($table, $row);
         }
@@ -133,6 +134,57 @@ final class ValidatorFeedEndpointRepointIntegrationTest extends TestCase
 
         self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, $fn());
         self::assertSame($restUrl, $this->stored()['rest_url']);
+    }
+
+    private function seedNear(?string $rpcUrl): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $ok   = $wpdb->insert(ChainRepository::table(), [
+            'id' => self::ID, 'slug' => 'near', 'name' => 'near fixture', 'chain_type' => 'near', 'rpc_url' => $rpcUrl, 'is_active' => 1,
+        ]);
+        self::assertSame(1, $ok, 'fixture row: ' . $wpdb->last_error);
+    }
+
+    private function storedRpc(): ?string
+    {
+        $wpdb  = $GLOBALS['wpdb'];
+        $table = ChainRepository::table();
+
+        return $wpdb->get_var($wpdb->prepare("SELECT rpc_url FROM `{$table}` WHERE id = %d", self::ID));
+    }
+
+    public function testNearOnItsRetiredSeedMovesOnceAndASecondRunChangesNothing(): void
+    {
+        $this->seedNear(NearFetcher::RETIRED_RPC_URLS[0]);
+
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
+        self::assertSame(NearFetcher::DEFAULT_RPC_URL, $this->storedRpc());
+
+        $wpdb  = $GLOBALS['wpdb'];
+        $table = ChainRepository::table();
+        $once  = $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE id = %d", self::ID), ARRAY_A);
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
+        self::assertSame($once, $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE id = %d", self::ID), ARRAY_A));
+    }
+
+    /** @return iterable<string, array{0: ?string}> */
+    public static function nearUntouched(): iterable
+    {
+        yield 'an operator\'s own node'   => ['https://node.example.org'];
+        yield 'the second choice'         => ['https://near.drpc.org'];
+        yield 'NULL'                      => [null];
+        yield 'the old one with a slash'  => ['https://rpc.mainnet.near.org/'];
+        yield 'the old one with a space'  => ['https://rpc.mainnet.near.org '];
+        yield 'the old one in upper case' => ['HTTPS://RPC.MAINNET.NEAR.ORG'];
+    }
+
+    #[DataProvider('nearUntouched')]
+    public function testNearOnAnyOtherAddressIsLeftExactlyAsItWas(?string $rpcUrl): void
+    {
+        $this->seedNear($rpcUrl);
+
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
+        self::assertSame($rpcUrl, $this->storedRpc());
     }
 
     public function testNoRowIsDone(): void
