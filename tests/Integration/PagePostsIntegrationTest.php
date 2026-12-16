@@ -11,6 +11,7 @@ use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Core\REST\PostsEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\PostsService;
+use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -411,6 +412,54 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame(404, $response->get_status(), "page {$pageId}");
             self::assertSame('bcc_not_found', $response->get_data()['error']['code'], "page {$pageId}");
         }
+    }
+
+    /** A removed network leaves the validator row but not its chain record. */
+    public function testAPageWhoseChainRecordIsGoneStillServesItsPosts(): void
+    {
+        $post = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $this->removeChainRecordOf($this->validatorA);
+
+        foreach ([self::OPERATOR, self::STRANGER, 0] as $viewer) {
+            $GLOBALS['__bcc_current_user'] = $viewer;
+            self::assertSame(['feed_' . $post], $this->ids($this->feed(self::PAGE_A)), "viewer {$viewer}");
+        }
+        self::assertSame(404, $this->feed(self::PAGE_NOT_VAL)->get_status(), 'a page no validator binds to');
+    }
+
+    /** Reading the posts grants nothing: rights still need the chain record. */
+    public function testAPageWhoseChainRecordIsGoneGainsNoOperatorRightsOrReplies(): void
+    {
+        $this->removeChainRecordOf($this->validatorA);
+
+        self::assertFalse(ValidatorPageOperatorAuthority::isValidatorPage(self::PAGE_A));
+        self::assertSame(
+            ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR,
+            ValidatorPageOperatorAuthority::decide(self::PAGE_A, self::OPERATOR)['reason']
+        );
+        $this->assertRefusedWithoutWrites(self::OPERATOR, self::PAGE_A);
+        self::assertFalse(Plugin::instance()->reviewReplyService()->answersFor(self::PAGE_A, self::OPERATOR));
+    }
+
+    public function testAnUnreadableValidatorLookupKeepsTheFeedClosed(): void
+    {
+        $this->postedActId(self::OPERATOR, self::PAGE_A);
+
+        $GLOBALS['wpdb']->failQueriesMatching = '/UNION ALL/';
+        self::assertSame(404, $this->feed(self::PAGE_A)->get_status());
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault really hit the lookup');
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        $GLOBALS['wpdb']->failSilentlyMatching = '/UNION ALL/';
+        self::assertSame(404, $this->feed(self::PAGE_A)->get_status());
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->silentFailures);
+    }
+
+    private function removeChainRecordOf(int $validatorId): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->update($wpdb->prefix . 'bcc_onchain_validators', ['chain_id' => 999999], ['id' => $validatorId]));
+        self::assertSame('0', (string) $wpdb->get_var("SELECT COUNT(*) FROM `{$wpdb->prefix}bcc_chains` WHERE id = 999999"));
     }
 
     public function testASecretPagesFeedAnswersAsAMissingPageToAViewerItDoesNotAdmit(): void

@@ -312,6 +312,43 @@ final class ValidatorRepository
     }
 
     /**
+     * Does a validator row bind to this page, by either binding, whether or
+     * not the row's chain record still exists (a removed network's does not)?
+     * For public reads of what was written on the page, never for rights:
+     * those use {@see findFirstByPageId()}, which requires the chain. A read
+     * that fails answers no.
+     */
+    public static function isBoundToPage(int $pageId): bool
+    {
+        if ($pageId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table   = self::table();
+        $wallets = WalletRepository::table();
+
+        // One statement, so a failed read cannot fall through to a partial answer.
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT 1 AS bound
+               FROM {$table} v
+               JOIN {$wallets} w ON w.id = v.wallet_link_id
+              WHERE w.post_id = %d
+              UNION ALL
+             SELECT 1 AS bound
+               FROM {$wpdb->postmeta} pm
+               JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
+              WHERE pm.meta_key = '_bcc_onchain_validator_id'
+                AND pm.post_id  = %d
+              LIMIT 1",
+            $pageId,
+            $pageId
+        ), __FUNCTION__, false);
+
+        return $rows !== [];
+    }
+
+    /**
      * The two-leg resolution behind both variants, read through runRead()
      * (a failed read, including wpdb's pre-flush bail, is never read as a
      * row): no row, or a throw when $failClosed.
