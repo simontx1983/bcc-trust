@@ -191,6 +191,9 @@ final class ValidatorRepository
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
 
+    /** A chain's read queue takes one wallet-linked row for this many others. */
+    private const LINKED_EVERY = 4;
+
     public static function table(): string
     {
         return DB::table('onchain_validators');
@@ -1473,42 +1476,140 @@ final class ValidatorRepository
     }
 
     /**
-     * Fetch the next batch of validators due for enrichment.
+     * The validators due for a read on the given chains, in the order they
+     * get their turn.
      *
+     * The chains take turns, and inside a chain the row that has been due
+     * longest goes first. Nothing in the order compares stake (its unit
+     * differs per token) or asks for a missing self-stake (some chains never
+     * send one): either would put the same rows in front every day.
+     *
+     * Wallet-linked rows queue apart from the others of their chain: the
+     * first goes ahead, then one after every LINKED_EVERY others. They are read
+     * far more often, so an even split would let them push the others of a
+     * large chain past their time. When few others are due, they get the rest.
+     *
+     * @param array<int, string|null> $chains  chain id => its last clean index
+     *        run (see dueRowsSql()), or null to judge no row by it. Chains not
+     *        named here are not read.
+     * @param int $perChain Most rows of each kind (linked, not linked) a chain can put in.
+     * @param int $limit    Most rows in total.
      * @return list<ValidatorRow>
+     * @throws RepositoryReadFailure So a failed read is never taken for "nothing is due".
      */
-    public static function fetchEnrichmentBatch(int $maxAttempts, int $limit): array
+    public static function fetchEnrichmentBatch(array $chains, int $perChain, int $limit): array
     {
+        if ($chains === [] || $perChain <= 0 || $limit <= 0) {
+            return [];
+        }
+
         global $wpdb;
-        $table = self::table();
+        [$dueSql, $params] = self::dueRowsSql($chains);
 
-        // LIMIT %d at tail of the prepared SQL; $limit is the caller's cap.
-        /** @var list<ValidatorRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            // next_enrichment_at / retry_after are written in UTC
-            // (EnrichmentScheduler uses gmdate()), so the due-check must
-            // compare against UTC_TIMESTAMP(), not NOW() (MySQL session tz).
-            // With NOW() on a non-UTC MySQL, every row fired late by the
-            // session offset and retry backoffs were inflated by it.
-            "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE (next_enrichment_at IS NULL OR next_enrichment_at <= UTC_TIMESTAMP())
-               AND (retry_after IS NULL OR retry_after <= UTC_TIMESTAMP())
-               AND enrichment_attempts < %d
-             ORDER BY
-                CASE
-                    WHEN wallet_link_id IS NOT NULL AND self_stake IS NULL THEN 0
-                    WHEN wallet_link_id IS NOT NULL THEN 1
-                    WHEN self_stake IS NULL THEN 2
-                    ELSE 3
-                END ASC,
-                total_stake DESC,
-                last_enriched_at ASC
-             LIMIT %d",
-            $maxAttempts,
-            $limit
-        ));
+        /** @var list<ValidatorRow> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT " . self::COLUMNS . "
+               FROM (
+                    SELECT " . self::COLUMNS . ", due_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY chain_id, wallet_link_id IS NULL
+                               ORDER BY due_at ASC, id ASC
+                           ) AS turn
+                      FROM ({$dueSql}) due
+               ) queue
+              WHERE turn <= %d
+              ORDER BY CASE WHEN wallet_link_id IS NULL THEN turn ELSE (turn - 1) * " . self::LINKED_EVERY . " + 1 END ASC,
+                       wallet_link_id IS NULL ASC, due_at ASC, id ASC
+              LIMIT %d",
+            ...[...$params, $perChain, $limit]
+        ), __FUNCTION__, true);
 
-        return $rows ?: [];
+        return $rows;
+    }
+
+    /**
+     * How many rows are due on each of the given chains, and since when the
+     * longest-waiting one has been. A chain with nothing due is absent.
+     *
+     * @param array<int, string|null> $chains As fetchEnrichmentBatch().
+     * @return array<int, array{waiting: int, longest_wait: int}> The wait is in seconds.
+     * @throws RepositoryReadFailure
+     */
+    public static function enrichmentBacklog(array $chains): array
+    {
+        if ($chains === []) {
+            return [];
+        }
+
+        global $wpdb;
+        [$dueSql, $params] = self::dueRowsSql($chains);
+
+        /** @var list<object{chain_id: string, waiting: string, longest_wait: string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT chain_id, COUNT(*) AS waiting,
+                    GREATEST(0, TIMESTAMPDIFF(SECOND, MIN(due_at), UTC_TIMESTAMP())) AS longest_wait
+               FROM ({$dueSql}) due
+              GROUP BY chain_id
+              LIMIT %d",
+            ...[...$params, count($chains)]
+        ), __FUNCTION__, true);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row->chain_id] = ['waiting' => (int) $row->waiting, 'longest_wait' => (int) $row->longest_wait];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The rows due now on the given chains, each with the instant it came due
+     * (`due_at`).
+     *
+     * A row is due when its schedule says so. An `active` row is also due when
+     * its chain's last clean index run left it out and it has not been read
+     * since: it may have left the set, and only its own record says why. It
+     * then counts as due from that run. `retry_after` holds both kinds back.
+     *
+     * next_enrichment_at / retry_after are written in UTC (EnrichmentScheduler
+     * uses gmdate()), so they are compared against UTC_TIMESTAMP(), not NOW()
+     * (MySQL session tz). With NOW() on a non-UTC MySQL, every row fired late
+     * by the session offset and retry backoffs were inflated by it.
+     *
+     * @param non-empty-array<int, string|null> $chains chain id => the start of
+     *        its last clean index run (UTC), or null to skip that second rule.
+     * @return array{string, list<int|string>} SQL for a derived table, and its parameters.
+     */
+    private static function dueRowsSql(array $chains): array
+    {
+        $table  = self::table();
+        $picks  = [];
+        $params = [];
+        foreach ($chains as $chainId => $cleanRunAt) {
+            $params[] = (int) $chainId;
+            if ($cleanRunAt === null) {
+                $picks[] = 'SELECT %d AS queue_chain, CAST(NULL AS DATETIME) AS clean_run_at';
+                continue;
+            }
+            $picks[]  = 'SELECT %d AS queue_chain, CAST(%s AS DATETIME) AS clean_run_at';
+            $params[] = $cleanRunAt;
+        }
+        $chainSql = implode(' UNION ALL ', $picks);
+
+        $unlisted = "(v.status = 'active' AND v.last_indexed_at < c.clean_run_at
+                      AND (v.last_enriched_at IS NULL OR v.last_enriched_at < c.clean_run_at))";
+        // A row that was never scheduled has waited since it was last written.
+        $scheduled = 'COALESCE(v.next_enrichment_at, v.fetched_at)';
+
+        // Unprefixed columns are safe: the chain list shares no name with the table.
+        $sql = "SELECT " . self::COLUMNS . ",
+                       CASE WHEN {$unlisted} THEN LEAST({$scheduled}, c.clean_run_at) ELSE {$scheduled} END AS due_at
+                  FROM ({$chainSql}) c
+                  JOIN {$table} v ON v.chain_id = c.queue_chain
+                 WHERE (v.retry_after IS NULL OR v.retry_after <= UTC_TIMESTAMP())
+                   AND (v.next_enrichment_at IS NULL OR v.next_enrichment_at <= UTC_TIMESTAMP() OR {$unlisted})";
+
+        return [$sql, $params];
     }
 
     /**
@@ -1545,6 +1646,11 @@ final class ValidatorRepository
 
     /**
      * Mark a validator enrichment as failed with backoff.
+     *
+     * The schedule moves to the retry time too, so the row queues behind the
+     * ones that were already waiting. The index run clears `retry_after` on
+     * every row it returns; without the schedule, a row that keeps failing
+     * would be the longest overdue again after each run.
      */
     public static function markEnrichmentFailure(int $validatorId, int $attempts, string $retryAfter): void
     {
@@ -1556,9 +1662,10 @@ final class ValidatorRepository
             [
                 'enrichment_attempts' => $attempts,
                 'retry_after'         => $retryAfter,
+                'next_enrichment_at'  => $retryAfter,
             ],
             ['id' => $validatorId],
-            ['%d', '%s'],
+            ['%d', '%s', '%s'],
             ['%d']
         );
 

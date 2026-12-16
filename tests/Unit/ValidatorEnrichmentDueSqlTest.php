@@ -49,10 +49,13 @@ namespace BCC\Trust\Onchain\Repositories\Tests {
                     return $sql;
                 }
 
-                /** @return array<int, object> */
-                public function get_results(string $sql): array
+                public string $last_error = '';
+                /** @var list<object> */
+                public array $last_result = [];
+
+                public function query(string $sql): int
                 {
-                    return [];
+                    return 0;
                 }
             };
         }
@@ -65,7 +68,7 @@ namespace BCC\Trust\Onchain\Repositories\Tests {
 
         public function testDueCheckComparesAgainstUtcNotSessionClock(): void
         {
-            ValidatorRepository::fetchEnrichmentBatch(3, 10);
+            ValidatorRepository::fetchEnrichmentBatch([8 => null], 3, 10);
 
             global $wpdb;
             $sql = (string) preg_replace('/\s+/', ' ', trim($wpdb->prepared[0]));
