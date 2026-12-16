@@ -85,6 +85,22 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame(60, $result['chains'][1]['failed']);
     }
 
+    /** Nor can many failing chains together run past the run's places. */
+    public function testFailedReadsUseUpTheRunsPlaces(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW, 3 => self::PER_ROW];
+        foreach ([1, 2, 3] as $chain) {
+            self::due($chain, 80);
+            foreach (range(0, 79) as $i) {
+                \EnrichmentRun::$failing[] = "{$chain}-{$i}";
+            }
+        }
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame([0, 120], [$result['processed'], $result['failed']]);
+    }
+
     public function testChainsThatCannotBeReadAreLeftOutOfTheSelection(): void
     {
         \EnrichmentRun::$chains = [
