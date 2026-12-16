@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -18,7 +19,7 @@ use PHPUnit\Framework\TestCase;
  *   - an enrichment that did not read the count (skipped as fresh, or the read
  *     failed) moves `fetched_at`, never the clock;
  *   - one that did read it moves the clock;
- *   - dbDelta adds the column to a table that predates it (the deploy path).
+ *   - the wallet-link seed (upsert()) follows the same rule.
  */
 final class ValidatorDelegatorCountClockIntegrationTest extends TestCase
 {
@@ -47,6 +48,7 @@ final class ValidatorDelegatorCountClockIntegrationTest extends TestCase
     private function purge(): void
     {
         $GLOBALS['wpdb']->query("DELETE FROM `" . ValidatorRepository::table() . "` WHERE operator_address = '" . self::ADDR . "'");
+        $GLOBALS['wpdb']->query("DELETE FROM `" . WalletRepository::table() . "` WHERE wallet_address = 'clockwallet'");
     }
 
     /** @return array<string, mixed> */
@@ -174,23 +176,47 @@ final class ValidatorDelegatorCountClockIntegrationTest extends TestCase
         self::assertNull($this->stored('delegator_count_at'));
     }
 
-    public function testDbDeltaAddsTheColumnToATableThatPredatesIt(): void
+    /**
+     * The wallet-link seed (a claim or a manual refresh) goes through upsert(),
+     * not enrichByOperator(): a read stamps the clock there too, and an unread
+     * count leaves it.
+     */
+    public function testTheWalletLinkSeedStampsOnAReadAndLeavesTheClockWithoutOne(): void
     {
-        $wpdb  = $GLOBALS['wpdb'];
-        $table = ValidatorRepository::table();
-        $has   = static fn (): bool => $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM `{$table}` LIKE %s", 'delegator_count_at')) === 'delegator_count_at';
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->insert(WalletRepository::table(), [
+            'user_id' => 88, 'post_id' => 0, 'wallet_address' => 'clockwallet', 'chain_id' => $this->chainId,
+        ], ['%d', '%d', '%s', '%d']);
+        $link = (int) $wpdb->insert_id;
+        $data = $this->indexed() + ['delegator_count' => 40, 'delegator_count_read' => true];
 
-        self::assertTrue($has(), 'the bootstrap built the table with the column');
-        $wpdb->query("ALTER TABLE `{$table}` DROP COLUMN delegator_count_at");
-        try {
-            self::assertFalse($has());
-            bcc_onchain_create_validators_table();
-        } finally {
-            if (!$has()) {
-                // Never leave the shared table without its column.
-                $wpdb->query("ALTER TABLE `{$table}` ADD COLUMN delegator_count_at DATETIME DEFAULT NULL");
-            }
-        }
-        self::assertTrue($has(), 'dbDelta added the column on the existing table');
+        self::assertIsInt(ValidatorRepository::upsert($data, $link));
+        self::assertSame('40', $this->stored('delegator_count'));
+        self::assertNotNull($this->stored('delegator_count_at'), 'a read seeds the clock');
+
+        $tenDays = self::ago(10 * DAY_IN_SECONDS);
+        $this->set("delegator_count_at = '{$tenDays}'");
+        ValidatorRepository::upsert(['delegator_count_read' => false] + $data, $link);
+        self::assertSame($tenDays, $this->stored('delegator_count_at'), 'an unread count leaves it');
+
+        ValidatorRepository::upsert($data, $link);
+        self::assertNotSame($tenDays, $this->stored('delegator_count_at'), 'a read moves it');
+    }
+
+    /**
+     * The column exists on a table built from the plugin's own declaration, as
+     * a nullable DATETIME with no default. ⚠ This does NOT exercise the
+     * upgrade of an existing table: the integration bootstrap's dbDelta() is a
+     * stub that only runs the CREATE TABLE text, so such a test could not fail.
+     */
+    public function testTheSchemaDeclaresTheColumnNullableWithNoDefault(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $col  = $wpdb->get_row($wpdb->prepare('SHOW COLUMNS FROM `' . ValidatorRepository::table() . '` LIKE %s', 'delegator_count_at'));
+
+        self::assertIsObject($col);
+        self::assertSame('datetime', strtolower((string) $col->Type));
+        self::assertSame('YES', (string) $col->Null, 'NULL means due, so it must be nullable');
+        self::assertNull($col->Default);
     }
 }

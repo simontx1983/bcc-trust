@@ -207,4 +207,70 @@ final class CosmosDelegatorCountClockTest extends TestCase
         self::assertSame(0, $out['delegator_count']);
         self::assertTrue($out['delegator_count_read']);
     }
+
+    /**
+     * A stored 0 is "never fetched", so it is read even with a fresh clock.
+     * Kept on purpose: a node that ignores `count_total` answers 200 with
+     * total "0", which is stored as 0, and this repairs it at the next visit.
+     */
+    public function testAStoredZeroIsReadAgainWhateverItsClockSays(): void
+    {
+        $this->arm(5000);
+
+        $out = $this->fetcher()->enrich_validator(self::VALOPER, $this->row(0, self::ago(60)));
+
+        self::assertSame(5000, $out['delegator_count']);
+        self::assertTrue($out['delegator_count_read']);
+        self::assertSame(1, $this->delegationsRequests());
+    }
+
+    /** One attempt, not the transport's whole retry sequence. */
+    public function testAFailingCountReadIsOneAttemptNotARetrySequence(): void
+    {
+        $this->arm(['code' => 503, 'body' => '{"error":"busy"}']);
+
+        $this->fetcher()->enrich_validator(self::VALOPER, $this->row(self::STORED, self::ago(10 * DAY_IN_SECONDS)));
+
+        self::assertSame(1, $this->delegationsRequests(), 'a 5xx on this optional read is not retried');
+        self::assertSame([], \BccWire::$sleeps, 'and no backoff is slept');
+    }
+
+    /**
+     * A provider that fails only this route: after the ceiling the count is not
+     * tried again this run, so the run's time and the chain's breaker are safe.
+     * The stored count is kept and the read is still due next run.
+     */
+    public function testFailedCountReadsStopAfterTheCeilingAndNeverTripTheBreaker(): void
+    {
+        $this->arm(['code' => 503, 'body' => '{"error":"busy"}']);
+        $row = $this->row(self::STORED, self::ago(10 * DAY_IN_SECONDS));
+
+        $outs = [];
+        for ($i = 0; $i < 6; $i++) {
+            $outs[] = $this->fetcher()->enrich_validator(self::VALOPER, $row);
+        }
+
+        self::assertSame(3, $this->delegationsRequests(), 'three failed reads, then no more this run');
+        foreach ($outs as $out) {
+            self::assertSame(self::STORED, $out['delegator_count'], 'the stored count is kept every time');
+            self::assertFalse($out['delegator_count_read'], 'and stays due');
+        }
+        self::assertLessThan(5, \BccBreakerStore::counter(self::CHAIN) ?? 0, 'below the breaker threshold');
+        self::assertSame(0, (int) (\BccBreakerStore::state(self::CHAIN)['opened_at'] ?? 0), 'the breaker is not open');
+
+        $pause = array_filter(\BccBreakerStore::$log, static fn (string $l): bool => str_contains($l, 'count reads paused'));
+        self::assertCount(1, $pause, 'logged once');
+    }
+
+    /** A read that works is not counted against the ceiling. */
+    public function testSuccessfulReadsDoNotUseTheCeiling(): void
+    {
+        $this->arm(5000);
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->fetcher()->enrich_validator(self::VALOPER, $this->row(self::STORED, self::ago(10 * DAY_IN_SECONDS)));
+        }
+
+        self::assertSame(6, $this->delegationsRequests());
+    }
 }

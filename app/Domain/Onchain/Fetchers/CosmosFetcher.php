@@ -393,7 +393,25 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $countReadAt        = $existingRow->delegator_count_at ?? null;
         $countAge           = $countReadAt ? (time() - (int) strtotime((string) $countReadAt)) : PHP_INT_MAX;
         // Treat 0 as "never fetched" — active validators always have >= 1 delegator (self).
+        // A stored 0 stays "never fetched" on purpose, and the rule is kept
+        // for two reasons. (1) A node that ignores `count_total` answers 200
+        // with total "0", which resolve() stores as 0 rather than the previous
+        // count; this clause repairs that at the next visit instead of
+        // leaving a false 0 standing for 5-9 days. (2) It covers rows written
+        // before the fail-safe fix. The price is one extra request per visit
+        // for a validator that genuinely has 0 delegators (an unbonded or
+        // jailed one): bounded, and the same row-per-visit rate as any read.
         $delegatorsStale    = $previousDelegators === null || (int) $previousDelegators === 0 || $countAge >= $delegatorsTtl;
+
+        // ⚠ A PER-RUN CEILING ON FAILED COUNT READS. After this many in one
+        // process the count is not tried again until the next run: a provider
+        // that fails only this route can neither use up the run's time budget
+        // nor charge the chain's breaker up to its threshold (the ceiling is
+        // below FAILURE_THRESHOLD). The stored count is kept and stays due.
+        if ($delegatorsStale && (self::$countReadFailures[(int) $this->chain->id] ?? 0) >= self::COUNT_READ_FAILURE_CEILING) {
+            $delegatorsStale = false;
+            self::logCountReadsPausedOnce((int) $this->chain->id);
+        }
 
         $previousDelegatorCount = $previousDelegators === null
             ? null
@@ -475,16 +493,23 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private function readDelegatorCount(string $valoper): ?int
     {
+        // ⚠ ONE ATTEMPT, NO RETRIES. This read is optional (the previous
+        // count is kept on failure) and it is often a row's only request, so a
+        // provider that fails only this route must not cost each row the
+        // transport's whole retry sequence. The row is read again at its next
+        // visit. A provider fault is STILL charged to the breaker, once.
         $result = $this->lcdGetResult("/cosmos/staking/v1beta1/validators/{$valoper}/delegations", [
             'pagination.limit'       => 1,
             'pagination.count_total' => 'true',
-        ]);
+        ], false, null, false, null, 0);
 
-        if (!$result['ok']) {
-            return null;
+        $count = $result['ok'] ? DelegatorCount::fromDelegationsResponse($result['data']) : null;
+        if ($count === null) {
+            $chainId = (int) $this->chain->id;
+            self::$countReadFailures[$chainId] = (self::$countReadFailures[$chainId] ?? 0) + 1;
         }
 
-        return DelegatorCount::fromDelegationsResponse($result['data']);
+        return $count;
     }
 
     /**
@@ -564,6 +589,32 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /** Per-(wallet, contract) defensive page-walk ceiling (matches EVM/SOL pattern). */
     private const PER_CONTRACT_TOKEN_CAP = 100;
     private const DEFAULT_SIGNED_BLOCKS_WINDOW = 10000;
+
+    /**
+     * Failed delegator-count reads one process tolerates per chain before it
+     * stops asking (see enrich_validator()). Kept BELOW the circuit breaker's
+     * FAILURE_THRESHOLD (5) so this one optional read cannot trip it alone.
+     */
+    private const COUNT_READ_FAILURE_CEILING = 3;
+
+    /** @var array<int, int> failed count reads this process, by chain id */
+    private static array $countReadFailures = [];
+
+    /** @var array<int, true> chains whose pause has been logged this process */
+    private static array $countReadsPauseLogged = [];
+
+    private static function logCountReadsPausedOnce(int $chainId): void
+    {
+        if (isset(self::$countReadsPauseLogged[$chainId])) {
+            return;
+        }
+        self::$countReadsPauseLogged[$chainId] = true;
+        \BCC\Core\Log\Logger::warning(sprintf(
+            '[Cosmos Fetcher] delegator count reads paused for chain %d this run after %d failed reads; stored counts kept',
+            $chainId,
+            self::COUNT_READ_FAILURE_CEILING
+        ));
+    }
 
     /** CW-721 `tokens` query page size — Cosmos LCDs commonly cap at ~30. */
     private const TOKENS_PAGE_SIZE = 30;
@@ -2229,7 +2280,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         bool $smartQuery = false,
         ?ProviderOutcomeReceipt $outcome = null,
         bool $contractRefusalIsAnswer = false,
-        ?int $deadlineAt = null
+        ?int $deadlineAt = null,
+        ?int $maxRetries = null
     ): array {
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
@@ -2278,6 +2330,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // — see fetch_delegations_result().
         if ($deadlineAt !== null) {
             $retryOptions['deadline_at'] = $deadlineAt;
+        }
+
+        // A caller that can live without the answer (the delegator count) asks
+        // for fewer retries; absent = the transport's default, exactly as before.
+        if ($maxRetries !== null) {
+            $retryOptions['max_retries'] = $maxRetries;
         }
 
         // ONLY smart queries may reinterpret a 5xx. A code listing or a
