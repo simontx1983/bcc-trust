@@ -334,6 +334,8 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
                 'BCC\Trust\Core\Plugin',
                 'BCC\Trust\Core\Support\Formatting',
                 'BCC\Trust\Core\Support\ReciprocityObservation',
+                'BCC\Trust\Onchain\Repositories\ClaimRepository',
+                'BCC\Trust\Onchain\Repositories\OperatorProfileRepository',
             ],
             array_values($names),
             'a qualified class reference was added to a file PHPStan does not analyse'
