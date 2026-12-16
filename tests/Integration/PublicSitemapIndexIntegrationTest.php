@@ -409,6 +409,15 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
                 'ID' => $id, 'post_type' => $type, 'post_status' => $status, 'post_name' => $slug, 'post_title' => 'F518 ' . $id,
             ]), $wpdb->last_error);
             $privacyKey = $type === 'peepso-page' ? 'peepso_page_privacy' : 'peepso_group_privacy';
+            // Every page fixture carries one review, so the "nothing here
+            // yet" rule keeps none of them out: this suite's exclusions are
+            // for their own reasons. That rule has its own suite
+            // (ValidatorSeoFactsIntegrationTest).
+            if ($type === 'peepso-page') {
+                self::assertNotFalse($wpdb->insert(\BCC\Trust\Core\Database\TableRegistry::pageReadModel(), [
+                    'page_id' => $id, 'trust_score' => 50.0, 'vote_count' => 1,
+                ]), $wpdb->last_error);
+            }
             foreach ($privacy as $value) {
                 self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $id, 'meta_key' => $privacyKey, 'meta_value' => $value]), $wpdb->last_error);
             }
@@ -430,6 +439,7 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             $wpdb->query($wpdb->prepare("DELETE FROM {$p}bcc_trust_user_info WHERE user_id = %d", $id));
         }
         foreach (array_keys(self::posts()) as $id) {
+            $wpdb->query($wpdb->prepare('DELETE FROM `' . \BCC\Trust\Core\Database\TableRegistry::pageReadModel() . '` WHERE page_id = %d', $id));
             $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d", $id));
             $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID = %d", $id));
         }
@@ -464,6 +474,15 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             'post_excerpt'  => 'TEXT NULL',
             'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
         ]);
+
+        // The page list reads the read model (a LEFT JOIN, for the page
+        // rule behind the card's `indexable` flag), so its table must exist.
+        // Created only when missing, as the sibling suites do.
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
     }
 
     /** @param array<string, string> $wanted column => definition */

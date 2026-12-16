@@ -237,7 +237,10 @@ final class CardReviewsService
         if ($pageId <= 0 || !PageAccess::viewerMaySeeId($pageId, $viewerId)) {
             return null;
         }
-        $card = Plugin::instance()->cardViewService()->getCard($cardKind, (string) $pageId, $viewerId);
+        // The LIST card: the same name and picture as the single card,
+        // without reading the page-detail facts this block never shows. The
+        // viewer's right to see the page is checked above.
+        $card = Plugin::instance()->cardViewService()->getPageCardForList($cardKind, $pageId, $viewerId, []);
         if ($card === null) {
             return null;
         }

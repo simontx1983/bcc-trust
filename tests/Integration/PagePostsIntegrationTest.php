@@ -603,6 +603,68 @@ final class PagePostsIntegrationTest extends TestCase
         self::assertGreaterThan(0, $GLOBALS['wpdb']->silentFailures);
     }
 
+    /**
+     * F-518 on real item shapes: the permalink of a member's post follows
+     * that member's search opt-out, a post made through a page included.
+     */
+    public function testThePermalinkSaysWhetherItsPageMayBeIndexed(): void
+    {
+        global $wpdb;
+
+        // This suite's PeepSo user table has no role column; the rule reads one.
+        $users = $wpdb->prefix . 'peepso_users';
+        if ($wpdb->get_var($wpdb->prepare(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s',
+            $users,
+            'usr_role'
+        )) === null) {
+            self::assertNotFalse($wpdb->query("ALTER TABLE {$users} ADD COLUMN usr_role VARCHAR(20) NOT NULL DEFAULT 'member'"), $wpdb->last_error);
+        }
+
+        $members = [self::OPERATOR, self::STRANGER];
+        try {
+            // Listed members first: a handle is memoized for the request once
+            // read, and these rows are written past the hooks that reset it.
+            foreach ($members as $userId) {
+                $this->removeListedMember($userId);
+                self::assertNotFalse($wpdb->insert($wpdb->users, [
+                    'ID' => $userId, 'user_login' => 'permalink_' . $userId,
+                    'user_email' => $userId . '@example.test', 'display_name' => 'Permalink ' . $userId,
+                ]), $wpdb->last_error);
+                self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => 'bcc_handle', 'meta_value' => 'permalink-' . $userId]), $wpdb->last_error);
+                self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_users', ['usr_id' => $userId]), $wpdb->last_error);
+            }
+
+            $acts = [
+                self::OPERATOR => $this->postedActId(self::OPERATOR, self::PAGE_A),
+                self::STRANGER => $this->postedActId(self::STRANGER),
+            ];
+            $indexable = static fn (int $actId): mixed => (new FeedEndpoint())
+                ->feedItem(new \WP_REST_Request(['id' => $actId]))->get_data()['data']['indexable'] ?? 'absent';
+            $GLOBALS['__bcc_current_user'] = 0;
+
+            foreach ($acts as $userId => $actId) {
+                self::assertTrue($indexable($actId), "member {$userId}, listed");
+
+                self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => 'peepso_is_hide_profile_from_user_listing', 'meta_value' => '1']), $wpdb->last_error);
+                self::assertFalse($indexable($actId), "member {$userId}, opted out");
+            }
+        } finally {
+            foreach ($members as $userId) {
+                $this->removeListedMember($userId);
+            }
+        }
+    }
+
+    private function removeListedMember(int $userId): void
+    {
+        global $wpdb;
+
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d", $userId));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE ID = %d", $userId));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id = %d", $userId));
+    }
+
     /** A read that did not run is not "this post does not exist". */
     public function testAFailedPermalinkReadIsA503NotA404(): void
     {
@@ -951,6 +1013,108 @@ final class PagePostsIntegrationTest extends TestCase
         self::assertIsArray($card);
         self::assertArrayHasKey('announcements', $card);
         self::assertSame(['can_post' => true], $card['page_stream']);
+    }
+
+    /**
+     * The page-detail facts are on the SINGLE card only. A list card leaves
+     * the keys absent and runs none of their reads; the single card after it
+     * is the control that the same fault does fire.
+     */
+    public function testTheChainFactsAndTheIndexableFlagAreOnTheSingleCardOnly(): void
+    {
+        global $wpdb;
+        // The page rule joins the read model; create it when no earlier
+        // suite has, as the sibling suites do.
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $cards = Plugin::instance()->cardViewService();
+        $keys  = ['chain', 'chain_context', 'neighbours', 'also_listed', 'indexable'];
+
+        $single = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($single);
+        foreach ($keys as $key) {
+            self::assertArrayHasKey($key, $single, $key);
+        }
+        $chain = $wpdb->get_row("SELECT slug, name FROM `{$wpdb->prefix}bcc_chains` WHERE id = " . $this->chainId);
+        self::assertSame(['slug' => $chain->slug, 'name' => $chain->name], $single['chain'], 'a claimed page sends its chain');
+        self::assertTrue($single['indexable']);
+
+        // The reads behind those keys, by their own column names.
+        $GLOBALS['wpdb']->failQueriesMatching = '/AS kept_out|END AS unnamed/';
+        $before = $GLOBALS['wpdb']->injectedFailures;
+
+        $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, []);
+
+        self::assertIsArray($listed);
+        foreach ($keys as $key) {
+            self::assertArrayNotHasKey($key, $listed, $key);
+        }
+        self::assertSame($before, $GLOBALS['wpdb']->injectedFailures, 'a list card runs none of these reads');
+
+        $failed = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($failed, 'the card still answers');
+        self::assertNull($failed['chain'], 'a failed read is not guessed');
+        self::assertNull($failed['indexable'], 'null, never false');
+        self::assertGreaterThan($before, $GLOBALS['wpdb']->injectedFailures, 'the control: the fault does fire');
+    }
+
+    /**
+     * A page backed by validators on two chains describes ONE of them: the
+     * figures and the chain facts come from the same row.
+     */
+    public function testAPageOnTwoChainsShowsOneChainEverywhere(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => 'two-chain-first', 'name' => 'Aaa Test Chain', 'chain_type' => 'cosmos',
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $second = (int) $wpdb->insert_id;
+
+        try {
+            // The later chain name is linked first, so an unordered read picks it.
+            self::assertNotFalse($wpdb->insert($validators, [
+                'operator_address' => 'aaavaloper1twochain', 'chain_id' => $second, 'moniker' => 'Live Moniker A',
+                'status' => 'active', 'commission_rate' => '5.00', 'expires_at' => '2030-01-01 00:00:00',
+            ]), 'validator fixture: ' . $wpdb->last_error);
+            $other = (int) $wpdb->insert_id;
+            $wpdb->update($validators, ['commission_rate' => '20.00'], ['id' => $this->validatorA]);
+
+            foreach ([[$this->validatorA, $this->chainId], [$other, $second]] as [$validatorId, $chainId]) {
+                self::assertNotFalse($wpdb->insert($wallets, [
+                    'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A, 'wallet_address' => 'twochain-' . $validatorId,
+                    'chain_id' => $chainId, 'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+                ]), 'wallet fixture: ' . $wpdb->last_error);
+                $wpdb->update($validators, ['wallet_link_id' => (int) $wpdb->insert_id], ['id' => $validatorId]);
+            }
+
+            $cards  = Plugin::instance()->cardViewService();
+            $single = $cards->getCard('validator', 'page-a', 0);
+            $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, [
+                'validator_rows' => \BCC\Trust\Onchain\Repositories\ValidatorRepository::findCardRowsByPageIds([self::PAGE_A]),
+            ]);
+
+            self::assertIsArray($single);
+            self::assertIsArray($listed);
+            self::assertSame(['slug' => 'two-chain-first', 'name' => 'Aaa Test Chain'], $single['chain']);
+            self::assertSame(0.05, $single['onchain_signals']['commission_rate'] ?? null, "the figures are the named chain's");
+            self::assertSame(0.05, $listed['onchain_signals']['commission_rate'] ?? null, 'the list card agrees');
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $second));
+        }
     }
 
     /**

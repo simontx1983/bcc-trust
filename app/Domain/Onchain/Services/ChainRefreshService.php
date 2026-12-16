@@ -805,6 +805,8 @@ class ChainRefreshService
                                 ) {
                                     self::retireUnlisted($chainId, (string) $chain->name, $runAt);
                                 }
+                                // The chain's cached figures and neighbours are read again.
+                                ValidatorPageFacts::bumpGeneration();
                             } else {
                                 \BCC\Core\Log\Logger::warning('[Onchain] Could not stamp last_indexed_at for ' . $chain->name . '; this run is not counted as a clean run.');
                             }
