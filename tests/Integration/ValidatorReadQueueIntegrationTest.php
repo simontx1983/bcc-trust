@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Services\EnrichmentScheduler;
 use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -30,15 +31,24 @@ final class ValidatorReadQueueIntegrationTest extends TestCase
     private const SMALL         = 3; // small raw amounts, self-stakes stored
     private const CLEAN_RUN     = 7200; // the chain's last clean run, seconds ago
 
+    private static int $now;
+
     protected function setUp(): void
     {
         global $wpdb;
+        self::$now = time();
         $wpdb->query('TRUNCATE TABLE `' . ValidatorRepository::table() . '`');
+    }
+
+    protected function tearDown(): void
+    {
+        global $wpdb;
+        $wpdb->query('SET timestamp = DEFAULT');
     }
 
     private static function at(int $secondsAgo): string
     {
-        return gmdate('Y-m-d H:i:s', time() - $secondsAgo);
+        return gmdate('Y-m-d H:i:s', self::$now - $secondsAgo);
     }
 
     /** @param array<string, mixed> $over */
@@ -158,17 +168,90 @@ final class ValidatorReadQueueIntegrationTest extends TestCase
         self::assertSame(['week', 'day', 'hour'], self::batch([self::SMALL => null]));
     }
 
-    public function testAClaimedRowAlternatesWithTheOthersAndHoldsNobodyBack(): void
+    public function testTheFirstClaimedRowGoesAheadThenOneAfterEveryFourOthers(): void
     {
-        for ($i = 0; $i < 3; $i++) {
+        for ($i = 0; $i < 6; $i++) {
             self::row(self::SMALL, "open-{$i}", ['next_enrichment_at' => self::at(86400 - $i)]);
+        }
+        for ($i = 0; $i < 4; $i++) {
             self::row(self::SMALL, "claimed-{$i}", ['wallet_link_id' => 1, 'next_enrichment_at' => self::at(600 - $i)]);
         }
 
         self::assertSame(
-            ['claimed-0', 'open-0', 'claimed-1', 'open-1', 'claimed-2', 'open-2'],
+            ['claimed-0', 'open-0', 'open-1', 'open-2', 'open-3', 'claimed-1', 'open-4', 'open-5', 'claimed-2', 'claimed-3'],
             self::batch([self::SMALL => null])
         );
+    }
+
+    /**
+     * The worst case for the other rows: so many claimed ones that they always
+     * fill their fifth. A twelfth of the real numbers (5 places a run for 72
+     * others, as 60 places for 864), hourly runs over four simulated days,
+     * starting with every row due at once. A row is read every 12 to 36 h.
+     */
+    public function testWithClaimedRowsFillingTheirShareEveryOtherRowIsStillReadWithinItsTime(): void
+    {
+        global $wpdb;
+        for ($i = 0; $i < 72; $i++) {
+            self::row(self::SMALL, "open-{$i}");
+        }
+        for ($i = 0; $i < 10; $i++) {
+            self::row(self::SMALL, "claimed-{$i}", ['wallet_link_id' => 1 + $i]);
+        }
+
+        $runs        = 4 * 24;
+        $lastRead    = [];
+        $longest     = 0;
+        $claimedRead = 0;
+        for ($hour = 0; $hour < $runs; $hour++) {
+            $now = self::$now + $hour * 3600;
+            $wpdb->query('SET timestamp = ' . $now);
+            foreach (array_slice(ValidatorRepository::fetchEnrichmentBatch([self::SMALL => null], 5, 10), 0, 5) as $row) {
+                $address = (string) $row->operator_address;
+                $linked  = $row->wallet_link_id !== null;
+                $next    = $now + EnrichmentScheduler::refreshSeconds($address, $linked);
+                ValidatorRepository::markEnrichmentSuccess((int) $row->id, gmdate('Y-m-d H:i:s', $next));
+                if ($linked) {
+                    $claimedRead++;
+                    continue;
+                }
+                if (!isset($lastRead[$address])) {
+                    self::assertLessThan(24, $hour, 'the first round, with everything due at once, takes under a day');
+                }
+                $longest            = max($longest, $now - ($lastRead[$address] ?? $now));
+                $lastRead[$address] = $now;
+            }
+        }
+
+        self::assertGreaterThanOrEqual($runs, $claimedRead, 'the claimed rows fill their fifth');
+        self::assertCount(72, $lastRead, 'every other row was read');
+        $longest = max($longest, $now - min($lastRead));
+        self::assertLessThanOrEqual(37 * 3600, $longest, 'and again within 36 h, or at the hourly run after that');
+    }
+
+    /** A list that comes back short makes many rows due at once; they still only get their chain's turns. */
+    public function testAShortListCannotFillTheRun(): void
+    {
+        for ($i = 0; $i < 150; $i++) {
+            self::row(self::BIG_NUMBERS, "unlisted-{$i}", [
+                'next_enrichment_at' => self::at(-86400),
+                'last_indexed_at'    => self::at(self::CLEAN_RUN + 14400),
+                'last_enriched_at'   => self::at(self::CLEAN_RUN + 3600),
+            ]);
+        }
+        self::row(self::BIG_NUMBERS, 'overdue', ['next_enrichment_at' => self::at(86400)]);
+        for ($i = 0; $i < 30; $i++) {
+            self::row(self::SMALL, "small-{$i}", ['next_enrichment_at' => self::at(60)]);
+            self::row(self::NO_SELF_STAKE, "none-{$i}", ['next_enrichment_at' => self::at(60)]);
+        }
+
+        $clean = self::at(self::CLEAN_RUN);
+        $batch = self::batch([self::NO_SELF_STAKE => $clean, self::BIG_NUMBERS => $clean, self::SMALL => $clean], 50, 120);
+        $count = array_count_values(array_map(static fn (string $a): string => explode('-', $a)[0], $batch));
+        ksort($count);
+
+        self::assertSame(['none' => 30, 'overdue' => 1, 'small' => 30, 'unlisted' => 49], $count);
+        self::assertContains('overdue', array_slice($batch, 0, 3), 'a row of the same chain that has waited longer still goes first');
     }
 
     public function testOnlyTheNamedChainsAreRead(): void

@@ -191,6 +191,9 @@ final class ValidatorRepository
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
 
+    /** A chain's read queue takes one wallet-linked row for this many others. */
+    private const LINKED_EVERY = 4;
+
     public static function table(): string
     {
         return DB::table('onchain_validators');
@@ -1388,9 +1391,12 @@ final class ValidatorRepository
      * The chains take turns, and inside a chain the row that has been due
      * longest goes first. Nothing in the order compares stake (its unit
      * differs per token) or asks for a missing self-stake (some chains never
-     * send one): either would put the same rows in front every day. A
-     * wallet-linked row is ranked apart from the others of its chain, so the
-     * two alternate and neither can hold the other back.
+     * send one): either would put the same rows in front every day.
+     *
+     * Wallet-linked rows queue apart from the others of their chain: the
+     * first goes ahead, then one after every LINKED_EVERY others. They are read
+     * far more often, so an even split would let them push the others of a
+     * large chain past their time. When few others are due, they get the rest.
      *
      * @param array<int, string|null> $chains  chain id => its last clean index
      *        run (see dueRowsSql()), or null to judge no row by it. Chains not
@@ -1421,7 +1427,8 @@ final class ValidatorRepository
                       FROM ({$dueSql}) due
                ) queue
               WHERE turn <= %d
-              ORDER BY turn ASC, wallet_link_id IS NULL ASC, due_at ASC, id ASC
+              ORDER BY CASE WHEN wallet_link_id IS NULL THEN turn ELSE (turn - 1) * " . self::LINKED_EVERY . " + 1 END ASC,
+                       wallet_link_id IS NULL ASC, due_at ASC, id ASC
               LIMIT %d",
             ...[...$params, $perChain, $limit]
         ), __FUNCTION__, true);

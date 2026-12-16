@@ -69,7 +69,7 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
 
         EnrichmentScheduler::run();
 
-        self::assertSame([50, 3], [self::readOn(1), self::readOn(2)]);
+        self::assertSame([60, 3], [self::readOn(1), self::readOn(2)]);
     }
 
     /** Failed reads cost a request, so a chain whose reads all fail cannot run past its share either. */
@@ -81,8 +81,8 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
 
         $result = EnrichmentScheduler::run();
 
-        self::assertSame([0, 50], [$result['processed'], $result['failed']]);
-        self::assertSame(50, $result['chains'][1]['failed']);
+        self::assertSame([0, 60], [$result['processed'], $result['failed']]);
+        self::assertSame(60, $result['chains'][1]['failed']);
     }
 
     public function testChainsThatCannotBeReadAreLeftOutOfTheSelection(): void
@@ -101,7 +101,7 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         $result = EnrichmentScheduler::run();
 
         // The list chain gets no clean-run instant: its read cannot find an unlisted row.
-        self::assertSame([[[9 => null], 100, 200], [[1 => '2026-12-01 00:00:00'], 50, 100]], \EnrichmentRun::$batches);
+        self::assertSame([[[9 => null], 100, 200], [[1 => '2026-12-01 00:00:00'], 60, 120]], \EnrichmentRun::$batches);
         self::assertSame(['9-0', '9-1', '1-0', '1-1'], \EnrichmentRun::$read);
         self::assertSame(0, $result['skipped']);
     }
@@ -111,7 +111,7 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
     {
         \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW, 3 => self::PER_ROW, 4 => self::PER_ROW];
         foreach ([1, 2, 3, 4] as $chain) {
-            self::due($chain, 60);
+            self::due($chain, 70);
         }
         \EnrichmentRun::$restAfter = ['1-4'];
 

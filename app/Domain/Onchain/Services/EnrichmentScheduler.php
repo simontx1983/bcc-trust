@@ -38,12 +38,13 @@ final class EnrichmentScheduler
 
     // ── Budget limits ───────────────────────────────────────────────────────
     // An unlinked row is read every 12 to 36 h, so a chain needs about 4.6
-    // reads an hour per 100 rows, and the run is hourly. A chain, or all the
-    // chains together, that outgrows these shows up as a growing wait in the
-    // run's stats.
+    // reads an hour per 100 rows, and the run is hourly. Linked rows can take
+    // a fifth of a chain's share, so 60 serves about 1,000 others a chain, and
+    // 120 about 2,600 in all. A chain that outgrows them shows up as a growing
+    // wait in the run's stats.
     const MAX_VALIDATORS_PER_RUN  = 120;  // rows that each cost a request
     const MAX_API_CALLS_PER_RUN   = 200;  // global safety cap
-    const MAX_API_CALLS_PER_CHAIN = 50;   // per-chain fairness cap
+    const MAX_API_CALLS_PER_CHAIN = 60;   // per-chain fairness cap
     // A 'validator_list_read' chain answers every row from one list request,
     // so its rows have places of their own and cost the others nothing.
     const MAX_LIST_ROWS_PER_CHAIN = 100;
@@ -475,26 +476,30 @@ final class EnrichmentScheduler
     // =====================================================================
 
     /**
-     * Mark a validator as successfully enriched.
-     *
-     * Calculates next_enrichment_at with deterministic jitter:
+     * How long after a good read a row is read again, with deterministic jitter:
      *   - Linked validators: 4h ± 50% (2h–6h)
      *   - Unlinked validators: 24h ± 50% (12h–36h)
      *
      * Jitter is seeded from operator_address (same validator always gets
      * the same offset) to distribute load evenly without random drift.
+     */
+    public static function refreshSeconds(string $operatorAddress, bool $isLinked): int
+    {
+        $baseTtl    = $isLinked ? self::REFRESH_LINKED : self::REFRESH_DEFAULT;
+        $jitter     = (float) (crc32($operatorAddress) & 0x7FFFFFFF) / 0x7FFFFFFF;
+        $multiplier = 1.0 + ($jitter - 0.5) * 2 * self::JITTER_RATIO;
+
+        return (int) ($baseTtl * $multiplier);
+    }
+
+    /**
+     * Mark a validator as successfully enriched, and schedule its next read.
      *
      * @param ValidatorRow $row
      */
     private static function markSuccess(object $row, int $apiCalls): void
     {
-        $isLinked = ($row->wallet_link_id ?? null) !== null;
-        $baseTtl  = $isLinked ? self::REFRESH_LINKED : self::REFRESH_DEFAULT;
-
-        // Deterministic jitter: ±JITTER_RATIO of the base TTL.
-        $jitter     = (float) (crc32($row->operator_address) & 0x7FFFFFFF) / 0x7FFFFFFF;
-        $multiplier = 1.0 + ($jitter - 0.5) * 2 * self::JITTER_RATIO;
-        $ttlSeconds = (int) ($baseTtl * $multiplier);
+        $ttlSeconds = self::refreshSeconds((string) $row->operator_address, ($row->wallet_link_id ?? null) !== null);
 
         $nextEnrichmentAt = gmdate('Y-m-d H:i:s', time() + $ttlSeconds);
         ValidatorRepository::markEnrichmentSuccess((int) $row->id, $nextEnrichmentAt);
