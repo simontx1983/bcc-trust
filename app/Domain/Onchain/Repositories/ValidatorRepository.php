@@ -1398,6 +1398,7 @@ final class ValidatorRepository
      * @param int $perChain Most rows of each kind (linked, not linked) a chain can put in.
      * @param int $limit    Most rows in total.
      * @return list<ValidatorRow>
+     * @throws RepositoryReadFailure So a failed read is never taken for "nothing is due".
      */
     public static function fetchEnrichmentBatch(array $chains, int $perChain, int $limit): array
     {
@@ -1408,8 +1409,8 @@ final class ValidatorRepository
         global $wpdb;
         [$dueSql, $params] = self::dueRowsSql($chains);
 
-        /** @var list<ValidatorRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
+        /** @var list<ValidatorRow> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
             "SELECT " . self::COLUMNS . "
                FROM (
                     SELECT " . self::COLUMNS . ", due_at,
@@ -1423,9 +1424,9 @@ final class ValidatorRepository
               ORDER BY turn ASC, wallet_link_id IS NULL ASC, due_at ASC, id ASC
               LIMIT %d",
             ...[...$params, $perChain, $limit]
-        ));
+        ), __FUNCTION__, true);
 
-        return $rows ?: [];
+        return $rows;
     }
 
     /**
@@ -1433,9 +1434,10 @@ final class ValidatorRepository
      * longest-waiting one has been. A chain with nothing due is absent.
      *
      * @param array<int, string|null> $chains As fetchEnrichmentBatch().
-     * @return array<int, array{waiting: int, longest_wait: int}>|null Seconds; null when the read failed.
+     * @return array<int, array{waiting: int, longest_wait: int}> The wait is in seconds.
+     * @throws RepositoryReadFailure
      */
-    public static function enrichmentBacklog(array $chains): ?array
+    public static function enrichmentBacklog(array $chains): array
     {
         if ($chains === []) {
             return [];
@@ -1444,19 +1446,15 @@ final class ValidatorRepository
         global $wpdb;
         [$dueSql, $params] = self::dueRowsSql($chains);
 
-        $wpdb->last_error = '';
-        /** @var list<object{chain_id: string, waiting: string, longest_wait: string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
+        /** @var list<object{chain_id: string, waiting: string, longest_wait: string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
             "SELECT chain_id, COUNT(*) AS waiting,
                     GREATEST(0, TIMESTAMPDIFF(SECOND, MIN(due_at), UTC_TIMESTAMP())) AS longest_wait
                FROM ({$dueSql}) due
               GROUP BY chain_id
               LIMIT %d",
             ...[...$params, count($chains)]
-        ));
-        if ($rows === null || $wpdb->last_error !== '') {
-            return null;
-        }
+        ), __FUNCTION__, true);
 
         $out = [];
         foreach ($rows as $row) {

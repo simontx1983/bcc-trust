@@ -23,6 +23,7 @@ if (!defined('ABSPATH')) {
 
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
@@ -142,6 +143,10 @@ final class EnrichmentScheduler
             $result['seconds']   = (int) round(microtime(true) - $runStartedAt);
             self::recordBacklog($perRowChains + $listChains, $result);
 
+        } catch (RepositoryReadFailure $e) {
+            $result['stopped_reason'] = 'queue_read_failed';
+            \BCC\Core\Log\Logger::error('[Enrichment] could not read the queue: ' . $e->getMessage());
+            return $result;
         } finally {
             self::releaseLock();
         }
@@ -345,8 +350,10 @@ final class EnrichmentScheduler
      */
     private static function recordBacklog(array $chains, array &$result): void
     {
-        $backlog = ValidatorRepository::enrichmentBacklog($chains);
-        if ($backlog === null) {
+        try {
+            $backlog = ValidatorRepository::enrichmentBacklog($chains);
+        } catch (RepositoryReadFailure $e) {
+            \BCC\Core\Log\Logger::error('[Enrichment] could not read what is still waiting: ' . $e->getMessage());
             return;
         }
 

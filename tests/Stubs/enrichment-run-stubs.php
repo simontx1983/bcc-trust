@@ -28,10 +28,13 @@ namespace {
         public static array $failures = [];
         /** @var list<string> addresses after which their chain starts resting */
         public static array $restAfter = [];
-        /** @var array<int, array{waiting: int, longest_wait: int}>|null */
+        /** @var array<int, array{waiting: int, longest_wait: int}>|null null: the read fails */
         public static ?array $backlog = [];
+        public static bool $queueReadFails = false;
         /** @var list<string> */
         public static array $warnings = [];
+        /** @var list<string> */
+        public static array $errors = [];
     }
 
     function wp_cache_incr(string $k, int $by, string $g): bool { return false; }
@@ -52,6 +55,7 @@ namespace BCC\Core\Log {
     {
         public static function info(string $m): void {}
         public static function warning(string $m): void { \EnrichmentRun::$warnings[] = $m; }
+        public static function error(string $m): void { \EnrichmentRun::$errors[] = $m; }
     }
 }
 
@@ -134,6 +138,9 @@ namespace BCC\Trust\Onchain\Repositories {
          */
         public static function fetchEnrichmentBatch(array $chains, int $perChain, int $limit): array
         {
+            if (\EnrichmentRun::$queueReadFails) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'scripted');
+            }
             \EnrichmentRun::$batches[] = [$chains, $perChain, $limit];
             $out = [];
             for ($turn = 0; $turn < $perChain * 2; $turn++) {
@@ -147,8 +154,11 @@ namespace BCC\Trust\Onchain\Repositories {
             return array_slice($out, 0, max(0, $limit));
         }
 
-        /** @param array<int, string|null> $chains @return array<int, array{waiting: int, longest_wait: int}>|null */
-        public static function enrichmentBacklog(array $chains): ?array { return \EnrichmentRun::$backlog; }
+        /** @param array<int, string|null> $chains @return array<int, array{waiting: int, longest_wait: int}> */
+        public static function enrichmentBacklog(array $chains): array
+        {
+            return \EnrichmentRun::$backlog ?? throw new RepositoryReadFailure(self::class, __FUNCTION__, 'scripted');
+        }
 
         /** @param array<string, mixed> $data */
         public static function enrichByOperator(array $data, int $ttl): bool { return true; }

@@ -165,4 +165,14 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
             EnrichmentScheduler::run()['chains']
         );
     }
+
+    /** A queue that could not be read must not look like a run with nothing to do. */
+    public function testAFailedQueueReadIsReported(): void
+    {
+        \EnrichmentRun::$chains         = [1 => self::PER_ROW];
+        \EnrichmentRun::$queueReadFails = true;
+
+        self::assertSame('queue_read_failed', EnrichmentScheduler::run()['stopped_reason']);
+        self::assertCount(1, \EnrichmentRun::$errors);
+    }
 }
