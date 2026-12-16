@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Core\DB\DB;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -390,6 +391,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         /**
          * @var list<object{
@@ -408,7 +410,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
-              ORDER BY c.name ASC, v.id ASC
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 32",
             $pageId
         ));
@@ -434,6 +436,7 @@ final class ValidatorRepository
                    JOIN {$chains} c ON c.id = v.chain_id
                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
                     AND pm.post_id  = %d
+                  ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
                   LIMIT 1",
                 $pageId
             ));
@@ -497,6 +500,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         // ⚠ v.moniker rides along DELIBERATELY. The card's display name
         // used to come from the frozen post_title; taking it from here means
@@ -520,7 +524,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id IN ({$ph})
-              ORDER BY w.post_id ASC, c.name ASC, v.id ASC
+              ORDER BY w.post_id ASC, {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1600",
             ...$idList
         ));
@@ -553,7 +557,7 @@ final class ValidatorRepository
                    JOIN {$chains} c ON c.id = v.chain_id
                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
                     AND pm.post_id IN ({$phMissing})
-                  ORDER BY pm.post_id ASC, c.name ASC
+                  ORDER BY pm.post_id ASC, {$stopped} ASC, c.name ASC
                   LIMIT 1600",
                 ...$missing
             ));
@@ -1791,6 +1795,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         $selectCols =
             "v.status, v.uptime_30d, v.commission_rate, v.voting_power_rank,
@@ -1821,7 +1826,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
-              ORDER BY c.name ASC, v.id ASC
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ));
@@ -1855,6 +1860,7 @@ final class ValidatorRepository
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE pm.meta_key = '_bcc_onchain_validator_id'
                 AND pm.post_id  = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ));
@@ -2126,6 +2132,7 @@ final class ValidatorRepository
          *     delegator_count: string|null,
          *     native_token: string|null,
          *     chain_name: string|null,
+         *     chain_slug: string|null,
          *     chain_id: numeric-string,
          *     page_slug: string|null,
          *     page_title: string|null,
@@ -2135,7 +2142,7 @@ final class ValidatorRepository
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id AS validator_id, v.moniker, v.status, v.commission_rate,
                     v.total_stake, v.delegator_count, v.last_indexed_at,
-                    c.native_token, c.name AS chain_name, v.chain_id,
+                    c.native_token, c.name AS chain_name, c.slug AS chain_slug, v.chain_id,
                     COALESCE(p_wallet.post_name, p_meta.post_name) AS page_slug,
                     COALESCE(p_wallet.post_title, p_meta.post_title) AS page_title
                FROM {$table} v
@@ -2168,6 +2175,7 @@ final class ValidatorRepository
                     'delegator_count' => $row->delegator_count,
                     'native_token'    => $row->native_token,
                     'chain_name'      => $row->chain_name,
+                    'chain_slug'      => $row->chain_slug,
                     'chain_id'        => (int) $row->chain_id,
                     'page_slug'       => $row->page_slug,
                     'page_title'      => $row->page_title,

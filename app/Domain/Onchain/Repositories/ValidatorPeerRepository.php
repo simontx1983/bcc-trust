@@ -44,7 +44,7 @@ final class ValidatorPeerRepository
     /**
      * One validator, with its chain and whether its moniker is a placeholder.
      *
-     * @return object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, voting_power_rank: string|null, last_indexed_at: string|null, chain_slug: string|null, chain_name: string|null, chain_type: string|null, unnamed: string}|null
+     * @return object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, voting_power_rank: string|null, last_indexed_at: string|null, operator_address: string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, unnamed: string}|null
      * @throws RepositoryReadFailure
      */
     public static function findOne(int $validatorId): ?object
@@ -58,11 +58,11 @@ final class ValidatorPeerRepository
         $chains = DB::table('chains');
         $unnamed = PageDiscoveryRepository::unnamedMonikerSql('v');
 
-        /** @var list<object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, voting_power_rank: string|null, last_indexed_at: string|null, chain_slug: string|null, chain_name: string|null, chain_type: string|null, unnamed: string}> $rows */
+        /** @var list<object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, voting_power_rank: string|null, last_indexed_at: string|null, operator_address: string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, unnamed: string}> $rows */
         $rows = self::runRead(
             (string) $wpdb->prepare(
                 "SELECT v.id, v.chain_id, v.moniker, v.identity, v.status,
-                        v.voting_power_rank, v.last_indexed_at,
+                        v.voting_power_rank, v.last_indexed_at, v.operator_address,
                         c.slug AS chain_slug, c.name AS chain_name, c.chain_type AS chain_type,
                         CASE WHEN {$unnamed} THEN 1 ELSE 0 END AS unnamed
                    FROM {$table} v

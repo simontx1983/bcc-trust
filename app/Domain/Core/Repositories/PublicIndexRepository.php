@@ -30,6 +30,7 @@ namespace BCC\Trust\Core\Repositories;
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -285,6 +286,10 @@ final class PublicIndexRepository
      * one nothing has happened on: no review, no follower, no moved score.
      *
      * A page is kept out only when:
+     *   0. it is a VALIDATOR page on a STOPPED network
+     *      ({@see StoppedNetworks}), whatever has happened on it: the card's
+     *      validator is a stopped one and none of its wallet-linked validators
+     *      is on a running network;
      *   1. it is a VALIDATOR page, nothing has happened on it (quiet) and
      *      EITHER the validator has no real name OR the page has no chain
      *      record (the validator or its chain row is missing);
@@ -296,6 +301,8 @@ final class PublicIndexRepository
      * score, a verified owner claim or a follower) and
      * {@see PageDiscoveryRepository::unnamedValidatorSql()}. A review, a
      * vouch, a watcher, a claim or a real name each bring the page back.
+     *
+     * The stopped list is kept by hand and never derived from a failed read.
      *
      * ⚠ NEVER THE VALIDATOR'S STATUS. A chain that stops answering reads
      * every one of its validators `unknown`; that must not drop a page from
@@ -314,6 +321,9 @@ final class PublicIndexRepository
 
         $validators = \BCC\Core\DB\DB::table('onchain_validators');
         $chains     = \BCC\Core\DB\DB::table('chains');
+        $wallets    = \BCC\Core\DB\DB::table('wallet_links');
+        $stopped    = StoppedNetworks::stoppedSql('v_stop.operator_address');
+        $running    = 'NOT ' . StoppedNetworks::stoppedSql('v_run.operator_address');
 
         // The page's type: the FIRST `_bcc_page_type`, as the select list reads it.
         $type = "COALESCE((SELECT pt_rule.meta_value
@@ -323,6 +333,7 @@ final class PublicIndexRepository
                             ORDER BY pt_rule.meta_id ASC
                             LIMIT 1), '')";
 
+        $params[] = self::TYPE_VALIDATOR;
         $params[] = self::TYPE_VALIDATOR;
         $quiet    = PageDiscoveryRepository::quietSql($params);
         $unnamed  = PageDiscoveryRepository::unnamedValidatorSql();
@@ -340,6 +351,33 @@ final class PublicIndexRepository
         $content = $text('p.post_content');
 
         return "CASE
+                WHEN {$type} = %s
+                     AND (EXISTS (
+                              SELECT 1
+                                FROM {$wpdb->postmeta} pm_stop
+                                INNER JOIN {$validators} v_stop
+                                        ON v_stop.id = CAST(pm_stop.meta_value AS UNSIGNED)
+                               WHERE pm_stop.post_id  = p.ID
+                                 AND pm_stop.meta_key = '" . self::META_VALIDATOR . "'
+                                 AND {$stopped}
+                          )
+                          OR EXISTS (
+                              SELECT 1
+                                FROM {$wallets} w_stop
+                                INNER JOIN {$validators} v_stop ON v_stop.wallet_link_id = w_stop.id
+                                INNER JOIN {$chains} c_stop ON c_stop.id = v_stop.chain_id
+                               WHERE w_stop.post_id = p.ID
+                                 AND {$stopped}
+                          ))
+                     AND NOT EXISTS (
+                              SELECT 1
+                                FROM {$wallets} w_run
+                                INNER JOIN {$validators} v_run ON v_run.wallet_link_id = w_run.id
+                                INNER JOIN {$chains} c_run ON c_run.id = v_run.chain_id
+                               WHERE w_run.post_id = p.ID
+                                 AND {$running}
+                          )
+                    THEN 1
                 WHEN {$type} = %s
                      AND ({$quiet}) = 1
                      AND ({$unnamed} = 1

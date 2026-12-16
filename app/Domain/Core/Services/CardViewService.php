@@ -619,8 +619,13 @@ final class CardViewService
         // PublicIndexRepository::pageIsIndexable().
         if ($prefetched === null) {
             if ($kind === 'validator') {
-                $facts                  = ValidatorPageFacts::forValidator((int) ($chainRows[0]->validator_id ?? 0));
+                // A page whose chain row is missing has no chain rows; its own
+                // validator still says which network it was on.
+                $validatorId            = (int) ($chainRows[0]->validator_id
+                    ?? get_post_meta($pageId, '_bcc_onchain_validator_id', true));
+                $facts                  = ValidatorPageFacts::forValidator($validatorId);
                 $card['chain']          = $facts['chain'];
+                $card['chain_stopped']  = $facts['chain_stopped'];
                 $card['chain_context']  = $facts['chain_context'];
                 $card['neighbours']     = $facts['neighbours'];
                 $card['also_listed']    = $facts['also_listed'];

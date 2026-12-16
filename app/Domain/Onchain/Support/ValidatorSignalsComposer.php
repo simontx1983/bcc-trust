@@ -23,8 +23,13 @@ if (!defined('ABSPATH')) {
  * status reads `unknown` and the rank, stake and delegator figures are null,
  * because they are only written on rows the index returns.
  *
+ * A row on a stopped network ({@see StoppedNetworks}) has no current figures
+ * at all: status `unknown`, and uptime, commission, rank, stake and delegator
+ * count null.
+ *
  * @phpstan-type SignalsRow object{
  *     status: string,
+ *     chain_slug?: string|null,
  *     chain_id: int|numeric-string,
  *     last_indexed_at: string|null,
  *     uptime_30d: string|null,
@@ -65,6 +70,13 @@ final class ValidatorSignalsComposer
         // as that status (the index writes them only on rows it returns), so
         // the same decision serves them as null.
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
+
+        // A stopped network's stored rates are not current either.
+        if (StoppedNetworks::isStoppedRow($row)) {
+            $hidden = true;
+            $uptime = null;
+            $comm   = null;
+        }
 
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
