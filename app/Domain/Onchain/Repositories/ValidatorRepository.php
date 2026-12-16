@@ -22,6 +22,9 @@ if (!defined('ABSPATH')) {
  *     delegator_count: string|null,
  *     delegator_count_at: string|null,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     jailed_count: string|null,
  *     voting_power_rank: string|null,
  *     fetched_at: string,
@@ -83,6 +86,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -107,6 +113,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -177,7 +186,8 @@ final class ValidatorRepository
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
                  commission_rate, total_stake, self_stake, delegator_count, delegator_count_at,
-                 uptime_30d, jailed_count, voting_power_rank, fetched_at, expires_at,
+                 uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
+                 jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
 
@@ -505,7 +515,8 @@ final class ValidatorRepository
         // for it. Both SELECTs below share this list.
         $selectCols =
             "v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name,
-             v.operator_address, v.status, v.uptime_30d, v.commission_rate,
+             v.operator_address, v.status, v.uptime_30d, v.uptime_at,
+             v.uptime_window_blocks, v.uptime_missed_blocks, v.commission_rate,
              v.voting_power_rank, v.total_stake, v.self_stake,
              v.delegator_count, v.jailed_count, v.fetched_at, v.logo_url,
              v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at,
@@ -694,6 +705,13 @@ final class ValidatorRepository
             $format[]                  = '%s';
         }
 
+        // The signing figure's window, missed count and clock (see
+        // uptimeColumns()). wpdb writes a null value as NULL.
+        foreach (self::uptimeColumns($data, $row['fetched_at']) as $col => $val) {
+            $row[$col] = $val;
+            $format[]  = '%s';
+        }
+
         if ($existing !== null) {
             if ($wpdb->update($table, $row, ['id' => $existing], $format, ['%d']) === false) {
                 return false;
@@ -755,6 +773,15 @@ final class ValidatorRepository
             }
         }
 
+        foreach (self::uptimeColumns($data, current_time('mysql', true)) as $col => $val) {
+            if ($val === null) {
+                $sets[] = "{$col} = NULL";
+                continue;
+            }
+            $sets[]   = "{$col} = %s";
+            $params[] = $val;
+        }
+
         if (empty($sets)) {
             return false;
         }
@@ -804,6 +831,44 @@ final class ValidatorRepository
     {
         return ($data['delegator_count_read'] ?? false) === true
             && isset($data['delegator_count']);
+    }
+
+    /**
+     * The signing figure's columns to write beside `uptime_30d`:
+     *  - the fetcher measured it this call (`uptime_read`): the block window it
+     *    covers, the missed count, and `uptime_at` = $now;
+     *  - there is nothing to measure (`uptime_clear`): all four NULL;
+     *  - otherwise nothing, so the stored figure and its clock stay.
+     *
+     * `uptime_30d` itself is written by the callers' own value handling, which
+     * also serves fetchers that report no block window (NEAR).
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, int|string|null>
+     */
+    private static function uptimeColumns(array $data, string $now): array
+    {
+        if (($data['uptime_clear'] ?? false) === true) {
+            return [
+                'uptime_30d'           => null,
+                'uptime_at'            => null,
+                'uptime_window_blocks' => null,
+                'uptime_missed_blocks' => null,
+            ];
+        }
+
+        if (
+            ($data['uptime_read'] ?? false) !== true
+            || !isset($data['uptime_30d'], $data['uptime_window_blocks'], $data['uptime_missed_blocks'])
+        ) {
+            return [];
+        }
+
+        return [
+            'uptime_at'            => $now,
+            'uptime_window_blocks' => (int) $data['uptime_window_blocks'],
+            'uptime_missed_blocks' => (int) $data['uptime_missed_blocks'],
+        ];
     }
 
     /** Rows per statement when stamping last_indexed_at. */
@@ -1879,6 +1944,10 @@ final class ValidatorRepository
      * @return object{
      *     status: string,
      *     uptime_30d: string|null,
+     *     uptime_at: string|null,
+     *     uptime_window_blocks: string|null,
+     *     uptime_missed_blocks: string|null,
+     *     chain_type: string,
      *     commission_rate: string|null,
      *     voting_power_rank: string|null,
      *     total_stake: string|null,
@@ -1904,7 +1973,8 @@ final class ValidatorRepository
         $chains  = ChainRepository::table();
 
         $selectCols =
-            "v.status, v.uptime_30d, v.commission_rate, v.voting_power_rank,
+            "v.status, v.uptime_30d, v.uptime_at, v.uptime_window_blocks,
+             v.uptime_missed_blocks, c.chain_type, v.commission_rate, v.voting_power_rank,
              v.total_stake, v.self_stake, v.delegator_count, v.jailed_count,
              v.fetched_at, c.slug AS chain_slug, c.name AS chain_name, v.chain_id,
              v.last_indexed_at";
@@ -1913,6 +1983,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,
@@ -1946,6 +2020,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,
