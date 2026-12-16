@@ -219,4 +219,50 @@ final class PostEngagementBatchedRepostReadsTest extends TestCase
         self::assertNull(PostEngagementRepository::repostCountsFor($ids));
         self::assertSame(0, self::statements());
     }
+
+    // ── the repost AFFORDANCE facts ──────────────────────────────────
+
+    public function testTheAffordanceFactsAreOneStatementOfPublishedTopLevelPosts(): void
+    {
+        global $wpdb;
+        $wpdb->rows = [
+            (object) ['act_id' => '20', 'act_external_id' => '5020', 'post_author' => '42', 'act_access' => '20'],
+            (object) ['act_id' => '21', 'act_external_id' => '5021', 'post_author' => '43', 'act_access' => '0'],
+        ];
+
+        $out = PostEngagementRepository::repostabilityFactsFor([20, 21, 22, 20]);
+
+        self::assertSame([
+            20 => ['post_id' => 5020, 'author_id' => 42, 'access' => 20],
+            21 => ['post_id' => 5021, 'author_id' => 43, 'access' => 0],
+        ], $out, 'an id the statement did not answer is simply absent');
+        $sql = self::sql();
+        self::assertStringContainsString('a.act_id IN (%d, %d, %d)', $sql);
+        self::assertStringContainsString("p.post_status = 'publish'", $sql);
+        self::assertStringContainsString('a.act_comment_object_id = 0', $sql, 'a comment has an activity row too, and cannot be reposted');
+        self::assertStringContainsString('p.post_author', $sql, 'the author is the post author, as getById() reads it');
+        self::assertStringContainsString('a.act_access', $sql);
+        self::assertSame([20, 21, 22], self::args());
+        self::assertCount(
+            1,
+            array_filter($wpdb->prepared, static fn(string $s): bool => !str_contains($s, 'SHOW TABLES')),
+            'one data statement for the whole page'
+        );
+    }
+
+    public function testTheAffordanceReadIsNullWhenItFailsNeverAnEmptyMap(): void
+    {
+        global $wpdb;
+        $wpdb->fails = true;
+
+        self::assertNull(PostEngagementRepository::repostabilityFactsFor([20]));
+    }
+
+    public function testTheAffordanceReadRefusesMoreIdsThanTheCapAndReadsNothingForNone(): void
+    {
+        self::assertNull(PostEngagementRepository::repostabilityFactsFor(range(1, PostEngagementRepository::BATCH_CAP + 1)));
+        self::assertSame([], PostEngagementRepository::repostabilityFactsFor([]));
+        self::assertSame([], PostEngagementRepository::repostabilityFactsFor([0, -1]));
+        self::assertSame(0, self::statements());
+    }
 }

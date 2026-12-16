@@ -477,6 +477,70 @@ final class PostEngagementRepository
     }
 
     /**
+     * The facts the repost AFFORDANCE needs about each post, in one
+     * statement for a page: the post's wp_posts id, its AUTHOR, and its own
+     * stored audience (`act_access`).
+     *
+     * The same three columns, from the same two tables, that
+     * `PeepSoActivityRepository::getById()` hands the write routes'
+     * publicness test ({@see \BCC\Trust\Core\Services\FeedItemReportVisibility::isPublicToEveryMember()}):
+     * `act_external_id`, `post_author` (as the author) and `act_access`.
+     * Only a PUBLISHED, TOP-LEVEL post is answered: a comment row has an
+     * activity row too (it carries `act_comment_object_id`), and a repost of
+     * a comment is refused by the write route.
+     *
+     * An act id that is not answered is not repostable. Null means the read
+     * could not be trusted, never an empty map.
+     *
+     * @param list<int> $actIds activity ids (NOT wp_posts.ID)
+     * @return array<int, array{post_id: int, author_id: int, access: int}>|null act_id => facts; null when unreadable
+     */
+    public static function repostabilityFactsFor(array $actIds): ?array
+    {
+        $ids = self::cleanIds($actIds);
+        if ($ids === null) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $activities = self::activitiesTable();
+        if (!TableRegistry::exists($activities)) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rows = self::readRows($wpdb->prepare(
+            "SELECT a.act_id, a.act_external_id, p.post_author, a.act_access
+               FROM {$activities} a
+               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+              WHERE a.act_id IN (" . self::placeholders($ids) . ")
+                AND a.act_comment_object_id = 0
+                AND p.post_status = 'publish'",
+            ...$ids
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $actId = (int) ($row->act_id ?? 0);
+            if ($actId > 0) {
+                $out[$actId] = [
+                    'post_id'   => (int) ($row->act_external_id ?? 0),
+                    'author_id' => (int) ($row->post_author ?? 0),
+                    'access'    => (int) ($row->act_access ?? 0),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * One grouped count per root.
      *
      * ⚠ `$aggregate` and `$contentTest` are code-owned constants from the

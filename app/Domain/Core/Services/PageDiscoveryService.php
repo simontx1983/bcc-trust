@@ -52,6 +52,10 @@ class PageDiscoveryService {
      *     @type int      $limit          Results per page.
      *     @type int      $page           Page number (1-based).
      *     @type string   $search         Search term.
+     *     @type bool     $quiet_last     Internal, never a REST parameter. Under the default
+     *                                    (trust) sort, list pages with a score, a claim or a
+     *                                    follower before pages with none. Set only by the
+     *                                    Explore validator list. Part of the cache key.
      * }
      * @return array<string, mixed>
      */
@@ -70,6 +74,7 @@ class PageDiscoveryService {
         $chain_slug         = sanitize_key($args['chain_slug'] ?? '');
         $status             = sanitize_key($args['status'] ?? '');
         $min_self_stake     = isset($args['min_self_stake']) ? max(0.0, (float) $args['min_self_stake']) : null;
+        $quiet_last         = (bool) ($args['quiet_last'] ?? false);
 
         // Validate tier against allowlist.
         if ($tier !== '' && !in_array($tier, self::ALLOWED_TIERS, true)) {
@@ -77,7 +82,7 @@ class PageDiscoveryService {
         }
 
         // Build cache key from all parameters.
-        $cache_key = $this->buildCacheKey($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake);
+        $cache_key = $this->buildCacheKey($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake, $quiet_last);
         $cached    = wp_cache_get($cache_key, self::CACHE_GROUP);
 
         if (false !== $cached) {
@@ -89,7 +94,7 @@ class PageDiscoveryService {
         // filter, which the legacy fallback does not implement either.
         $usesReadModel = $this->canUseReadModel();
         $result = $usesReadModel
-            ? $this->executeReadModelQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake)
+            ? $this->executeReadModelQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake, $quiet_last)
             : $this->executeQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only);
 
         // Whether these results actually reflect `chain_slug` (F-439). The
@@ -152,7 +157,8 @@ class PageDiscoveryService {
         bool $good_standing_only = false,
         string $chain_slug = '',
         string $status = '',
-        ?float $min_self_stake = null
+        ?float $min_self_stake = null,
+        bool $quiet_last = false
     ): array {
         // F-584: the `status` filter matches only validators on a chain that
         // is still answering (any other reads `unknown`). Active chains only:
@@ -190,7 +196,7 @@ class PageDiscoveryService {
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs
+            $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs, $quiet_last
         );
 
         $rows = $result['rows'];
@@ -558,7 +564,8 @@ class PageDiscoveryService {
         bool $good_standing_only = false,
         string $chain_slug = '',
         string $status = '',
-        ?float $min_self_stake = null
+        ?float $min_self_stake = null,
+        bool $quiet_last = false
     ): string {
         sort($types);
         $type_str    = $types ? implode('-', $types) : 'all';
@@ -572,7 +579,8 @@ class PageDiscoveryService {
         $chain_str   = $chain_slug !== '' ? $chain_slug : '0';
         $status_str  = $status !== '' ? $status : '0';
         $stake_str   = $min_self_stake !== null ? (string) $min_self_stake : '0';
+        $quiet_str   = $quiet_last ? '1' : '0';
 
-        return "bcc_discovery_{$type_str}_{$sort}_{$verified}_{$tier_str}_{$conf_str}_{$new_str}_{$mv_str}_{$limit}_{$page}_{$search_hash}_gs{$gs_str}_ch{$chain_str}_st{$status_str}_ss{$stake_str}";
+        return "bcc_discovery_{$type_str}_{$sort}_{$verified}_{$tier_str}_{$conf_str}_{$new_str}_{$mv_str}_{$limit}_{$page}_{$search_hash}_gs{$gs_str}_ch{$chain_str}_st{$status_str}_ss{$stake_str}_ql{$quiet_str}";
     }
 }
