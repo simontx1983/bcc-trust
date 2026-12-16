@@ -23,7 +23,8 @@ if (!defined('ABSPATH')) {
  * {@see ValidatorStatusProjection::servedUptime()}'s decision. Stakes are DECIMAL(30,8) and stay strings to keep
  * Cosmos token precision. When the stored row is hidden by the projection the
  * status reads `unknown` and the rank, stake and delegator figures are null,
- * because they are only written on rows the index returns.
+ * because they are only written on rows the index returns. An `inactive` or
+ * `jailed` validator has no rank either: only the active set is ranked.
  *
  * @phpstan-type SignalsRow object{
  *     status: string,
@@ -75,6 +76,11 @@ final class ValidatorSignalsComposer
 
         $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
 
+        // An `inactive` or `jailed` validator is shown without a rank,
+        // whatever its row holds. A stored `unknown` does not say it left the
+        // set, so it keeps its rank.
+        $leftTheSet = in_array((string) $row->status, ['inactive', 'jailed'], true);
+
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
             'uptime_30d'        => $signed['percent'] !== null ? $signed['percent'] / 100.0 : null,
@@ -82,7 +88,7 @@ final class ValidatorSignalsComposer
             'uptime_window_blocks' => $signed['window_blocks'],
             'uptime_missed_blocks' => $signed['missed_blocks'],
             'commission_rate'   => $comm,
-            'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
+            'voting_power_rank' => !$hidden && !$leftTheSet && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             'total_stake'       => $hidden ? null : $row->total_stake,
             'self_stake'        => $hidden ? null : $row->self_stake,
             'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,

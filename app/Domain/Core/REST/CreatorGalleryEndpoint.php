@@ -59,7 +59,7 @@ final class CreatorGalleryEndpoint
     /** §A2 — server-rendered chain-native floor-price units per chain_slug. */
     private const CHAIN_NATIVE_TOKEN = [
         'ethereum' => 'ETH',
-        'polygon'  => 'MATIC',
+        'polygon'  => 'POL',
         'solana'   => 'SOL',
         'base'     => 'ETH',
         'arbitrum' => 'ETH',

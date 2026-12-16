@@ -930,6 +930,97 @@ final class ValidatorRepository
     }
 
     /**
+     * The chain's `active` rows, and how many of them retireUnlisted() would
+     * take for $listedSince, split by whether anything has read the row since
+     * $readSince (`fetched_at`, which a one-by-one read moves).
+     *
+     * @return array{active: int, recent: int, unread: int}|null null when the read failed
+     */
+    public static function countUnlisted(int $chainId, string $listedSince, string $readSince): ?array
+    {
+        if ($chainId <= 0 || $listedSince === '' || $readSince === '') {
+            return null;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var object{active_rows: numeric-string, unlisted_rows: numeric-string, recent_rows: numeric-string}|null $row */
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS active_rows,
+                    COALESCE(SUM(last_indexed_at IS NULL OR last_indexed_at < %s), 0) AS unlisted_rows,
+                    COALESCE(SUM((last_indexed_at IS NULL OR last_indexed_at < %s) AND fetched_at >= %s), 0) AS recent_rows
+               FROM {$table}
+              WHERE chain_id = %d AND status = 'active'",
+            $listedSince,
+            $listedSince,
+            $readSince,
+            $chainId
+        ));
+
+        if (!is_object($row) || (string) $wpdb->last_error !== '') {
+            return null;
+        }
+
+        return [
+            'active' => (int) $row->active_rows,
+            'recent' => (int) $row->recent_rows,
+            'unread' => (int) $row->unlisted_rows - (int) $row->recent_rows,
+        ];
+    }
+
+    /**
+     * Retire rows of one chain that its list no longer returns: still
+     * `active`, and not returned since $listedSince. At most $limit of them,
+     * the longest off the list first (never returned counts as longest).
+     *
+     * ⚠ CALL ONLY AFTER A COMPLETE RUN HAS BEEN RECORDED. A failed, empty or
+     * partial read says nothing about who has left.
+     *
+     * The rank, stake, delegator and uptime figures go with the status: the
+     * index writes them only on rows it returns, so on these rows they are as
+     * old as the status, and a kept rank collides with the validator that
+     * holds it now. The delegator count's and uptime's read clocks go too, so
+     * a returning validator is read again at once. A validator that returns is written
+     * back by the next index run. `fetched_at` is left alone: nothing was read.
+     *
+     * @return int|null rows changed; null when the write failed
+     */
+    public static function retireUnlisted(int $chainId, string $listedSince, int $limit): ?int
+    {
+        if ($chainId <= 0 || $listedSince === '' || $limit <= 0) {
+            return 0;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET status = 'inactive',
+                    voting_power_rank = NULL,
+                    total_stake = NULL,
+                    self_stake = NULL,
+                    delegator_count = NULL,
+                    delegator_count_at = NULL,
+                    uptime_30d = NULL,
+                    uptime_at = NULL,
+                    uptime_window_blocks = NULL,
+                    uptime_missed_blocks = NULL
+              WHERE chain_id = %d
+                AND status = 'active'
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)
+              ORDER BY last_indexed_at ASC, id ASC
+              LIMIT %d",
+            $chainId,
+            $listedSince,
+            $limit
+        ));
+
+        return $changed === false ? null : (int) $changed;
+    }
+
+    /**
      * Bulk-upsert validators for a chain. Lean write strategy:
      *
      *   1. SELECT existing rows for this chain (1 query)
