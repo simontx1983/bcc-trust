@@ -11,6 +11,8 @@ use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -24,10 +26,15 @@ use PHPUnit\Framework\TestCase;
  * The path here is the real one on REAL ROWS: the index result written by
  * bulkUpsert, then EnrichmentScheduler::enrichRow() on each row (real fetcher,
  * real writer), then the card's figures. Only the HTTP wire is scripted.
+ *
+ * Each case runs in its own process: other suites load bcc-core's real
+ * SafeHttpClient, which refuses a host that does not resolve.
  */
 #[Group('integration')]
 #[Group('mariadb')]
 #[CoversClass(EnrichmentScheduler::class)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
 {
     private const SLUG_PREFIX = 'rankfix-';

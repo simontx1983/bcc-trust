@@ -634,9 +634,16 @@ final class ValidatorRepository
             'wallet_link_id'   => $walletLinkId,
             'operator_address' => $data['operator_address'],
             'chain_id'         => (int) $data['chain_id'],
-            'moniker'          => isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null,
         ];
-        $format = ['%d', '%s', '%d', '%s'];
+        $format = ['%d', '%s', '%d'];
+
+        // `keep_moniker`: a fetcher whose names could not be read this run
+        // (Solana) asks for a stored moniker to be left exactly as it is. A
+        // NEW row still starts from the moniker it sent.
+        if (!($existing !== null && ($data['keep_moniker'] ?? false) === true)) {
+            $row['moniker'] = isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null;
+            $format[]       = '%s';
+        }
 
         // A fetch that could not read the status leaves it out (the Polkadot
         // single-validator call keeps only the values it can map). An UPDATE
@@ -733,7 +740,15 @@ final class ValidatorRepository
             'identity'         => '%s',
         ];
 
+        // `keep_moniker` (see upsert()): the fetcher could not read names this
+        // call, so the moniker it carries is a placeholder. This is an UPDATE
+        // of an existing row, so the stored moniker is simply left alone.
+        $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
         foreach ($enrichable as $col => $fmt) {
+            if ($col === 'moniker' && $keepMoniker) {
+                continue;
+            }
             if (isset($data[$col])) {
                 $sets[]   = "{$col} = {$fmt}";
                 $params[] = $data[$col];
@@ -965,6 +980,12 @@ final class ValidatorRepository
                 : null;
             $sqlVoteNew  = $voteAccount !== null ? $wpdb->prepare('%s', $voteAccount) : 'NULL';
 
+            // A fetcher whose names could not be read this run (Solana) sends
+            // `keep_moniker`: a stored moniker is then neither compared nor
+            // rewritten, so a failed, refused or empty names read can never
+            // blank a stored name. A NEW row still starts from its moniker.
+            $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
             if ($prev === null) {
                 // ── NEW ─────────────────────────────────────────────────
                 $jitterSec        = crc32($addr) & 0x3FFF;
@@ -1003,7 +1024,7 @@ final class ValidatorRepository
             }
 
             // ── EXISTING: check if anything the indexer owns has changed ─
-            $changed = ($data['moniker'] ?? null)           !== ($prev->moniker ?? null)
+            $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
                 || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
                 || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
@@ -1048,6 +1069,12 @@ final class ValidatorRepository
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
 
+            // The moniker is stranger-written text, so it goes through the
+            // outer prepare() as an ARGUMENT, never spliced in as a fragment
+            // (a `%` in a name must not become a placeholder). Keeping it is
+            // writing the stored value back.
+            $monikerToWrite = $keepMoniker ? ($prev->moniker ?? null) : ($data['moniker'] ?? null);
+
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$table}
                  SET moniker             = %s,
@@ -1062,7 +1089,7 @@ final class ValidatorRepository
                      enrichment_attempts = 0,
                      retry_after         = NULL
                  WHERE id = %d",
-                $data['moniker'] ?? null,
+                $monikerToWrite,
                 $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
                 $now,
