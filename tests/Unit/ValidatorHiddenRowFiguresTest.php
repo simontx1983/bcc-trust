@@ -320,7 +320,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             self::assertCount(1, $GLOBALS['wpdb']->sql);
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status != 'inactive' AND last_indexed_at >= '" . self::R1 . "' ORDER BY total_stake DESC LIMIT 6",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status NOT IN ('inactive', 'jailed') AND last_indexed_at >= '" . self::R1 . "' ORDER BY total_stake DESC LIMIT 6",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }
@@ -335,7 +335,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             self::assertCount(1, $GLOBALS['wpdb']->sql);
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status != 'inactive' ORDER BY total_stake DESC LIMIT 6",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status NOT IN ('inactive', 'jailed') ORDER BY total_stake DESC LIMIT 6",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }
@@ -347,7 +347,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             ValidatorRepository::getActiveForChain(7, 25);
 
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 7 AND status != 'inactive' ORDER BY total_stake DESC LIMIT 25",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 7 AND status NOT IN ('inactive', 'jailed') ORDER BY total_stake DESC LIMIT 25",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }

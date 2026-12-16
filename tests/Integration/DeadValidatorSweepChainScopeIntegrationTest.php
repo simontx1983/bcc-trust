@@ -32,13 +32,13 @@ final class DeadValidatorSweepChainScopeIntegrationTest extends TestCase
     }
 
     /** A row old enough, with attempts exhausted: eligible to be marked dead. */
-    private static function staleRow(int $chainId, string $address): void
+    private static function staleRow(int $chainId, string $address, string $status = 'active'): void
     {
         global $wpdb;
         $ok = $wpdb->insert(self::table(), [
             'operator_address'    => $address,
             'chain_id'            => $chainId,
-            'status'              => 'active',
+            'status'              => $status,
             'fetched_at'          => gmdate('Y-m-d H:i:s', time() - 40 * 86400),
             'expires_at'          => gmdate('Y-m-d H:i:s', time() - 39 * 86400),
             'enrichment_attempts' => self::MAX_ATTEMPTS,
@@ -79,6 +79,19 @@ final class DeadValidatorSweepChainScopeIntegrationTest extends TestCase
 
         self::assertSame(2, $n);
         self::assertSame(['valoper-a' => 'inactive', 'valoper-b' => 'active', 'valoper-c' => 'inactive'], self::statuses());
+    }
+
+    /** The chain's last word on a jailed validator is not overwritten by a guess. */
+    public function testAJailedRowKeepsItsStatus(): void
+    {
+        self::staleRow(9, 'valoper-a');
+        self::staleRow(9, 'valoper-b', 'jailed');
+        self::staleRow(9, 'valoper-c', 'unknown');
+
+        $n = ValidatorRepository::markDeadValidators(self::MAX_ATTEMPTS, [9]);
+
+        self::assertSame(2, $n);
+        self::assertSame(['valoper-a' => 'inactive', 'valoper-b' => 'jailed', 'valoper-c' => 'inactive'], self::statuses());
     }
 
     public function testAnEmptyListMarksNothing(): void
