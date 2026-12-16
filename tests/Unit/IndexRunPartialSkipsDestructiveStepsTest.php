@@ -105,6 +105,7 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         self::assertSame([], \IndexRunRecorder::callsOf('validators.idsForOperatorAddresses'));
         self::assertSame([], \IndexRunRecorder::callsOf('mintMissing'));
         self::assertSame([], \IndexRunRecorder::callsOf('breaker.recordSuccess'));
+        self::assertSame([], \IndexRunRecorder::callsOf('pageFacts.bumpGeneration'));
         // The baseline the next run is judged against is untouched.
         self::assertSame(40, \IndexRunRecorder::$options['bcc_onchain_indexer_stats']['chain-a']['last_good_total']);
         self::assertContains(
@@ -126,6 +127,8 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         self::assertSame([[self::CHAIN_A]], \IndexRunRecorder::callsOf('markDeadValidators'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('mintMissing'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('breaker.recordSuccess'));
+        // A clean run clears the cached figures behind the validator pages.
+        self::assertCount(1, \IndexRunRecorder::callsOf('pageFacts.bumpGeneration'));
     }
 
     /**
