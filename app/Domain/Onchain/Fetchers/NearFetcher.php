@@ -42,7 +42,6 @@ class NearFetcher implements FetcherInterface
      */
     private static array $validatorListCache = [];
 
-    /** @param ChainRow $chain */
     /**
      * Staking-pool fee reads (enrichment only). The public RPC is free and can
      * be slow, so the reads are bounded three ways per PHP process (one cron
@@ -59,6 +58,7 @@ class NearFetcher implements FetcherInterface
     private static float $feeSeconds = 0.0;
     private static int $feeFailuresInARow = 0;
 
+    /** @param ChainRow $chain */
     public function __construct(object $chain)
     {
         $this->chain   = $chain;
