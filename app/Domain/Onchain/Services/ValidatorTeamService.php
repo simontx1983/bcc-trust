@@ -1144,7 +1144,8 @@ final class ValidatorTeamService
 
     /**
      * After a team change COMMITTED: the audit row and the change hook
-     * (bells and the owner's email listen). Never fails the change.
+     * (the owner's email listens to every event; on 'invited' the invited
+     * member's bell and email listen too). Never fails the change.
      *
      * @param array<string, mixed> $done
      * @return array{ok: true, membership_id: int}

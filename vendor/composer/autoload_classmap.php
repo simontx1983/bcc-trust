@@ -357,6 +357,7 @@ return array(
     'BCC\\Trust\\Core\\Services\\UserReviewsService' => $baseDir . '/app/Domain/Core/Services/UserReviewsService.php',
     'BCC\\Trust\\Core\\Services\\UserSyncService' => $baseDir . '/app/Domain/Core/Services/UserSyncService.php',
     'BCC\\Trust\\Core\\Services\\UserViewService' => $baseDir . '/app/Domain/Core/Services/UserViewService.php',
+    'BCC\\Trust\\Core\\Services\\ValidatorTeamInviteNotifier' => $baseDir . '/app/Domain/Core/Services/ValidatorTeamInviteNotifier.php',
     'BCC\\Trust\\Core\\Services\\ValidatorTeamReadService' => $baseDir . '/app/Domain/Core/Services/ValidatorTeamReadService.php',
     'BCC\\Trust\\Core\\Services\\ViewerWatchResolver' => $baseDir . '/app/Domain/Core/Services/ViewerWatchResolver.php',
     'BCC\\Trust\\Core\\Services\\VoteService' => $baseDir . '/app/Domain/Core/Services/VoteService.php',
