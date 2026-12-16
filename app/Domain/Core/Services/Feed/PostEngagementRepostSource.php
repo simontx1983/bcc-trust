@@ -33,4 +33,9 @@ final class PostEngagementRepostSource implements RepostEngagementSource
     {
         return PostEngagementRepository::viewerRepostedRootsFor($rootActIds, $viewerId);
     }
+
+    public function repostableFor(array $actIds, int $viewerId): ?array
+    {
+        return RepostAffordanceResolver::allowedFor($actIds, $viewerId);
+    }
 }

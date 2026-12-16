@@ -331,4 +331,122 @@ final class PostGroupFactsRepositoryTest extends TestCase
             'agreeing rows keep the record, padded or not'
         );
     }
+
+    // ── forPosts(): the same facts, one statement for a page ─────────
+
+    /** @param list<array{0: string, 1: string}> $rows */
+    private function databaseFor(int $postId, array $rows): void
+    {
+        $this->wpdb->dbRows[$postId] = array_map(
+            static fn (array $r): object => PostGroupFactsWpdb::row($r[0], $r[1]),
+            $rows
+        );
+    }
+
+    public function testTheBatchAnswersEveryPostAskedForInOneStatement(): void
+    {
+        $this->databaseFor(6001, [['peepso_group_id', '7'], ['_bcc_post_visibility', 'public_all']]);
+        $this->databaseFor(6002, []);
+        $this->databaseFor(6003, [['peepso_group_id', '9']]);
+
+        $out = PostGroupFactsRepository::forPosts([6001, 6002, 6003, 6001]);
+
+        self::assertSame(1, $this->wpdb->factsReads, 'one statement, never one per post');
+        self::assertSame(1, $this->wpdb->batchReads);
+        self::assertSame([6001, 6002, 6003], array_keys($out ?? []), 'every id asked for, duplicates collapsed');
+        // A post with no group meta is an ANSWER (an empty group list), never a missing key.
+        self::assertSame(
+            ['group_raw' => '', 'group_ids' => [], 'visibility' => '', 'privacy_at_post' => ''],
+            $out[6002] ?? null
+        );
+        self::assertSame([7], $out[6001]['group_ids'] ?? null);
+        self::assertSame('public_all', $out[6001]['visibility'] ?? null);
+        self::assertSame('9', $out[6003]['group_raw'] ?? null);
+    }
+
+    /**
+     * ⭐ ONE RULE. The batched answer for a post is exactly the single answer
+     * for it, including the STRICTEST-WINS fold of duplicate rows: a second,
+     * separately written fold is how the two would drift.
+     */
+    public function testTheBatchedAnswerEqualsTheSingleAnswerPerPost(): void
+    {
+        $rows = [
+            ['peepso_group_id', '7'],
+            ['_bcc_post_visibility', 'public_all'],
+            ['_bcc_post_visibility', 'members_only'],
+            ['peepso_group_id', '12'],
+            ['_bcc_post_group_privacy_at_post', '1'],
+            ['_bcc_post_group_privacy_at_post', ' 2'],
+        ];
+        $this->databaseFor(6001, $rows);
+        $this->databaseFor(6002, [['peepso_group_id', '4'], ['_bcc_post_visibility', 'public_all']]);
+
+        $batch = PostGroupFactsRepository::forPosts([6001, 6002]);
+
+        self::assertSame(PostGroupFactsRepository::forPost(6001), $batch[6001] ?? 'missing');
+        self::assertSame(PostGroupFactsRepository::forPost(6002), $batch[6002] ?? 'missing');
+        self::assertSame('members_only', $batch[6001]['visibility'] ?? null, 'the strictest value wins, not the first');
+    }
+
+    public function testTheBatchStatementIsBoundedAndSelectsNothingElse(): void
+    {
+        PostGroupFactsRepository::forPosts([6001, 6002]);
+
+        $sql = $this->wpdb->lastSql;
+        self::assertStringContainsString('post_id IN (%d, %d)', $sql);
+        self::assertStringContainsString('ORDER BY post_id ASC, meta_id ASC', $sql);
+        self::assertStringContainsString('LIMIT %d', $sql);
+        self::assertStringNotContainsString('*', $sql);
+        self::assertSame(
+            [6001, 6002, 'peepso_group_id', '_bcc_post_visibility', '_bcc_post_group_privacy_at_post', 201],
+            $this->wpdb->lastArgs,
+            'the bound is 100 rows per post, plus one to detect truncation'
+        );
+    }
+
+    public function testAFailedOrBailedBatchReadIsARefusalOfTheWholeBatch(): void
+    {
+        $this->wpdb->failRead = true;
+        self::assertNull(PostGroupFactsRepository::forPosts([6001, 6002]));
+
+        $this->wpdb->failRead        = false;
+        $this->wpdb->last_result     = [PostGroupFactsWpdb::row('_bcc_post_visibility', 'public_all')];
+        $this->wpdb->bailBeforeFlush = true;
+        self::assertNull(PostGroupFactsRepository::forPosts([6001, 6002]), 'never the previous statement\'s rows');
+    }
+
+    public function testAPostOverItsRowCapIsRefusedAloneAndTheRestAreAnswered(): void
+    {
+        $this->databaseFor(6001, array_fill(0, 101, ['peepso_group_id', '7']));
+        $this->databaseFor(6002, [['peepso_group_id', '9']]);
+
+        $out = PostGroupFactsRepository::forPosts([6001, 6002]);
+
+        self::assertIsArray($out);
+        self::assertNull($out[6001], 'refused, exactly as forPost() refuses it');
+        self::assertSame([9], $out[6002]['group_ids'] ?? null);
+    }
+
+    public function testAStatementThatHitsItsBoundCannotBeProvenCompleteAndIsRefused(): void
+    {
+        // One id, bound 100: 101 rows is bound + 1, the truncation signal.
+        $this->databaseFor(6001, array_fill(0, 101, ['peepso_group_id', '7']));
+
+        self::assertNull(PostGroupFactsRepository::forPosts([6001]));
+    }
+
+    public function testAnOversizedOrMalformedBatchIsRefusedWithoutARead(): void
+    {
+        self::assertNull(PostGroupFactsRepository::forPosts(range(1, 101)), 'over the cap is refused, never truncated');
+        self::assertNull(PostGroupFactsRepository::forPosts([6001, 0]), 'a non-positive id is a refusal');
+        self::assertNull(PostGroupFactsRepository::forPosts([-4]));
+        self::assertSame(0, $this->wpdb->factsReads);
+    }
+
+    public function testAnEmptyBatchIsAnEmptyAnswerWithoutARead(): void
+    {
+        self::assertSame([], PostGroupFactsRepository::forPosts([]));
+        self::assertSame(0, $this->wpdb->factsReads);
+    }
 }

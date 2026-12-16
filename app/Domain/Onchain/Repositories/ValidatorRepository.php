@@ -20,6 +20,7 @@ if (!defined('ABSPATH')) {
  *     total_stake: string|null,
  *     self_stake: string|null,
  *     delegator_count: string|null,
+ *     delegator_count_at: string|null,
  *     uptime_30d: string|null,
  *     jailed_count: string|null,
  *     voting_power_rank: string|null,
@@ -175,8 +176,8 @@ final class ValidatorRepository
 
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
-                 commission_rate, total_stake, self_stake, delegator_count, uptime_30d,
-                 jailed_count, voting_power_rank, fetched_at, expires_at,
+                 commission_rate, total_stake, self_stake, delegator_count, delegator_count_at,
+                 uptime_30d, jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
 
@@ -686,6 +687,13 @@ final class ValidatorRepository
             }
         }
 
+        // The count's own age: stamped only when THIS fetch read it (see
+        // enrichByOperator() for why `fetched_at` cannot say it).
+        if (self::countWasRead($data)) {
+            $row['delegator_count_at'] = $row['fetched_at'];
+            $format[]                  = '%s';
+        }
+
         if ($existing !== null) {
             if ($wpdb->update($table, $row, ['id' => $existing], $format, ['%d']) === false) {
                 return false;
@@ -743,6 +751,20 @@ final class ValidatorRepository
             return false;
         }
 
+        // ⚠ THE COUNT'S OWN CLOCK. `fetched_at` is stamped by this method on
+        // EVERY enrichment, by the index sweep on every changed row and on
+        // every unchanged row older than 6 h, and by upsert(), so it says
+        // "something touched this row", never "the delegator count was read".
+        // A count aged from it is re-aged by each of those touches and never
+        // comes due. `delegator_count_at` moves ONLY when the fetcher reports
+        // it read the count successfully this call (`delegator_count_read`), so
+        // a skipped, failed or refused read leaves it alone and the count stays
+        // due. NULL means due.
+        if (self::countWasRead($data)) {
+            $sets[]   = 'delegator_count_at = %s';
+            $params[] = current_time('mysql', true);
+        }
+
         // Always update timestamps.
         $sets[]   = 'fetched_at = %s';
         $params[] = current_time('mysql', true);
@@ -758,6 +780,22 @@ final class ValidatorRepository
 
         $result = $wpdb->query($wpdb->prepare($sql, ...$params));
         return $result !== false;
+    }
+
+    /**
+     * Did the fetcher that produced `$data` READ the delegator count this call?
+     *
+     * True only for an explicit `delegator_count_read === true` alongside a
+     * real value. A fetcher that never sets the flag (every non-Cosmos driver)
+     * and a Cosmos fetch that kept the previous value (skipped as fresh, or the
+     * request failed) both answer false, so neither can move the count's clock.
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function countWasRead(array $data): bool
+    {
+        return ($data['delegator_count_read'] ?? false) === true
+            && isset($data['delegator_count']);
     }
 
     /** Rows per statement when stamping last_indexed_at. */
