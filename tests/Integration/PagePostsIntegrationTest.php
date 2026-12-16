@@ -1016,6 +1016,108 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
+     * The page-detail facts are on the SINGLE card only. A list card leaves
+     * the keys absent and runs none of their reads; the single card after it
+     * is the control that the same fault does fire.
+     */
+    public function testTheChainFactsAndTheIndexableFlagAreOnTheSingleCardOnly(): void
+    {
+        global $wpdb;
+        // The page rule joins the read model; create it when no earlier
+        // suite has, as the sibling suites do.
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $cards = Plugin::instance()->cardViewService();
+        $keys  = ['chain', 'chain_context', 'neighbours', 'also_listed', 'indexable'];
+
+        $single = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($single);
+        foreach ($keys as $key) {
+            self::assertArrayHasKey($key, $single, $key);
+        }
+        $chain = $wpdb->get_row("SELECT slug, name FROM `{$wpdb->prefix}bcc_chains` WHERE id = " . $this->chainId);
+        self::assertSame(['slug' => $chain->slug, 'name' => $chain->name], $single['chain'], 'a claimed page sends its chain');
+        self::assertTrue($single['indexable']);
+
+        // The reads behind those keys, by their own column names.
+        $GLOBALS['wpdb']->failQueriesMatching = '/AS kept_out|END AS unnamed/';
+        $before = $GLOBALS['wpdb']->injectedFailures;
+
+        $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, []);
+
+        self::assertIsArray($listed);
+        foreach ($keys as $key) {
+            self::assertArrayNotHasKey($key, $listed, $key);
+        }
+        self::assertSame($before, $GLOBALS['wpdb']->injectedFailures, 'a list card runs none of these reads');
+
+        $failed = $cards->getCard('validator', 'page-a', 0);
+        self::assertIsArray($failed, 'the card still answers');
+        self::assertNull($failed['chain'], 'a failed read is not guessed');
+        self::assertNull($failed['indexable'], 'null, never false');
+        self::assertGreaterThan($before, $GLOBALS['wpdb']->injectedFailures, 'the control: the fault does fire');
+    }
+
+    /**
+     * A page backed by validators on two chains describes ONE of them: the
+     * figures and the chain facts come from the same row.
+     */
+    public function testAPageOnTwoChainsShowsOneChainEverywhere(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => 'two-chain-first', 'name' => 'Aaa Test Chain', 'chain_type' => 'cosmos',
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $second = (int) $wpdb->insert_id;
+
+        try {
+            // The later chain name is linked first, so an unordered read picks it.
+            self::assertNotFalse($wpdb->insert($validators, [
+                'operator_address' => 'aaavaloper1twochain', 'chain_id' => $second, 'moniker' => 'Live Moniker A',
+                'status' => 'active', 'commission_rate' => '5.00', 'expires_at' => '2030-01-01 00:00:00',
+            ]), 'validator fixture: ' . $wpdb->last_error);
+            $other = (int) $wpdb->insert_id;
+            $wpdb->update($validators, ['commission_rate' => '20.00'], ['id' => $this->validatorA]);
+
+            foreach ([[$this->validatorA, $this->chainId], [$other, $second]] as [$validatorId, $chainId]) {
+                self::assertNotFalse($wpdb->insert($wallets, [
+                    'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A, 'wallet_address' => 'twochain-' . $validatorId,
+                    'chain_id' => $chainId, 'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+                ]), 'wallet fixture: ' . $wpdb->last_error);
+                $wpdb->update($validators, ['wallet_link_id' => (int) $wpdb->insert_id], ['id' => $validatorId]);
+            }
+
+            $cards  = Plugin::instance()->cardViewService();
+            $single = $cards->getCard('validator', 'page-a', 0);
+            $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, [
+                'validator_rows' => \BCC\Trust\Onchain\Repositories\ValidatorRepository::findCardRowsByPageIds([self::PAGE_A]),
+            ]);
+
+            self::assertIsArray($single);
+            self::assertIsArray($listed);
+            self::assertSame(['slug' => 'two-chain-first', 'name' => 'Aaa Test Chain'], $single['chain']);
+            self::assertSame(0.05, $single['onchain_signals']['commission_rate'] ?? null, "the figures are the named chain's");
+            self::assertSame(0.05, $listed['onchain_signals']['commission_rate'] ?? null, 'the list card agrees');
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $second));
+        }
+    }
+
+    /**
      * `can_post_as_entity` reads the mirror row and post_author moves with the
      * claim flow. Neither may open the composer, or the write gate behind it.
      */
