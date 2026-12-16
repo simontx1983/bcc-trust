@@ -816,7 +816,16 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         foreach ($all as $v) {
             if (($v['nodePubkey'] ?? '') === $address) {
-                return $this->mapValidator($v, 0, self::voteAccountIndex($all)['votes'][$address] ?? null);
+                // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
+                // the whole list sorted by stake; mapped alone it read as
+                // rank 1. Both writers of this answer (enrichment's
+                // enrichByOperator() and the wallet seed's upsert()) write
+                // only the fields present, so leaving it out keeps the rank
+                // the index run stored. Same rule as ThorchainFetcher.
+                $mapped = $this->mapValidator($v, 0, self::voteAccountIndex($all)['votes'][$address] ?? null);
+                unset($mapped['voting_power_rank']);
+
+                return $mapped;
             }
         }
 
