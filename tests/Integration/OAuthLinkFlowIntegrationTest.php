@@ -450,6 +450,46 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         self::assertSame('bcc_unauthorized', $r->get_error_code());
     }
 
+    /**
+     * The wire the frontend return page reads, pinned exactly: the success
+     * body is `{success:true, data:{connected:true, username}}` (the client
+     * unwraps `data`), and every failure carries the stable code AND status the
+     * page maps to a card (401 signed out, 409 linked elsewhere, 429 too many,
+     * the two 400 codes expired). A rename here breaks the page silently.
+     */
+    public function testCompleteWireShapeAndCodesMatchWhatTheReturnPageReads(): void
+    {
+        $bind = static fn (int $uid, array $parked): array => ['username' => 'octo', 'trust_boost' => 1.0];
+        $first = $this->links->park('github', self::MEMBER, self::exchanged());
+        // While a result is parked, a malformed ticket is an invalid ticket.
+        $bad = OAuthLinkCallback::complete('github', self::MEMBER, 'nope', $bind, $this->links, true);
+        self::assertSame('bcc_invalid_ticket', $bad->get_error_code());
+        self::assertSame(400, $bad->get_error_data()['status']);
+        $ok = OAuthLinkCallback::complete('github', self::MEMBER, $first, $bind, $this->links, true);
+        self::assertInstanceOf(\WP_REST_Response::class, $ok);
+        self::assertSame(200, $ok->get_status());
+        self::assertSame(['success' => true, 'data' => ['connected' => true, 'username' => 'octo']], $ok->get_data());
+
+        $expect = [];
+        $expect[] = [OAuthLinkCallback::complete('github', 0, str_repeat('a', 64), $bind, $this->links, true), 'bcc_unauthorized', 401];
+        $expect[] = [OAuthLinkCallback::complete('github', self::MEMBER, str_repeat('a', 64), $bind, $this->links, true), 'bcc_no_pending_link', 400];
+        $expect[] = [OAuthLinkCallback::complete('github', self::MEMBER, str_repeat('a', 64), $bind, $this->links, false), 'bcc_rate_limited', 429];
+        $taken    = static function (int $uid, array $parked): array {
+            throw new AccountAlreadyLinkedException('taken');
+        };
+        $expect[] = [OAuthLinkCallback::complete('github', self::MEMBER, $this->links->park('github', self::MEMBER, self::exchanged()), $taken, $this->links, true), 'bcc_conflict', 409];
+
+        foreach ($expect as [$r, $code, $status]) {
+            self::assertInstanceOf(\WP_Error::class, $r);
+            self::assertSame($code, $r->get_error_code());
+            self::assertSame($status, $r->get_error_data()['status'], $code);
+        }
+
+        // The X route answers with the same shape.
+        $x = OAuthLinkCallback::complete('x', self::MEMBER, $this->links->park('x', self::MEMBER, self::exchanged()), static fn (): array => ['username' => 'alice'], $this->links, true);
+        self::assertSame(['success' => true, 'data' => ['connected' => true, 'username' => 'alice']], $x->get_data());
+    }
+
     public function testMissingParametersFailWithAFixedReason(): void
     {
         self::assertStringContainsString('reason=error', $this->runCallback('github', null, 'state')['url']);
