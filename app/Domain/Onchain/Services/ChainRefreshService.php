@@ -15,6 +15,7 @@ use BCC\Trust\Onchain\Services\CollectionService;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 
 /**
@@ -485,6 +486,30 @@ class ChainRefreshService
     // ── Validator Indexing (bulk — all validators per chain) ────────────────
 
     /**
+     * Stored `active` rows that the last UNSEEN_RUNS clean runs all left out
+     * are no longer in the chain's list, so store that. The cutoff is the one
+     * the read side already judges by ({@see ValidatorStatusProjection}).
+     */
+    private static function retireUnlisted(int $chainId, string $chainName): void
+    {
+        $cutoff = ValidatorIndexCleanRuns::forChain($chainId)[ValidatorStatusProjection::UNSEEN_RUNS - 1] ?? null;
+        if ($cutoff === null) {
+            return;
+        }
+
+        $changed = ValidatorRepository::retireUnlisted($chainId, $cutoff);
+        if ($changed === null) {
+            \BCC\Core\Log\Logger::warning('[Onchain] Could not retire unlisted validators for ' . $chainName . '; they are tried again next run.');
+        } elseif ($changed > 0) {
+            \BCC\Core\Log\Logger::info(sprintf(
+                '[Onchain] %s: %d validator(s) no longer listed, marked inactive',
+                $chainName,
+                $changed
+            ));
+        }
+    }
+
+    /**
      * Fetch and store ALL active validators for every Cosmos chain.
      *
      * This is the discovery/seeding path — populates the validators table
@@ -729,7 +754,16 @@ class ChainRefreshService
                                 }
                             }
                             if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
-                                ValidatorIndexCleanRuns::record($chainId, $runAt);
+                                // Retiring is destructive, so it asks for more
+                                // than a clean verdict: the same verified
+                                // baseline page creation needs (below), and
+                                // addresses to have been stamped at all.
+                                if (ValidatorIndexCleanRuns::record($chainId, $runAt)
+                                    && $mintBaselineVerified
+                                    && $listed !== []
+                                ) {
+                                    self::retireUnlisted($chainId, (string) $chain->name);
+                                }
                             } else {
                                 \BCC\Core\Log\Logger::warning('[Onchain] Could not stamp last_indexed_at for ' . $chain->name . '; this run is not counted as a clean run.');
                             }

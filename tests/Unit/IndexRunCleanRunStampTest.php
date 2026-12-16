@@ -6,6 +6,7 @@ namespace BCC\Trust\Onchain\Tests\Unit;
 
 use BCC\Trust\Onchain\Services\ChainRefreshService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -19,6 +20,9 @@ use PHPUnit\Framework\TestCase;
  * the run as that chain's clean run, both with the run's one instant. A
  * partial fetch does neither. A stamp that failed is not recorded, so it can
  * never make rows the chain still lists read unseen.
+ *
+ * Once a chain has two clean runs, the second one also retires the rows both
+ * left out; nothing else does.
  */
 #[CoversClass(ChainRefreshService::class)]
 #[RunTestsInSeparateProcesses]
@@ -109,6 +113,89 @@ final class IndexRunCleanRunStampTest extends TestCase
             \IndexRunRecorder::callsOf('validators.markIndexed')
         );
         self::assertSame([self::CHAIN_A => [self::RUN_AT], self::CHAIN_B => [self::RUN_AT]], \IndexRunRecorder::$options[self::OPTION] ?? null);
+    }
+
+    // ── Retiring what the list no longer returns ───────────────────────
+
+    private const EARLIER = '2026-11-11 08:00:00';
+
+    private function withAnEarlierCleanRun(int $chainId): void
+    {
+        \IndexRunRecorder::$options[self::OPTION] = [$chainId => [self::EARLIER]];
+    }
+
+    public function testTheSecondCleanRunRetiresWhatBothRunsLeftOut(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+        \IndexRunRecorder::$retired = 3;
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([[self::CHAIN_A, self::EARLIER]], \IndexRunRecorder::callsOf('validators.retireUnlisted'), 'the cutoff is the run before this one');
+        $info = array_map('strval', \IndexRunRecorder::callsOf('log.info'));
+        self::assertCount(1, array_filter($info, static fn (string $m): bool => str_contains($m, '3 validator(s) no longer listed')));
+    }
+
+    public function testTheFirstCleanRunRetiresNothing(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function readsThatChangeNothing(): array
+    {
+        return [
+            'partial'                    => ['partial'],
+            'empty'                      => ['empty'],
+            'failed'                     => ['failed'],
+            'stamp failed'               => ['stamp'],
+            'no verified baseline'       => ['baseline'],
+            'no addresses in the answer' => ['addresses'],
+        ];
+    }
+
+    #[DataProvider('readsThatChangeNothing')]
+    public function testAReadThatIsNotCompleteRetiresNothing(string $case): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = match ($case) {
+            'partial'   => self::validators(10),
+            'empty'     => [],
+            'failed'    => new \RuntimeException('page 3 failed'),
+            'addresses' => array_fill(0, 40, ['status' => 'active']),
+            default     => self::validators(40),
+        };
+        if ($case === 'stamp') {
+            \IndexRunRecorder::$stampFails = [self::CHAIN_A];
+        }
+        if ($case === 'baseline') {
+            unset(\IndexRunRecorder::$options['bcc_onchain_indexer_stats']);
+        }
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+    }
+
+    public function testAFailedRetireWriteIsLogged(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+        \IndexRunRecorder::$retired = null;
+
+        ChainRefreshService::index_validators();
+
+        $warnings = array_map('strval', \IndexRunRecorder::callsOf('log.warning'));
+        self::assertCount(1, array_filter($warnings, static fn (string $w): bool => str_contains($w, 'Could not retire unlisted validators for Chain-a')));
     }
 
     /** An empty or failed fetch is a partial: nothing stamped, nothing recorded. */

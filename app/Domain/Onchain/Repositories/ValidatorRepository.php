@@ -850,6 +850,48 @@ final class ValidatorRepository
     }
 
     /**
+     * Retire the rows of one chain that its list no longer returns: still
+     * `active`, and not returned since $listedSince (a clean run's instant).
+     *
+     * ⚠ CALL ONLY AFTER A COMPLETE RUN HAS BEEN RECORDED. A failed, empty or
+     * partial read says nothing about who has left.
+     *
+     * The rank, stake, delegator and uptime figures go with the status: the
+     * index writes them only on rows it returns, so on these rows they are as
+     * old as the status, and a kept rank collides with the validator that
+     * holds it now. A validator that returns is written back by the next
+     * index run. `fetched_at` is left alone: nothing was read.
+     *
+     * @return int|null rows changed; null when the write failed
+     */
+    public static function retireUnlisted(int $chainId, string $listedSince): ?int
+    {
+        if ($chainId <= 0 || $listedSince === '') {
+            return 0;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET status = 'inactive',
+                    voting_power_rank = NULL,
+                    total_stake = NULL,
+                    self_stake = NULL,
+                    delegator_count = NULL,
+                    uptime_30d = NULL
+              WHERE chain_id = %d
+                AND status = 'active'
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)",
+            $chainId,
+            $listedSince
+        ));
+
+        return $changed === false ? null : (int) $changed;
+    }
+
+    /**
      * Bulk-upsert validators for a chain. Lean write strategy:
      *
      *   1. SELECT existing rows for this chain (1 query)
