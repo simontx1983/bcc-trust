@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * `GET /feed/{id}` says whether a search engine may index the post's page
  * (F-518): a member's post follows its author by the profile's own rule, a
- * page post names no member, and anything untrustworthy is "no".
+ * quote also needs the original's author, and anything untrustworthy is "no".
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -76,14 +76,6 @@ final class FeedPermalinkIndexableTest extends TestCase
         self::assertSame($expected, self::read()->get_data()['data']['indexable']);
     }
 
-    public function testAQuoteOfAPagePostFollowsTheQuoterAlone(): void
-    {
-        Plugin::$item = self::memberPost() + ['repost_of' => ['id' => 'feed_3', 'author_kind' => 'page']];
-
-        self::assertTrue(self::read()->get_data()['data']['indexable']);
-        self::assertSame([self::AUTHOR], Plugin::$asked);
-    }
-
     public function testAnEmbeddedPostWithNoUsableAuthorIsNotIndexable(): void
     {
         Plugin::$item = self::memberPost() + ['repost_of' => ['id' => 'feed_3']];
@@ -99,19 +91,11 @@ final class FeedPermalinkIndexableTest extends TestCase
         self::assertSame([self::AUTHOR], Plugin::$asked);
     }
 
-    public function testAPagePostAsksAboutNoMember(): void
-    {
-        Plugin::$item   = ['id' => 'feed_9', 'author_kind' => 'page', 'page' => ['id' => 3101]];
-        Plugin::$answer = false;
-
-        self::assertTrue(self::read()->get_data()['data']['indexable']);
-        self::assertSame([], Plugin::$asked, 'a page id is never treated as a member id');
-    }
-
     /** @return iterable<string, array{array<string, mixed>}> */
     public static function itemsWithNoUsableAuthor(): iterable
     {
         yield 'no author block' => [['id' => 'feed_9']];
+        yield 'an item naming a page and no member' => [['id' => 'feed_9', 'author_kind' => 'page', 'page' => ['id' => 3101]]];
         yield 'an author that is not a block' => [['id' => 'feed_9', 'author' => 'someone']];
         yield 'no id' => [['id' => 'feed_9', 'author' => ['handle' => 'x']]];
         yield 'a non-integer id' => [['id' => 'feed_9', 'author' => ['id' => '42']]];

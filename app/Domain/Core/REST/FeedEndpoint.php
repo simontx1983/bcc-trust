@@ -419,9 +419,8 @@ final class FeedEndpoint
     /**
      * A member's post follows its AUTHOR, by the one rule their profile and
      * the sitemap follow (PublicProfileIndex), so a member who is kept out of
-     * search engines has their words kept out too. A page post is published
-     * as the validator page and names no member to a signed-out reader, so
-     * there is no member choice to follow.
+     * search engines has their words kept out too. That includes a post made
+     * through a validator page: it still names the member who wrote it.
      *
      * False on anything that cannot be trusted: a failed read, or an item
      * with no usable author.
@@ -430,10 +429,6 @@ final class FeedEndpoint
      */
     private static function authorAllowsIndexing(array $item): bool
     {
-        if (($item['author_kind'] ?? null) === 'page') {
-            return true;
-        }
-
         $author   = is_array($item['author'] ?? null) ? $item['author'] : [];
         $authorId = $author['id'] ?? null;
 
