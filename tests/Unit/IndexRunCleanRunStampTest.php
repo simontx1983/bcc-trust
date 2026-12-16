@@ -270,6 +270,55 @@ final class IndexRunCleanRunStampTest extends TestCase
         self::assertCount(1, array_filter($warnings, static fn (string $w): bool => str_contains($w, 'Could not retire unlisted validators for Chain-a')));
     }
 
+    public function testAnEmptyAnswerAfterAnErrorIsNotACleanRunAndSaysWhy(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = [];
+        \IndexRunRecorder::$fetchErrors[self::CHAIN_A]  = 'Validator list request failed (HTTP 403)';
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.markIndexed'));
+        self::assertSame([self::CHAIN_A => [self::EARLIER]], \IndexRunRecorder::$options[self::OPTION]);
+        self::assertCount(1, self::logged('warning', 'returned empty for Chain-a: Validator list request failed (HTTP 403)'));
+        self::assertCount(1, self::logged('info', '(Chain-a: Validator list request failed (HTTP 403))'));
+    }
+
+    public function testAChainTheBreakerSkipsGetsNoCleanRun(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->withAnEarlierCleanRun(self::CHAIN_A);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+        \IndexRunRecorder::$resting = [self::CHAIN_A];
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.markIndexed'));
+        self::assertSame([], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame([self::CHAIN_A => [self::EARLIER]], \IndexRunRecorder::$options[self::OPTION]);
+        self::assertCount(1, self::logged('info', 'Skipping index for Chain-a — circuit breaker open'));
+    }
+
+    public function testOneChainsPartialRunLeavesAnotherChainsCleanRunAlone(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->chain(self::CHAIN_B, 'chain-b');
+        \IndexRunRecorder::$options[self::OPTION] = [self::CHAIN_A => [self::EARLIER], self::CHAIN_B => [self::EARLIER]];
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(10);
+        \IndexRunRecorder::$fetchResults[self::CHAIN_B] = self::validators(40);
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([[self::CHAIN_B, 40, self::RUN_AT]], \IndexRunRecorder::callsOf('validators.markIndexed'));
+        self::assertSame(
+            [self::CHAIN_A => [self::EARLIER], self::CHAIN_B => [self::RUN_AT, self::EARLIER]],
+            \IndexRunRecorder::$options[self::OPTION]
+        );
+        self::assertSame([[self::CHAIN_B, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertCount(1, self::logged('info', '(Chain-a: got 10 against baseline 40)'));
+    }
+
     /** An empty or failed fetch is a partial: nothing stamped, nothing recorded. */
     public function testAnEmptyOrFailedFetchStampsNothing(): void
     {

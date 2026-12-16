@@ -38,6 +38,9 @@ namespace {
         /** @var array<string, mixed> */
         public static array $options = [];
 
+        /** @var array<int, string> chain id → the reason the fetcher gives for its answer */
+        public static array $fetchErrors = [];
+
         /** @var list<array{0: string, 1: mixed}> every call, in order */
         public static array $calls = [];
 
@@ -60,6 +63,7 @@ namespace {
         {
             self::$chains       = [];
             self::$fetchResults = [];
+            self::$fetchErrors  = [];
             self::$options      = [];
             self::$calls        = [];
             self::$resting      = [];
@@ -218,6 +222,11 @@ namespace BCC\Trust\Onchain\Factories {
                     public function supports_feature(string $feature): bool
                     {
                         return $feature === 'validator';
+                    }
+
+                    public function last_fetch_error(): ?string
+                    {
+                        return \IndexRunRecorder::$fetchErrors[$this->chainId] ?? null;
                     }
 
                     /** @return list<array<string, mixed>> */

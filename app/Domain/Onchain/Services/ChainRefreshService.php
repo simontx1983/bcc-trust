@@ -570,6 +570,7 @@ class ChainRefreshService
             );
 
             $hasPartialFetch = false;
+            $partialChains   = []; // "name: why", for the run's one line
 
             // ⚠ PER-CHAIN, DELIBERATELY SEPARATE FROM $hasPartialFetch.
             // $hasPartialFetch is run-wide and stays that way: dead-marking is
@@ -746,6 +747,12 @@ class ChainRefreshService
                                 $knownCount
                             ));
                             $hasPartialFetch = true;
+                            $partialChains[] = sprintf(
+                                '%s: got %d against baseline %s',
+                                $chain->name,
+                                $returnedCount,
+                                $baseline > 0 ? (string) $baseline : 'absent'
+                            );
                         }
 
                         $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
@@ -925,7 +932,10 @@ class ChainRefreshService
                         if ($indexOutcome->domainMayCharge()) {
                             OnchainCircuitBreaker::recordFailure($chainId, $indexOutcome->domainChargeKind());
                         }
-                        \BCC\Core\Log\Logger::warning('[Onchain] Validator index returned empty for ' . $chain->name);
+                        // Null from a driver that does not report why.
+                        $why = $fetcher->last_fetch_error();
+                        \BCC\Core\Log\Logger::warning('[Onchain] Validator index returned empty for ' . $chain->name . ($why === null ? '' : ': ' . $why));
+                        $partialChains[] = $chain->name . ': ' . ($why ?? 'empty list');
                     }
                 } catch (\Throwable $e) {
                     // ⚠ F-66: THROWABLE, NOT Exception. A TypeError or
@@ -935,6 +945,9 @@ class ChainRefreshService
                     // the loop with it, so every chain after it went unindexed.
                     // It is now this chain's partial fetch, like any other.
                     $hasPartialFetch = true;
+                    $partialChains[] = $chain->name . ': ' . ($e instanceof \BCC\Trust\Onchain\Fetchers\IndexTimeBudgetSpent
+                        ? 'stopped at its time budget'
+                        : 'index failed');
 
                     // ⚠ A WALK THAT STOPPED AT ITS OWN TIME BUDGET IS NOT A
                     // PROVIDER FAILURE. Every page it asked for may have been
@@ -983,7 +996,10 @@ class ChainRefreshService
             if (!$hasPartialFetch && self::deadMarkingEnabled()) {
                 EnrichmentScheduler::markDeadValidators(array_keys($indexedChainIds));
             } elseif ($hasPartialFetch) {
-                \BCC\Core\Log\Logger::info('[Onchain] Skipped markDeadValidators — partial fetch detected in this run.');
+                \BCC\Core\Log\Logger::info(sprintf(
+                    '[Onchain] Skipped markDeadValidators — partial fetch detected in this run (%s).',
+                    implode('; ', $partialChains)
+                ));
             } else {
                 \BCC\Core\Log\Logger::info('[Onchain] Skipped markDeadValidators — run was clean but the dead-marking switch is off.');
             }
