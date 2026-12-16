@@ -220,6 +220,23 @@ function bcc_trust_render_user_moderation( $user_id ) {
             </div>
         </div>
 
+        <?php
+        $bcc_operator_profiles = new \BCC\Trust\Onchain\Repositories\OperatorProfileRepository();
+        $bcc_operator_profile  = $bcc_operator_profiles->findProfileForUser( (int) $user_id );
+        $bcc_operator_pages    = [];
+        foreach ( \BCC\Trust\Onchain\Repositories\ClaimRepository::listVerifiedValidatorPagesForUser( (int) $user_id, 100 ) as $bcc_claim ) {
+            if ( (int) ( $bcc_claim->page_id ?? 0 ) > 0 ) {
+                $bcc_operator_pages[] = (int) $bcc_claim->page_id;
+            }
+        }
+        bcc_trust_render_operator_profile_panel(
+            (int) $user_id,
+            $bcc_operator_profile,
+            $bcc_operator_profiles->findOverridesForUser( (int) $user_id, $bcc_operator_pages ),
+            (bool) $user_info->is_suspended
+        );
+        ?>
+
         <!-- ══ MANUAL TRUST SCORE OVERRIDE (NEW) ═══════════ -->
         <div class="bcc-panel" style="border-left:4px solid var(--bcc-highlight);">
             <h2>Manual Trust Score Override</h2>
@@ -543,6 +560,79 @@ function bcc_trust_render_user_moderation( $user_id ) {
 // ──────────────────────────────────────────────────────────────
 // STAT CARD HELPER
 // ──────────────────────────────────────────────────────────────
+
+/**
+ * What the operator has saved now, hidden or not, with the take-down button.
+ * Nothing is shown for a member who has saved no operator profile.
+ *
+ * @param array<string, mixed>|null              $profile
+ * @param array<int, array<string, string|null>> $overrides keyed by page id
+ */
+function bcc_trust_render_operator_profile_panel( int $user_id, ?array $profile, array $overrides, bool $suspended ): void {
+    if ( $profile === null && $overrides === [] ) {
+        return;
+    }
+
+    $labels = [
+        'brand_name'   => 'Name',
+        'bio'          => 'Description',
+        'website_url'  => 'Website',
+        'x_url'        => 'X',
+        'discord_url'  => 'Discord',
+        'telegram_url' => 'Telegram',
+    ];
+    $hidden_at = (string) ( $profile['hidden_at'] ?? '' );
+    $logo_id   = (int) ( $profile['logo_attachment_id'] ?? 0 );
+    $logo_url  = $logo_id > 0 ? (string) wp_get_attachment_image_url( $logo_id, 'thumbnail' ) : '';
+    ?>
+    <div class="bcc-panel">
+        <h2>Operator Profile</h2>
+        <p><strong>
+            <?php if ( $hidden_at !== '' ): ?>
+                Hidden by staff since <?php echo esc_html( $hidden_at ); ?> UTC. Not on any public page.
+            <?php elseif ( $suspended ): ?>
+                Not on any public page while this account is suspended.
+            <?php else: ?>
+                Showing on this operator's validator pages.
+            <?php endif; ?>
+        </strong></p>
+        <p>Hiding does not delete the logo file, so its direct address keeps working. To remove a picture for good, delete it in the Media Library.</p>
+        <p>What the operator has saved now:</p>
+        <table class="form-table">
+            <?php foreach ( $labels as $field => $label ): ?>
+                <tr>
+                    <th><?php echo esc_html( $label ); ?></th>
+                    <td style="white-space:pre-wrap;"><?php echo esc_html( (string) ( $profile[ $field ] ?? '' ) ); ?></td>
+                </tr>
+            <?php endforeach; ?>
+            <tr>
+                <th>Logo</th>
+                <td><?php if ( $logo_url !== '' ): ?><img src="<?php echo esc_url( $logo_url ); ?>" alt="" style="max-width:120px;height:auto;"><?php endif; ?></td>
+            </tr>
+            <?php foreach ( $overrides as $page_id => $override ): ?>
+                <?php foreach ( $labels as $field => $label ): ?>
+                    <?php if ( isset( $override[ $field ] ) ): ?>
+                        <tr>
+                            <th><?php echo esc_html( $label . ' on page ' . (int) $page_id ); ?></th>
+                            <td style="white-space:pre-wrap;"><?php echo esc_html( (string) $override[ $field ] ); ?></td>
+                        </tr>
+                    <?php endif; ?>
+                <?php endforeach; ?>
+            <?php endforeach; ?>
+        </table>
+        <form method="post">
+            <?php wp_nonce_field( 'bcc_trust_moderation' ); ?>
+            <input type="hidden" name="user_id" value="<?php echo intval( $user_id ); ?>">
+            <?php if ( $hidden_at !== '' ): ?>
+                <button name="show_operator_profile" class="button button-primary">Show Operator Profile Again</button>
+            <?php else: ?>
+                <button name="hide_operator_profile" class="button bcc-btn-danger"
+                        onclick="return confirm('Hide this operator\'s name, logo, links and description from every public page?');">Hide Operator Profile</button>
+            <?php endif; ?>
+        </form>
+    </div>
+    <?php
+}
 
 function bcc_trust_stat_card( $title, $content_cb ) {
     echo '<div class="bcc-stat-card" style="background:var(--bcc-bg-raised);padding:15px;border-radius:4px;">';
