@@ -1441,6 +1441,9 @@ class ClaimRepository {
      *     validator_status: string,
      *     status: string,
      *     uptime_30d: string|null,
+     *     uptime_at: string|null,
+     *     uptime_window_blocks: string|null,
+     *     uptime_missed_blocks: string|null,
      *     commission_rate: string|null,
      *     voting_power_rank: string|null,
      *     total_stake: string|null,
@@ -1466,7 +1469,7 @@ class ClaimRepository {
         $validators = \BCC\Core\DB\DB::table('onchain_validators');
         $chains     = \BCC\Core\DB\DB::table('chains');
 
-        /** @var list<object{claim_id: numeric-string, claim_role: string, claim_status: string, validator_id: numeric-string, chain_id: numeric-string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, moniker: string|null, operator_address: string, validator_status: string, status: string, uptime_30d: string|null, commission_rate: string|null, voting_power_rank: string|null, total_stake: string|null, self_stake: string|null, delegator_count: string|null, jailed_count: string|null, fetched_at: string|null, last_indexed_at: string|null, page_id: numeric-string|null, page_slug: string|null}>|null $rows */
+        /** @var list<object{claim_id: numeric-string, claim_role: string, claim_status: string, validator_id: numeric-string, chain_id: numeric-string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, moniker: string|null, operator_address: string, validator_status: string, status: string, uptime_30d: string|null, uptime_at: string|null, uptime_window_blocks: string|null, uptime_missed_blocks: string|null, commission_rate: string|null, voting_power_rank: string|null, total_stake: string|null, self_stake: string|null, delegator_count: string|null, jailed_count: string|null, fetched_at: string|null, last_indexed_at: string|null, page_id: numeric-string|null, page_slug: string|null}>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT cl.id            AS claim_id,
                     cl.claim_role    AS claim_role,
@@ -1480,7 +1483,8 @@ class ClaimRepository {
                     v.operator_address AS operator_address,
                     v.status         AS validator_status,
                     v.status         AS status,
-                    v.uptime_30d, v.commission_rate, v.voting_power_rank,
+                    v.uptime_30d, v.uptime_at, v.uptime_window_blocks,
+                    v.uptime_missed_blocks, v.commission_rate, v.voting_power_rank,
                     v.total_stake, v.self_stake, v.delegator_count,
                     v.jailed_count, v.fetched_at, v.last_indexed_at,
                     p.ID             AS page_id,

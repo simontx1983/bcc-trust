@@ -191,7 +191,7 @@ final class LocalUploadUrlTest extends TestCase
 
         $out = HallsService::previewFromRows([
             (object) ['id' => 128, 'moniker' => 'iqlusion', 'logo_url' => 'https://stage.bluecollarcrypto.io/wp-content/uploads/2026/06/validator-128-logo.jpg'],
-        ], []);
+        ], [], 'cosmos');
 
         self::assertSame(self::CMS . '/2026/06/validator-128-logo.jpg', $out['validators'][0]['logo_url']);
     }
