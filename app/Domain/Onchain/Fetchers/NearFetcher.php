@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Support\StakeAmount;
 
@@ -42,6 +43,22 @@ class NearFetcher implements FetcherInterface
     private static array $validatorListCache = [];
 
     /** @param ChainRow $chain */
+    /**
+     * Staking-pool fee reads (enrichment only). The public RPC is free and can
+     * be slow, so the reads are bounded three ways per PHP process (one cron
+     * run): a count, a total of seconds spent, and a stop after a rate limit
+     * or repeated failures. One attempt each, no retry. A fee not read keeps
+     * the stored one and is read at the validator's next enrichment.
+     */
+    private const FEE_READ_TIMEOUT     = 5;
+    private const FEE_READS_PER_RUN    = 50;
+    private const FEE_SECONDS_PER_RUN  = 30.0;
+    private const FEE_FAILURES_TO_STOP = 3;
+
+    private static int $feeReads = 0;
+    private static float $feeSeconds = 0.0;
+    private static int $feeFailuresInARow = 0;
+
     public function __construct(object $chain)
     {
         $this->chain   = $chain;
@@ -141,13 +158,26 @@ class NearFetcher implements FetcherInterface
     }
 
     /**
-     * Enrich a validator. NEAR returns all data in one RPC call.
+     * Enrich a validator: the list row, plus its staking pool's reward fee,
+     * which the validator list does not carry (one extra view call).
+     *
+     * `commission_rate` is present only when the fee was read this call.
      *
      * @return array<string, mixed>
      */
     public function enrich_validator(string $address, ?object $existingRow = null): array
     {
-        return $this->fetch_validator($address);
+        $validator = $this->fetch_validator($address);
+        if ($validator === []) {
+            return [];
+        }
+
+        $fee = $this->rewardFeePercent($address);
+        if ($fee !== null) {
+            $validator['commission_rate'] = $fee;
+        }
+
+        return $validator;
     }
 
     /**
@@ -237,10 +267,11 @@ class NearFetcher implements FetcherInterface
         $accountId = is_string($v['account_id'] ?? null) ? $v['account_id'] : '';
         $stake     = $this->toDisplay(StakeAmount::sortable($v['stake'] ?? '0'));
 
-        // Uptime: blocks produced / blocks expected.
+        // Uptime: blocks produced / blocks expected, rounded DOWN to two
+        // decimals, so one missed block never reads as 100.00.
         $produced = (int) ($v['num_produced_blocks'] ?? 0);
         $expected = (int) ($v['num_expected_blocks'] ?? 0);
-        $uptime   = $expected > 0 ? round(($produced / $expected) * 100, 2) : null;
+        $uptime   = $expected > 0 ? intdiv($produced * 10000, $expected) / 100 : null;
 
         // Moniker: NEAR pool names are already readable (e.g. "astro-stakers.poolv1.near").
         // Strip the ".poolv1.near" suffix for cleaner display.
@@ -252,7 +283,9 @@ class NearFetcher implements FetcherInterface
             'chain_id'          => (int) $this->chain->id,
             'moniker'           => $moniker,
             'status'            => 'active',
-            'commission_rate'   => null, // NEAR pools set fees individually, not in RPC response
+            // No `commission_rate`: the list has no fees. Leaving the key out
+            // keeps the fee enrichment stored (bulkUpsert and enrichByOperator
+            // write only what is present).
             'total_stake'       => $stake,
             'self_stake'        => null, // Not available from validators RPC
             'delegator_count'   => null, // Would need separate contract query
@@ -278,6 +311,76 @@ class NearFetcher implements FetcherInterface
         $fraction = substr($fraction, 0, 6); // 6 decimal places
 
         return (float) "{$whole}.{$fraction}";
+    }
+
+    /**
+     * The pool's reward fee as a percent, from its `get_reward_fee_fraction`
+     * view, or null when it was not read: over this run's bounds, the chain's
+     * breaker resting, a failed request, or an account that does not answer
+     * with a sane fraction. Never guessed, and a failure never fails the row.
+     */
+    private function rewardFeePercent(string $account): ?float
+    {
+        $chainId = (int) $this->chain->id;
+        if (self::$feeReads >= self::FEE_READS_PER_RUN
+            || self::$feeSeconds >= self::FEE_SECONDS_PER_RUN
+            || self::$feeFailuresInARow >= self::FEE_FAILURES_TO_STOP
+            || OnchainCircuitBreaker::isResting($chainId)
+        ) {
+            return null;
+        }
+
+        self::$feeReads++;
+        $started  = microtime(true);
+        $response = ApiRetry::post($this->rpc_url, [
+            'timeout' => self::FEE_READ_TIMEOUT,
+            'headers' => ['Content-Type' => 'application/json'],
+            'body'    => wp_json_encode([
+                'jsonrpc' => '2.0',
+                'id'      => 'bcc',
+                'method'  => 'query',
+                'params'  => [
+                    'request_type' => 'call_function',
+                    'finality'     => 'final',
+                    'account_id'   => $account,
+                    'method_name'  => 'get_reward_fee_fraction',
+                    'args_base64'  => base64_encode('{}'),
+                ],
+            ]),
+        ], [
+            'label'       => 'NEAR RPC get_reward_fee_fraction',
+            'chain_id'    => $chainId,
+            'max_retries' => 0,
+        ]);
+        self::$feeSeconds += microtime(true) - $started;
+
+        $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+        if (is_wp_error($response) || $code !== 200) {
+            // A rate limit ends this run's fee reads at once.
+            self::$feeFailuresInARow = $code === 429 ? self::FEE_FAILURES_TO_STOP : self::$feeFailuresInARow + 1;
+
+            return null;
+        }
+        self::$feeFailuresInARow = 0;
+
+        // The view's return value arrives as a list of bytes of its JSON.
+        $json  = json_decode(wp_remote_retrieve_body($response), true);
+        $bytes = is_array($json) && is_array($json['result']['result'] ?? null) ? $json['result']['result'] : [];
+        $text  = '';
+        foreach ($bytes as $byte) {
+            if (!is_int($byte) || $byte < 0 || $byte > 255) {
+                return null;
+            }
+            $text .= chr($byte);
+        }
+        $fraction    = json_decode($text, true);
+        $numerator   = is_array($fraction) ? ($fraction['numerator'] ?? null) : null;
+        $denominator = is_array($fraction) ? ($fraction['denominator'] ?? null) : null;
+        if (!is_int($numerator) || !is_int($denominator) || $denominator <= 0 || $numerator < 0 || $numerator > $denominator) {
+            return null;
+        }
+
+        return $numerator / $denominator * 100.0;
     }
 
     /**

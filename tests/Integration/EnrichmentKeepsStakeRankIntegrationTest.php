@@ -141,6 +141,51 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
         self::assertSame(2, $card[$small], 'two active validators on one chain never both show rank 1');
     }
 
+    /**
+     * NEAR's list carries no fee, so the index must leave the one enrichment
+     * stored, on a row it rewrites and on one it finds unchanged.
+     */
+    public function testTheIndexKeepsTheFeeEnrichmentStored(): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => self::SLUG_PREFIX . 'fee', 'name' => 'Rank Fix fee', 'chain_type' => 'near',
+            'rpc_url' => 'https://rankfix-fee.example.test', 'is_active' => 1,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $chainId = (int) $wpdb->insert_id;
+        update_option('bcc_onchain_last_success_' . $chainId, time());
+        $chain = \BCC\Trust\Onchain\Repositories\ChainRepository::getById($chainId);
+        self::assertNotNull($chain);
+
+        $list = static fn (string $stake): array => [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'current_validators' => [['account_id' => 'rankfix-fee.poolv1.near', 'stake' => $stake, 'num_produced_blocks' => 9, 'num_expected_blocks' => 10]],
+        ]])]];
+        $table   = ValidatorRepository::table();
+        $row     = static fn (): object => $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE chain_id = %d", $chainId));
+        $fetcher = FetcherFactory::make_for_chain($chain);
+
+        $GLOBALS['__s2_wire'] = $list('1000000000000000000000000');
+        ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+        self::assertNull($row()->commission_rate, 'the list has no fee: none, not 0');
+
+        // The list is already held for this run, so the only request left is the fee.
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'result' => array_values((array) unpack('C*', '{"numerator":7,"denominator":100}')),
+        ]])]];
+        self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        self::assertSame('7.00', $row()->commission_rate);
+
+        // A changed stake (the row is rewritten), then the same again (unchanged).
+        foreach (['updated' => '2000000000000000000000000', 'unchanged' => '2000000000000000000000000'] as $outcome => $stake) {
+            $GLOBALS['__s2_wire'] = $list($stake);
+            $stats = ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+            self::assertSame(1, $stats[$outcome], $outcome);
+            self::assertSame('7.00', $row()->commission_rate, "the fee survives an {$outcome} row");
+        }
+        self::assertSame(0.07, ValidatorSignalsComposer::compose((object) ((array) $row() + ['chain_slug' => 'rankfix-fee']))['commission_rate']);
+    }
+
     /** @return array<string, int> operator address => stored rank, by rank */
     private function ranks(int $chainId): array
     {

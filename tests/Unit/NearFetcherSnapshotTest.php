@@ -29,6 +29,9 @@ final class NearFetcherSnapshotTest extends TestCase
         require_once __DIR__ . '/../Stubs/near-fetcher-wire-stubs.php';
         \BccWire::reset();
         \BccBreakerStore::reset();
+        // Enrichment also reads each pool's fee, which is NearRewardFeeTest's
+        // subject. Spend the run's fee reads so these count list reads only.
+        (new \ReflectionProperty(NearFetcher::class, 'feeReads'))->setValue(null, 50);
     }
 
     private static function fetcher(int $chain = self::CHAIN, string $endpoint = self::ENDPOINT): NearFetcher
@@ -92,6 +95,22 @@ final class NearFetcherSnapshotTest extends TestCase
             self::assertArrayNotHasKey('voting_power_rank', $fetcher->fetch_validator($account), $account);
             self::assertArrayNotHasKey('voting_power_rank', $fetcher->enrich_validator($account), $account);
         }
+    }
+
+    public function testUptimeIsRoundedDownSoAMissNeverReadsAsAll(): void
+    {
+        $rows = [];
+        foreach (['nearly' => [99996, 100000], 'exact' => [29, 100], 'all' => [500, 500], 'none' => [0, 0]] as $name => [$made, $due]) {
+            $rows[] = ['account_id' => $name, 'num_produced_blocks' => $made, 'num_expected_blocks' => $due] + self::validator($name);
+        }
+        \BccWire::$always = self::snapshot($rows);
+
+        $uptime = array_column(self::fetcher()->fetch_all_validators(), 'uptime_30d', 'operator_address');
+
+        self::assertSame(99.99, $uptime['nearly']);
+        self::assertEquals(29, $uptime['exact'], 'an exact figure is not pushed down a step');
+        self::assertEquals(100, $uptime['all']);
+        self::assertNull($uptime['none'], 'nothing due is no figure, not 0');
     }
 
     public function testSnapshotIsScopedToBothChainAndConfiguredEndpoint(): void

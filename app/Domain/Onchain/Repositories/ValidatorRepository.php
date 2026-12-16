@@ -955,6 +955,9 @@ final class ValidatorRepository
             // key the column is left exactly as it is. Only the base58
             // alphabet is accepted, so the SQL fragment built from it can
             // carry no quote and no `%` into the prepare() below.
+            // A list that carries no fee (NEAR) leaves the key out; the fee
+            // enrichment stored is then kept.
+            $ownsCommission = array_key_exists('commission_rate', $data);
             $ownsVote    = array_key_exists('vote_account', $data);
             $voteAccount = $ownsVote && is_string($data['vote_account'])
                 && preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $data['vote_account']) === 1
@@ -1002,7 +1005,7 @@ final class ValidatorRepository
             // ── EXISTING: check if anything the indexer owns has changed ─
             $changed = ($data['moniker'] ?? null)           !== ($prev->moniker ?? null)
                 || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
-                || round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2)
+                || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
                 || (int) ($data['voting_power_rank'] ?? 0)  !== (int) ($prev->voting_power_rank ?? 0)
@@ -1032,6 +1035,9 @@ final class ValidatorRepository
             $sqlStake = ($data['total_stake'] ?? null) !== null
                 ? $wpdb->prepare('%f', (float) $data['total_stake'])
                 : 'NULL';
+            if (!$ownsCommission) {
+                $sqlCommission = 'commission_rate';
+            }
 
             // Build nullable voting_power_rank to preserve NULL (not 0)
             // for validators that left the active set.
