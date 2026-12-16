@@ -80,7 +80,7 @@ class NearFetcher implements FetcherInterface
 
     public function supports_feature(string $feature): bool
     {
-        return $feature === 'validator';
+        return in_array($feature, ['validator', 'validator_list_read'], true);
     }
 
     /**
