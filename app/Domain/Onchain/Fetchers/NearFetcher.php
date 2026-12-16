@@ -47,10 +47,12 @@ class NearFetcher implements FetcherInterface
      * be slow, so the reads are bounded three ways per PHP process (one cron
      * run): a count, a total of seconds spent, and a stop after a rate limit
      * or repeated failures. One attempt each, no retry. A fee not read keeps
-     * the stored one and is read at the validator's next enrichment.
+     * the stored one and is read at the validator's next enrichment. These
+     * reads are not in the scheduler's request count, so these limits are the
+     * only cap on them.
      */
     private const FEE_READ_TIMEOUT     = 5;
-    private const FEE_READS_PER_RUN    = 50;
+    private const FEE_READS_PER_RUN    = 100;
     private const FEE_SECONDS_PER_RUN  = 30.0;
     private const FEE_FAILURES_TO_STOP = 3;
 

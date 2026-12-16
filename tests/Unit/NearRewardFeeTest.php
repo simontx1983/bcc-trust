@@ -163,18 +163,18 @@ final class NearRewardFeeTest extends TestCase
         self::assertSame(6, self::feeReads());
     }
 
-    public function testARunReadsAtMostFiftyFees(): void
+    public function testARunReadsAtMostAHundredFees(): void
     {
-        \BccWire::$queue  = [self::pools(60)];
+        \BccWire::$queue  = [self::pools(110)];
         \BccWire::$always = self::view('{"numerator":1,"denominator":100}');
 
         $with = 0;
-        for ($i = 0; $i < 60; $i++) {
+        for ($i = 0; $i < 110; $i++) {
             $with += isset(self::fetcher()->enrich_validator("p{$i}.poolv1.near")['commission_rate']) ? 1 : 0;
         }
 
-        self::assertSame(50, $with);
-        self::assertSame(50, self::feeReads());
+        self::assertSame(100, $with);
+        self::assertSame(100, self::feeReads());
     }
 
     public function testASlowRunStopsReadingFeesOnceItsSecondsAreSpent(): void

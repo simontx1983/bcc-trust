@@ -31,7 +31,7 @@ final class NearFetcherSnapshotTest extends TestCase
         \BccBreakerStore::reset();
         // Enrichment also reads each pool's fee, which is NearRewardFeeTest's
         // subject. Spend the run's fee reads so these count list reads only.
-        (new \ReflectionProperty(NearFetcher::class, 'feeReads'))->setValue(null, 50);
+        (new \ReflectionProperty(NearFetcher::class, 'feeReads'))->setValue(null, (new \ReflectionClassConstant(NearFetcher::class, 'FEE_READS_PER_RUN'))->getValue());
     }
 
     private static function fetcher(int $chain = self::CHAIN, string $endpoint = self::ENDPOINT): NearFetcher
