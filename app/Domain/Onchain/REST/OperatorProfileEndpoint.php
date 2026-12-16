@@ -140,10 +140,13 @@ final class OperatorProfileEndpoint
         }
 
         return self::privateResponse([
-            'profile' => self::profileForWire($profile),
-            'pages'   => $items,
-            'total'   => count($items),
-            'limit'   => self::MAX_PAGES,
+            'profile'     => self::profileForWire($profile),
+            'pages'       => $items,
+            'total'       => count($items),
+            'limit'       => self::MAX_PAGES,
+            // Set only while staff have the operator's profile hidden.
+            'hidden_at'   => self::isoUtc($profile['hidden_at'] ?? null),
+            'permissions' => ['can_edit' => self::canEdit($userId, $claims !== [])],
         ]);
     }
 
@@ -488,12 +491,12 @@ final class OperatorProfileEndpoint
      */
     private static function profileForWire(?array $profile): ?array
     {
-        if ($profile === null) {
+        if ($profile === null || !OperatorProfileRepository::hasContent($profile)) {
             return null;
         }
 
         $logoUrl = self::profileLogoUrl($profile);
-        unset($profile['user_id'], $profile['logo_attachment_id']);
+        unset($profile['user_id'], $profile['logo_attachment_id'], $profile['hidden_at']);
         $profile['logo_url'] = is_string($logoUrl) && $logoUrl !== '' ? $logoUrl : null;
         return $profile;
     }
@@ -572,6 +575,35 @@ final class OperatorProfileEndpoint
         $id = $profile['logo_attachment_id'] ?? null;
 
         return is_int($id) && $id > 0 ? $id : null;
+    }
+
+    /**
+     * Whether a write would be accepted. A staff take-down is not a reason
+     * to refuse: the operator keeps editing while hidden.
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
+     */
+    private static function canEdit(int $userId, bool $hasClaim): array
+    {
+        if (!\BCC\Core\Permissions\Permissions::is_not_suspended($userId, false)) {
+            return ['allowed' => false, 'unlock_hint' => 'Your account is suspended.', 'reason_code' => 'suspended'];
+        }
+        if (!$hasClaim) {
+            return [
+                'allowed'     => false,
+                'unlock_hint' => 'A verified validator operator claim is required to manage this profile.',
+                'reason_code' => 'not_operator',
+            ];
+        }
+
+        return ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
+    }
+
+    private static function isoUtc(mixed $stored): ?string
+    {
+        $at = is_string($stored) && $stored !== '' ? strtotime($stored . ' UTC') : false;
+
+        return $at === false ? null : gmdate('Y-m-d\TH:i:s\Z', $at);
     }
 
     private static function unauthorized(): WP_REST_Response
