@@ -123,12 +123,13 @@ final class ValidatorSignalsComposerTest extends TestCase
         self::assertNull($s['delegator_count']);
     }
 
-    public function testAStoredJailedOrInactiveRowIsShownAsStored(): void
+    public function testAStoredJailedOrInactiveRowKeepsItsStakeAndHasNoRank(): void
     {
         foreach (['jailed', 'inactive'] as $status) {
             $s = ValidatorSignalsComposer::compose(self::row(['status' => $status, 'last_indexed_at' => self::R2]));
             self::assertSame($status, $s['status']);
-            self::assertSame(3, $s['voting_power_rank']);
+            self::assertNull($s['voting_power_rank'], 'only the active set is ranked');
+            self::assertNotNull($s['total_stake']);
         }
     }
 

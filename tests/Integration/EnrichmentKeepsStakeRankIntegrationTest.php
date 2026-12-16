@@ -1,0 +1,175 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Integration;
+
+use BCC\Trust\Onchain\Factories\FetcherFactory;
+use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Services\EnrichmentScheduler;
+use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The hourly enrichment must not move a validator's stake rank.
+ *
+ * A rank is a position in the whole list sorted by stake, so only the index
+ * run can know it. The single-validator read the enrichment uses once mapped
+ * each validator as if it were first, so every enriched row read rank 1 until
+ * the next index run.
+ *
+ * The path here is the real one on REAL ROWS: the index result written by
+ * bulkUpsert, then EnrichmentScheduler::enrichRow() on each row (real fetcher,
+ * real writer), then the card's figures. Only the HTTP wire is scripted.
+ *
+ * Each case runs in its own process: other suites load bcc-core's real
+ * SafeHttpClient, which refuses a host that does not resolve.
+ */
+#[Group('integration')]
+#[Group('mariadb')]
+#[CoversClass(EnrichmentScheduler::class)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
+{
+    private const SLUG_PREFIX = 'rankfix-';
+
+    protected function setUp(): void
+    {
+        if (!class_exists('\BCC\Core\Http\SafeHttpClient', false)) {
+            // A pass-through: the SSRF pinning resolves hosts and has its own
+            // suite; here the scripted wire is the only thing faked.
+            eval('namespace BCC\Core\Http; final class SafeHttpClient { public static function prepareArgs(string $url, array $args = []) { return $args; } }');
+        }
+        if (!function_exists('wp_remote_post')) {
+            // The same wire the Solana claim suite scripts (its suite reuses this
+            // one when this file loads first). Both status shapes: the shared
+            // accessor stubs read `code`, the claim suite's read `response.code`.
+            eval('function wp_remote_post(string $url, array $args = []) { $GLOBALS["__s2_reads"][] = [$url, (string) ($args["body"] ?? "")]; foreach ($GLOBALS["__s2_wire"] as [$needle, $body]) { if (str_contains($url, $needle)) { return ["code" => 200, "response" => ["code" => 200], "body" => $body, "headers" => []]; } } return new \WP_Error("http_request_failed", "unscripted"); }');
+        }
+        require_once __DIR__ . '/http-response-accessor-stubs.php';
+        if (!function_exists('wp_remote_retrieve_header')) {
+            eval('function wp_remote_retrieve_header($r, string $h) { return ""; }');
+        }
+        $GLOBALS['__s2_wire']  = [];
+        $GLOBALS['__s2_reads'] = [];
+        $this->purge();
+    }
+
+    protected function tearDown(): void
+    {
+        $GLOBALS['__s2_wire'] = [];
+        $this->purge();
+    }
+
+    /**
+     * Each provider's answer for two active validators, the SMALLER one first
+     * in the response, so a rank can only come from sorting the whole list.
+     *
+     * @return iterable<string, array{string, string, string, string}> chain type, response, larger address, smaller address
+     */
+    public static function providers(): iterable
+    {
+        $near = static fn (string $id, string $stake): array => [
+            'account_id' => $id, 'stake' => $stake, 'num_produced_blocks' => 9, 'num_expected_blocks' => 10,
+        ];
+        yield 'NEAR' => [
+            'near',
+            (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => ['current_validators' => [
+                $near('rankfix-small.poolv1.near', '1000000000000000000000000'),
+                $near('rankfix-large.poolv1.near', '9000000000000000000000000'),
+            ]]]),
+            'rankfix-large.poolv1.near',
+            'rankfix-small.poolv1.near',
+        ];
+
+        $vote = static fn (string $node, int $lamports): array => [
+            'nodePubkey' => $node, 'votePubkey' => 'vote-' . $node, 'activatedStake' => $lamports, 'commission' => 5,
+        ];
+        yield 'Solana' => [
+            'solana',
+            (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'result' => [
+                'current'    => [$vote('rankfix-node-small', 1_000_000_000), $vote('rankfix-node-large', 9_000_000_000)],
+                'delinquent' => [],
+            ]]),
+            'rankfix-node-large',
+            'rankfix-node-small',
+        ];
+    }
+
+    #[DataProvider('providers')]
+    public function testEnrichmentKeepsTheRankTheIndexStored(string $type, string $response, string $large, string $small): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => self::SLUG_PREFIX . $type, 'name' => 'Rank Fix ' . $type, 'chain_type' => $type,
+            'rpc_url' => 'https://rankfix-' . $type . '.example.test', 'is_active' => 1,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $chainId = (int) $wpdb->insert_id;
+        update_option('bcc_onchain_last_success_' . $chainId, time());
+
+        $GLOBALS['__s2_wire'] = [['', $response]];
+        $chain = \BCC\Trust\Onchain\Repositories\ChainRepository::getById($chainId);
+        self::assertNotNull($chain);
+        $fetcher = FetcherFactory::make_for_chain($chain);
+
+        ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+        self::assertSame([$large => 1, $small => 2], $this->ranks($chainId), 'the index ranks the whole list');
+
+        foreach ([$large, $small] as $address) {
+            $single = $fetcher->fetch_validator($address);
+            self::assertSame($address, $single['operator_address'] ?? null);
+            self::assertArrayNotHasKey('voting_power_rank', $single, 'one validator alone has no rank to report');
+        }
+
+        $table = ValidatorRepository::table();
+        $enrich = new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow');
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE chain_id = %d", $chainId));
+        self::assertCount(2, $rows);
+        foreach ($rows as $row) {
+            $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00'], ['id' => (int) $row->id]);
+            self::assertTrue($enrich->invoke(null, $row), (string) $row->operator_address);
+        }
+
+        self::assertSame([$large => 1, $small => 2], $this->ranks($chainId), 'enrichment moved a rank');
+
+        $card = [];
+        foreach ($wpdb->get_results($wpdb->prepare("SELECT v.*, c.slug AS chain_slug FROM `{$table}` v JOIN `{$chains}` c ON c.id = v.chain_id WHERE v.chain_id = %d", $chainId)) as $row) {
+            self::assertNotSame('2026-01-01 00:00:00', $row->fetched_at, 'the control: enrichment did write the row');
+            $card[(string) $row->operator_address] = ValidatorSignalsComposer::compose($row)['voting_power_rank'];
+        }
+        self::assertSame(1, $card[$large]);
+        self::assertSame(2, $card[$small], 'two active validators on one chain never both show rank 1');
+    }
+
+    /** @return array<string, int> operator address => stored rank, by rank */
+    private function ranks(int $chainId): array
+    {
+        global $wpdb;
+        $table = ValidatorRepository::table();
+        $out   = [];
+        foreach ($wpdb->get_results($wpdb->prepare("SELECT operator_address, voting_power_rank FROM `{$table}` WHERE chain_id = %d ORDER BY voting_power_rank, operator_address", $chainId)) as $row) {
+            $out[(string) $row->operator_address] = (int) $row->voting_power_rank;
+        }
+
+        return $out;
+    }
+
+    private function purge(): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        $table  = ValidatorRepository::table();
+        foreach ((array) $wpdb->get_col("SELECT id FROM `{$chains}` WHERE slug LIKE '" . self::SLUG_PREFIX . "%'") as $id) {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE chain_id = %d", (int) $id));
+            delete_option('bcc_onchain_last_success_' . (int) $id);
+        }
+        $wpdb->query("DELETE FROM `{$chains}` WHERE slug LIKE '" . self::SLUG_PREFIX . "%'");
+    }
+}

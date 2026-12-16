@@ -105,7 +105,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     public function supports_feature(string $feature): bool
     {
-        return in_array($feature, ['validator', 'collection', 'top_collections', 'holdings_count', 'holdings_list'], true);
+        return in_array($feature, ['validator', 'validator_list_read', 'collection', 'top_collections', 'holdings_count', 'holdings_list'], true);
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -833,13 +833,22 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // read (the index run does). No cache = the stored name is kept.
                 $monikers = $this->cachedMonikers($all);
 
-                return $this->mapValidator(
+                // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
+                // the whole list sorted by stake; mapped alone it read as
+                // rank 1. Both writers of this answer (enrichment's
+                // enrichByOperator() and the wallet seed's upsert()) write
+                // only the fields present, so leaving it out keeps the rank
+                // the index run stored. Same rule as ThorchainFetcher.
+                $mapped = $this->mapValidator(
                     $v,
                     0,
                     self::voteAccountIndex($all)['votes'][$address] ?? null,
                     $monikers[$address] ?? null,
                     $monikers === null
                 );
+                unset($mapped['voting_power_rank']);
+
+                return $mapped;
             }
         }
 

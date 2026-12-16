@@ -3088,7 +3088,13 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $pageVals = self::parseBondedValidatorsPage($response);
             $pagination = $response['pagination'] ?? null;
             $rawNext = is_array($pagination) ? ($pagination['next_key'] ?? null) : null;
+            // ⚠ NO PAGINATION BLOCK, NO PROOF THE SET ENDED. A node or proxy
+            // that cuts a page short and drops the block would otherwise read as
+            // a complete set, and a complete set can retire validators. Only an
+            // empty first answer may omit it (no set to cut).
+            $unproven = !is_array($pagination) && ($page > 0 || $pageVals !== []);
             if ($pageVals === null
+                || $unproven
                 || ($pagination !== null && !is_array($pagination))
                 || ($rawNext !== null && !is_string($rawNext))
             ) {

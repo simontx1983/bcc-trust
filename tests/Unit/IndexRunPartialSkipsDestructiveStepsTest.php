@@ -109,7 +109,7 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         // The baseline the next run is judged against is untouched.
         self::assertSame(40, \IndexRunRecorder::$options['bcc_onchain_indexer_stats']['chain-a']['last_good_total']);
         self::assertContains(
-            '[Onchain] Skipped markDeadValidators — partial fetch detected in this run.',
+            '[Onchain] Skipped markDeadValidators — partial fetch detected in this run (Chain-a: empty list).',
             \IndexRunRecorder::callsOf('log.info')
         );
     }

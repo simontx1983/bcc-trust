@@ -22,7 +22,10 @@ interface FetcherInterface
      * Check if this driver supports a specific feature.
      *
      * @param string $feature One of: 'validator', 'delegations', 'holdings_count',
-     *                        'holdings_list', 'nft', 'dao', 'contracts'
+     *                        'holdings_list', 'nft', 'dao', 'contracts',
+     *                        'validator_list_read' (enrich_validator() answers
+     *                        from the chain's one validator list, so a run
+     *                        makes one request however many rows it reads)
      */
     public function supports_feature(string $feature): bool;
 

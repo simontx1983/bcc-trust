@@ -61,7 +61,7 @@ class NearFetcher implements FetcherInterface
 
     public function supports_feature(string $feature): bool
     {
-        return $feature === 'validator';
+        return in_array($feature, ['validator', 'validator_list_read'], true);
     }
 
     /**
@@ -75,7 +75,16 @@ class NearFetcher implements FetcherInterface
 
         foreach ($validators as $v) {
             if (($v['account_id'] ?? '') === $address) {
-                return $this->mapValidator($v, 0);
+                // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
+                // the whole list sorted by stake; mapped alone it read as
+                // rank 1. Both writers of this answer (enrichment's
+                // enrichByOperator() and the wallet seed's upsert()) write
+                // only the fields present, so leaving it out keeps the rank
+                // the index run stored. Same rule as ThorchainFetcher.
+                $mapped = $this->mapValidator($v, 0);
+                unset($mapped['voting_power_rank']);
+
+                return $mapped;
             }
         }
 
