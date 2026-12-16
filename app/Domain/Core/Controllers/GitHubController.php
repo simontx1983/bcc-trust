@@ -20,7 +20,8 @@ use WP_REST_Response;
 use WP_Error;
 use Exception;
 
-use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Services\OAuthLinkCallback;
+use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Services\github\GitHubOAuthService;
 use BCC\Trust\Core\Services\github\GitHubVerificationService;
 use BCC\Trust\Core\Support\FrontendRedirect;
@@ -46,6 +47,15 @@ class GitHubController {
             'methods'             => 'GET',
             'callback'            => [self::class, 'handleCallback'],
             'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route('bcc-trust/v1', '/github/complete', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'complete'],
+            'permission_callback' => [self::class, 'permission_check'],
+            'args'                => [
+                'ticket' => ['required' => true, 'type' => 'string'],
+            ],
         ]);
 
         register_rest_route('bcc-trust/v1', '/github/status', [
@@ -74,10 +84,10 @@ class GitHubController {
     /**
      * Return GitHub OAuth authorisation URL.
      *
-     * Mirrors XController::getAuthUrl — accepts an optional `return_to`
-     * query parameter on the BCC_FRONTEND_ORIGIN allowlist, persisted
-     * in user meta for the callback to read after the cross-origin
-     * round-trip from github.com.
+     * Accepts an optional `return_to` query parameter on the
+     * BCC_FRONTEND_ORIGIN allowlist. Only its ORIGIN is kept: the callback
+     * always lands on the fixed return page, so a caller never chooses the
+     * page that receives the one-time ticket.
      */
     public static function getAuthUrl(WP_REST_Request $request): WP_REST_Response|WP_Error {
         try {
@@ -86,22 +96,8 @@ class GitHubController {
                 return new WP_Error('github_not_configured', 'GitHub OAuth not configured', ['status' => 500]);
             }
 
-            $uid = get_current_user_id();
-            if ($uid) {
-                $returnToRaw = (string) $request->get_param('return_to');
-                if ($returnToRaw !== '') {
-                    $validated = FrontendRedirect::validateReturnTo($returnToRaw);
-                    if ($validated !== null) {
-                        update_user_meta($uid, '_bcc_github_return_to', $validated);
-                    } else {
-                        delete_user_meta($uid, '_bcc_github_return_to');
-                    }
-                } else {
-                    delete_user_meta($uid, '_bcc_github_return_to');
-                }
-            }
-
-            $authUrl = (new GitHubVerificationService())->getAuthUrl();
+            $origin  = FrontendRedirect::originOf((string) $request->get_param('return_to'));
+            $authUrl = (new GitHubVerificationService())->getAuthUrl($origin);
 
             return new WP_REST_Response(['success' => true, 'data' => ['auth_url' => $authUrl]], 200);
 
@@ -112,89 +108,56 @@ class GitHubController {
     }
 
     /**
-     * Handle GitHub OAuth callback — validates state, then delegates to service
+     * GitHub OAuth callback. The provider redirect carries no bearer, so this
+     * never links anything: it consumes the state, exchanges the code while it
+     * is fresh, parks the result and redirects the returning browser to the
+     * fixed return page with a one-time ticket in the URL fragment. See
+     * OAuthLinkCallback and `complete`.
      */
     public static function handleCallback(WP_REST_Request $request): void {
-        // F-157: rate-limited through RateLimiter::allow(), not a raw-IP key
-        // (a bare-IP key let IPv6 rotation inside one network escape it).
-        // ⚠ This runs BEFORE the session/state checks below, so in a REST
-        // request it sees user 0 and takes allow()'s ANONYMOUS branch: at
-        // most 5 attempts per minute per subnet (IPv4 /24, IPv6 /48), the
-        // anonymous cap overriding the 10 passed here. It is deliberately
-        // NOT moved after validateState(): that would leave state-token
-        // guessing unthrottled.
-        if (!RateLimiter::allow('github_callback', 10, 60)) {
-            wp_safe_redirect(add_query_arg('github_verified', 'error', home_url('/')));
-            exit;
-        }
+        OAuthLinkCallback::send(self::callbackOutcome($request));
+    }
 
-        $userId = null;
+    /**
+     * The callback's decision, without the redirect (testable).
+     *
+     * @return array{url:string, headers:array<string,string>}
+     */
+    public static function callbackOutcome(WP_REST_Request $request): array {
+        $code  = $request->get_param('code');
+        $state = $request->get_param('state');
+
+        return OAuthLinkCallback::resolve(
+            'github',
+            is_string($code) ? $code : null,
+            is_string($state) ? $state : null,
+            static fn (int $userId, string $code, ?string $verifier): array
+                => (new GitHubVerificationService())->exchange($code)
+        );
+    }
+
+    /**
+     * Finish the link: needs the bearer of the member who started it AND the
+     * one-time ticket the returning browser received.
+     */
+    public static function complete(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        return OAuthLinkCallback::complete(
+            'github',
+            get_current_user_id(),
+            $request->get_param('ticket'),
+            static fn (int $userId, array $parked): array => (new GitHubVerificationService())->bind($userId, $parked)
+        );
+    }
+
+    /**
+     * Lazy cleanup: an abandoned link must not leave an encrypted token in
+     * user meta. Best effort; a status read never fails because of it.
+     */
+    private static function discardExpiredLink(int $userId): void {
         try {
-            $code  = $request->get_param('code');
-            $state = $request->get_param('state');
-
-            if (!$code || !$state) {
-                throw new Exception('Missing OAuth parameters');
-            }
-
-            // Validate CSRF state token — resolves the WordPress user ID
-            $oauth      = new GitHubOAuthService();
-            $validation = $oauth->validateState($state);
-
-            if (!$validation) {
-                throw new Exception('OAuth state verification failed');
-            }
-
-            $userId = $validation['user_id'];
-
-            // Require the callback to arrive with an authenticated WP session
-            // matching the user_id embedded in the OAuth state. The previous
-            // code allowed unauthenticated callbacks (current_user_id = 0),
-            // which let an attacker who captured another user's state token
-            // (via referer leak, shared-device access, or leaked debug log)
-            // complete the OAuth dance while logged out and link an
-            // attacker-controlled GitHub account to the target's profile.
-            // Requiring auth forces the attacker to already control the
-            // victim's WP session, which defeats the hijack path.
-            $currentUser = get_current_user_id();
-            if (!$currentUser || $currentUser !== $userId) {
-                throw new Exception('Authenticated session required to complete GitHub verification');
-            }
-
-            (new GitHubVerificationService())->connect($userId, $code);
-
-            $returnUrl = (string) get_user_meta($userId, '_bcc_github_return_to', true);
-            if ($returnUrl !== '') {
-                delete_user_meta($userId, '_bcc_github_return_to');
-            } else {
-                $returnUrl = FrontendRedirect::defaultReturn('/settings/identity');
-            }
-            wp_safe_redirect(add_query_arg('github_verified', 'success', $returnUrl));
-            exit;
-
-        } catch (Exception $e) {
-            // Log unconditionally — silent OAuth failures in production lose
-            // all triage data for attacker probing or provider outages.
-            \BCC\Core\Log\Logger::error('[bcc-trust] GitHub callback error', [
-                'exception' => get_class($e),
-                'code'      => $e->getCode(),
-                'user_id'   => $userId ?? 0,
-            ]);
-
-            $errorReturnUrl = '';
-            if ($userId) {
-                $errorReturnUrl = (string) get_user_meta($userId, '_bcc_github_return_to', true);
-                delete_user_meta($userId, '_bcc_github_state');
-                delete_user_meta($userId, '_bcc_github_nonce');
-                delete_user_meta($userId, '_bcc_github_state_expires');
-                delete_user_meta($userId, '_bcc_github_return_to');
-            }
-            if ($errorReturnUrl === '') {
-                $errorReturnUrl = FrontendRedirect::defaultReturn('/settings/identity');
-            }
-
-            wp_safe_redirect(add_query_arg('github_verified', 'error', $errorReturnUrl));
-            exit;
+            (new OAuthLinkState())->discardExpired('github', $userId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::info('[bcc-trust] OAuth link cleanup skipped', ['exception' => get_class($e), 'code' => $e->getCode()]);
         }
     }
 
@@ -205,6 +168,7 @@ class GitHubController {
         try {
             $userId     = get_current_user_id();
             $connection = (new GitHubVerificationService())->getStatus($userId);
+            self::discardExpiredLink($userId);
 
             if ($connection === null || $connection->github_username === null || $connection->github_username === '') {
                 return new WP_REST_Response([

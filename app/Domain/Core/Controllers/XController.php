@@ -17,6 +17,8 @@ use WP_REST_Response;
 use WP_Error;
 use Exception;
 
+use BCC\Trust\Core\Services\OAuthLinkCallback;
+use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Services\x\XOAuthService;
 use BCC\Trust\Core\Services\x\XVerificationService;
@@ -45,6 +47,15 @@ class XController {
             'permission_callback' => '__return_true',
         ]);
 
+        register_rest_route('bcc-trust/v1', '/x/complete', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'complete'],
+            'permission_callback' => [self::class, 'permission_check'],
+            'args'                => [
+                'ticket' => ['required' => true, 'type' => 'string'],
+            ],
+        ]);
+
         register_rest_route('bcc-trust/v1', '/x/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'getStatus'],
@@ -71,13 +82,12 @@ class XController {
     /**
      * Return X OAuth authorisation URL.
      *
-     * Accepts an optional `return_to` query parameter — a fully-qualified
-     * URL on the BCC_FRONTEND_ORIGIN allowlist. When supplied, the OAuth
-     * callback redirects the user back to that URL with the verification
-     * outcome appended; without it, the callback falls back to a default
-     * frontend path. Persisted in user meta so the callback (which arrives
-     * cross-origin from twitter.com) can read it without depending on a
-     * third-party cookie.
+     * Accepts an optional `return_to` query parameter on the
+     * BCC_FRONTEND_ORIGIN allowlist. Only its ORIGIN is kept: the callback
+     * always lands on the fixed return page, so a caller never chooses the
+     * page that receives the one-time ticket. The origin and the PKCE
+     * verifier ride with the stored state, so the callback (which arrives
+     * cross-origin from the provider) needs no cookie.
      */
     public static function getAuthUrl(WP_REST_Request $request): WP_REST_Response|WP_Error {
         try {
@@ -86,32 +96,8 @@ class XController {
                 return new WP_Error('x_not_configured', 'X OAuth not configured', ['status' => 500]);
             }
 
-            // Clear any stale OAuth state from previous failed attempts.
-            $uid = get_current_user_id();
-            if ($uid) {
-                delete_user_meta($uid, '_bcc_x_state');
-                delete_user_meta($uid, '_bcc_x_nonce');
-                delete_user_meta($uid, '_bcc_x_state_expires');
-                delete_user_meta($uid, '_bcc_x_code_verifier');
-
-                // Persist a validated return URL for the callback. Reject
-                // anything off-allowlist silently — the callback will fall
-                // back to the default frontend path. Never echo the raw
-                // input back, even on reject.
-                $returnToRaw = (string) $request->get_param('return_to');
-                if ($returnToRaw !== '') {
-                    $validated = FrontendRedirect::validateReturnTo($returnToRaw);
-                    if ($validated !== null) {
-                        update_user_meta($uid, '_bcc_x_return_to', $validated);
-                    } else {
-                        delete_user_meta($uid, '_bcc_x_return_to');
-                    }
-                } else {
-                    delete_user_meta($uid, '_bcc_x_return_to');
-                }
-            }
-
-            $authUrl = (new XVerificationService())->getAuthUrl();
+            $origin  = FrontendRedirect::originOf((string) $request->get_param('return_to'));
+            $authUrl = (new XVerificationService())->getAuthUrl($origin);
 
             return new WP_REST_Response(['success' => true, 'data' => ['auth_url' => $authUrl]], 200);
 
@@ -122,116 +108,60 @@ class XController {
     }
 
     /**
-     * Handle X OAuth callback — validates state, then delegates to service
+     * X OAuth callback. The provider redirect carries no bearer, so this never
+     * links anything: it consumes the state, exchanges the code while it is
+     * fresh (X's authorization code lives about 30 seconds), parks the result
+     * and redirects the returning browser to the fixed return page with a
+     * one-time ticket in the URL fragment. See OAuthLinkCallback and `complete`.
      */
     public static function handleCallback(WP_REST_Request $request): void {
-        // F-157: rate-limited through RateLimiter::allow(), not a raw-IP key
-        // (a bare-IP key let IPv6 rotation inside one network escape it).
-        // ⚠ This runs BEFORE the session/state checks below, so in a REST
-        // request it sees user 0 and takes allow()'s ANONYMOUS branch: at
-        // most 5 attempts per minute per subnet (IPv4 /24, IPv6 /48), the
-        // anonymous cap overriding the 10 passed here. It is deliberately
-        // NOT moved after validateState(): that would leave state-token
-        // guessing unthrottled.
-        if (!RateLimiter::allow('x_callback', 10, 60)) {
-            wp_safe_redirect(add_query_arg('x_verified', 'error', home_url('/')));
-            exit;
-        }
+        OAuthLinkCallback::send(self::callbackOutcome($request));
+    }
 
-        $userId = null;
+    /**
+     * The callback's decision, without the redirect (testable).
+     *
+     * @return array{url:string, headers:array<string,string>}
+     */
+    public static function callbackOutcome(WP_REST_Request $request): array {
+        $code  = $request->get_param('code');
+        $state = $request->get_param('state');
+
+        return OAuthLinkCallback::resolve(
+            'x',
+            is_string($code) ? $code : null,
+            is_string($state) ? $state : null,
+            static function (int $userId, string $code, ?string $verifier): array {
+                if ($verifier === null) {
+                    throw new \BCC\Trust\Core\Exceptions\OAuthLinkException(\BCC\Trust\Core\Exceptions\OAuthLinkException::ERROR);
+                }
+                return (new XVerificationService())->exchange($code, $verifier);
+            }
+        );
+    }
+
+    /**
+     * Finish the link: needs the bearer of the member who started it AND the
+     * one-time ticket the returning browser received.
+     */
+    public static function complete(WP_REST_Request $request): WP_REST_Response|WP_Error {
+        return OAuthLinkCallback::complete(
+            'x',
+            get_current_user_id(),
+            $request->get_param('ticket'),
+            static fn (int $userId, array $parked): array => (new XVerificationService())->bind($userId, $parked)
+        );
+    }
+
+    /**
+     * Lazy cleanup: an abandoned link must not leave an encrypted token in
+     * user meta. Best effort; a status read never fails because of it.
+     */
+    private static function discardExpiredLink(int $userId): void {
         try {
-            $code  = $request->get_param('code');
-            $state = $request->get_param('state');
-
-            if (!$code || !$state) {
-                throw new Exception('Missing OAuth parameters');
-            }
-
-            // Validate CSRF state token — resolves the WordPress user ID
-            $oauth      = new XOAuthService();
-            $validation = $oauth->validateState($state);
-
-            if (!$validation) {
-                throw new Exception('OAuth state verification failed');
-            }
-
-            $userId = $validation['user_id'];
-
-            // Require the callback to arrive with an authenticated WP session
-            // matching the user_id embedded in the OAuth state. Allowing an
-            // unauthenticated callback lets an attacker who captured another
-            // user's state token (via Referer leak, shared device, or debug
-            // log) complete the OAuth dance while logged out and link an
-            // attacker-controlled X account to the target's profile — then
-            // inherit the verify_x quest and any downstream unlocks. Mirrors
-            // the guard already present in GitHubController::handleCallback.
-            $currentUser = get_current_user_id();
-            if (!$currentUser || $currentUser !== $userId) {
-                throw new Exception('Authenticated session required to complete X verification');
-            }
-
-            (new XVerificationService())->connect($userId, $code);
-
-            // Return URL resolution order:
-            //   1. user meta `_bcc_x_return_to` (set by getAuthUrl on this user)
-            //   2. legacy cookie `bcc_x_return` (only fires for same-origin
-            //      WP-side callers — the headless frontend can't set this
-            //      cross-origin)
-            //   3. BCC_FRONTEND_ORIGIN + /settings/identity (default fallback)
-            //   4. home_url('/profile/') (when frontend origin is unconfigured)
-            $returnUrl = (string) get_user_meta($userId, '_bcc_x_return_to', true);
-            if ($returnUrl !== '') {
-                delete_user_meta($userId, '_bcc_x_return_to');
-            }
-            if ($returnUrl === '') {
-                $cookieValue = $_COOKIE['bcc_x_return'] ?? '';
-                if (is_string($cookieValue) && $cookieValue !== '' && wp_validate_redirect($cookieValue, '')) {
-                    $returnUrl = $cookieValue;
-                    setcookie('bcc_x_return', '', time() - 3600, '/');
-                }
-            }
-            if ($returnUrl === '') {
-                $returnUrl = FrontendRedirect::defaultReturn('/settings/identity');
-            }
-            wp_safe_redirect(add_query_arg('x_verified', 'success', $returnUrl));
-            exit;
-
-        } catch (Exception $e) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] X callback error', ['exception' => get_class($e), 'code' => $e->getCode()]);
-
-            $errorReturnUrl = '';
-            if ($userId) {
-                $errorReturnUrl = (string) get_user_meta($userId, '_bcc_x_return_to', true);
-                delete_user_meta($userId, '_bcc_x_state');
-                delete_user_meta($userId, '_bcc_x_nonce');
-                delete_user_meta($userId, '_bcc_x_state_expires');
-                delete_user_meta($userId, '_bcc_x_code_verifier');
-                delete_user_meta($userId, '_bcc_x_return_to');
-            }
-
-            if ($errorReturnUrl === '') {
-                $cookieValue = $_COOKIE['bcc_x_return'] ?? '';
-                if (is_string($cookieValue) && $cookieValue !== '' && wp_validate_redirect($cookieValue, '')) {
-                    $errorReturnUrl = $cookieValue;
-                }
-            }
-            if ($errorReturnUrl === '') {
-                $errorReturnUrl = FrontendRedirect::defaultReturn('/settings/identity');
-            }
-            $errorBase = $errorReturnUrl;
-            setcookie('bcc_x_return', '', time() - 3600, '/');
-
-            // Never reflect raw exception messages into the redirect URL —
-            // X API / WP_Error / token-endpoint details would otherwise leak
-            // into browser history, server logs, Referer headers, and any
-            // analytics beacons the landing page fires. Emit a fixed token
-            // the frontend can map to user-facing copy; keep details in the
-            // server log above.
-            wp_safe_redirect(add_query_arg([
-                'x_verified' => 'error',
-                'bcc_internal'    => 'oauth_failed',
-            ], $errorBase));
-            exit;
+            (new OAuthLinkState())->discardExpired('x', $userId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::info('[bcc-trust] OAuth link cleanup skipped', ['exception' => get_class($e), 'code' => $e->getCode()]);
         }
     }
 
@@ -242,6 +172,7 @@ class XController {
         try {
             $userId     = get_current_user_id();
             $connection = (new XVerificationService())->getStatus($userId);
+            self::discardExpiredLink($userId);
 
             if ($connection === null || $connection->x_username === null || $connection->x_username === '') {
                 return new WP_REST_Response([

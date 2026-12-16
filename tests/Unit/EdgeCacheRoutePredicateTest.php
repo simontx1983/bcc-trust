@@ -28,6 +28,11 @@ final class EdgeCacheRoutePredicateTest extends TestCase
         yield 'bcc namespace root'      => ['/bcc/v1'];
         yield 'trust route'             => ['/bcc-trust/v1/read-model/health'];
         yield 'trust namespace root'    => ['/bcc-trust/v1'];
+        // The OAuth callbacks sit in the trust namespace and must never be
+        // edge-cached: each carries a one-time code and sets no-store.
+        yield 'github callback'         => ['/bcc-trust/v1/github/callback'];
+        yield 'x callback'              => ['/bcc-trust/v1/x/callback'];
+        yield 'link complete'           => ['/bcc-trust/v1/github/complete'];
         // F-337: WordPress routes case-insensitively.
         yield 'upper-case namespace'    => ['/BCC/v1/search/groups'];
         yield 'mixed-case trust'        => ['/Bcc-Trust/V1/read-model/health'];

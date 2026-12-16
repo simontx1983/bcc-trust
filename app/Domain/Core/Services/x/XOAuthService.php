@@ -43,35 +43,18 @@ class XOAuthService {
     }
 
     /**
-     * Generate X OAuth 2.0 authorization URL with PKCE.
+     * A fresh PKCE code verifier. The caller stores it with the state
+     * (OAuthLinkState::mint) so the callback can exchange the code.
      */
-    public function getAuthUrl(?string $state = null): string {
+    public function newCodeVerifier(): string {
+        return $this->generateCodeVerifier();
+    }
 
-        $userId = get_current_user_id();
-
-        if (!$userId) {
-            throw new Exception('User must be logged in to initiate X OAuth');
-        }
-
-        if (!$state) {
-            $nonce = wp_create_nonce('bcc_x_oauth_' . $userId);
-            $state = "bcc_x_{$userId}_{$nonce}";
-        } elseif (preg_match('/^bcc_x_\d+_([a-f0-9]+)$/', $state, $m)) {
-            $nonce = $m[1];
-        } else {
-            $nonce = wp_create_nonce('bcc_x_oauth_' . $userId);
-        }
-
-        // Generate PKCE code verifier and challenge
-        $codeVerifier  = $this->generateCodeVerifier();
-        $codeChallenge = $this->generateCodeChallenge($codeVerifier);
-
-        // Store state + PKCE verifier in user meta.
-        // Reuse the same $nonce variable — do NOT call wp_create_nonce() again.
-        update_user_meta($userId, '_bcc_x_state', $state);
-        update_user_meta($userId, '_bcc_x_nonce', $nonce);
-        update_user_meta($userId, '_bcc_x_state_expires', time() + 600);
-        update_user_meta($userId, '_bcc_x_code_verifier', $codeVerifier);
+    /**
+     * Generate the X OAuth 2.0 authorization URL with PKCE for a state that
+     * OAuthLinkState::mint() already stored together with $codeVerifier.
+     */
+    public function getAuthUrl(string $state, string $codeVerifier): string {
 
         $params = [
             'response_type'         => 'code',
@@ -79,7 +62,7 @@ class XOAuthService {
             'redirect_uri'          => $this->redirectUri,
             'scope'                 => 'users.read tweet.read offline.access',
             'state'                 => $state,
-            'code_challenge'        => $codeChallenge,
+            'code_challenge'        => $this->generateCodeChallenge($codeVerifier),
             'code_challenge_method' => 'S256',
         ];
 
@@ -91,7 +74,7 @@ class XOAuthService {
      *
      * @return array<string, mixed>
      */
-    public function getAccessToken(string $code, int $userId): array {
+    public function getAccessToken(string $code, string $codeVerifier): array {
 
         if (!$this->isConfigured()) {
             throw new Exception('X OAuth credentials not configured');
@@ -101,9 +84,7 @@ class XOAuthService {
             throw new Exception('Missing authorization code');
         }
 
-        $codeVerifier = get_user_meta($userId, '_bcc_x_code_verifier', true);
-
-        if (!$codeVerifier) {
+        if ($codeVerifier === '') {
             throw new Exception('Missing PKCE code verifier');
         }
 
@@ -121,9 +102,6 @@ class XOAuthService {
             ],
             'timeout' => 30,
         ]);
-
-        // Clean up PKCE verifier
-        delete_user_meta($userId, '_bcc_x_code_verifier');
 
         if (is_wp_error($response)) {
             throw new Exception('X token request failed: ' . $response->get_error_message());
@@ -197,55 +175,6 @@ class XOAuthService {
     }
 
     /**
-     * Validate OAuth state parameter.
-     *
-     * @return array{user_id: int}|false Returns array with user_id if valid, false otherwise.
-     */
-    public function validateState(string $state) {
-
-        if (!$state) {
-            return false;
-        }
-
-        if (!preg_match('/^bcc_x_(\d+)_([a-f0-9]+)$/', $state, $matches)) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] ' . 'X OAuth: invalid state format -> ', ['detail' => $state]);
-            return false;
-        }
-
-        $userId = (int) $matches[1];
-        $nonce  = $matches[2];
-
-        $storedState  = get_user_meta($userId, '_bcc_x_state', true);
-        $storedNonce  = get_user_meta($userId, '_bcc_x_nonce', true);
-        $stateExpires = (int) get_user_meta($userId, '_bcc_x_state_expires', true);
-
-        // Check expiry (10 minute window).
-        // Always reject when expiry meta is missing (0) — treat as expired.
-        if (!$stateExpires || time() > $stateExpires) {
-            $this->cleanupState($userId);
-            return false;
-        }
-
-        if (hash_equals($storedState, $state) && hash_equals($storedNonce, $nonce)) {
-            $this->cleanupState($userId);
-            return ['user_id' => $userId];
-        }
-
-        $this->cleanupState($userId);
-        return false;
-    }
-
-    /**
-     * Extract user ID from state parameter without validation.
-     */
-    public function extractUserIdFromState(string $state): int {
-        if (preg_match('/^bcc_x_(\d+)_/', $state, $matches)) {
-            return (int) $matches[1];
-        }
-        return 0;
-    }
-
-    /**
      * Check if OAuth is configured.
      */
     public function isConfigured(): bool {
@@ -257,12 +186,6 @@ class XOAuthService {
     | PRIVATE HELPERS
     |--------------------------------------------------------------------------
     */
-
-    private function cleanupState(int $userId): void {
-        delete_user_meta($userId, '_bcc_x_state');
-        delete_user_meta($userId, '_bcc_x_nonce');
-        delete_user_meta($userId, '_bcc_x_state_expires');
-    }
 
     /**
      * Generate a cryptographic random PKCE code verifier (43–128 chars).
