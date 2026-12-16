@@ -213,7 +213,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         public static function nearUntouched(): iterable
         {
             yield 'an operator\'s own node'  => ['https://node.example.org'];
-            yield 'the second choice'        => ['https://near.drpc.org'];
+            yield 'another public server'        => ['https://rpc.shitzuapes.xyz'];
             yield 'already the new default'  => ['https://rpc.mainnet.fastnear.com'];
             yield 'NULL (the code default)'  => [null];
             yield 'the old one with a slash' => ['https://rpc.mainnet.near.org/'];

@@ -174,7 +174,7 @@ final class ValidatorFeedEndpointRepointIntegrationTest extends TestCase
     public static function nearUntouched(): iterable
     {
         yield 'an operator\'s own node'   => ['https://node.example.org'];
-        yield 'the second choice'         => ['https://near.drpc.org'];
+        yield 'another public server'         => ['https://rpc.shitzuapes.xyz'];
         yield 'NULL'                      => [null];
         yield 'the old one with a slash'  => ['https://rpc.mainnet.near.org/'];
         yield 'the old one with a space'  => ['https://rpc.mainnet.near.org '];
