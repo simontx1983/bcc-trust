@@ -184,6 +184,8 @@ final class ValidatorStatusProjectionTest extends TestCase
             'delegator_count'   => '12',
             'jailed_count'      => '0',
             'fetched_at'        => '2026-08-01 00:00:00',
+            'chain_slug'        => 'cosmos',
+            'chain_name'        => 'Cosmos Hub',
             'chain_id'          => (string) $chainId,
             'last_indexed_at'   => null,
         ];

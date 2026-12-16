@@ -90,7 +90,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $lastIndexedAt,
                 // A chain whose stored percentage is served as it is.
-                'chain_type' => 'near',
+                'chain_slug' => 'near', 'chain_name' => 'NEAR', 'chain_type' => 'near',
             ]);
 
             /** @var array<string, mixed>|null */

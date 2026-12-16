@@ -264,6 +264,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000', 'self_stake' => '10', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $at,
+                'chain_slug' => 'cosmos', 'chain_name' => 'Cosmos Hub',
             ];
             $stats = static fn (?string $at, string $status = 'active'): object => (object) [
                 'moniker' => 'Validator One', 'status' => $status, 'commission_rate' => '5.00', 'total_stake' => '1000',
