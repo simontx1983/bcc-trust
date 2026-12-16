@@ -156,9 +156,12 @@ final class ValidatorFeedEndpointRepointIntegrationTest extends TestCase
     public function testNearOnItsRetiredSeedMovesOnceAndASecondRunChangesNothing(): void
     {
         $this->seedNear(NearFetcher::RETIRED_RPC_URLS[0]);
+        ChainRepository::clearCache();
+        self::assertSame(NearFetcher::RETIRED_RPC_URLS[0], ChainRepository::getBySlug('near')?->rpc_url, 'the chain list is cached before the move');
 
         self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_repoint_near_endpoint());
         self::assertSame(NearFetcher::DEFAULT_RPC_URL, $this->storedRpc());
+        self::assertSame(NearFetcher::DEFAULT_RPC_URL, ChainRepository::getBySlug('near')?->rpc_url, 'the cached chain list is cleared by the move');
 
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
