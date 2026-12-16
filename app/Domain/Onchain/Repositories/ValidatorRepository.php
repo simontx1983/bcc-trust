@@ -865,6 +865,7 @@ final class ValidatorRepository
         global $wpdb;
         $table = self::table();
 
+        /** @var object{active_rows: numeric-string, unlisted_rows: numeric-string, recent_rows: numeric-string}|null $row */
         $row = $wpdb->get_row($wpdb->prepare(
             "SELECT COUNT(*) AS active_rows,
                     COALESCE(SUM(last_indexed_at IS NULL OR last_indexed_at < %s), 0) AS unlisted_rows,
