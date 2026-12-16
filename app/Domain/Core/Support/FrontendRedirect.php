@@ -89,8 +89,8 @@ final class FrontendRedirect
     }
 
     /**
-     * The allowed origin (scheme://host[:port]) of a caller-supplied return
-     * URL, or null when it is not on the allowlist. The path, query and
+     * The allowed origin (scheme://host[:port], exactly as configured) of a
+     * caller-supplied return URL, or null when it is not on the allowlist. The path, query and
      * fragment are discarded on purpose: the link flows always land on a
      * fixed page chosen by the server, so a caller never chooses where the
      * one-time ticket is delivered.
@@ -102,14 +102,30 @@ final class FrontendRedirect
             return null;
         }
         $parts = wp_parse_url($valid);
-        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+        if (!is_array($parts) || empty($parts['host'])) {
             return null;
         }
-        $origin = strtolower((string) $parts['scheme']) . '://' . strtolower((string) $parts['host']);
+        $host = strtolower((string) $parts['host']);
         if (isset($parts['port'])) {
-            $origin .= ':' . $parts['port'];
+            $host .= ':' . $parts['port'];
         }
-        return $origin;
+        // Emit the CONFIGURED entry, scheme included: validateReturnTo matches
+        // host[:port] only, so echoing the caller's scheme would let a plain
+        // http origin through for an https frontend.
+        foreach (FrontendOrigin::exactOrigins() as $entry) {
+            $e = wp_parse_url($entry);
+            if (!is_array($e) || empty($e['scheme']) || empty($e['host'])) {
+                continue;
+            }
+            $entryHost = strtolower((string) $e['host']);
+            if (isset($e['port'])) {
+                $entryHost .= ':' . $e['port'];
+            }
+            if ($entryHost === $host) {
+                return strtolower((string) $e['scheme']) . '://' . $entryHost;
+            }
+        }
+        return null;
     }
 
     /**

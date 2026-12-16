@@ -368,7 +368,7 @@ class XVerificationService {
         $id = $xData['id'] ?? null;
         $username = $xData['username'] ?? '';
         return (is_string($id) || is_int($id))
-            && preg_match('/^[0-9]+$/', (string) $id) === 1
+            && preg_match('/^[1-9][0-9]*$/', (string) $id) === 1
             && is_string($username)
             && $username !== '';
     }

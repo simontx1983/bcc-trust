@@ -137,6 +137,7 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         $pending = $this->raw('_bcc_github_link_pending');
         self::assertStringNotContainsString($ticket, $pending);
         self::assertStringNotContainsString(self::ACCESS, $pending);
+        self::assertStringNotContainsString('octo', $pending, 'the provider profile is encrypted too');
         self::assertSame(hash('sha256', $ticket), json_decode($pending, true)['h']);
 
         // The member + the ticket finish it, once.
@@ -358,6 +359,10 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         $origin = FrontendRedirect::originOf(self::ORIGIN . '/u/me?tab=account#frag');
         self::assertSame(self::ORIGIN, $origin);
         self::assertNull(FrontendRedirect::originOf('https://evil.example/connect/return'));
+        // The CONFIGURED origin comes back, never the scheme the client supplied.
+        self::assertSame(self::ORIGIN, FrontendRedirect::originOf('http://app.example.test/u/me'));
+        self::assertSame(self::ORIGIN, FrontendRedirect::originOf('HTTPS://APP.EXAMPLE.TEST/x'));
+        self::assertNull(FrontendRedirect::originOf('https://app.example.test:8443/x'), 'a different port is a different origin');
         self::assertNull(FrontendRedirect::originOf('/relative/path'));
         self::assertNull(FrontendRedirect::originOf(''));
 
@@ -476,7 +481,7 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
     public function testCompleteWithoutABearerIsRefused(): void
     {
         $r = OAuthLinkCallback::complete('github', 0, str_repeat('a', 64), static fn (): array => [], $this->links, true);
-        self::assertSame('bcc_unauthorized', $r->get_error_code());
+        self::assertSame('rest_forbidden', $r->get_error_code());
     }
 
     /**
@@ -500,7 +505,7 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         self::assertSame(['success' => true, 'data' => ['connected' => true, 'username' => 'octo']], $ok->get_data());
 
         $expect = [];
-        $expect[] = [OAuthLinkCallback::complete('github', 0, str_repeat('a', 64), $bind, $this->links, true), 'bcc_unauthorized', 401];
+        $expect[] = [OAuthLinkCallback::complete('github', 0, str_repeat('a', 64), $bind, $this->links, true), 'rest_forbidden', 401];
         $expect[] = [OAuthLinkCallback::complete('github', self::MEMBER, str_repeat('a', 64), $bind, $this->links, true), 'bcc_no_pending_link', 400];
         $expect[] = [OAuthLinkCallback::complete('github', self::MEMBER, str_repeat('a', 64), $bind, $this->links, false), 'bcc_rate_limited', 429];
         $taken    = static function (int $uid, array $parked): array {
@@ -517,6 +522,39 @@ final class OAuthLinkFlowIntegrationTest extends TestCase
         // The X route answers with the same shape.
         $x = OAuthLinkCallback::complete('x', self::MEMBER, $this->links->park('x', self::MEMBER, self::exchanged()), static fn (): array => ['username' => 'alice'], $this->links, true);
         self::assertSame(['success' => true, 'data' => ['connected' => true, 'username' => 'alice']], $x->get_data());
+    }
+
+    /**
+     * Every refused callback and every refused `complete` leaves a log line
+     * with a fixed reason, and no line ever carries the code, state, ticket
+     * or a token.
+     */
+    public function testRefusalsAreLoggedWithAFixedReasonAndNoSecrets(): void
+    {
+        \BCC\Core\Log\Logger::reset();
+        $state  = $this->links->mint('github', self::MEMBER, self::ORIGIN);
+        $ticket = $this->links->park('github', self::MEMBER, self::exchanged());
+
+        $this->runCallback('github', 'secret-code-123', 'bcc_github_' . self::MEMBER . '_' . str_repeat('c', 32)); // unknown state
+        $this->runCallback('github', 'secret-code-123', $state, null, false);                                      // rate limited
+        $this->runCallback('github', null, $state);                                                                // missing code
+        OAuthLinkCallback::complete('github', 0, $ticket, static fn (): array => [], $this->links, true);         // signed out
+        OAuthLinkCallback::complete('github', self::MEMBER, 'short', static fn (): array => [], $this->links, true);                  // bad ticket
+        OAuthLinkCallback::complete('github', self::OTHER, $ticket, static fn (): array => [], $this->links, true);                  // nothing for them
+        OAuthLinkCallback::complete('github', self::MEMBER, $ticket, static fn (): array => [], $this->links, false);                // rate limited
+
+        $reasons = [];
+        foreach (\BCC\Core\Log\Logger::$lines as $line) {
+            $reasons[] = $line['context']['reason'] ?? '';
+            $blob = json_encode($line);
+            foreach ([$ticket, $state, 'secret-code-123', self::ACCESS] as $secret) {
+                self::assertStringNotContainsString($secret, (string) $blob, 'no secret reaches the log');
+            }
+        }
+        self::assertSame(
+            ['invalid_state', 'rate_limited', 'error', 'unauthorized', 'invalid_ticket', 'no_pending', 'rate_limited'],
+            $reasons
+        );
     }
 
     public function testMissingParametersFailWithAFixedReason(): void

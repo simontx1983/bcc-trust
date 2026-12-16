@@ -12,8 +12,8 @@
  *           ONE conditional delete on a match; a state that does not match
  *           deletes nothing (an outsider guessing a member id cannot cancel
  *           that member's link in progress); only a match or the expiry removes it.
- *   parked  the exchanged result: tokens encrypted (fails closed when the key
- *           is missing), the profile fields, and sha256(ticket). 5 minutes.
+ *   parked  the exchanged result: tokens and the provider profile encrypted
+ *           (fails closed when the key is missing), and sha256(ticket). 5 minutes.
  *           Claimed by ONE conditional delete that must affect exactly one row.
  *   ticket  32 random bytes as hex, minted here, never stored raw, never
  *           logged, never returned by any API.
@@ -135,6 +135,9 @@ final class OAuthLinkState
             $refresh = ($result['refresh_token'] ?? null) !== null && $result['refresh_token'] !== ''
                 ? Encryption::encryptStrict($result['refresh_token'])
                 : null;
+            // The provider profile can hold an email and organisations: it is
+            // encrypted with the tokens, never parked in clear.
+            $profile = Encryption::encryptStrict($this->encode($result['profile']));
         } catch (\RuntimeException $e) {
             throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
         }
@@ -146,7 +149,7 @@ final class OAuthLinkState
             'at'  => $access,
             'rt'  => $refresh,
             'ei'  => $result['expires_in'] ?? null,
-            'pf'  => $result['profile'],
+            'pf'  => $profile,
         ]));
         return $ticket;
     }
@@ -171,7 +174,7 @@ final class OAuthLinkState
             throw new OAuthLinkException(OAuthLinkException::NO_PENDING);
         }
         $rec = $this->decode($row['value']);
-        if ($rec === null || !isset($rec['h'], $rec['exp'], $rec['at'], $rec['pf']) || !is_string($rec['h']) || !is_array($rec['pf'])) {
+        if ($rec === null || !isset($rec['h'], $rec['exp'], $rec['at'], $rec['pf']) || !is_string($rec['h']) || !is_string($rec['pf'])) {
             $this->repo->claim($row['id'], $row['value']);
             throw new OAuthLinkException(OAuthLinkException::NO_PENDING);
         }
@@ -194,8 +197,11 @@ final class OAuthLinkState
             ? Encryption::decrypt($rec['rt'])
             : '';
 
+        $profile = json_decode(Encryption::decrypt($rec['pf']), true);
+        if (!is_array($profile)) {
+            throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
+        }
         /** @var array<string, mixed> $profile */
-        $profile = $rec['pf'];
         return [
             'access_token'  => $access,
             'refresh_token' => $refresh !== '' ? $refresh : null,

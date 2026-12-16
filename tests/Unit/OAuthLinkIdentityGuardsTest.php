@@ -122,6 +122,9 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         yield 'placeholder user_ id' => [['id' => 'user_9999', 'username' => 'alice']];
         yield 'numeric id, no name'  => [['id' => '123456', 'username' => '']];
         yield 'no id'                => [['username' => 'alice']];
+        yield 'id zero string'       => [['id' => '0', 'username' => 'alice']];
+        yield 'id zero int'          => [['id' => 0, 'username' => 'alice']];
+        yield 'id leading zeros'     => [['id' => '007', 'username' => 'alice']];
         yield 'non-numeric id'       => [['id' => '12ab', 'username' => 'alice']];
     }
 

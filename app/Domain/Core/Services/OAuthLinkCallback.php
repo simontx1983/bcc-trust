@@ -61,15 +61,15 @@ final class OAuthLinkCallback
         $allowed ??= self::allowed($provider);
 
         if (!$allowed) {
-            return self::failure($provider, null, 'rate_limited');
+            return self::refuse($provider, null, 'rate_limited');
         }
         if ($code === null || $code === '' || $state === null || $state === '') {
-            return self::failure($provider, null, 'error');
+            return self::refuse($provider, null, 'error', 'missing_parameter');
         }
 
         $consumed = $links->consumeState($provider, $state);
         if ($consumed === null) {
-            return self::failure($provider, null, OAuthLinkException::INVALID_STATE);
+            return self::refuse($provider, null, OAuthLinkException::INVALID_STATE);
         }
 
         $userId = $consumed['user_id'];
@@ -108,6 +108,32 @@ final class OAuthLinkCallback
             'url'     => self::returnPage($origin) . '?' . http_build_query([$provider . '_link' => 'error', 'reason' => $reason]),
             'headers' => self::headers(),
         ];
+    }
+
+    /**
+     * A refused callback: log the fixed reason (never the code, state or any
+     * provider text) and redirect with it.
+     *
+     * @return array{url:string, headers:array<string,string>}
+     */
+    private static function refuse(string $provider, ?string $origin, string $reason, ?string $detail = null): array
+    {
+        $context = ['provider' => $provider, 'reason' => $reason];
+        if ($detail !== null) {
+            $context['detail'] = $detail;
+        }
+        \BCC\Core\Log\Logger::warning('[bcc-trust] OAuth link callback refused', $context);
+        return self::failure($provider, $origin, $reason);
+    }
+
+    /** A refused `complete`: the fixed reason and the member only; never the ticket. */
+    private static function logRefusal(string $provider, string $reason, int $userId): void
+    {
+        \BCC\Core\Log\Logger::warning('[bcc-trust] OAuth link complete refused', [
+            'provider' => $provider,
+            'reason'   => $reason,
+            'user_id'  => $userId,
+        ]);
     }
 
     /** @return array<string,string> */
@@ -157,11 +183,16 @@ final class OAuthLinkCallback
     ): \WP_REST_Response|\WP_Error {
         $links ??= new OAuthLinkState();
 
+        // The route's permission callback already turns a signed-out caller
+        // away (core answers rest_forbidden). This guard keeps the function
+        // fail-closed for any other caller and answers the same way.
         if ($userId <= 0) {
-            return new \WP_Error('bcc_unauthorized', 'Sign in to finish connecting.', ['status' => 401]);
+            self::logRefusal($provider, 'unauthorized', $userId);
+            return new \WP_Error('rest_forbidden', 'Sign in to finish connecting.', ['status' => 401]);
         }
         $allowed ??= RateLimiter::allowByKey($provider . '_link_complete:' . $userId, 10, 60);
         if (!$allowed) {
+            self::logRefusal($provider, 'rate_limited', $userId);
             return new \WP_Error('bcc_rate_limited', 'Too many attempts. Please wait a minute.', ['status' => 429]);
         }
 
@@ -169,8 +200,10 @@ final class OAuthLinkCallback
             $parked = $links->claim($provider, $userId, is_string($ticket) ? $ticket : '');
             $result = $bind($userId, $parked);
         } catch (OAuthLinkException $e) {
+            self::logRefusal($provider, $e->reason, $userId);
             return self::completeError($e->reason);
         } catch (AccountAlreadyLinkedException $e) {
+            self::logRefusal($provider, 'conflict', $userId);
             return new \WP_Error('bcc_conflict', 'That account is already linked to another member.', ['status' => 409]);
         } catch (\Throwable $e) {
             \BCC\Core\Log\Logger::error('[bcc-trust] OAuth link complete error', [
