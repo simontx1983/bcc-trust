@@ -2772,7 +2772,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private static function isJailed(array $val): bool
     {
-        return ($val['jailed'] ?? false) === true;
+        return !empty($val['jailed']);
     }
 
     /**
@@ -2784,7 +2784,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private static function isSigning(array $val): bool
     {
-        return ($val['status'] ?? '') === 'BOND_STATUS_BONDED' && empty($val['jailed']);
+        return ($val['status'] ?? '') === 'BOND_STATUS_BONDED' && !self::isJailed($val);
     }
 
     /**
