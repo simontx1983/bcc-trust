@@ -13,7 +13,8 @@
  *
  * Cache policy: the viewer block is personal for logged-in users, so
  * authed responses are `private, max-age=60`; anonymous responses stay
- * `public, max-age=300` (catalog-only payload, rarely changes).
+ * `public, max-age=300` (catalog-only payload, rarely changes). Both carry
+ * `Vary: Authorization, Cookie`.
  *
  * @package BCC\Trust\Core\REST
  * @since V1 (2026-04)
@@ -66,6 +67,11 @@ final class RanksEndpoint
             'Cache-Control',
             $viewerId > 0 ? 'private, max-age=60' : 'public, max-age=300'
         );
+        // Sent on BOTH variants: `private` keeps the signed-in copy out of a
+        // shared cache but says nothing about the anonymous copy already
+        // stored under this URL being replayed to a signed-in request (or to
+        // the next member on a shared browser). Vary keys the two apart.
+        $response->header('Vary', 'Authorization, Cookie');
 
         return $response;
     }
