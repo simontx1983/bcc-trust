@@ -16,6 +16,8 @@ use BCC\Trust\Onchain\Support\StakeAmount;
 use BCC\Trust\Onchain\Support\EndpointDescriptor;
 use BCC\Trust\Onchain\Support\HeliusEndpoint;
 use BCC\Trust\Onchain\Support\NftCollectionIdentifier;
+use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
+use BCC\Trust\Onchain\Support\SolanaValidatorNames;
 use BCC\Trust\Onchain\Support\SolanaEndpoints;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
 use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
@@ -32,6 +34,17 @@ use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
 class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 {
     private const HTTP_TIMEOUT = 30;
+
+    /**
+     * Validator names (the Config program's "validator info"): the parsed list
+     * is read at most once a day, and a read that failed is not repeated for 3
+     * hours. Names change rarely, and the read is the heaviest call this class
+     * makes, so it is cached rather than made on every index run.
+     */
+    private const NAMES_CACHE_PREFIX = 'bcc_sol_names_';
+    // Plain seconds: a class constant must not need WordPress loaded.
+    private const NAMES_TTL          = 86400;
+    private const NAMES_FAILED_TTL   = 10800;
 
     /** count_holdings walk: DAS page size and page ceiling (10 × 1000 assets). */
     private const COUNT_PAGE_LIMIT = 1000;
@@ -816,13 +829,23 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         foreach ($all as $v) {
             if (($v['nodePubkey'] ?? '') === $address) {
+                // Names from the cache only: this path never makes the names
+                // read (the index run does). No cache = the stored name is kept.
+                $monikers = $this->cachedMonikers($all);
+
                 // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
                 // the whole list sorted by stake; mapped alone it read as
                 // rank 1. Both writers of this answer (enrichment's
                 // enrichByOperator() and the wallet seed's upsert()) write
                 // only the fields present, so leaving it out keeps the rank
                 // the index run stored. Same rule as ThorchainFetcher.
-                $mapped = $this->mapValidator($v, 0, self::voteAccountIndex($all)['votes'][$address] ?? null);
+                $mapped = $this->mapValidator(
+                    $v,
+                    0,
+                    self::voteAccountIndex($all)['votes'][$address] ?? null,
+                    $monikers[$address] ?? null,
+                    $monikers === null
+                );
                 unset($mapped['voting_power_rank']);
 
                 return $mapped;
@@ -1151,9 +1174,20 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $voteIndex = self::voteAccountIndex($accounts);
         $this->countNewlySharedIdentities($voteIndex['shared']);
 
+        // Names are best effort and NEVER part of whether the index succeeded:
+        // null (any failure) keeps every stored name, see validatorMonikers().
+        $monikers = $this->validatorMonikers($accounts);
+
         $results = [];
         foreach ($accounts as $rank => $v) {
-            $results[] = $this->mapValidator($v, $rank, $voteIndex['votes'][(string) ($v['nodePubkey'] ?? '')] ?? null);
+            $node      = (string) ($v['nodePubkey'] ?? '');
+            $results[] = $this->mapValidator(
+                $v,
+                $rank,
+                $voteIndex['votes'][$node] ?? null,
+                $monikers[$node] ?? null,
+                $monikers === null
+            );
         }
 
         return $results;
@@ -1521,17 +1555,21 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * @param array<string, mixed> $v
      * @return array<string, mixed>
      */
-    private function mapValidator(array $v, int $rank, ?string $voteAccount): array
+    private function mapValidator(array $v, int $rank, ?string $voteAccount, ?string $name = null, bool $keepMoniker = false): array
     {
         $nodePubkey    = is_string($v['nodePubkey'] ?? null) ? $v['nodePubkey'] : '';
         $activatedStake = (float) ($v['activatedStake'] ?? 0) / 1e9; // lamports → SOL
         $commission    = (float) ($v['commission'] ?? 0);
         $isDelinquent  = !empty($v['_delinquent']);
 
-        // Moniker: truncated pubkey.
+        // Moniker: the name the operator published (cleaned, see
+        // SolanaValidatorNames), else the truncated pubkey.
         $moniker = $nodePubkey;
         if (strlen($moniker) > 16) {
             $moniker = substr($moniker, 0, 6) . '...' . substr($moniker, -4);
+        }
+        if ($name !== null) {
+            $moniker = $name;
         }
 
         return [
@@ -1553,7 +1591,132 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'jailed_count'      => 0,
             'voting_power_rank' => $rank + 1,
             'vote_account'      => $voteAccount,
+            // True when the names could not be read this run: the repository
+            // then leaves a stored moniker exactly as it is (a new row still
+            // starts from the short address above).
+            'keep_moniker'      => $keepMoniker,
         ];
+    }
+
+    /**
+     * What to store as each listed validator's moniker, or null when the names
+     * could not be read (every stored name is then kept).
+     *
+     * ⚠ FAIL CLOSED AND ISOLATED. A refused, failed or empty read returns null
+     * and logs ONE line; it never throws, never fails the index run, and never
+     * charges or opens the chain's circuit breaker (the read is made with no
+     * chain id, so ApiRetry has no breaker to charge, and a resting breaker
+     * skips the read instead). A provider that serves the vote accounts but
+     * refuses this call therefore loses names only.
+     *
+     * One log line per run, always starting `[Solana names]`:
+     *   `named N of M` on success, `names unavailable (<reason>)` otherwise.
+     *
+     * @param  array<int, array<string, mixed>> $accounts the vote-account set
+     * @return array<string, string>|null identity => moniker
+     */
+    private function validatorMonikers(array $accounts): ?array
+    {
+        $identities = self::identitiesOf($accounts);
+        $chainId    = (int) $this->chain->id;
+        $key        = self::NAMES_CACHE_PREFIX . $chainId;
+
+        $cached = get_transient($key);
+        $source = 'cache';
+        $stats  = null;
+
+        if (is_array($cached) && ($cached['failed'] ?? false) === true) {
+            \BCC\Core\Log\Logger::warning('[Solana names] names unavailable (an earlier read failed, not retried yet); stored names kept');
+            return null;
+        }
+
+        if (is_array($cached) && is_array($cached['raw'] ?? null)) {
+            $stats = $cached;
+        } else {
+            $source = 'chain';
+            if ($chainId > 0 && OnchainCircuitBreaker::isResting($chainId)) {
+                \BCC\Core\Log\Logger::warning('[Solana names] names unavailable (provider resting); stored names kept');
+                return null;
+            }
+
+            // chain_id 0 on purpose: see the note above.
+            $result = $this->rpcResult(
+                'getProgramAccounts',
+                [SolanaValidatorNames::CONFIG_PROGRAM, ['encoding' => 'jsonParsed']],
+                null,
+                true
+            );
+            $parsed = SolanaValidatorNames::fromConfigAccounts($result);
+            if ($parsed === null) {
+                set_transient($key, ['failed' => true], self::NAMES_FAILED_TTL);
+                \BCC\Core\Log\Logger::warning('[Solana names] names unavailable (read refused, failed or empty); stored names kept');
+                return null;
+            }
+
+            // EVERY published name, not only this run's validators: one that
+            // is listed later in the day must find its name here, or its
+            // stored name would be overwritten with the short address.
+            $stats = [
+                'raw'       => $parsed['names'],
+                'accounts'  => $parsed['accounts'],
+                'ambiguous' => $parsed['ambiguous'],
+            ];
+            set_transient($key, $stats, self::NAMES_TTL);
+        }
+
+        /** @var array<string, string> $raw */
+        $raw      = $stats['raw'];
+        $resolved = SolanaValidatorNames::resolve($raw, $identities);
+
+        \BCC\Core\Log\Logger::info(sprintf(
+            '[Solana names] named %d of %d (source=%s, info_accounts=%d, ambiguous=%d, shared=%d, rejected=%d)',
+            count($resolved['monikers']),
+            count($identities),
+            $source,
+            (int) ($stats['accounts'] ?? 0),
+            (int) ($stats['ambiguous'] ?? 0),
+            $resolved['shared'],
+            $resolved['rejected']
+        ));
+
+        return $resolved['monikers'];
+    }
+
+    /**
+     * The monikers from the cached names only, with no read. Null when there
+     * is no usable cache (the caller then keeps the stored name).
+     *
+     * @param  array<int, array<string, mixed>> $accounts
+     * @return array<string, string>|null
+     */
+    private function cachedMonikers(array $accounts): ?array
+    {
+        $cached = get_transient(self::NAMES_CACHE_PREFIX . (int) $this->chain->id);
+        if (!is_array($cached) || !is_array($cached['raw'] ?? null)) {
+            return null;
+        }
+
+        /** @var array<string, string> $raw */
+        $raw = $cached['raw'];
+
+        return SolanaValidatorNames::resolve($raw, self::identitiesOf($accounts))['monikers'];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>> $accounts
+     * @return list<string>
+     */
+    private static function identitiesOf(array $accounts): array
+    {
+        $identities = [];
+        foreach ($accounts as $v) {
+            $node = $v['nodePubkey'] ?? null;
+            if (is_string($node) && $node !== '') {
+                $identities[$node] = $node;
+            }
+        }
+
+        return array_values($identities);
     }
 
     /**
@@ -1583,24 +1746,30 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * ownership walk can tell a `result` WITH an `items` list from one
      * without — see {@see dasItems()}.
      *
-     * @param array<string, mixed> $params
+     * @param array<int|string, mixed> $params JSON-RPC params: by name (DAS) or by position
      * @return mixed
      */
-    private function rpcResult(string $method, array $params, ?ProviderOutcomeReceipt $outcome = null)
+    private function rpcResult(string $method, array $params, ?ProviderOutcomeReceipt $outcome = null, bool $breakerFree = false)
     {
         $chainId  = (int) $this->chain->id;
         $body     = wp_json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params]);
+
+        $options = ['label' => 'Solana RPC ' . $method, 'chain_id' => $chainId, 'outcome' => $outcome];
+        if ($breakerFree) {
+            // NO chain id: ApiRetry then has no breaker to charge or credit,
+            // so an optional read (the validator names) that a provider
+            // refuses cannot rest the chain the index run depends on. One
+            // retry only.
+            $options['chain_id']    = 0;
+            $options['max_retries'] = 1;
+        }
 
         $response = ApiRetry::post($this->rpcUrl(), [
             'timeout'   => self::HTTP_TIMEOUT,
             'headers'   => ['Content-Type' => 'application/json'],
             'body'      => $body,
             'sslverify' => true,
-        ], [
-            'label'    => 'Solana RPC ' . $method,
-            'chain_id' => $chainId,
-            'outcome'  => $outcome,
-        ]);
+        ], $options);
 
         if (is_wp_error($response)) {
             \BCC\Core\Log\Logger::error('[Solana Fetcher] RPC error for ' . $method . ': ' . $response->get_error_message());
