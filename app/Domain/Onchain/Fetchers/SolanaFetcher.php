@@ -1525,16 +1525,6 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $moniker = substr($moniker, 0, 6) . '...' . substr($moniker, -4);
         }
 
-        // Approximate uptime from epochCredits: if the validator has recent
-        // credits it's been actively voting. Delinquent = low/no uptime.
-        $uptime = null;
-        if ($isDelinquent) {
-            $uptime = 0.0;
-        } elseif (!empty($v['epochCredits'])) {
-            // Has been voting recently — approximate as high uptime.
-            $uptime = 99.0;
-        }
-
         return [
             'operator_address'  => $nodePubkey,
             'chain_id'          => (int) $this->chain->id,
@@ -1544,7 +1534,13 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'total_stake'       => round($activatedStake, 6),
             'self_stake'        => null,
             'delegator_count'   => null,
-            'uptime_30d'        => $uptime,
+            // No uptime figure for Solana. getVoteAccounts() reports whether a
+            // validator is voting (the status above) but not how much of its
+            // time it was up, and the figure this field used to carry (99.0
+            // for any validator with recent credits, 0.0 for a delinquent one)
+            // was a guess dressed as a measurement. Null means "not measured";
+            // readers already show that as no figure. Status says active or not.
+            'uptime_30d'        => null,
             'jailed_count'      => 0,
             'voting_power_rank' => $rank + 1,
             'vote_account'      => $voteAccount,
