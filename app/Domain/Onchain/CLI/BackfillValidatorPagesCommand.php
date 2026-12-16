@@ -236,6 +236,10 @@ final class BackfillValidatorPagesCommand
         foreach ($result as $name => $value) {
             WP_CLI::line(sprintf('%s: %s', $name, is_bool($value) ? ($value ? 'yes' : 'no') : (string) $value));
         }
+        if (($result['stopped'] ?? false) === true) {
+            WP_CLI::warning(sprintf('Nothing done: the option %s is set.', ValidatorPageTitleSync::STOP_OPTION));
+            return;
+        }
         if ($result['failed'] > 0 || !$result['complete']) {
             WP_CLI::warning('Not everything was done. Run it again.');
             return;
