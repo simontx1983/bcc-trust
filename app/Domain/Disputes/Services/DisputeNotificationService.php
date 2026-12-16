@@ -377,7 +377,9 @@ class DisputeNotificationService
 
         $reporter = get_userdata($reporterId);
         if (!$reporter || !$reporter->user_email) {
-            // Tombstone claim — no address to retry against.
+            // No address to retry against. Settle the row so the stuck-claim
+            // reset does not release it again and re-claim it forever.
+            self::settleReporterResultEmail($disputeId, $ts);
             return;
         }
 
@@ -419,5 +421,27 @@ class DisputeNotificationService
                 "wp_mail failed for reporter-result notification (dispute={$disputeId}) — Action Scheduler will retry"
             );
         }
+
+        // Delivered. Record it separately from the claim: the claim marker
+        // alone cannot tell a delivered email from a dead worker, which is
+        // what let the stuck-claim reset re-send delivered emails.
+        self::settleReporterResultEmail($disputeId, $ts);
+    }
+
+    /**
+     * Stamp the reporter-result email as settled (delivered, or nobody to
+     * deliver to). A failed write is logged, not thrown: the email is already
+     * out, and throwing would make Action Scheduler retry into a second send.
+     * The cost of a failed write is one re-send after the stuck-claim cutoff.
+     */
+    private static function settleReporterResultEmail(int $disputeId, string $ts): void
+    {
+        if (DisputeRepository::markResolvedEmailed($disputeId, $ts)) {
+            return;
+        }
+
+        \BCC\Core\Log\Logger::error('[bcc-disputes] reporter_result_settle_failed', [
+            'dispute_id' => $disputeId,
+        ]);
     }
 }
