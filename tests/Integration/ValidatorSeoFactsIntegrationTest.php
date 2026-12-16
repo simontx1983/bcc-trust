@@ -368,6 +368,9 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         $this->plainPage('p_tags', 'builder', content: '<p><strong></strong><em></em></p><div class="x"></div> ok');
         $this->plainPage('p_excerpt', 'builder', content: 'test', excerpt: 'A description held in the excerpt, forty characters or more.');
         $this->plainPage('p_untyped', '', content: 'test');
+        $this->plainPage('p_empty_blocks', 'builder', content: str_repeat("<p></p>\n\n", 40));
+        $this->plainPage('p_nbsp', 'builder', content: str_repeat("<p>&nbsp;</p>\n", 20));
+        $this->plainPage('p_blank_excerpt', 'builder', content: str_repeat('A real description of a project. ', 3), excerpt: "\n\n");
         // ── anything else is never judged ───────────────────────
         $this->plainPage('c_creator', 'nft', content: '');
 
@@ -390,6 +393,9 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
             'p_tags'           => [false, 'markup is not a description'],
             'p_excerpt'        => [true, 'the excerpt is the description the card shows'],
             'p_untyped'        => [false, 'a page with no type is a project'],
+            'p_empty_blocks'   => [false, 'the line breaks between empty paragraphs are not a description'],
+            'p_nbsp'           => [false, 'non-breaking spaces are not a description'],
+            'p_blank_excerpt'  => [true, 'an excerpt of line breaks gives way to the content'],
             'c_creator'        => [true, 'only validators and projects are judged'],
         ];
     }

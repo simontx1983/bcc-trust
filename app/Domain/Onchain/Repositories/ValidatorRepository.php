@@ -408,7 +408,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
-              ORDER BY c.name ASC
+              ORDER BY c.name ASC, v.id ASC
               LIMIT 32",
             $pageId
         ));
@@ -520,7 +520,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id IN ({$ph})
-              ORDER BY w.post_id ASC, c.name ASC
+              ORDER BY w.post_id ASC, c.name ASC, v.id ASC
               LIMIT 1600",
             ...$idList
         ));
@@ -1821,6 +1821,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
+              ORDER BY c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ));

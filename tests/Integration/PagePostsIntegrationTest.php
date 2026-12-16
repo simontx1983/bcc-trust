@@ -1001,6 +1001,61 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
+     * A page backed by validators on two chains describes ONE of them: the
+     * figures and the chain facts come from the same row.
+     */
+    public function testAPageOnTwoChainsShowsOneChainEverywhere(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => 'two-chain-first', 'name' => 'Aaa Test Chain', 'chain_type' => 'cosmos',
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $second = (int) $wpdb->insert_id;
+
+        try {
+            // The later chain name is linked first, so an unordered read picks it.
+            self::assertNotFalse($wpdb->insert($validators, [
+                'operator_address' => 'aaavaloper1twochain', 'chain_id' => $second, 'moniker' => 'Live Moniker A',
+                'status' => 'active', 'commission_rate' => '5.00', 'expires_at' => '2030-01-01 00:00:00',
+            ]), 'validator fixture: ' . $wpdb->last_error);
+            $other = (int) $wpdb->insert_id;
+            $wpdb->update($validators, ['commission_rate' => '20.00'], ['id' => $this->validatorA]);
+
+            foreach ([[$this->validatorA, $this->chainId], [$other, $second]] as [$validatorId, $chainId]) {
+                self::assertNotFalse($wpdb->insert($wallets, [
+                    'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A, 'wallet_address' => 'twochain-' . $validatorId,
+                    'chain_id' => $chainId, 'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+                ]), 'wallet fixture: ' . $wpdb->last_error);
+                $wpdb->update($validators, ['wallet_link_id' => (int) $wpdb->insert_id], ['id' => $validatorId]);
+            }
+
+            $cards  = Plugin::instance()->cardViewService();
+            $single = $cards->getCard('validator', 'page-a', 0);
+            $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, [
+                'validator_rows' => \BCC\Trust\Onchain\Repositories\ValidatorRepository::findCardRowsByPageIds([self::PAGE_A]),
+            ]);
+
+            self::assertIsArray($single);
+            self::assertIsArray($listed);
+            self::assertSame(['slug' => 'two-chain-first', 'name' => 'Aaa Test Chain'], $single['chain']);
+            self::assertSame(0.05, $single['onchain_signals']['commission_rate'] ?? null, "the figures are the named chain's");
+            self::assertSame(0.05, $listed['onchain_signals']['commission_rate'] ?? null, 'the list card agrees');
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $second));
+        }
+    }
+
+    /**
      * `can_post_as_entity` reads the mirror row and post_author moves with the
      * claim flow. Neither may open the composer, or the write gate behind it.
      */

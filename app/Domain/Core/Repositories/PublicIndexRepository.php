@@ -280,9 +280,9 @@ final class PublicIndexRepository
 
     /**
      * 1 for a page the sitemap does not list and the card calls not
-     * indexable, 0 for every other page. A CASE that never yields NULL, so
-     * `= 0` in a WHERE keeps a page with no read-model row (a missing row
-     * says nothing against a page).
+     * indexable, 0 for every other page. A CASE that never yields NULL, so it
+     * can sit in a WHERE as `= 0`. A page with no read-model row counts as
+     * one nothing has happened on: no review, no follower, no moved score.
      *
      * A page is kept out only when:
      *   1. it is a VALIDATOR page, nothing has happened on it (quiet) and
@@ -330,6 +330,15 @@ final class PublicIndexRepository
         $params[] = self::TYPE_PROJECT;
         $params[] = self::REAL_DESCRIPTION_MIN_CHARS;
 
+        // A description as a reader sees it: no tags, and a run of spaces,
+        // line breaks or `&nbsp;` counts once. An excerpt with no text left
+        // gives way to the content, as the card's `bio` does.
+        $text    = static fn (string $column): string => "TRIM(REGEXP_REPLACE(
+                             REGEXP_REPLACE({$column}, '<[^>]*>', ''),
+                             '(&nbsp;|[[:space:]])+', ' '))";
+        $excerpt = $text('p.post_excerpt');
+        $content = $text('p.post_content');
+
         return "CASE
                 WHEN {$type} = %s
                      AND ({$quiet}) = 1
@@ -347,9 +356,7 @@ final class PublicIndexRepository
                     THEN 1
                 WHEN {$type} IN (%s, '')
                      AND COALESCE(rm.vote_count, 0) = 0
-                     AND CHAR_LENGTH(TRIM(REGEXP_REPLACE(
-                             COALESCE(NULLIF(TRIM(p.post_excerpt), ''), p.post_content, ''),
-                             '<[^>]*>', ''))) < %d
+                     AND CHAR_LENGTH(COALESCE(NULLIF({$excerpt}, ''), {$content}, '')) < %d
                     THEN 1
                 ELSE 0
             END";
