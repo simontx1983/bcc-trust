@@ -7,6 +7,8 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Support\ScoreState;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -34,6 +36,12 @@ final class PageDiscoveryActiveFirstIntegrationTest extends TestCase
     private const LOW  = 994100;
     private const HIGH = 994199;
 
+    /** Page ids of the named/unnamed tier fixtures, clear of the 994101.. block above. */
+    private const TIER_LOW = 994150;
+
+    /** Operator addresses of the tier fixtures' validators start with this (purged by it). */
+    private const TIER_ADDRESS = 'cosmosvaloper1tierfx';
+
     /** Read-model columns that make a page SCORED, alone (all but the score). */
     private const COUNTERS = [
         'vote_count', 'unique_voters', 'endorsement_count',
@@ -49,11 +57,20 @@ final class PageDiscoveryActiveFirstIntegrationTest extends TestCase
     /** @var list<string> labels of pages that must trail */
     private array $quiet = [];
 
+    /** @var array<string, int> label => page id, the named/unnamed tier fixtures */
+    private array $tierIds = [];
+
+    private int $chainId = 0;
+
     protected function setUp(): void
     {
         $this->ensureTables();
+        $chainId = ChainRepository::resolveIdAnyState('solana');
+        self::assertIsInt($chainId, 'the chain registry must be seeded');
+        $this->chainId = $chainId;
         $this->purge();
         $this->seed();
+        $this->seedTiers();
     }
 
     protected function tearDown(): void
@@ -174,14 +191,71 @@ final class PageDiscoveryActiveFirstIntegrationTest extends TestCase
         }
     }
 
+    // ── active first, named first inside it ─────────────────────────────
+
+    private const TIER_SEARCH = 'ActiveFirstTier';
+
+    /**
+     * Owner ruling: active first wins over named first. The list is
+     * 1) active named, 2) active unnamed, 3) quiet named, 4) quiet unnamed,
+     * and inside a tier the ranking, then the newest id.
+     *
+     * The fixtures tell the tier from the RANKING: both quiet pages carry
+     * confidence 1.0, so their ranking (about 25) is far above every active
+     * page's (1.5 at best, 0 for the follower-only one). A tier applied after
+     * the ranking would put the quiet pages first.
+     */
+    public function testActiveBeatsNamedAndTheTierBeatsTheRanking(): void
+    {
+        self::assertSame(
+            ['active_named_a', 'active_named_b', 'active_unnamed', 'quiet_named', 'quiet_unnamed_hi', 'quiet_unnamed_lo'],
+            $this->tierLabels(self::discover('trust', true, 50, 1, self::TIER_SEARCH)),
+            'active named, active unnamed, quiet named, quiet unnamed; the ranking inside each'
+        );
+    }
+
+    /** Same pages, no flag: F-560 exactly as before (named first, then ranking). */
+    public function testWithoutTheFlagNamedStillLeads(): void
+    {
+        self::assertSame(
+            ['quiet_named', 'active_named_a', 'active_named_b', 'quiet_unnamed_hi', 'active_unnamed', 'quiet_unnamed_lo'],
+            $this->tierLabels(self::discover('trust', false, 50, 1, self::TIER_SEARCH))
+        );
+    }
+
+    /** The ruling holds across page boundaries and for the blank sort. */
+    public function testTheFourTierOrderPagesStably(): void
+    {
+        $all = $this->tierLabels(self::discover('', true, 50, 1, self::TIER_SEARCH));
+        self::assertCount(6, $all);
+
+        $paged = [];
+        for ($page = 1; $page <= 3; $page++) {
+            $paged = array_merge($paged, $this->tierLabels(self::discover('trust', true, 2, $page, self::TIER_SEARCH)));
+        }
+        self::assertSame($all, $paged);
+        self::assertSame(6, self::discover('trust', true, 50, 1, self::TIER_SEARCH)['total'], 'reordered, never filtered');
+    }
+
+    /**
+     * @param array{rows: list<object>} $result
+     * @return list<string> tier fixture labels in listed order
+     */
+    private function tierLabels(array $result): array
+    {
+        $byId = array_flip($this->tierIds);
+
+        return array_map(static fn (object $row): string => (string) ($byId[(int) $row->ID] ?? 'unknown:' . $row->ID), $result['rows']);
+    }
+
     // ── fixtures ────────────────────────────────────────────────────────
 
     /** @return array{rows: list<object>, total: int, pages: int, page: int} */
-    private static function discover(string $sort, bool $quietLast, int $limit = 50, int $page = 1): array
+    private static function discover(string $sort, bool $quietLast, int $limit = 50, int $page = 1, string $search = 'ActiveFirstFixture'): array
     {
         // `search` pins the run to the fixture: other suites leave pages behind.
         return PageDiscoveryRepository::queryFromReadModel(
-            ['validator'], $sort, false, '', 0.0, false, 0, $limit, $page, 'ActiveFirstFixture',
+            ['validator'], $sort, false, '', 0.0, false, 0, $limit, $page, $search,
             false, '', '', null, [], [], [], [], $quietLast
         );
     }
@@ -291,7 +365,8 @@ final class PageDiscoveryActiveFirstIntegrationTest extends TestCase
             ['claimed', 'operator', 'verified'],
             ['claimed_creator', 'creator', 'verified'],
             ['claimed_pending', 'operator', 'pending'],
-            ['team_role_only', 'administrator', 'active'],
+            // VERIFIED, so only the role filter keeps it from leading.
+            ['team_role_only', 'administrator', 'verified'],
         ] as $n => [$label, $role, $status]) {
             self::assertNotFalse(
                 $wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
@@ -318,9 +393,74 @@ final class PageDiscoveryActiveFirstIntegrationTest extends TestCase
         );
     }
 
+    /**
+     * Six validator pages whose NAME and ACTIVITY are set independently.
+     * Ids rise in the order listed, dates likewise, so the newest-id tiebreak
+     * is the OPPOSITE of the expected ranking order wherever it could mask it.
+     */
+    private function seedTiers(): void
+    {
+        global $wpdb;
+
+        // label => [moniker, read-model columns]. A blank moniker is unnamed.
+        $pages = [
+            'active_named_a'   => ['Tier Alpha', ['endorsement_count' => 1]],
+            'active_named_b'   => ['Tier Beta', ['follower_count' => 1]],
+            'active_unnamed'   => ['', ['endorsement_count' => 1]],
+            'quiet_named'      => ['Tier Delta', ['confidence_score' => 1.00]],
+            'quiet_unnamed_hi' => ['', ['confidence_score' => 1.00]],
+            'quiet_unnamed_lo' => ['', []],
+        ];
+
+        $id  = self::TIER_LOW;
+        $day = 1;
+        foreach ($pages as $label => [$moniker, $columns]) {
+            $id++;
+            $day++;
+            $this->tierIds[$label] = $id;
+            self::assertNotFalse($wpdb->insert($wpdb->posts, [
+                'ID'          => $id,
+                'post_title'  => self::TIER_SEARCH . ' ' . $label,
+                'post_name'   => 'active-first-tier-' . $id,
+                'post_type'   => 'peepso-page',
+                'post_status' => 'publish',
+                'post_date'   => sprintf('2026-03-%02d 00:00:00', $day),
+            ]), 'tier page fixture: ' . $wpdb->last_error);
+            self::assertNotFalse(
+                $wpdb->insert(TableRegistry::pageReadModel(), ['page_id' => $id, 'page_type' => 'validator'] + $columns),
+                'tier read-model fixture: ' . $wpdb->last_error
+            );
+            self::assertNotFalse($wpdb->insert(ValidatorRepository::table(), [
+                'operator_address' => self::TIER_ADDRESS . $id,
+                'chain_id'         => $this->chainId,
+                'moniker'          => $moniker,
+                'status'           => 'active',
+                'expires_at'       => '2030-01-01 00:00:00',
+            ]), 'tier validator fixture: ' . $wpdb->last_error);
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, [
+                'post_id' => $id, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $wpdb->insert_id,
+            ]), 'tier meta fixture: ' . $wpdb->last_error);
+        }
+
+        // ⚠ Asserted, not assumed: the fixtures are what the names say.
+        self::assertSame(
+            3,
+            (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM `" . ValidatorRepository::table() . "` WHERE operator_address LIKE %s AND TRIM(moniker) = ''",
+                self::TIER_ADDRESS . '%'
+            )),
+            'fixture precondition: exactly three unnamed validators'
+        );
+    }
+
     private function purge(): void
     {
         global $wpdb;
+
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id BETWEEN %d AND %d", self::TIER_LOW, self::TIER_LOW + 49));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID BETWEEN %d AND %d", self::TIER_LOW, self::TIER_LOW + 49));
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . TableRegistry::pageReadModel() . '` WHERE page_id BETWEEN %d AND %d', self::TIER_LOW, self::TIER_LOW + 49));
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . ValidatorRepository::table() . '` WHERE operator_address LIKE %s', self::TIER_ADDRESS . '%'));
 
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID BETWEEN %d AND %d", self::LOW, self::HIGH));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . TableRegistry::pageReadModel() . '` WHERE page_id BETWEEN %d AND %d', self::LOW, self::HIGH));

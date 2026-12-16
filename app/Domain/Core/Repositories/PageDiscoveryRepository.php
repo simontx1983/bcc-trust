@@ -43,7 +43,9 @@ final class PageDiscoveryRepository
      * any page that is not a validator's.
      *
      * Both discovery lists order by it FIRST, so named validators lead under
-     * every sort. Without it, unnamed validators tied under every sort, and
+     * every sort. The one exception is Explore's validator list under its
+     * default ranking (`quiet_last`): there the active-first tier (quietSql())
+     * leads, and this key orders inside each tier. Without it, unnamed validators tied under every sort, and
      * the `p.ID DESC` tiebreak handed the tie to the newest pages: the
      * Solana mints.
      *
@@ -68,9 +70,10 @@ final class PageDiscoveryRepository
 
     /**
      * 1 for a page with nothing to show for itself, 0 for every other page.
-     * The Explore validator list orders by it right after the named-first key
+     * The Explore validator list orders by it BEFORE the named-first key
      * (see {@see self::queryFromReadModel()}'s `$quiet_last`), so a page
-     * somebody has scored, claimed or watched leads the pages nobody has.
+     * somebody has scored, claimed or watched leads the pages nobody has,
+     * named or not; the named-first key then orders inside each tier.
      *
      * A page is ACTIVE (0) when ANY of:
      *   - it is SCORED, by exactly the rule of
@@ -463,9 +466,11 @@ final class PageDiscoveryRepository
 
         // Active-first (Explore's validator list): a page with a score,
         // a claim or a follower leads the pages with none, under the
-        // DEFAULT ranking only. Every chosen sort keeps its meaning, so the
-        // tier is not applied to them. Its placeholders bind after the
-        // WHERE's and before the sort's (it sits first in the ORDER BY).
+        // DEFAULT ranking only, and it leads BEFORE the F-560 named-first
+        // key: active named, active unnamed, quiet named, quiet unnamed.
+        // Every chosen sort keeps its meaning, so the tier is not applied
+        // to them. Its placeholders bind after the WHERE's and before the
+        // sort's (it sits first in the ORDER BY).
         $quiet_params = [];
         $quiet_first  = ($quiet_last && ($sort === 'trust' || $sort === ''))
             ? self::quietSql($quiet_params) . ' ASC, '
@@ -481,10 +486,10 @@ final class PageDiscoveryRepository
             INNER JOIN {$rm_table} rm ON rm.page_id = p.ID
             {$chain_joins}
             WHERE {$where_clause}
-            ORDER BY {$unnamed_first}, {$quiet_first}{$orderby}, p.ID DESC
+            ORDER BY {$quiet_first}{$unnamed_first}, {$orderby}, p.ID DESC
             LIMIT %d OFFSET %d";
-        // F-560: named validators first (unnamedValidatorSql()), then, when
-        // asked, active pages before quiet ones (quietSql()), then the
+        // When asked: active pages before quiet ones (quietSql()). Then
+        // F-560: named validators first (unnamedValidatorSql()), then the
         // chosen sort, then the tiebreak.
         // F-143: `p.ID DESC` is the unique tiebreak. Every sort key above
         // (counts, post_date, stake, the ranking expression) can tie, and

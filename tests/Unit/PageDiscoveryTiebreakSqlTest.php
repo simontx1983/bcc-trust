@@ -562,14 +562,30 @@ namespace BCC\Trust\Core\Tests\Unit {
             }
         }
 
-        /** With the flag, the default ranking is ordered: unnamed key, quiet tier, ranking, tiebreak. */
-        public function testTheQuietTierSitsBetweenTheNamedKeyAndTheRanking(): void
+        /**
+         * With the flag, the default ranking is ordered: quiet tier, THEN the
+         * named-first key, ranking, tiebreak (owner ruling: active first wins
+         * over named first, only for this list).
+         */
+        public function testTheQuietTierLeadsAndTheNamedKeyOrdersInsideIt(): void
         {
             foreach (['trust', ''] as $sort) {
                 $sql = self::quietMain($sort, true);
                 self::assertMatchesRegularExpression(
-                    '/ORDER BY COALESCE\(\(.+?\), 0\) ASC,\s+CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
+                    '/ORDER BY CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
                     trim($sql),
+                    "sort '{$sort}'"
+                );
+            }
+        }
+
+        /** Without the flag the named-first key is still the FIRST key: F-560 is untouched. */
+        public function testWithoutTheFlagTheNamedKeyStillLeads(): void
+        {
+            foreach (['trust', '', 'newest'] as $sort) {
+                self::assertMatchesRegularExpression(
+                    '/ORDER BY COALESCE\(\(.+?\), 0\) ASC,\s+\S/s',
+                    self::quietMain($sort, false),
                     "sort '{$sort}'"
                 );
             }
