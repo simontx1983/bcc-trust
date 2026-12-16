@@ -36,11 +36,15 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             $next = 0;
 
             return (string) preg_replace_callback(
-                '/%[ds]/',
+                '/%[dsf]/',
                 static function (array $m) use (&$next, $args): string {
                     $value = $args[$next++] ?? '';
 
-                    return $m[0] === '%d' ? (string) (int) $value : "'" . addslashes((string) $value) . "'";
+                    return match ($m[0]) {
+                        '%d'    => (string) (int) $value,
+                        '%f'    => sprintf('%F', (float) $value),
+                        default => "'" . addslashes((string) $value) . "'",
+                    };
                 },
                 $query
             );

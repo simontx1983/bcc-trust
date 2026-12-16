@@ -730,6 +730,8 @@ class ChainRefreshService
                             }
                             if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
                                 ValidatorIndexCleanRuns::record($chainId, $runAt);
+                                // The chain's cached figures and neighbours are read again.
+                                ValidatorPageFacts::bumpGeneration();
                             } else {
                                 \BCC\Core\Log\Logger::warning('[Onchain] Could not stamp last_indexed_at for ' . $chain->name . '; this run is not counted as a clean run.');
                             }
