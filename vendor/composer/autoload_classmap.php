@@ -658,6 +658,7 @@ return array(
     'BCC\\Trust\\Onchain\\Support\\RelationshipLogAnchor' => $baseDir . '/app/Domain/Onchain/Support/RelationshipLogAnchor.php',
     'BCC\\Trust\\Onchain\\Support\\RelationshipLogHasher' => $baseDir . '/app/Domain/Onchain/Support/RelationshipLogHasher.php',
     'BCC\\Trust\\Onchain\\Support\\SolanaEndpoints' => $baseDir . '/app/Domain/Onchain/Support/SolanaEndpoints.php',
+    'BCC\\Trust\\Onchain\\Support\\SolanaValidatorNames' => $baseDir . '/app/Domain/Onchain/Support/SolanaValidatorNames.php',
     'BCC\\Trust\\Onchain\\Support\\StakeAmount' => $baseDir . '/app/Domain/Onchain/Support/StakeAmount.php',
     'BCC\\Trust\\Onchain\\Support\\ValidatorIndexCleanRuns' => $baseDir . '/app/Domain/Onchain/Support/ValidatorIndexCleanRuns.php',
     'BCC\\Trust\\Onchain\\Support\\ValidatorStatusProjection' => $baseDir . '/app/Domain/Onchain/Support/ValidatorStatusProjection.php',
