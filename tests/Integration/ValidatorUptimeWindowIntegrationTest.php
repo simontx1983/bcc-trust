@@ -123,7 +123,10 @@ final class ValidatorUptimeWindowIntegrationTest extends TestCase
         $old = gmdate('Y-m-d H:i:s', time() - 10 * DAY_IN_SECONDS);
         $this->set("uptime_at = '{$old}', fetched_at = '{$old}'");
 
-        self::assertTrue(ValidatorRepository::enrichByOperator(['operator_address' => self::ADDR, 'chain_id' => $this->chainId], 3600));
+        self::assertTrue(ValidatorRepository::enrichByOperator(
+            ['operator_address' => self::ADDR, 'chain_id' => $this->chainId, 'status' => 'active'],
+            3600
+        ));
         ValidatorRepository::bulkUpsert([$this->indexed(200.0)], 3600);
 
         self::assertSame(['99.87', '80000', '104'], $this->figure());

@@ -755,6 +755,15 @@ final class ValidatorRepository
             }
         }
 
+        foreach (self::uptimeColumns($data, current_time('mysql', true)) as $col => $val) {
+            if ($val === null) {
+                $sets[] = "{$col} = NULL";
+                continue;
+            }
+            $sets[]   = "{$col} = %s";
+            $params[] = $val;
+        }
+
         if (empty($sets)) {
             return false;
         }
@@ -771,15 +780,6 @@ final class ValidatorRepository
         if (self::countWasRead($data)) {
             $sets[]   = 'delegator_count_at = %s';
             $params[] = current_time('mysql', true);
-        }
-
-        foreach (self::uptimeColumns($data, current_time('mysql', true)) as $col => $val) {
-            if ($val === null) {
-                $sets[] = "{$col} = NULL";
-                continue;
-            }
-            $sets[]   = "{$col} = %s";
-            $params[] = $val;
         }
 
         // Always update timestamps.
