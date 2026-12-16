@@ -207,6 +207,12 @@ function bcc_trust_render_moderation(): void {
     $mod = \BCC\Trust\Core\Plugin::instance()->moderationService();
 
     $post_actions = [
+        'hide_operator_profile' => static function () use ( $mod ) {
+            $mod->setOperatorProfileHidden( absint( $_POST['user_id'] ?? 0 ), true );
+        },
+        'show_operator_profile' => static function () use ( $mod ) {
+            $mod->setOperatorProfileHidden( absint( $_POST['user_id'] ?? 0 ), false );
+        },
         'suspend_user'       => static function () use ( $mod ) {
             $userId = absint( $_POST['user_id'] ?? 0 );
             // F-315 (L1): WordPress slashes $_POST, so "don't" was stored as

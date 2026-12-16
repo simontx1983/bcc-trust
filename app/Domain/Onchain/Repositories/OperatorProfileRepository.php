@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Repositories\UserInfoRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -41,6 +42,7 @@ final class OperatorProfileRepository
         'discord_url',
         'telegram_url',
         'logo_attachment_id',
+        'hidden_at',
         'updated_at',
     ];
 
@@ -66,6 +68,7 @@ final class OperatorProfileRepository
      *   discord_url: string,
      *   telegram_url: string,
      *   logo_attachment_id: int|null,
+     *   hidden_at: string|null,
      *   updated_at: string
      * }|null
      */
@@ -139,6 +142,11 @@ final class OperatorProfileRepository
      * unclaimed pages are omitted. The page/user pairs are bounded by the
      * page-card caller (at most 50) and rechecked in the SQL predicates.
      *
+     * ⚠ THE ONE PUBLIC READ, so both take-downs live here. An operator staff
+     * have hidden, or who is suspended, is left out whole (name, logo, links
+     * and text, shared and per page). If either fact cannot be read, nothing
+     * is returned: a withheld profile must never show because a query failed.
+     *
      * @param array<int, array{state: string, user_id: int|null}> $operators
      * @return array<int, array{
      *   brand_name: string,
@@ -187,11 +195,27 @@ final class OperatorProfileRepository
                   LIMIT %d",
                 ...array_merge($profileIds, [count($profileIds)])
             ));
+            if ((string) $wpdb->last_error !== '') {
+                return [];
+            }
 
             foreach ($profileRows ?: [] as $row) {
                 $profile = self::shapeProfile($row);
                 $profiles[$profile['user_id']] = $profile;
             }
+        }
+
+        $suspended = (new UserInfoRepository())->suspendedAmongOrUnknown(array_keys($userIds));
+        if ($suspended === null) {
+            return [];
+        }
+        foreach ($pairs as $pageId => $userId) {
+            if (in_array($userId, $suspended, true) || ($profiles[$userId]['hidden_at'] ?? null) !== null) {
+                unset($pairs[$pageId]);
+            }
+        }
+        if ($pairs === []) {
+            return [];
         }
 
         $overrides = [];
@@ -408,6 +432,51 @@ final class OperatorProfileRepository
         return $wpdb->query($sql) !== false;
     }
 
+    /**
+     * Staff take-down: everything this operator wrote leaves the public pages
+     * until {@see unhide()}. Nothing is changed or deleted, the operator can
+     * keep editing, and no operator write touches this column. An operator
+     * with page overrides only gets an empty shared row to carry it.
+     */
+    public function hide(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = TableRegistry::operatorProfiles();
+        if (!TableRegistry::exists($table)) {
+            return false;
+        }
+
+        return $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$table} (user_id, bio, created_at, updated_at, hidden_at)
+             VALUES (%d, '', UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())
+             ON DUPLICATE KEY UPDATE hidden_at = COALESCE(hidden_at, VALUES(hidden_at))",
+            $userId
+        )) !== false;
+    }
+
+    /** End a staff take-down. What the operator has saved now is what shows. */
+    public function unhide(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = TableRegistry::operatorProfiles();
+        if (!TableRegistry::exists($table)) {
+            return false;
+        }
+
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET hidden_at = NULL WHERE user_id = %d",
+            $userId
+        )) !== false;
+    }
+
     public function deletePageOverrides(int $pageId): bool
     {
         if ($pageId <= 0) {
@@ -426,7 +495,6 @@ final class OperatorProfileRepository
         ) !== false;
     }
 
-    /** @return array{user_id: int, brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null, updated_at: string} */
     /**
      * Per-page override wins when set; a null override inherits the shared
      * value; absent shared value is the empty string.
@@ -456,6 +524,7 @@ final class OperatorProfileRepository
      *     discord_url: string,
      *     telegram_url: string,
      *     logo_attachment_id: int|null,
+     *     hidden_at: string|null,
      *     updated_at: string
      * }
      */
@@ -474,6 +543,9 @@ final class OperatorProfileRepository
             'discord_url'        => (string) ($row->discord_url ?? ''),
             'telegram_url'       => (string) ($row->telegram_url ?? ''),
             'logo_attachment_id' => $attachmentId,
+            'hidden_at'          => isset($row->hidden_at) && (string) $row->hidden_at !== ''
+                ? (string) $row->hidden_at
+                : null,
             'updated_at'         => (string) ($row->updated_at ?? ''),
         ];
     }

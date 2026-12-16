@@ -1,0 +1,189 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Onchain\Tests\Unit;
+
+use BCC\Trust\Core\Services\Admin\ModerationService;
+use BCC\Trust\Onchain\REST\OperatorProfileEndpoint;
+use PHPUnit\Framework\Attributes\CoversNothing;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+
+/**
+ * The operator-profile take-down outside the SQL: what the operator is told,
+ * what the staff action writes to the admin log, and what wp-admin shows.
+ */
+#[CoversNothing]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class OperatorProfileTakedownTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        require_once __DIR__ . '/../Stubs/operator-profile-takedown-stubs.php';
+    }
+
+    /** @return array<string, mixed> */
+    private static function profile(?string $hiddenAt = null): array
+    {
+        return [
+            'user_id'            => 7,
+            'brand_name'         => '<b>Brand</b>',
+            'bio'                => '<script>alert(1)</script>',
+            'website_url'        => 'https://op.example/?a=1&b="2"',
+            'x_url'              => '',
+            'discord_url'        => '',
+            'telegram_url'       => '',
+            'logo_attachment_id' => 4242,
+            'hidden_at'          => $hiddenAt,
+            'updated_at'         => '2026-12-01 00:00:00',
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function read(): array
+    {
+        $response = (new OperatorProfileEndpoint())->get(new \WP_REST_Request());
+        self::assertSame(200, $response->status);
+
+        return $response->data;
+    }
+
+    // ── What the operator is told ───────────────────────────────────────
+
+    public function testAHiddenOperatorSeesTheirSavedValuesAndCanStillEdit(): void
+    {
+        \TakedownWorld::$profile = self::profile('2026-12-10 08:30:00');
+        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1]];
+
+        $data = $this->read();
+
+        self::assertSame('2026-12-10T08:30:00Z', $data['hidden_at']);
+        self::assertSame(['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], $data['permissions']['can_edit']);
+        self::assertSame('<script>alert(1)</script>', $data['profile']['bio']);
+        self::assertArrayNotHasKey('hidden_at', $data['profile']);
+        self::assertSame('<script>alert(1)</script>', $data['pages'][0]['effective']['bio']);
+    }
+
+    public function testAProfileThatIsNotHiddenHasNoHiddenTime(): void
+    {
+        \TakedownWorld::$profile = self::profile();
+        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1]];
+
+        self::assertNull($this->read()['hidden_at']);
+    }
+
+    public function testASuspendedOperatorIsToldTheyCannotEdit(): void
+    {
+        \TakedownWorld::$suspended = true;
+        \TakedownWorld::$claims    = [(object) ['page_id' => 5, 'validator_id' => 1]];
+
+        self::assertSame(
+            ['allowed' => false, 'unlock_hint' => 'Your account is suspended.', 'reason_code' => 'suspended'],
+            $this->read()['permissions']['can_edit']
+        );
+    }
+
+    public function testAMemberWithNoVerifiedValidatorCannotEdit(): void
+    {
+        $canEdit = $this->read()['permissions']['can_edit'];
+
+        self::assertFalse($canEdit['allowed']);
+        self::assertSame('not_operator', $canEdit['reason_code']);
+    }
+
+    // ── The staff action and its log ────────────────────────────────────
+
+    /** @return array{success: bool, message: string} */
+    private function staff(int $userId, bool $hidden): array
+    {
+        $service = (new ReflectionClass(ModerationService::class))->newInstanceWithoutConstructor();
+        ob_start();
+        try {
+            return $service->setOperatorProfileHidden($userId, $hidden);
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function testHidingAndShowingEachLogWhoDidIt(): void
+    {
+        self::assertTrue($this->staff(7, true)['success']);
+        self::assertTrue($this->staff(7, false)['success']);
+
+        self::assertSame([['hide', 7], ['unhide', 7]], \TakedownWorld::$writes);
+        self::assertSame(
+            ['admin_hide_operator_profile', 'admin_show_operator_profile'],
+            array_column(\TakedownWorld::$audit, 'action')
+        );
+        foreach (\TakedownWorld::$audit as $entry) {
+            self::assertSame(7, $entry['target']);
+            self::assertSame('user', $entry['type']);
+            self::assertSame(99, $entry['meta']['admin_id']);
+            self::assertSame('A Staff Member', $entry['meta']['admin_name']);
+        }
+    }
+
+    public function testAFailedWriteIsReportedAndNotLogged(): void
+    {
+        \TakedownWorld::$writeFails = true;
+
+        self::assertFalse($this->staff(7, true)['success']);
+        self::assertFalse($this->staff(0, true)['success']);
+        self::assertSame([], \TakedownWorld::$audit);
+    }
+
+    // ── The wp-admin panel ──────────────────────────────────────────────
+
+    /**
+     * @param array<string, mixed>|null              $profile
+     * @param array<int, array<string, string|null>> $overrides
+     */
+    private function panel(?array $profile, array $overrides = [], bool $suspended = false): string
+    {
+        require_once dirname(__DIR__, 2) . '/includes/admin/moderation-user.php';
+        ob_start();
+        bcc_trust_render_operator_profile_panel(7, $profile, $overrides, $suspended);
+
+        return (string) ob_get_clean();
+    }
+
+    public function testTheSavedTextIsShownEscaped(): void
+    {
+        $html = $this->panel(self::profile(), [5 => ['bio' => '<img src=x onerror=alert(2)>', 'brand_name' => null]]);
+
+        self::assertStringNotContainsString('<script>', $html);
+        self::assertStringNotContainsString('<img src=x', $html);
+        self::assertStringNotContainsString('<b>Brand', $html);
+        self::assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
+        self::assertStringContainsString('&lt;img src=x onerror=alert(2)&gt;', $html);
+        self::assertStringContainsString('Description on page 5', $html);
+        self::assertStringNotContainsString('Name on page 5', $html, 'an inherited field is not an override');
+        self::assertStringContainsString('https://bcc.test/logo-4242.png', $html);
+    }
+
+    public function testTheButtonMatchesTheState(): void
+    {
+        $showing = $this->panel(self::profile());
+        self::assertStringContainsString('name="hide_operator_profile"', $showing);
+        self::assertStringNotContainsString('name="show_operator_profile"', $showing);
+        self::assertStringContainsString('value="bcc_trust_moderation"', $showing);
+
+        $hidden = $this->panel(self::profile('2026-12-10 08:30:00'));
+        self::assertStringContainsString('name="show_operator_profile"', $hidden);
+        self::assertStringNotContainsString('name="hide_operator_profile"', $hidden);
+        self::assertStringContainsString('Hidden by staff since 2026-12-10 08:30:00 UTC', $hidden);
+        self::assertStringContainsString('&lt;script&gt;', $hidden, 'the current text stays visible to staff while hidden');
+
+        self::assertStringContainsString('while this account is suspended', $this->panel(self::profile(), [], true));
+    }
+
+    public function testAMemberWithNoOperatorProfileGetsNoPanel(): void
+    {
+        self::assertSame('', $this->panel(null));
+    }
+}
