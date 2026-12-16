@@ -351,6 +351,5 @@ final class ValidatorPageFacts
     public static function bumpGeneration(): void
     {
         CacheGeneration::bump(self::GEN_KEY, self::CACHE_GROUP);
-        MultiChainOperators::forget();
     }
 }

@@ -9,8 +9,6 @@ use BCC\Trust\Core\Repositories\PublicIndexRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
-use BCC\Trust\Onchain\REST\MultiChainOperatorsEndpoint;
-use BCC\Trust\Onchain\Services\MultiChainOperators;
 use BCC\Trust\Onchain\Services\ValidatorPageFacts;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
@@ -21,8 +19,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * The facts a validator page links out to, on REAL ROWS: its chain, the
  * chain's middle values, the neighbours by stake, the same operator's pages
- * on other chains, the `indexable` flag against the sitemap's own list, and
- * the homepage's "on several chains" read.
+ * on other chains, and the `indexable` flag against the sitemap's own list.
  *
  * Every exclusion has its own seeded row, and every "kept out" case has a
  * control that brings it back. A hidden row (the card's own projection rule)
@@ -36,7 +33,6 @@ use PHPUnit\Framework\TestCase;
 #[Group('mariadb')]
 #[CoversClass(ValidatorPageFacts::class)]
 #[CoversClass(PublicIndexRepository::class)]
-#[CoversClass(MultiChainOperators::class)]
 final class ValidatorSeoFactsIntegrationTest extends TestCase
 {
     private const FIRST_PAGE = 995100;
@@ -63,13 +59,6 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         $this->purge();
         // A fresh cache generation for every test: the chain rows are cached.
         ValidatorPageFacts::bumpGeneration();
-
-        if (!class_exists('WP_REST_Response', false)) {
-            eval('class WP_REST_Response { public array $headers = []; public function __construct(public $data = null, public int $status = 200) {} public function get_data() { return $this->data; } public function get_status(): int { return $this->status; } public function header(string $k, string $v): void { $this->headers[$k] = $v; } }');
-        }
-        if (!class_exists('WP_REST_Request', false)) {
-            eval('class WP_REST_Request {}');
-        }
     }
 
     protected function tearDown(): void
@@ -439,6 +428,25 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         self::assertNotContains($this->pages['v_named'], $ids);
     }
 
+    /**
+     * The card is served for a secret page to its author and members, so the
+     * flag has to answer for itself there.
+     */
+    public function testAPageTheSitemapCannotListIsNotIndexable(): void
+    {
+        $this->seedIndexableCases();
+        $index = new PublicIndexRepository(new UserInfoRepository());
+
+        self::assertTrue($index->pageIsIndexable($this->pages['v_named']), 'the control: listable and named');
+        self::assertTrue($index->pageIsIndexable($this->pages['p_long']), 'the control: listable and described');
+
+        update_post_meta($this->pages['v_named'], 'peepso_page_privacy', '2');
+        self::assertFalse($index->pageIsIndexable($this->pages['v_named']), 'a secret page');
+
+        $this->setPageStatus('p_long', 'draft');
+        self::assertFalse($index->pageIsIndexable($this->pages['p_long']), 'a draft');
+    }
+
     public function testAFailedReadIsNullNeverFalse(): void
     {
         $this->seedIndexableCases();
@@ -452,98 +460,6 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
 
         $GLOBALS['wpdb']->clearFaultInjection();
         self::assertFalse($index->pageIsIndexable($this->pages['v_quiet_unnamed']));
-    }
-
-    // ══════════════════════════════════════════════════════════════
-    // "On several chains"
-    // ══════════════════════════════════════════════════════════════
-
-    public function testTheOperatorsListGroupsByNameAndCodeMostChainsFirstThenAlphabetical(): void
-    {
-        $chains = [];
-        foreach (['a', 'b', 'c', 'd'] as $slug) {
-            $chains[$slug] = $this->chain('seo-op-' . $slug, 'Seo Op ' . strtoupper($slug), 'cosmos', true);
-        }
-        $stale = $this->chain('seo-op-stale', 'Seo Op Stale', 'cosmos', false);
-
-        // Zed: three chains. Then Alpha Two, Beta, Gamma: two each, alphabetical.
-        foreach (['a', 'b', 'c'] as $slug) {
-            $this->operatorPage('zed_' . $slug, $chains[$slug], 'Zed', 'ID-ZED');
-        }
-        foreach (['Gamma', 'Beta', 'Alpha Two'] as $name) {
-            foreach (['a', 'b'] as $slug) {
-                $this->operatorPage($name . $slug, $chains[$slug], $name, 'ID-' . $name);
-            }
-        }
-        // One chain only: not "several".
-        $this->operatorPage('solo', $chains['a'], 'Solo', 'ID-SOLO');
-        // The same name with a different code is two operators, each on one chain.
-        $this->operatorPage('twin_a', $chains['a'], 'Twin', 'ID-TWIN-1');
-        $this->operatorPage('twin_b', $chains['b'], 'Twin', 'ID-TWIN-2');
-        // A second chain only a stale chain's hidden row supplies: not several.
-        $this->operatorPage('ghost_a', $chains['a'], 'Ghost', 'ID-GHOST');
-        $this->operatorPage('ghost_s', $stale, 'Ghost', 'ID-GHOST');
-        // A second chain with no public page: not several.
-        $this->operatorPage('half_a', $chains['a'], 'Half', 'ID-HALF');
-        $this->operatorPage('half_b', $chains['b'], 'Half', 'ID-HALF', draft: true);
-        // A placeholder name never groups.
-        $this->operatorPage('ph_a', $chains['a'], 'seoph-x', 'ID-PH', address: 'seoph-x');
-        $this->operatorPage('ph_b', $chains['b'], 'seoph-x', 'ID-PH', address: 'seoph-x');
-        // Not active: not listed.
-        $this->operatorPage('off_a', $chains['a'], 'Offline', 'ID-OFF');
-        $this->operatorPage('off_b', $chains['b'], 'Offline', 'ID-OFF', status: 'jailed');
-
-        $list = MultiChainOperators::list();
-
-        self::assertNotNull($list);
-        self::assertSame(['Zed', 'Alpha Two', 'Beta', 'Gamma'], array_column($list, 'name'));
-        self::assertCount(3, $list[0]['pages']);
-        self::assertSame(['Seo Op A', 'Seo Op B', 'Seo Op C'], array_map(static fn (array $p): string => $p['chain']['name'], $list[0]['pages']));
-        self::assertSame(
-            ['chain' => ['slug' => 'seo-op-a', 'name' => 'Seo Op A'], 'url' => '/v/' . $this->slug('zed_a')],
-            $list[0]['pages'][0]
-        );
-        // A fact, not a ranking: nothing but a name and links.
-        self::assertSame(['name', 'pages'], array_keys($list[0]));
-    }
-
-    public function testTheOperatorsListIsCappedAtSix(): void
-    {
-        $a = $this->chain('seo-op-a', 'Seo Op A', 'cosmos', true);
-        $b = $this->chain('seo-op-b', 'Seo Op B', 'cosmos', true);
-        foreach (range(1, 8) as $n) {
-            $name = 'Operator ' . $n;
-            $this->operatorPage('cap_a' . $n, $a, $name, 'ID-CAP-' . $n);
-            $this->operatorPage('cap_b' . $n, $b, $name, 'ID-CAP-' . $n);
-        }
-
-        $list = MultiChainOperators::list();
-
-        self::assertNotNull($list);
-        self::assertSame(
-            ['Operator 1', 'Operator 2', 'Operator 3', 'Operator 4', 'Operator 5', 'Operator 6'],
-            array_column($list, 'name')
-        );
-    }
-
-    public function testNobodyOnSeveralChainsIsAnEmptyListAndAFailedReadIsAnErrorNotAnEmptyList(): void
-    {
-        self::assertSame([], MultiChainOperators::list(), 'a successful read of nothing is an empty list');
-
-        $endpoint = new MultiChainOperatorsEndpoint();
-        $ok       = $endpoint->handle(new \WP_REST_Request());
-        self::assertSame(200, $ok->get_status());
-        self::assertSame('public, max-age=3600', $ok->headers['Cache-Control']);
-        self::assertSame([], $ok->get_data()['data']['items']);
-
-        MultiChainOperators::forget();
-        $GLOBALS['wpdb']->failQueriesMatching = '/v\.identity IS NOT NULL/';
-        self::assertNull(MultiChainOperators::list());
-        $failed = $endpoint->handle(new \WP_REST_Request());
-        self::assertSame(503, $failed->get_status(), 'the homepage leaves the section out on an error');
-        self::assertSame('bcc_unavailable', $failed->get_data()['error']['code']);
-        self::assertSame('no-store', $failed->headers['Cache-Control']);
-        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault must have fired');
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -686,12 +602,6 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         $this->readModel($pageId, $type, $votes);
     }
 
-    private function operatorPage(string $label, int $chainId, string $name, string $identity, string $status = 'active', bool $draft = false, ?string $address = null): void
-    {
-        $this->validator($label, $chainId, $name, $status, identity: $identity, address: $address);
-        $this->page($label, $this->validators[$label], status: $draft ? 'draft' : 'publish');
-    }
-
     private function slug(string $label): string
     {
         return 'seo-' . $this->pages[$label];
@@ -749,7 +659,6 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         }
         $wpdb->query("DELETE FROM `{$chains}` WHERE slug LIKE 'seo-%'");
         delete_option(ValidatorIndexCleanRuns::OPTION);
-        MultiChainOperators::forget();
         $this->validators = [];
         $this->pages      = [];
         $this->nextPage   = self::FIRST_PAGE;

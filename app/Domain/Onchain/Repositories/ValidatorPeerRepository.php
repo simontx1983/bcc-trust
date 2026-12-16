@@ -36,9 +36,6 @@ final class ValidatorPeerRepository
     /** Same-name validators read for one operator. */
     public const MAX_SAME_NAME = 50;
 
-    /** Validators with a name and an identity code, read for the operators list. */
-    public const MAX_IDENTITY_ROWS = 6000;
-
     /** Validator ids resolved to pages per statement. */
     public const MAX_PAGE_LOOKUP = 100;
 
@@ -167,46 +164,6 @@ final class ValidatorPeerRepository
             __FUNCTION__,
             true
         );
-
-        return $rows;
-    }
-
-    /**
-     * Every active validator with a real name and a non-empty identity code,
-     * with its chain: the input to "on several chains". The caller drops the
-     * rows the projection hides and groups the rest.
-     *
-     * @return list<object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, last_indexed_at: string|null, chain_slug: string, chain_name: string}>
-     * @throws RepositoryReadFailure
-     */
-    public static function namedWithIdentity(): array
-    {
-        global $wpdb;
-        $table   = DB::table('onchain_validators');
-        $chains  = DB::table('chains');
-        $unnamed = PageDiscoveryRepository::unnamedMonikerSql('v');
-
-        /** @var list<object{id: string, chain_id: string, moniker: string|null, identity: string|null, status: string, last_indexed_at: string|null, chain_slug: string, chain_name: string}> $rows */
-        $rows = self::runRead(
-            (string) $wpdb->prepare(
-                "SELECT v.id, v.chain_id, v.moniker, v.identity, v.status,
-                        v.last_indexed_at, c.slug AS chain_slug, c.name AS chain_name
-                   FROM {$table} v
-                  INNER JOIN {$chains} c ON c.id = v.chain_id
-                  WHERE v.identity IS NOT NULL
-                    AND v.identity <> ''
-                    AND v.status = 'active'
-                    AND NOT ({$unnamed})
-                  LIMIT %d",
-                self::MAX_IDENTITY_ROWS + 1
-            ),
-            __FUNCTION__,
-            true
-        );
-
-        if (count($rows) > self::MAX_IDENTITY_ROWS) {
-            throw new RepositoryReadFailure(static::class, __FUNCTION__, 'more named validators than the read bound');
-        }
 
         return $rows;
     }

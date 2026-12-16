@@ -1504,7 +1504,6 @@ final class Plugin
         \BCC\Trust\Core\REST\ValidatorTeamEndpoint::register();
         // Shared operator profile editor and per-validator overrides.
         \BCC\Trust\Onchain\REST\OperatorProfileEndpoint::register();
-        \BCC\Trust\Onchain\REST\MultiChainOperatorsEndpoint::register();
 
         // V1 contract: paginated Halls catalog + viewer membership (§4.7)
         \BCC\Trust\Core\REST\HallsEndpoint::register();

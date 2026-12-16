@@ -256,13 +256,20 @@ final class PublicIndexRepository
         $ruleParams = [];
         $notIndexed = self::notIndexableSql($ruleParams);
 
+        // A page the sitemap cannot list at all (not published, secret) is
+        // not indexable either. The author and members of a secret page are
+        // served its card.
+        $listable = PeepSoPageRepository::listablePageSql('p.ID');
+
         $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
-            "SELECT ({$notIndexed}) AS kept_out
+            "SELECT CASE WHEN p.post_status = %s AND {$listable}
+                         THEN ({$notIndexed})
+                         ELSE 1 END AS kept_out
                FROM {$wpdb->posts} p
                LEFT JOIN {$rmTable} rm ON rm.page_id = p.ID
               WHERE p.ID = %d
               LIMIT 1",
-            ...array_merge($ruleParams, [$pageId])
+            ...array_merge([self::POST_STATUS], $ruleParams, [$pageId])
         ));
         if ($rows === null || !isset($rows[0]['kept_out'])) {
             return null;
