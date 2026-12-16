@@ -18,7 +18,9 @@ if (!defined('ABSPATH')) {
  *
  * Units: `uptime_30d` and `commission_rate` are DECIMAL(5,2) percents in the
  * table ("98.73"); they leave here as 0..1 ratios, so no client has to
- * remember the convention. Stakes are DECIMAL(30,8) and stay strings to keep
+ * remember the convention. Which signing figure may be shown at all, and the
+ * block counts that go with it, is
+ * {@see ValidatorStatusProjection::servedUptime()}'s decision. Stakes are DECIMAL(30,8) and stay strings to keep
  * Cosmos token precision. When the stored row is hidden by the projection the
  * status reads `unknown` and the rank, stake and delegator figures are null,
  * because they are only written on rows the index returns. An `inactive` or
@@ -29,6 +31,10 @@ if (!defined('ABSPATH')) {
  *     chain_id: int|numeric-string,
  *     last_indexed_at: string|null,
  *     uptime_30d: string|null,
+ *     chain_type?: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -40,6 +46,8 @@ if (!defined('ABSPATH')) {
  * @phpstan-type Signals array{
  *     status: string,
  *     uptime_30d: float|null,
+ *     uptime_window_blocks: int|null,
+ *     uptime_missed_blocks: int|null,
  *     commission_rate: float|null,
  *     voting_power_rank: int|null,
  *     total_stake: string|null,
@@ -57,7 +65,6 @@ final class ValidatorSignalsComposer
      */
     public static function compose(object $row): array
     {
-        $uptime = $row->uptime_30d !== null ? (float) $row->uptime_30d / 100.0 : null;
         $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
 
         // F-584: the status reads `unknown` while the chain has stopped
@@ -67,15 +74,19 @@ final class ValidatorSignalsComposer
         // the same decision serves them as null.
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
 
-        // Only the active set is ranked. The index run does not return a
-        // validator once it is inactive or jailed, so a stored rank is left
-        // over. A stored `unknown` is not a statement that it left the set,
-        // so it keeps its rank.
+        $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
+
+        // An `inactive` or `jailed` validator is shown without a rank,
+        // whatever its row holds. A stored `unknown` does not say it left the
+        // set, so it keeps its rank.
         $leftTheSet = in_array((string) $row->status, ['inactive', 'jailed'], true);
 
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
-            'uptime_30d'        => $uptime,
+            'uptime_30d'        => $signed['percent'] !== null ? $signed['percent'] / 100.0 : null,
+            // Cosmos: the blocks that figure covers, and how many were missed.
+            'uptime_window_blocks' => $signed['window_blocks'],
+            'uptime_missed_blocks' => $signed['missed_blocks'],
             'commission_rate'   => $comm,
             'voting_power_rank' => !$hidden && !$leftTheSet && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             'total_stake'       => $hidden ? null : $row->total_stake,

@@ -65,6 +65,7 @@ use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\ValidatorPageFacts;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
@@ -154,7 +155,8 @@ final class CardViewService
         private readonly NewEntityReputationVelocityCap $newEntityVelocityCap,
         private readonly DivergenceStateClassifier $divergenceClassifier,
         private readonly UserViewService $userViewService,
-        private ?ViewerWatchResolver $viewerWatchResolver = null
+        private ?ViewerWatchResolver $viewerWatchResolver = null,
+        private ?PublicProfileIndex $publicIndex = null
     ) {
     }
 
@@ -165,6 +167,12 @@ final class CardViewService
     private function viewerWatches(): ViewerWatchResolver
     {
         return $this->viewerWatchResolver ??= \BCC\Trust\Core\Plugin::instance()->viewerWatchResolver();
+    }
+
+    /** Built lazily, like the watch resolver above. */
+    private function publicIndex(): PublicProfileIndex
+    {
+        return $this->publicIndex ??= \BCC\Trust\Core\Plugin::instance()->publicProfileIndex();
     }
 
     /**
@@ -391,6 +399,12 @@ final class CardViewService
         $validatorRows = ($prefetched !== null && isset($prefetched['validator_rows']))
             ? ($prefetched['validator_rows'][$pageId] ?? [])
             : null;
+        // The single card reads the page's chain rows ONCE: `chains` and the
+        // chain facts below share them (resolveChains read them itself
+        // before). A list card never reads them here.
+        $chainRows = ($kind === 'validator' && $prefetched === null)
+            ? ValidatorRepository::findAllByPageId($pageId)
+            : $validatorRows;
         // Batched auto-logo for the crest step — replaces the per-card
         // findLogoByPageId N+1 when a bundle is present. null in single-card
         // mode so resolvePageAvatarUrl keeps its per-page fallback.
@@ -531,7 +545,7 @@ final class CardViewService
             // pages (the common case) so the frontend doesn't render
             // a dead one-tab strip. Validator-only in V1.5; creator
             // gallery chain filter is V2 (per §H1).
-            'chains'              => self::resolveChains($kind, $pageId, $validatorRows),
+            'chains'              => self::resolveChains($kind, $pageId, $chainRows),
             // On-chain validator signals — status, uptime, commission,
             // voting power, stake. Validator-only; null for other kinds
             // and for validator pages with no resolvable on-chain row
@@ -597,6 +611,25 @@ final class CardViewService
             'links'               => self::buildLinks($kind, $handle),
             'actions'             => self::buildPageActions($kind, $pageId, $prefetched),
         ];
+
+        // ⚠ SINGLE CARD ONLY (contract v1.NEXT). The chain facts and the
+        // `indexable` flag are page-detail facts; a list card (it always
+        // carries a prefetch bundle) leaves the keys ABSENT and pays no
+        // query for them. See ValidatorPageFacts and
+        // PublicIndexRepository::pageIsIndexable().
+        if ($prefetched === null) {
+            if ($kind === 'validator') {
+                $facts                  = ValidatorPageFacts::forValidator((int) ($chainRows[0]->validator_id ?? 0));
+                $card['chain']          = $facts['chain'];
+                $card['chain_context']  = $facts['chain_context'];
+                $card['neighbours']     = $facts['neighbours'];
+                $card['also_listed']    = $facts['also_listed'];
+            }
+            if ($kind === 'validator' || $kind === 'project') {
+                // true / false, or null when the read could not be trusted.
+                $card['indexable'] = $this->publicIndex()->isPageIndexable($pageId);
+            }
+        }
 
         // ⚠⚠ §4.32 ANNOUNCEMENTS — THE KEY WHOSE PRESENCE IS THE FEATURE GATE.
         //
@@ -1736,6 +1769,8 @@ final class CardViewService
      * @return array{
      *     status: string,
      *     uptime_30d: float|null,
+     *     uptime_window_blocks: int|null,
+     *     uptime_missed_blocks: int|null,
      *     commission_rate: float|null,
      *     voting_power_rank: int|null,
      *     total_stake: string|null,
@@ -1799,7 +1834,7 @@ final class CardViewService
      *
      * See docs/wallet-privacy-policy.md.
      *
-     * @phpstan-param list<ValidatorCardRow>|null $validatorRows
+     * @phpstan-param list<ValidatorCardRow>|list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string}>|null $validatorRows
      * @return list<array{slug: string, name: string, operator_verified: bool}>|null
      */
     private static function resolveChains(string $kind, int $pageId, ?array $validatorRows = null): ?array

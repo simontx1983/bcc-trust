@@ -29,6 +29,7 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Core\Repositories\ProbesReads;
+use BCC\Trust\Core\Database\TableRegistry;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -63,6 +64,18 @@ final class PublicIndexRepository
     private const PAGE_POST_TYPE = 'peepso-page';
     private const POST_STATUS    = 'publish';
     private const META_PAGE_TYPE = '_bcc_page_type';
+    private const META_VALIDATOR = '_bcc_onchain_validator_id';
+
+    /** `_bcc_page_type` values the page rule judges (PageTypeMap::KIND_TO_PAGE_TYPE). */
+    private const TYPE_VALIDATOR = 'validator';
+    private const TYPE_PROJECT   = 'builder';
+
+    /**
+     * A project's description counts as real from this many characters of
+     * plain text (tags removed, ends trimmed). The card's `bio` reads the
+     * same text: the excerpt, else the page content.
+     */
+    public const REAL_DESCRIPTION_MIN_CHARS = 40;
 
     public function __construct(private readonly UserInfoRepository $userInfo)
     {
@@ -164,6 +177,18 @@ final class PublicIndexRepository
         global $wpdb;
 
         $listable = PeepSoPageRepository::listablePageSql('p.ID');
+        $rmTable  = TableRegistry::pageReadModel();
+
+        // The page rule, the SAME expression the card's `indexable` flag
+        // reads ({@see self::pageIsIndexable()}): a page it keeps out of
+        // search is not listed. Its placeholders bind after `p.ID > %d`.
+        $ruleParams = [];
+        $notIndexed = self::notIndexableSql($ruleParams);
+        $params     = array_merge(
+            [self::META_PAGE_TYPE, self::PAGE_POST_TYPE, self::POST_STATUS, $afterId],
+            $ruleParams,
+            [$limit]
+        );
 
         $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
             "SELECT p.ID AS id,
@@ -175,18 +200,16 @@ final class PublicIndexRepository
                                ORDER BY pt.meta_id ASC
                                LIMIT 1), '') AS page_type
                FROM {$wpdb->posts} p
+               LEFT JOIN {$rmTable} rm ON rm.page_id = p.ID
               WHERE p.post_type   = %s
                 AND p.post_status = %s
                 AND p.post_name  <> ''
                 AND p.ID > %d
                 AND {$listable}
+                AND ({$notIndexed}) = 0
               ORDER BY p.ID ASC
               LIMIT %d",
-            self::META_PAGE_TYPE,
-            self::PAGE_POST_TYPE,
-            self::POST_STATUS,
-            $afterId,
-            $limit
+            ...$params
         ));
         if ($rows === null) {
             return null;
@@ -207,6 +230,136 @@ final class PublicIndexRepository
         }
 
         return $out;
+    }
+
+    /**
+     * Does search index this page? The page's own answer, from the rule the
+     * sitemap lists by ({@see self::notIndexableSql()}), so the card's
+     * `indexable` flag and the sitemap cannot disagree.
+     *
+     * Only a validator page and a project page are judged. For any other
+     * page this answers true: no rule keeps it out.
+     *
+     * @return bool|null null = the read could not be trusted (or the page
+     *                   does not exist). Never false on a failed read: a
+     *                   page is hidden from search only on an exact false.
+     */
+    public function pageIsIndexable(int $pageId): ?bool
+    {
+        if ($pageId <= 0) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rmTable    = TableRegistry::pageReadModel();
+        $ruleParams = [];
+        $notIndexed = self::notIndexableSql($ruleParams);
+
+        // A page the sitemap cannot list at all (not published, secret) is
+        // not indexable either. The author and members of a secret page are
+        // served its card.
+        $listable = PeepSoPageRepository::listablePageSql('p.ID');
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT CASE WHEN p.post_status = %s AND {$listable}
+                         THEN ({$notIndexed})
+                         ELSE 1 END AS kept_out
+               FROM {$wpdb->posts} p
+               LEFT JOIN {$rmTable} rm ON rm.page_id = p.ID
+              WHERE p.ID = %d
+              LIMIT 1",
+            ...array_merge([self::POST_STATUS], $ruleParams, [$pageId])
+        ));
+        if ($rows === null || !isset($rows[0]['kept_out'])) {
+            return null;
+        }
+
+        return (int) $rows[0]['kept_out'] === 0;
+    }
+
+    /**
+     * 1 for a page the sitemap does not list and the card calls not
+     * indexable, 0 for every other page. A CASE that never yields NULL, so it
+     * can sit in a WHERE as `= 0`. A page with no read-model row counts as
+     * one nothing has happened on: no review, no follower, no moved score.
+     *
+     * A page is kept out only when:
+     *   1. it is a VALIDATOR page, nothing has happened on it (quiet) and
+     *      EITHER the validator has no real name OR the page has no chain
+     *      record (the validator or its chain row is missing);
+     *   2. it is a PROJECT page (a page with no type is one, as the sitemap
+     *      reads it) with no review and no real description.
+     *
+     * "Nothing has happened" and "no real name" are the discovery list's own
+     * rules, not copies: {@see PageDiscoveryRepository::quietSql()} (a moved
+     * score, a verified owner claim or a follower) and
+     * {@see PageDiscoveryRepository::unnamedValidatorSql()}. A review, a
+     * vouch, a watcher, a claim or a real name each bring the page back.
+     *
+     * ⚠ NEVER THE VALIDATOR'S STATUS. A chain that stops answering reads
+     * every one of its validators `unknown`; that must not drop a page from
+     * search. The page stays up and returns by itself when the rule stops
+     * being true.
+     *
+     * Needs the aliases `p` (the page's post) and `rm` (the read model,
+     * LEFT JOINed). Appends its placeholders' values to $params in the order
+     * they appear.
+     *
+     * @param array<int|float|string> $params the statement's values so far, in placeholder order
+     */
+    private static function notIndexableSql(array &$params): string
+    {
+        global $wpdb;
+
+        $validators = \BCC\Core\DB\DB::table('onchain_validators');
+        $chains     = \BCC\Core\DB\DB::table('chains');
+
+        // The page's type: the FIRST `_bcc_page_type`, as the select list reads it.
+        $type = "COALESCE((SELECT pt_rule.meta_value
+                             FROM {$wpdb->postmeta} pt_rule
+                            WHERE pt_rule.post_id  = p.ID
+                              AND pt_rule.meta_key = '" . self::META_PAGE_TYPE . "'
+                            ORDER BY pt_rule.meta_id ASC
+                            LIMIT 1), '')";
+
+        $params[] = self::TYPE_VALIDATOR;
+        $quiet    = PageDiscoveryRepository::quietSql($params);
+        $unnamed  = PageDiscoveryRepository::unnamedValidatorSql();
+
+        $params[] = self::TYPE_PROJECT;
+        $params[] = self::REAL_DESCRIPTION_MIN_CHARS;
+
+        // A description as a reader sees it: no tags, and a run of spaces,
+        // line breaks or `&nbsp;` counts once. An excerpt with no text left
+        // gives way to the content, as the card's `bio` does.
+        $text    = static fn (string $column): string => "TRIM(REGEXP_REPLACE(
+                             REGEXP_REPLACE({$column}, '<[^>]*>', ''),
+                             '(&nbsp;|[[:space:]])+', ' '))";
+        $excerpt = $text('p.post_excerpt');
+        $content = $text('p.post_content');
+
+        return "CASE
+                WHEN {$type} = %s
+                     AND ({$quiet}) = 1
+                     AND ({$unnamed} = 1
+                          OR NOT EXISTS (
+                              SELECT 1
+                                FROM {$wpdb->postmeta} pm_chain
+                                INNER JOIN {$validators} v_rule
+                                        ON v_rule.id = CAST(pm_chain.meta_value AS UNSIGNED)
+                                INNER JOIN {$chains} c_rule
+                                        ON c_rule.id = v_rule.chain_id
+                               WHERE pm_chain.post_id  = p.ID
+                                 AND pm_chain.meta_key = '" . self::META_VALIDATOR . "'
+                          ))
+                    THEN 1
+                WHEN {$type} IN (%s, '')
+                     AND COALESCE(rm.vote_count, 0) = 0
+                     AND CHAR_LENGTH(COALESCE(NULLIF({$excerpt}, ''), {$content}, '')) < %d
+                    THEN 1
+                ELSE 0
+            END";
     }
 
     /**
