@@ -183,8 +183,11 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
         }
 
-        /** A stored `inactive` is a status a fetch saw: shown with its figures, listed or not. */
-        public function testAStoredInactiveUnlistedRowKeepsItsFigures(): void
+        /**
+         * A stored `inactive` is a status a fetch saw: shown with its stake,
+         * listed or not. Its rank is left over from when it was active.
+         */
+        public function testAStoredInactiveUnlistedRowKeepsItsStakeAndNoRank(): void
         {
             self::current();
             self::threeCleanRuns();
@@ -192,7 +195,30 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $s = self::signals(self::R2, 'inactive');
 
             self::assertIsArray($s);
-            self::assertSame(['inactive', 3, '1000.00000000'], [$s['status'], $s['voting_power_rank'], $s['total_stake']]);
+            self::assertSame(['inactive', null, '1000.00000000', 12], [$s['status'], $s['voting_power_rank'], $s['total_stake'], $s['delegator_count']]);
+        }
+
+        /** @return iterable<string, array{0: string, 1: int|null}> */
+        public static function ranksByStatus(): iterable
+        {
+            yield 'active'   => ['active', 3];
+            yield 'inactive' => ['inactive', null];
+            yield 'jailed'   => ['jailed', null];
+            // Not a statement that it left the set: nothing is blanked.
+            yield 'unknown'  => ['unknown', 3];
+        }
+
+        /** Listed or not makes no difference: only the active set is ranked. */
+        #[DataProvider('ranksByStatus')]
+        public function testOnlyAValidatorStillInTheSetShowsARank(string $status, ?int $rank): void
+        {
+            self::current();
+            self::threeCleanRuns();
+
+            $s = self::signals(self::R0, $status);
+
+            self::assertIsArray($s);
+            self::assertSame([$status, $rank], [$s['status'], $s['voting_power_rank']]);
         }
 
         public function testWithFewerThanTwoCleanRunsNoRowIsHidden(): void

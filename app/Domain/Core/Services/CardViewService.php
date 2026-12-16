@@ -1779,11 +1779,17 @@ final class CardViewService
         // the same decision serves them as null.
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
 
+        // Only the active set is ranked. The rank is written by the index
+        // run, which does not return a validator once it is inactive or
+        // jailed, so the stored one is left over. A stored `unknown` is not a
+        // statement that it left the set, so it keeps its rank.
+        $leftTheSet = in_array((string) $row->status, ['inactive', 'jailed'], true);
+
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
             'uptime_30d'        => $uptime,
             'commission_rate'   => $comm,
-            'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
+            'voting_power_rank' => !$hidden && !$leftTheSet && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             // Stakes are DECIMAL(30,8); preserve precision by passing
             // through as strings. The frontend formats with a chain-aware
             // helper rather than parsing as float (which would clip
