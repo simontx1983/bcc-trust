@@ -450,31 +450,32 @@ final class RecurringCronIntervalCoverageTest extends TestCase
     }
 
     /**
-     * A registered interval that no recurring hook names is NOT a defect —
-     * `every_4_hours` is exactly that today. Stated so nobody reads this test
-     * as asserting the reverse, and so a narrowing of the sweep is visible.
+     * A registered interval that no recurring hook names is NOT a defect, so
+     * this test asserts nothing about the unused set. It pins the one case it
+     * used to describe: `every_4_hours` was registered by ChainRefreshService
+     * and used by no recurring hook, because the two jobs that run on it were
+     * missing from the registry. They are listed now, so it is USED, and the
+     * test fails if either drops out (see ChainRefreshServiceCronRegistryTest
+     * for the registry-versus-schedule check itself).
      */
-    public function testAnIntervalRegisteredButUnusedIsTolerated(): void
+    public function testEveryFourHoursIsRegisteredAndUsedByItsTwoJobs(): void
     {
         $recurring = self::recurring();
         $declared  = self::declared();
 
-        $used   = array_unique(array_column($recurring, 'interval'));
-        $unused = array_values(array_diff($declared['keys'], $used));
-
         self::assertContains(
             'every_4_hours',
             $declared['keys'],
-            'anti-vacuity: every_4_hours is registered by ChainRefreshService and used '
-                . 'by no recurring hook; if it drops out of the declared set, the sweep '
-                . 'has narrowed rather than the code having changed'
+            'anti-vacuity: every_4_hours is registered by ChainRefreshService; if it drops '
+                . 'out of the declared set, the sweep has narrowed rather than the code having changed'
         );
 
-        self::assertContains(
-            'every_4_hours',
-            $unused,
-            'every_4_hours is expected to be registered-but-unused; if a recurring '
-                . 'hook now uses it, say so here rather than letting this drift'
-        );
+        $users = array_keys(array_filter(
+            $recurring,
+            static fn (array $meta): bool => $meta['interval'] === 'every_4_hours'
+        ));
+        sort($users);
+
+        self::assertSame(['bcc_index_validators', 'bcc_refresh_collections'], $users);
     }
 }
