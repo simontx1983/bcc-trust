@@ -36,6 +36,7 @@ function bcc_onchain_create_operator_profiles_table(): void
         discord_url VARCHAR(255) NOT NULL DEFAULT '',
         telegram_url VARCHAR(255) NOT NULL DEFAULT '',
         logo_attachment_id BIGINT UNSIGNED NULL DEFAULT NULL,
+        hidden_at DATETIME NULL DEFAULT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY  (user_id),
