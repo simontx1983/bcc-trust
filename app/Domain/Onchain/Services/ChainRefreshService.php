@@ -15,6 +15,7 @@ use BCC\Trust\Onchain\Services\CollectionService;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 
 /**
@@ -234,6 +235,21 @@ class ChainRefreshService
      * here; what IS fixed is the false permanent flag.
      */
     private const SMALL_BASELINE_MAX = 10;
+
+    /** Clean runs that must all have left a row out: three days of them at one every four hours. */
+    public const RETIRE_RUNS = 18;
+
+    /** The most rows one run may retire: this share of the chain's active rows, */
+    private const RETIRE_PER_RUN_PERCENT = 5;
+
+    /** and never less than this many, so a backlog on a small chain still clears. */
+    private const RETIRE_PER_RUN_MIN = 3;
+
+    /** The most recently read rows one run may retire: this share of the chain's active rows, */
+    private const RETIRE_RECENT_PERCENT = 5;
+
+    /** and never less than this many, so a small chain can still lose a few. */
+    private const RETIRE_RECENT_MIN = 3;
 
     /**
      * Is this fetch partial? The whole detection rule, in one testable place.
@@ -485,6 +501,63 @@ class ChainRefreshService
     // ── Validator Indexing (bulk — all validators per chain) ────────────────
 
     /**
+     * Stored `active` rows that the last RETIRE_RUNS clean runs all left out,
+     * and that no clean run has returned for STALE_AFTER, are no longer in the
+     * chain's list, so store that.
+     *
+     * Both are needed. Time alone would count a stretch with no clean run at
+     * all as time off the list, and runs started by hand can follow each other
+     * within minutes.
+     *
+     * One run retires only a few, longest off the list first: a list that stays
+     * short long enough to pass both cannot empty a chain in one go.
+     */
+    private static function retireUnlisted(int $chainId, string $chainName, string $runAt): void
+    {
+        $cutoff = ValidatorIndexCleanRuns::forChain($chainId)[self::RETIRE_RUNS - 1] ?? null;
+        if ($cutoff === null) {
+            return;
+        }
+
+        $horizon     = gmdate('Y-m-d H:i:s', (int) strtotime($runAt . ' UTC') - ValidatorStatusProjection::STALE_AFTER);
+        $listedSince = min($cutoff, $horizon);
+
+        $counts = ValidatorRepository::countUnlisted($chainId, $listedSince, $horizon);
+        if ($counts === null) {
+            \BCC\Core\Log\Logger::warning('[Onchain] Could not count unlisted validators for ' . $chainName . '; none retired this run.');
+            return;
+        }
+
+        // ⚠ A validator read on its own recently and still `active` is in doubt,
+        // not gone. Many of those at once means the list is short, so the run
+        // retires nothing. Rows nobody has read or listed for that long are not
+        // counted, or a backlog larger than the limit would never clear.
+        $limit   = max(self::RETIRE_RECENT_MIN, intdiv($counts['active'] * self::RETIRE_RECENT_PERCENT, 100));
+        $summary = sprintf(
+            '[Onchain] %s: unlisted among %d active validator(s): %d read in the last 72 h (limit %d), %d not read',
+            $chainName,
+            $counts['active'],
+            $counts['recent'],
+            $limit,
+            $counts['unread']
+        );
+
+        if ($counts['recent'] > $limit) {
+            \BCC\Core\Log\Logger::warning($summary . '; over the limit, none retired');
+            return;
+        }
+
+        $most    = max(self::RETIRE_PER_RUN_MIN, intdiv($counts['active'] * self::RETIRE_PER_RUN_PERCENT, 100));
+        $changed = ValidatorRepository::retireUnlisted($chainId, $listedSince, $most);
+        if ($changed === null) {
+            \BCC\Core\Log\Logger::warning('[Onchain] Could not retire unlisted validators for ' . $chainName . '; they are tried again next run.');
+            return;
+        }
+
+        \BCC\Core\Log\Logger::info(sprintf('%s; %d marked inactive (at most %d a run)', $summary, $changed, $most));
+    }
+
+    /**
      * Fetch and store ALL active validators for every Cosmos chain.
      *
      * This is the discovery/seeding path — populates the validators table
@@ -511,6 +584,7 @@ class ChainRefreshService
             );
 
             $hasPartialFetch = false;
+            $partialChains   = []; // "name: why", for the run's one line
 
             // ⚠ PER-CHAIN, DELIBERATELY SEPARATE FROM $hasPartialFetch.
             // $hasPartialFetch is run-wide and stays that way: dead-marking is
@@ -687,6 +761,12 @@ class ChainRefreshService
                                 $knownCount
                             ));
                             $hasPartialFetch = true;
+                            $partialChains[] = sprintf(
+                                '%s: got %d against baseline %s',
+                                $chain->name,
+                                $returnedCount,
+                                $baseline > 0 ? (string) $baseline : 'absent'
+                            );
                         }
 
                         $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
@@ -729,7 +809,16 @@ class ChainRefreshService
                                 }
                             }
                             if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
-                                ValidatorIndexCleanRuns::record($chainId, $runAt);
+                                // Retiring is destructive, so it asks for more
+                                // than a clean verdict: the same verified
+                                // baseline page creation needs (below), and
+                                // addresses to have been stamped at all.
+                                if (ValidatorIndexCleanRuns::record($chainId, $runAt)
+                                    && $mintBaselineVerified
+                                    && $listed !== []
+                                ) {
+                                    self::retireUnlisted($chainId, (string) $chain->name, $runAt);
+                                }
                                 // The chain's cached figures and neighbours are read again.
                                 ValidatorPageFacts::bumpGeneration();
                             } else {
@@ -859,7 +948,10 @@ class ChainRefreshService
                         if ($indexOutcome->domainMayCharge()) {
                             OnchainCircuitBreaker::recordFailure($chainId, $indexOutcome->domainChargeKind());
                         }
-                        \BCC\Core\Log\Logger::warning('[Onchain] Validator index returned empty for ' . $chain->name);
+                        // Null from a driver that does not report why.
+                        $why = $fetcher->last_fetch_error();
+                        \BCC\Core\Log\Logger::warning('[Onchain] Validator index returned empty for ' . $chain->name . ($why === null ? '' : ': ' . $why));
+                        $partialChains[] = $chain->name . ': ' . ($why ?? 'empty list');
                     }
                 } catch (\Throwable $e) {
                     // ⚠ F-66: THROWABLE, NOT Exception. A TypeError or
@@ -869,6 +961,9 @@ class ChainRefreshService
                     // the loop with it, so every chain after it went unindexed.
                     // It is now this chain's partial fetch, like any other.
                     $hasPartialFetch = true;
+                    $partialChains[] = $chain->name . ': ' . ($e instanceof \BCC\Trust\Onchain\Fetchers\IndexTimeBudgetSpent
+                        ? 'stopped at its time budget'
+                        : 'index failed');
 
                     // ⚠ A WALK THAT STOPPED AT ITS OWN TIME BUDGET IS NOT A
                     // PROVIDER FAILURE. Every page it asked for may have been
@@ -917,7 +1012,10 @@ class ChainRefreshService
             if (!$hasPartialFetch && self::deadMarkingEnabled()) {
                 EnrichmentScheduler::markDeadValidators(array_keys($indexedChainIds));
             } elseif ($hasPartialFetch) {
-                \BCC\Core\Log\Logger::info('[Onchain] Skipped markDeadValidators — partial fetch detected in this run.');
+                \BCC\Core\Log\Logger::info(sprintf(
+                    '[Onchain] Skipped markDeadValidators — partial fetch detected in this run (%s).',
+                    implode('; ', $partialChains)
+                ));
             } else {
                 \BCC\Core\Log\Logger::info('[Onchain] Skipped markDeadValidators — run was clean but the dead-marking switch is off.');
             }

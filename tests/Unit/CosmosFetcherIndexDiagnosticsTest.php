@@ -132,7 +132,7 @@ final class CosmosFetcherIndexDiagnosticsTest extends TestCase
 
     public function testValidatorCeilingIsAnIncompleteIndexWithADiagnostic(): void
     {
-        $this->queueJson(['validators' => array_fill(0, 2001, self::validator())]);
+        $this->queueJson(['validators' => array_fill(0, 2001, self::validator()), 'pagination' => ['next_key' => null]]);
         $fetcher = $this->fetcher();
 
         self::assertSame([], $fetcher->fetch_all_validators());
@@ -188,7 +188,7 @@ final class CosmosFetcherIndexDiagnosticsTest extends TestCase
         // Model the next PHP request without changing the no-retry cache policy.
         $cache = new \ReflectionProperty(CosmosFetcher::class, 'validatorListCache');
         $cache->setValue(null, []);
-        $this->queueJson(['validators' => [self::validator()]]);
+        $this->queueJson(['validators' => [self::validator()], 'pagination' => ['next_key' => null]]);
 
         self::assertCount(1, $fetcher->fetch_all_validators());
         self::assertNull($fetcher->last_fetch_error());
@@ -224,7 +224,7 @@ final class CosmosFetcherIndexDiagnosticsTest extends TestCase
     public function testOptionalFailuresDoNotTaintACompleteIndex(string $method): void
     {
         $validator = self::validator();
-        $this->queueJson(['validators' => [$validator]]);
+        $this->queueJson(['validators' => [$validator], 'pagination' => ['next_key' => null]]);
         $fetcher = $this->fetcher();
         self::assertCount(1, $fetcher->fetch_all_validators());
         ApiRetry::$responder = static fn (string $url): array => ['code' => 403, 'body' => '{}'];
