@@ -431,7 +431,8 @@ final class HallsService
         // this chain" question a newcomer actually has.
         return self::previewFromRows(
             self::previewValidatorRows($chainId),
-            CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT)
+            CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT),
+            (string) (ChainRepository::getById($chainId)->chain_type ?? '')
         );
     }
 
@@ -488,13 +489,18 @@ final class HallsService
      *   collections: list<array{id: int, name: string|null, image_url: string|null, image_fallback_url: string|null, contract_address: string}>
      * }
      */
-    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows): array
+    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows, string $chainType): array
     {
         $validators = [];
         foreach ($validatorRows as $v) {
             // Only an active validator is shown with a rank. A jailed one is
             // still listed here, with whatever rank it last held left out.
             $unranked = in_array((string) ($v->status ?? ''), ['inactive', 'jailed'], true);
+
+            // Preview rows are already filtered for a stale chain and for
+            // unlisted rows (previewValidatorRows), so none is hidden here.
+            $signed = ValidatorStatusProjection::servedUptime($v, $chainType, false);
+
             $validators[] = [
                 'id'                => (int) ($v->id ?? 0),
                 'moniker'           => (string) ($v->moniker ?? ''),
@@ -502,7 +508,7 @@ final class HallsService
                 'logo_url'          => \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase(self::nonEmptyString($v->logo_url ?? null)),
                 'total_stake'       => self::nonEmptyString($v->total_stake ?? null),
                 'delegator_count'   => isset($v->delegator_count) ? (int) $v->delegator_count : null,
-                'uptime_30d'        => self::nonEmptyString($v->uptime_30d ?? null),
+                'uptime_30d'        => $signed['percent'] !== null ? self::nonEmptyString($v->uptime_30d ?? null) : null,
                 'voting_power_rank' => !$unranked && isset($v->voting_power_rank) ? (int) $v->voting_power_rank : null,
                 'commission_rate'   => self::nonEmptyString($v->commission_rate ?? null),
             ];

@@ -67,6 +67,7 @@ final class ValidatorFleetReadServiceTest extends TestCase
             'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3', 'total_stake' => '1000.00000000',
             'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0', 'fetched_at' => '2026-08-01 00:00:00',
             'last_indexed_at' => self::R0, 'page_id' => $pageId === null ? null : (string) $pageId, 'page_slug' => $pageId === null ? null : 'owned-node',
+            'uptime_at' => gmdate('Y-m-d H:i:s', time() - 3600), 'uptime_window_blocks' => '10000', 'uptime_missed_blocks' => '50',
         ]);
     }
 
@@ -79,6 +80,7 @@ final class ValidatorFleetReadServiceTest extends TestCase
             'voting_power_rank' => '9', 'total_stake' => '500.00000000', 'self_stake' => '5.00000000', 'delegator_count' => '4',
             'jailed_count' => '0', 'fetched_at' => '2026-08-02 00:00:00', 'moniker' => 'Team Node', 'chain_id' => (string) self::CHAIN,
             'last_indexed_at' => self::R0, 'logo_url' => null, 'native_token' => 'osmo', 'vote_account' => null,
+            'uptime_at' => gmdate('Y-m-d H:i:s', time() - 3600), 'uptime_window_blocks' => '10000', 'uptime_missed_blocks' => '200',
         ]);
     }
 
@@ -115,6 +117,14 @@ final class ValidatorFleetReadServiceTest extends TestCase
             'status' => 'active', 'uptime_30d' => 0.995, 'commission_rate' => 0.05, 'voting_power_rank' => 3,
             'delegator_count' => 12, 'jailed_count' => 0,
         ], $row['signals']);
+    }
+
+    /** A Cosmos figure never measured over the chain's window is not shown here either. */
+    public function testAnUnmeasuredCosmosFigureIsNotShown(): void
+    {
+        $GLOBALS['fleet']['owned'] = [self::ownedRow(21, 31, ['uptime_at' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null])];
+
+        self::assertNull(Fleet::forViewer(self::VIEWER)[0]['signals']['uptime_30d']);
     }
 
     /** ⭐ The closed signal key set: no stake, no fetched date, ever. */

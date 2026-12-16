@@ -48,7 +48,34 @@ final class ValidatorSignalsComposerTest extends TestCase
             'status' => 'active', 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
             'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
             'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => self::R0,
+            // A chain whose stored percentage is served as it is; cosmos() below is the measured kind.
+            'chain_type' => 'near', 'uptime_at' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
         ]);
+    }
+
+    /** @return array<string, mixed> a Cosmos row measured an hour ago */
+    private static function cosmos(): array
+    {
+        return [
+            'chain_type' => 'cosmos', 'uptime_at' => gmdate('Y-m-d H:i:s', time() - 3600),
+            'uptime_window_blocks' => '10000', 'uptime_missed_blocks' => '50',
+        ];
+    }
+
+    /** ⭐ Which signing figure the card and the dashboard may show. */
+    public function testTheSigningFigureFollowsTheServedRule(): void
+    {
+        $figure = static function (array $over): array {
+            $s = ValidatorSignalsComposer::compose(self::row($over));
+
+            return [$s['uptime_30d'], $s['uptime_window_blocks'], $s['uptime_missed_blocks']];
+        };
+
+        self::assertSame([0.995, 10000, 50], $figure(self::cosmos()));
+        self::assertSame([null, null, null], $figure(['chain_type' => 'cosmos']), 'never measured over a window');
+        self::assertSame([null, null, null], $figure(['last_indexed_at' => self::R2] + self::cosmos()), 'a row the runs left out');
+        self::assertSame([null, null, null], $figure(['chain_type' => null]), 'a chain type nobody can name');
+        self::assertSame([0.995, null, null], $figure([]), 'another chain: the percentage, no block counts');
     }
 
     public function testAListedRowShowsItsFiguresWithRatiosAndAnIsoDate(): void
@@ -56,6 +83,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         self::assertSame([
             'status'            => 'active',
             'uptime_30d'        => 0.995,
+            'uptime_window_blocks' => null,
+            'uptime_missed_blocks' => null,
             'commission_rate'   => 0.05,
             'voting_power_rank' => 3,
             'total_stake'       => '1000.00000000',
@@ -119,7 +148,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         ]));
 
         self::assertSame([
-            'status' => 'active', 'uptime_30d' => null, 'commission_rate' => null, 'voting_power_rank' => null,
+            'status' => 'active', 'uptime_30d' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
+            'commission_rate' => null, 'voting_power_rank' => null,
             'total_stake' => null, 'self_stake' => null, 'delegator_count' => null, 'jailed_count' => null, 'last_fetched_at' => null,
         ], $s);
         self::assertNull(ValidatorSignalsComposer::iso8601(null));
@@ -135,6 +165,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         yield 'jailed' => [['status' => 'jailed', 'last_indexed_at' => self::R2], false];
         yield 'nulls' => [['uptime_30d' => null, 'delegator_count' => null, 'fetched_at' => ''], false];
         yield 'stale chain' => [[], true];
+        yield 'measured cosmos' => [self::cosmos(), false];
+        yield 'unmeasured cosmos' => [['chain_type' => 'cosmos'], false];
     }
 
     /**
