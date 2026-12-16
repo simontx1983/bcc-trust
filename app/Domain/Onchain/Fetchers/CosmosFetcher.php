@@ -279,7 +279,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             : null;
 
         $self_stake   = $this->fetchSelfDelegation($valoper);
-        $status       = $this->parseStatus($val['status'] ?? '');
+        $status       = $this->parseStatus($val);
         $jailed_count = $this->fetchJailedCount($val);
 
         return [
@@ -447,7 +447,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $uptime = (float) $previousUptime;
         }
 
-        $status       = $this->parseStatus($val['status'] ?? '');
+        $status       = $this->parseStatus($val);
         $jailed_count = $this->fetchJailedCount($val);
 
         return [
@@ -569,14 +569,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 'chain_id'                 => (int) $this->chain->id,
                 'moniker'                  => $val['description']['moniker'] ?? null,
                 'identity'                 => self::cleanIdentity($val['description']['identity'] ?? null),
-                'status'                   => $this->parseStatus($val['status'] ?? ''),
+                'status'                   => $this->parseStatus($val),
                 'commission_rate'          => $commission,
                 'total_stake'              => isset($val['tokens']) ? $this->tokensToDisplay($val['tokens']) : null,
                 'self_stake'               => null,  // Expensive per-validator call — populated on refresh
                 'delegator_count'          => null,  // Same — populated on refresh
                 'uptime_30d'               => null,  // Same — populated on refresh
 
-                'jailed_count'             => ($val['jailed'] ?? false) ? 1 : 0,
+                'jailed_count'             => $this->fetchJailedCount($val),
                 'voting_power_rank'        => $rank + 1,
             ];
         }
@@ -2731,15 +2731,41 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         return Bech32::encode($bech32Prefix . 'valoper', $bytes);
     }
 
-    private function parseStatus(string $status): string
+    /**
+     * The status to store for a chain's validator record.
+     *
+     * `jailed` is asked first: a jailed validator's bond status reads
+     * unbonding or unbonded, the same as one that left the set by choice, so
+     * the bond status alone stores it as a plain `inactive`.
+     *
+     * @param array<string, mixed> $val
+     */
+    private function parseStatus(array $val): string
     {
+        if (self::isJailed($val)) {
+            return 'jailed';
+        }
+
         $map = [
             'BOND_STATUS_BONDED'    => 'active',
             'BOND_STATUS_UNBONDED'  => 'inactive',
             'BOND_STATUS_UNBONDING' => 'inactive',
         ];
 
-        return $map[$status] ?? 'unknown';
+        $status = $val['status'] ?? '';
+
+        return is_string($status) ? ($map[$status] ?? 'unknown') : 'unknown';
+    }
+
+    /**
+     * True only when the record itself says so; a record without the flag is
+     * judged by its bond status.
+     *
+     * @param array<string, mixed> $val
+     */
+    private static function isJailed(array $val): bool
+    {
+        return ($val['jailed'] ?? false) === true;
     }
 
     /** @param array<string, mixed> $val */
@@ -3089,7 +3115,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /** @param array<string, mixed> $val */
     private function fetchJailedCount(array $val): int
     {
-        $jailed = $val['jailed'] ?? false;
-        return $jailed ? 1 : 0;
+        return self::isJailed($val) ? 1 : 0;
     }
 }
