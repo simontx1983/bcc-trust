@@ -57,10 +57,11 @@ final class RepostReadSideTest extends TestCase
      * @param array<int, int>|null $reposts
      * @param array<int, int>|null $quotes
      * @param array<int, true> $mine
+     * @param array<int, bool>|null $allowed act id => may repost; an id not listed is refused; null = the read failed
      */
-    private static function source(?array $links, ?array $reposts = [], ?array $quotes = [], array $mine = []): RepostEngagementSource
+    private static function source(?array $links, ?array $reposts = [], ?array $quotes = [], array $mine = [], ?array $allowed = []): RepostEngagementSource
     {
-        return new class ($links, $reposts, $quotes, $mine) implements RepostEngagementSource {
+        return new class ($links, $reposts, $quotes, $mine, $allowed) implements RepostEngagementSource {
             /** @var list<string> */
             public array $calls = [];
 
@@ -69,7 +70,8 @@ final class RepostReadSideTest extends TestCase
                 private readonly ?array $links,
                 private readonly ?array $reposts,
                 private readonly ?array $quotes,
-                private readonly array $mine
+                private readonly array $mine,
+                private readonly ?array $allowed = []
             ) {
             }
 
@@ -99,6 +101,13 @@ final class RepostReadSideTest extends TestCase
                 $this->calls[] = 'mine:' . implode(',', $rootActIds);
 
                 return $this->mine;
+            }
+
+            public function repostableFor(array $actIds, int $viewerId): ?array
+            {
+                $this->calls[] = 'can:' . implode(',', $actIds);
+
+                return $this->allowed === null ? null : array_replace(array_fill_keys($actIds, false), $this->allowed);
             }
         };
     }
@@ -268,5 +277,101 @@ final class RepostReadSideTest extends TestCase
 
         $this->assertSame([10], $loaded);
         $this->assertCount(2, $out);
+    }
+
+    // ── permissions.can_repost / can_quote (the read-side affordance) ──
+
+    /** @return array{allowed: bool, unlock_hint: string|null} */
+    private static function entry(bool $allowed, ?string $hint = null): array
+    {
+        return ['allowed' => $allowed, 'unlock_hint' => $hint];
+    }
+
+    /** @param array<string, mixed> $item */
+    private static function withReport(array $item): array
+    {
+        $item['permissions'] = ['can_report' => self::entry(true)];
+
+        return $item;
+    }
+
+    public function testASignedInViewerGetsTheAnswerForAnOrdinaryPost(): void
+    {
+        $src = self::source([], [10 => 0, 11 => 0], [10 => 0, 11 => 0], [], [10 => true, 11 => false]);
+        $out = self::side($src, [])->apply([self::post(10), self::post(11)], self::VIEWER);
+
+        $this->assertSame(self::entry(true), $out[0]['permissions']['can_repost']);
+        $this->assertSame(self::entry(true), $out[0]['permissions']['can_quote']);
+        $this->assertSame(self::entry(false), $out[1]['permissions']['can_repost']);
+        $this->assertSame(self::entry(false), $out[1]['permissions']['can_quote']);
+        $this->assertContains('can:10,11', $src->calls, 'one batched read for the page');
+    }
+
+    public function testTheEntriesAreTheTwoKeyShapeWithNoReasonCode(): void
+    {
+        $out = self::side(self::source([], [], [], [], [10 => true]), [])->apply([self::post(10)], self::VIEWER);
+
+        foreach (['can_repost', 'can_quote'] as $key) {
+            $this->assertSame(['allowed', 'unlock_hint'], array_keys($out[0]['permissions'][$key]));
+        }
+    }
+
+    public function testTheOtherPermissionsOfTheItemAreKept(): void
+    {
+        $out = self::side(self::source([], [], [], [], [10 => true]), [])
+            ->apply([self::withReport(self::post(10))], self::VIEWER);
+
+        $this->assertSame(self::entry(true), $out[0]['permissions']['can_report']);
+        $this->assertSame(self::entry(true), $out[0]['permissions']['can_repost']);
+    }
+
+    public function testAnAnonymousViewerIsToldToSignInAndNothingIsRead(): void
+    {
+        $src = self::source([], [], [], [], [10 => true]);
+        $out = self::side($src, [])->apply([self::post(10)], 0);
+
+        $this->assertSame(self::entry(false, 'Sign in to repost.'), $out[0]['permissions']['can_repost']);
+        $this->assertSame(self::entry(false, 'Sign in to quote.'), $out[0]['permissions']['can_quote']);
+        $this->assertSame([], array_filter($src->calls, static fn(string $c): bool => str_starts_with($c, 'can:')));
+    }
+
+    public function testAReadFailureIsRefusedNeverAllowed(): void
+    {
+        $out = self::side(self::source([], [], [], [], null), [])->apply([self::post(10)], self::VIEWER);
+
+        $this->assertSame(self::entry(false), $out[0]['permissions']['can_repost']);
+        $this->assertSame(self::entry(false), $out[0]['permissions']['can_quote']);
+    }
+
+    public function testARepostActsOnItsRootAndTheNestedRootCarriesTheSameAnswer(): void
+    {
+        // The card is act 20 (a repost of 10). Its buttons act on the ROOT,
+        // so the answer asked for, and shown on both, is the root's.
+        $src = self::source([20 => ['root' => 10, 'plain' => true]], [10 => 4], [10 => 2], [], [10 => true, 20 => false]);
+        $out = self::side($src, [10 => self::withReport(self::post(10))])->apply([self::post(20, '')], self::VIEWER);
+
+        $this->assertSame(self::entry(true), $out[0]['permissions']['can_repost']);
+        $this->assertSame(self::entry(true), $out[0]['repost_of']['permissions']['can_repost']);
+        $this->assertSame(self::entry(true), $out[0]['repost_of']['permissions']['can_quote']);
+        $this->assertSame(self::entry(true), $out[0]['repost_of']['permissions']['can_report'], 'the root keeps its own permissions');
+        $this->assertContains('can:10', $src->calls, 'the root is asked for, not the repost');
+    }
+
+    public function testAQuoteOfAnUnreadableRootOffersNeitherButton(): void
+    {
+        $src = self::source([20 => ['root' => 10, 'plain' => false]], [], [], [], [10 => true, 20 => true]);
+        $out = self::side($src, [10 => null])->apply([self::post(20, 'my words')], self::VIEWER);
+
+        $this->assertSame(self::entry(false), $out[0]['permissions']['can_repost']);
+        $this->assertSame(self::entry(false), $out[0]['permissions']['can_quote']);
+        $this->assertSame([], array_filter($src->calls, static fn(string $c): bool => str_starts_with($c, 'can:')), 'nothing asked for an unreadable root');
+    }
+
+    public function testAnAnnouncementAndANonAuthoredKindGetNeitherKey(): void
+    {
+        $out = self::side(self::source([]), [])->apply([self::post(10, 'x', 'announcement'), self::post(11, '', 'watch_batch')], self::VIEWER);
+
+        $this->assertArrayNotHasKey('permissions', $out[0]);
+        $this->assertArrayNotHasKey('permissions', $out[1]);
     }
 }

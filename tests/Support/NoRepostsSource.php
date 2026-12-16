@@ -32,4 +32,9 @@ final class NoRepostsSource implements RepostEngagementSource
     {
         return [];
     }
+
+    public function repostableFor(array $actIds, int $viewerId): ?array
+    {
+        return array_fill_keys($actIds, false);
+    }
 }

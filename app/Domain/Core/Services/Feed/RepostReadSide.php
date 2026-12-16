@@ -140,6 +140,10 @@ final class RepostReadSide
         $repostCount = $ids === [] ? [] : $this->source->repostCountsFor($ids);
         $quoteCount  = $ids === [] ? [] : $this->source->quoteCountsFor($ids);
         $mine        = ($ids === [] || $viewerId <= 0) ? [] : ($this->source->viewerRepostedFor($ids, $viewerId) ?? []);
+        // ⚠ An unreadable answer is "not allowed" for every card, never
+        // "allowed": a wrong `false` hides a button, a wrong `true` shows
+        // one the route would refuse.
+        $allowed     = ($ids === [] || $viewerId <= 0) ? [] : ($this->source->repostableFor($ids, $viewerId) ?? []);
 
         $out = [];
         foreach ($items as $idx => $item) {
@@ -151,7 +155,7 @@ final class RepostReadSide
 
             $link = $links[$actId] ?? null;
             if ($link === null) {
-                $out[] = $item + [
+                $out[] = self::withAffordance($item, $viewerId, $allowed[$actId] ?? false) + [
                     'repost_of'             => null,
                     'repost_of_unavailable' => false,
                     'repost_count'          => $repostCount[$actId] ?? null,
@@ -167,7 +171,9 @@ final class RepostReadSide
                 if ($link['plain']) {
                     continue; // rule 2: nothing of its own to show
                 }
-                $out[] = $item + [
+                // The root is not readable: the write routes answer 404 for
+                // it, so neither button is offered.
+                $out[] = self::withAffordance($item, $viewerId, false) + [
                     'repost_of'             => null,
                     'repost_of_unavailable' => true,
                     'repost_count'          => null,
@@ -182,13 +188,51 @@ final class RepostReadSide
                 'quote_count'         => $quoteCount[$rootId] ?? null,
                 'viewer_has_reposted' => isset($mine[$rootId]),
             ];
-            $out[] = $item + [
-                'repost_of'             => $root + $counts + ['repost_of' => null, 'repost_of_unavailable' => false],
+            // A repost's buttons act on its ROOT (reposting a repost reposts
+            // the root), so the card and the root nested in it carry the
+            // root's one answer.
+            $rootAllowed = $allowed[$rootId] ?? false;
+            $out[] = self::withAffordance($item, $viewerId, $rootAllowed) + [
+                'repost_of'             => self::withAffordance($root, $viewerId, $rootAllowed) + $counts + ['repost_of' => null, 'repost_of_unavailable' => false],
                 'repost_of_unavailable' => false,
             ] + $counts;
         }
 
         return $out;
+    }
+
+    /**
+     * `permissions.can_repost` and `permissions.can_quote` on one item.
+     *
+     * The decided shape (contract §3.3, 2026-11-24) is the post-local two-key
+     * entry `{ allowed, unlock_hint }` with NO `reason_code`, as `can_report`
+     * and `can_delete`. Both keys always carry the same answer: the write
+     * routes apply one rule to a repost and to a quote.
+     *
+     * A signed-in viewer's entry says `allowed` and never a hint: the rule
+     * is about the post, so no action of theirs unlocks it. An anonymous
+     * reader (and the shared `/feed/hot` build, viewer 0) gets `allowed:
+     * false` with the sign-in hint, and nothing was read for them.
+     *
+     * @param array<string, mixed> $item
+     * @return array<string, mixed>
+     */
+    private static function withAffordance(array $item, int $viewerId, bool $allowed): array
+    {
+        $signedIn    = $viewerId > 0;
+        $permissions = is_array($item['permissions'] ?? null) ? $item['permissions'] : [];
+
+        $permissions['can_repost'] = [
+            'allowed'     => $signedIn && $allowed,
+            'unlock_hint' => $signedIn ? null : 'Sign in to repost.',
+        ];
+        $permissions['can_quote'] = [
+            'allowed'     => $signedIn && $allowed,
+            'unlock_hint' => $signedIn ? null : 'Sign in to quote.',
+        ];
+        $item['permissions'] = $permissions;
+
+        return $item;
     }
 
     /**
