@@ -67,12 +67,24 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
         // ── The clean-run history ───────────────────────────────────────
 
-        public function testItKeepsTheNewestThreeNewestFirst(): void
+        public function testItKeepsTheNewestRunsNewestFirst(): void
         {
-            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-24 04:00:00');
+            $older = [];
+            for ($i = ValidatorIndexCleanRuns::KEEP - 2; $i > 0; $i--) {
+                $older[] = sprintf('2026-11-20 %02d:00:00', $i);
+            }
+            // Two more than are kept: the two oldest drop off.
+            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-19 04:00:00');
+            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-19 08:00:00');
+            foreach ($older as $run) {
+                ValidatorIndexCleanRuns::record(self::CHAIN, $run);
+            }
             self::threeCleanRuns();
 
-            self::assertSame([self::R0, self::R1, self::R2], ValidatorIndexCleanRuns::forChain(self::CHAIN));
+            self::assertSame(
+                array_slice(array_merge([self::R0, self::R1, self::R2], $older), 0, ValidatorIndexCleanRuns::KEEP),
+                ValidatorIndexCleanRuns::forChain(self::CHAIN)
+            );
             self::assertSame([], ValidatorIndexCleanRuns::forChain(6), 'per chain');
         }
 
@@ -106,6 +118,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             self::assertSame(2, ValidatorStatusProjection::UNSEEN_RUNS);
             self::assertLessThanOrEqual(ValidatorIndexCleanRuns::KEEP, ValidatorStatusProjection::UNSEEN_RUNS);
+            self::assertLessThanOrEqual(ValidatorIndexCleanRuns::KEEP, \BCC\Trust\Onchain\Services\ChainRefreshService::RETIRE_RUNS);
         }
 
         // ── The projection ──────────────────────────────────────────────

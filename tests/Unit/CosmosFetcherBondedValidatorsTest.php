@@ -284,6 +284,8 @@ final class CosmosFetcherBondedValidatorsTest extends TestCase
             'an item has no operator'      => [self::page([self::val('aaa', '1'), ['tokens' => '5']])],
             'an item has an empty operator' => [self::page([['operator_address' => '', 'tokens' => '5']])],
             'an item has a numeric operator' => [self::page([['operator_address' => 7, 'tokens' => '5']])],
+            'validators with no pagination block'   => [['validators' => [self::val('aaa', '1')]]],
+            'validators with a null pagination block' => [['validators' => [self::val('aaa', '1')], 'pagination' => null]],
         ];
     }
 
@@ -292,6 +294,14 @@ final class CosmosFetcherBondedValidatorsTest extends TestCase
     public function testAnUnreadablePageIsEmptyNeverAPartialSet(array $payload): void
     {
         $this->queueJson($payload);
+
+        self::assertSame([], $this->makeFetcher()->fetch_all_validators());
+    }
+
+    public function testALaterPageWithNoPaginationBlockIsEmptyEvenWithNoRows(): void
+    {
+        $this->queueJson(self::page([self::val('aaa', '1000')], 'k2'));
+        $this->queueJson(['validators' => []]);
 
         self::assertSame([], $this->makeFetcher()->fetch_all_validators());
     }

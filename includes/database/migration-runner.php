@@ -495,6 +495,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_polkadot_endpoint_repointed_v1',
                 'callback'    => 'bcc_trust_repoint_polkadot_endpoint',
             ],
+            // Replaces the seeded Hall descriptions, and Polygon's MATIC token,
+            // only where the stored value is still the old seeded one.
+            [
+                'id'          => 'hall_identity_2026_12_v1',
+                'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
+                'callback'    => 'bcc_trust_refresh_chain_identity',
+            ],
         ];
     }
 
