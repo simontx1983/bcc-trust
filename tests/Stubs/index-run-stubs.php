@@ -334,6 +334,17 @@ namespace BCC\Trust\Onchain\Services {
         }
     }
 
+    if (!class_exists(__NAMESPACE__ . '\\ValidatorPageTitleSync', false)) {
+        final class ValidatorPageTitleSync
+        {
+            public static function run(bool $dryRun = false): array
+            {
+                \IndexRunRecorder::record('titleSync.run');
+                return [];
+            }
+        }
+    }
+
     // Namespace-local, so the service's unqualified calls resolve here first
     // and the global function table other suites share is never touched.
     if (!function_exists(__NAMESPACE__ . '\\get_option')) {

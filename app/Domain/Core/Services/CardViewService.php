@@ -429,9 +429,9 @@ final class CardViewService
 
         // ⛔⛔ A VALIDATOR PROFILE SHOWS THE CURRENT MONIKER.
         //
-        // $name above is post_title, which ValidatorPageMinter writes ONCE
-        // and nothing resyncs - there is no wp_update_post anywhere in
-        // Domain/Onchain. Measured on production: 61 of 2,906 validator
+        // $name above is post_title. ValidatorPageTitleSync follows the name
+        // on unclaimed pages only and a run behind, so a claimed page keeps
+        // an old title. Measured on production: 61 of 2,906 validator
         // pages showed a stale name, and some were actively misleading -
         // one rendered as "Cosmostation" while the operator had renamed
         // itself "[Shutting down] cosmostation please redelegate".

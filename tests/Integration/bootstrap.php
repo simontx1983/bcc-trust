@@ -838,6 +838,8 @@ $created = $GLOBALS['wpdb']->query(
         post_author BIGINT UNSIGNED NOT NULL DEFAULT 0,
         post_type VARCHAR(20) NOT NULL DEFAULT 'post',
         post_status VARCHAR(20) NOT NULL DEFAULT 'publish',
+        post_date_gmt DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+        post_modified_gmt DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
         PRIMARY KEY (ID),
         KEY type_status (post_type, post_status)
     ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
