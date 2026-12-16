@@ -20,6 +20,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
     use BCC\Trust\Onchain\Fetchers\NearFetcher;
     use BCC\Trust\Onchain\Fetchers\PolkadotFetcher;
     use BCC\Trust\Onchain\Fetchers\ThorchainFetcher;
+    use BCC\Trust\Onchain\Repositories\ChainRepository;
     use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\Attributes\PreserveGlobalState;
     use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -33,8 +34,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
      * never marked done.
      *
      * The real compare-and-swap (binary comparison, both engines) is proven
-     * in ValidatorFeedEndpointRepointIntegrationTest; this suite pins the
-     * decision and the statement it sends.
+     * in CosmosEndpointSwitchCasIntegrationTest and the repoint integration
+     * test; this suite pins the decision and the statement it sends.
      */
     #[RunTestsInSeparateProcesses]
     #[PreserveGlobalState(false)]
@@ -240,6 +241,38 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $url = new \ReflectionProperty(NearFetcher::class, 'rpc_url');
             self::assertSame(NearFetcher::DEFAULT_RPC_URL, $url->getValue(new NearFetcher(self::near(null))));
             self::assertSame('https://node.example.org', $url->getValue(new NearFetcher(self::near('https://node.example.org'))));
+        }
+
+        // ── The one statement behind both address writes ────────────────
+
+        /** @return iterable<string, array{0: 'updateRestUrl'|'updateRpcUrl', 1: string, 2: ?string, 3: string}> */
+        public static function swaps(): iterable
+        {
+            foreach (['updateRestUrl' => 'rest_url', 'updateRpcUrl' => 'rpc_url'] as $method => $column) {
+                yield "{$column}: a stored address" => [$method, $column, 'https://old.example.org', "CAST({$column} AS BINARY) = CAST('https://old.example.org' AS BINARY)"];
+                yield "{$column}: none stored"      => [$method, $column, null, "{$column} IS NULL"];
+            }
+        }
+
+        /**
+         * @param 'updateRestUrl'|'updateRpcUrl' $method
+         */
+        #[DataProvider('swaps')]
+        public function testEachWriteComparesItsOwnColumnAsBytes(string $method, string $column, ?string $incumbent, string $predicate): void
+        {
+            self::assertSame(1, ChainRepository::$method(11, 'https://new.example.org', [
+                $column     => $incumbent,
+                'slug'      => 'near',
+                'is_active' => 1,
+            ]));
+
+            $updates = self::updates();
+            self::assertCount(1, $updates);
+            self::assertStringContainsString("SET {$column} = 'https://new.example.org'", $updates[0]);
+            self::assertStringContainsString($predicate, $updates[0]);
+            self::assertStringContainsString("CAST(slug AS BINARY) = CAST('near' AS BINARY)", $updates[0]);
+            self::assertStringNotContainsString('COLLATE', $updates[0], 'a collation can ignore trailing spaces');
+            self::assertStringNotContainsString($column === 'rpc_url' ? 'rest_url' : 'rpc_url', $updates[0], 'and the other column is not touched');
         }
 
         // ── Registered, loaded, and one source for each URL ─────────────

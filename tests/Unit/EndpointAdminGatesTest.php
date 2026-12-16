@@ -353,19 +353,20 @@ final class EndpointAdminGatesTest extends TestCase
         self::assertStringNotContainsString('bcc_cosmwasm_chain_', $src);
     }
 
-    /** The CAS must be a binary comparison, not a collation. */
-    public function testTheWriteComparesAsBinaryAndNotByCollation(): void
+    /**
+     * The column goes into the shared statement as text, so only these two may
+     * reach it. That the statement compares bytes is proven by behaviour, for
+     * both columns: ValidatorFeedEndpointRepointTest reads the statement each
+     * write sends, and CosmosEndpointSwitchCasIntegrationTest runs it on a
+     * real database.
+     */
+    public function testTheSharedSwapOnlyEverWritesAnEndpointColumn(): void
     {
         $src = self::source('app/Domain/Onchain/Repositories/ChainRepository.php');
 
-        self::assertStringContainsString('CAST(rest_url AS BINARY)', $src);
-        self::assertStringContainsString('CAST(slug AS BINARY)', $src);
-        self::assertStringContainsString('rest_url IS NULL', $src, 'the NULL branch must survive');
-        self::assertStringNotContainsString(
-            'rest_url COLLATE utf8mb4_bin',
-            $src,
-            'utf8mb4_bin is PAD SPACE and would ignore trailing spaces'
-        );
+        self::assertStringContainsString('private static function swapUrl(', $src);
+        preg_match_all('/self::swapUrl\(\s*([^,]+),/', $src, $calls);
+        self::assertSame(["'rest_url'", "'rpc_url'"], $calls[1]);
     }
 
     // ══ An unexpected throw must not become a fatal page ═══════════
