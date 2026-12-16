@@ -108,7 +108,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         self::assertNull($s['total_stake']);
         self::assertNull($s['self_stake']);
         self::assertNull($s['delegator_count']);
-        self::assertSame(0.995, $s['uptime_30d'], 'uptime and commission are not figures the index writes only on listed rows');
+        self::assertNull($s['uptime_30d'], 'a hidden row shows no signing figure on any chain');
+        self::assertSame(0.05, $s['commission_rate'], 'a commission is a setting, not a measurement');
         self::assertSame(0, $s['jailed_count']);
     }
 

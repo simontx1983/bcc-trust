@@ -170,7 +170,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame('unknown', $s['status']);
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
             // Uptime, commission and jailed count are not part of F-635 and keep showing.
-            self::assertSame([0.995, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+            self::assertSame([null, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
         }
 
         /** A Cosmos signing figure reaches the card with the blocks it covers, and not from a hidden row. */

@@ -76,6 +76,12 @@ final class ValidatorServedUptimeTest extends TestCase
         );
     }
 
+    /** A hidden row's figure is as old as its status, whatever the chain. */
+    public function testAHiddenRowOfAnotherChainTypeServesNothing(): void
+    {
+        self::assertSame(self::NONE, ValidatorStatusProjection::servedUptime(self::row(), 'near', true));
+    }
+
     /** The Hall preview applies the same rule. */
     public function testTheHallPreviewHidesAnUnmeasuredCosmosFigure(): void
     {

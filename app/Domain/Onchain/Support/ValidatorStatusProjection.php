@@ -233,7 +233,9 @@ final class ValidatorStatusProjection
         $percent = $row->uptime_30d ?? null;
         // An unknown chain type serves nothing: which rule applies to the
         // figure cannot be told.
-        if ($percent === null || $chainType === '') {
+        // A hidden row's figure is as old as its `unknown` status, on every
+        // chain, so it is not shown either.
+        if ($hidden || $percent === null || $chainType === '') {
             return $none;
         }
         if ($chainType !== 'cosmos') {
@@ -244,8 +246,7 @@ final class ValidatorStatusProjection
         $window = $row->uptime_window_blocks ?? null;
         $missed = $row->uptime_missed_blocks ?? null;
         if (
-            $hidden
-            || ($row->status ?? '') !== 'active'
+            ($row->status ?? '') !== 'active'
             || $readAt === null
             || $window === null
             || $missed === null
