@@ -388,11 +388,56 @@ final class FeedEndpoint
             return ApiResponse::error('bcc_not_found', 'Post not found.', 404);
         }
 
+        // Single post only: the list feeds do not carry this and pay nothing.
+        $item['indexable'] = self::mayBeIndexed($item);
+
         $response = ApiResponse::ok($item);
         $response->header('Cache-Control', 'private, max-age=15');
         $response->header('Vary', 'Authorization, Cookie');
 
         return $response;
+    }
+
+    /**
+     * F-518: may a search engine index this post's page?
+     *
+     * The page shows the post and, for a quote or repost, the original inside
+     * it, so both must be allowed. The original is the one this response
+     * carries; a signed-out reader, which is what a search engine is, gets
+     * every original anyone signed out may see.
+     *
+     * @param array<string, mixed> $item a hydrated feed item
+     */
+    private static function mayBeIndexed(array $item): bool
+    {
+        $original = $item['repost_of'] ?? null;
+
+        return self::authorAllowsIndexing($item)
+            && (!is_array($original) || self::authorAllowsIndexing($original));
+    }
+
+    /**
+     * A member's post follows its AUTHOR, by the one rule their profile and
+     * the sitemap follow (PublicProfileIndex), so a member who is kept out of
+     * search engines has their words kept out too. A page post is published
+     * as the validator page and names no member to a signed-out reader, so
+     * there is no member choice to follow.
+     *
+     * False on anything that cannot be trusted: a failed read, or an item
+     * with no usable author.
+     *
+     * @param array<string, mixed> $item one post as hydrated
+     */
+    private static function authorAllowsIndexing(array $item): bool
+    {
+        if (($item['author_kind'] ?? null) === 'page') {
+            return true;
+        }
+
+        $author   = is_array($item['author'] ?? null) ? $item['author'] : [];
+        $authorId = $author['id'] ?? null;
+
+        return is_int($authorId) && Plugin::instance()->publicProfileIndex()->isIndexable($authorId);
     }
 
     /**
