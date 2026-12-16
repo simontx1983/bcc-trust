@@ -1,0 +1,168 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Unit;
+
+use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
+use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The one builder of a validator's `onchain_signals`: the card and the
+ * operator dashboard both call it. Driven through the real status projection
+ * over the breaker stubs' option store, like ValidatorHiddenRowFiguresTest.
+ */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+#[CoversClass(ValidatorSignalsComposer::class)]
+final class ValidatorSignalsComposerTest extends TestCase
+{
+    private const CHAIN = 5;
+    private const R0 = '2026-11-24 16:00:00'; // newest clean run
+    private const R1 = '2026-11-24 12:00:00'; // the unseen cutoff once R0..R2 are recorded
+    private const R2 = '2026-11-24 08:00:00';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        require_once __DIR__ . '/../Stubs/breaker-real-stubs.php';
+        \BccBreakerStore::reset();
+        ValidatorStatusProjection::reset();
+        update_option('bcc_onchain_last_success_' . self::CHAIN, time() - 60, false);
+        ValidatorIndexCleanRuns::record(self::CHAIN, self::R2);
+        ValidatorIndexCleanRuns::record(self::CHAIN, self::R1);
+        ValidatorIndexCleanRuns::record(self::CHAIN, self::R0);
+    }
+
+    /** @param array<string, mixed> $over */
+    private static function row(array $over = []): object
+    {
+        return (object) ($over + [
+            'status' => 'active', 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
+            'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
+            'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => self::R0,
+        ]);
+    }
+
+    public function testAListedRowShowsItsFiguresWithRatiosAndAnIsoDate(): void
+    {
+        self::assertSame([
+            'status'            => 'active',
+            'uptime_30d'        => 0.995,
+            'commission_rate'   => 0.05,
+            'voting_power_rank' => 3,
+            'total_stake'       => '1000.00000000',
+            'self_stake'        => '10.00000000',
+            'delegator_count'   => 12,
+            'jailed_count'      => 0,
+            'last_fetched_at'   => '2026-08-01T00:00:00Z',
+        ], ValidatorSignalsComposer::compose(self::row()));
+    }
+
+    /** ⭐ A stale chain reads `unknown` and its rank, stake and delegators are withheld. */
+    public function testAStaleChainHidesTheStoredRow(): void
+    {
+        update_option('bcc_onchain_last_success_' . self::CHAIN, time() - ValidatorStatusProjection::STALE_AFTER - 1, false);
+        ValidatorStatusProjection::reset();
+
+        $s = ValidatorSignalsComposer::compose(self::row());
+
+        self::assertSame('unknown', $s['status']);
+        self::assertNull($s['voting_power_rank']);
+        self::assertNull($s['total_stake']);
+        self::assertNull($s['self_stake']);
+        self::assertNull($s['delegator_count']);
+        self::assertSame(0.995, $s['uptime_30d'], 'uptime and commission are not figures the index writes only on listed rows');
+        self::assertSame(0, $s['jailed_count']);
+    }
+
+    /** ⭐ A stored `active` that the last two clean runs did not return is shown as `unknown`. */
+    public function testAnActiveRowTheLastRunsLeftOutIsHidden(): void
+    {
+        $s = ValidatorSignalsComposer::compose(self::row(['last_indexed_at' => self::R2]));
+
+        self::assertSame('unknown', $s['status']);
+        self::assertNull($s['voting_power_rank']);
+        self::assertNull($s['total_stake']);
+        self::assertNull($s['delegator_count']);
+    }
+
+    public function testAStoredJailedOrInactiveRowIsShownAsStored(): void
+    {
+        foreach (['jailed', 'inactive'] as $status) {
+            $s = ValidatorSignalsComposer::compose(self::row(['status' => $status, 'last_indexed_at' => self::R2]));
+            self::assertSame($status, $s['status']);
+            self::assertSame(3, $s['voting_power_rank']);
+        }
+    }
+
+    public function testAStoredUnknownOnACurrentChainIsNotHidden(): void
+    {
+        $s = ValidatorSignalsComposer::compose(self::row(['status' => 'unknown', 'last_indexed_at' => null]));
+
+        self::assertSame('unknown', $s['status']);
+        self::assertSame(3, $s['voting_power_rank'], 'not hidden: the figures stay');
+    }
+
+    public function testNullFiguresStayNullAndABlankDateIsNull(): void
+    {
+        $s = ValidatorSignalsComposer::compose(self::row([
+            'uptime_30d' => null, 'commission_rate' => null, 'voting_power_rank' => null, 'total_stake' => null,
+            'self_stake' => null, 'delegator_count' => null, 'jailed_count' => null, 'fetched_at' => '0000-00-00 00:00:00',
+        ]));
+
+        self::assertSame([
+            'status' => 'active', 'uptime_30d' => null, 'commission_rate' => null, 'voting_power_rank' => null,
+            'total_stake' => null, 'self_stake' => null, 'delegator_count' => null, 'jailed_count' => null, 'last_fetched_at' => null,
+        ], $s);
+        self::assertNull(ValidatorSignalsComposer::iso8601(null));
+        self::assertNull(ValidatorSignalsComposer::iso8601(''));
+        self::assertNull(ValidatorSignalsComposer::iso8601('not a date'));
+    }
+
+    /** @return iterable<string, array{0: array<string, mixed>, 1: bool}> */
+    public static function parityRows(): iterable
+    {
+        yield 'listed active' => [[], false];
+        yield 'unlisted active' => [['last_indexed_at' => self::R2], false];
+        yield 'jailed' => [['status' => 'jailed', 'last_indexed_at' => self::R2], false];
+        yield 'nulls' => [['uptime_30d' => null, 'delegator_count' => null, 'fetched_at' => ''], false];
+        yield 'stale chain' => [[], true];
+    }
+
+    /**
+     * ⭐ The card and the composer answer the same figures for the same row:
+     * the thing that stops a second copy of the F-584 / F-635 rules from drifting.
+     *
+     * @param array<string, mixed> $over
+     */
+    #[DataProvider('parityRows')]
+    public function testTheCardProducesExactlyTheComposersAnswer(array $over, bool $stale): void
+    {
+        if ($stale) {
+            update_option('bcc_onchain_last_success_' . self::CHAIN, time() - ValidatorStatusProjection::STALE_AFTER - 1, false);
+            ValidatorStatusProjection::reset();
+        }
+        $row    = self::row($over);
+        $method = new \ReflectionMethod(CardViewService::class, 'resolveOnchainSignals');
+        $method->setAccessible(true);
+
+        self::assertSame(ValidatorSignalsComposer::compose($row), $method->invoke(null, 'validator', 9, [$row]));
+    }
+
+    public function testTheCardKeepsNoSecondCopyOfTheProjectionRules(): void
+    {
+        $src = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Services/CardViewService.php');
+
+        self::assertStringContainsString('ValidatorSignalsComposer::compose(', $src);
+        self::assertStringNotContainsString('hidesStoredRow', $src);
+        self::assertStringNotContainsString('formatIso8601', $src);
+    }
+}

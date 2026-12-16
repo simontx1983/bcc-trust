@@ -130,6 +130,76 @@ final class ValidatorTeamReadRepositoryTest extends TestCase
         self::assertStringContainsString('LIMIT 1', $this->db->queries[2]);
     }
 
+    // ── countsByPage: team sizes as counts only ─────────────────────────
+
+    public function testCountsByPageGroupsActiveAndUnexpiredPendingPerPage(): void
+    {
+        $this->db->rows = [
+            ['entity_id' => '900', 'status' => 'active', 'member_count' => '3'],
+            ['entity_id' => '900', 'status' => 'invited', 'member_count' => '2'],
+            ['entity_id' => '901', 'status' => 'active', 'member_count' => '1'],
+        ];
+
+        self::assertSame(
+            [900 => ['active' => 3, 'pending' => 2], 901 => ['active' => 1, 'pending' => 0]],
+            ValidatorTeamReadRepository::countsByPage([900, 901, 900, 0], 1767225600)
+        );
+
+        self::assertCount(1, $this->db->queries);
+        $sql = $this->db->queries[0];
+        self::assertStringContainsString("entity_type = 'page'", $sql);
+        self::assertStringContainsString("claim_role IN ('administrator', 'representative')", $sql);
+        self::assertStringContainsString('entity_id IN (900,901)', $sql);
+        self::assertStringContainsString("status = 'active' OR (status = 'invited' AND invite_expires_at > '2026-01-01 00:00:00')", $sql);
+        self::assertStringContainsString('GROUP BY entity_id, status', $sql);
+        self::assertStringContainsString('LIMIT 4', $sql);
+        self::assertStringNotContainsString('SELECT *', $sql);
+        self::assertStringNotContainsString('user_id', $sql, 'counts only: no member is selected');
+        self::assertStringNotContainsString('invited_by', $sql);
+    }
+
+    public function testCountsByPageWithNothingToAskRunsNoQuery(): void
+    {
+        self::assertSame([], ValidatorTeamReadRepository::countsByPage([], 1767225600));
+        self::assertSame([], ValidatorTeamReadRepository::countsByPage([0, -3], 1767225600));
+        self::assertSame([], $this->db->queries);
+    }
+
+    public function testCountsByPageUsesBoundedChunks(): void
+    {
+        self::assertSame([], ValidatorTeamReadRepository::countsByPage(range(1, 201), 1767225600));
+
+        self::assertCount(3, $this->db->queries);
+        self::assertStringContainsString('LIMIT 200', $this->db->queries[0]);
+        self::assertStringContainsString('LIMIT 200', $this->db->queries[1]);
+        self::assertStringContainsString('LIMIT 2', $this->db->queries[2]);
+    }
+
+    public function testCountsByPageFailsClosedOnAFailedRead(): void
+    {
+        $this->db->fail = true;
+        $this->expectException(RepositoryReadFailure::class);
+        ValidatorTeamReadRepository::countsByPage([900], 1767225600);
+    }
+
+    #[DataProvider('invalidCountRows')]
+    public function testCountsByPageRefusesAMalformedProjection(array $row): void
+    {
+        $this->db->rows = [$row];
+        $this->expectException(RepositoryReadFailure::class);
+        ValidatorTeamReadRepository::countsByPage([900], 1767225600);
+    }
+
+    public static function invalidCountRows(): array
+    {
+        return [
+            'unknown status' => [['entity_id' => '900', 'status' => 'revoked', 'member_count' => '1']],
+            'negative count' => [['entity_id' => '900', 'status' => 'active', 'member_count' => '-1']],
+            'non-numeric count' => [['entity_id' => '900', 'status' => 'active', 'member_count' => 'many']],
+            'bad page id' => [['entity_id' => '0', 'status' => 'active', 'member_count' => '1']],
+        ];
+    }
+
     #[DataProvider('invalidPages')]
     public function testInvalidPaginationIsRejectedBeforeSql(int $user, int $before, int $limit): void
     {
