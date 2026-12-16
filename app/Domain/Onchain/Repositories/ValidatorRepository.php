@@ -970,8 +970,9 @@ final class ValidatorRepository
     }
 
     /**
-     * Retire the rows of one chain that its list no longer returns: still
-     * `active`, and not returned since $listedSince.
+     * Retire rows of one chain that its list no longer returns: still
+     * `active`, and not returned since $listedSince. At most $limit of them,
+     * the longest off the list first (never returned counts as longest).
      *
      * ⚠ CALL ONLY AFTER A COMPLETE RUN HAS BEEN RECORDED. A failed, empty or
      * partial read says nothing about who has left.
@@ -985,9 +986,9 @@ final class ValidatorRepository
      *
      * @return int|null rows changed; null when the write failed
      */
-    public static function retireUnlisted(int $chainId, string $listedSince): ?int
+    public static function retireUnlisted(int $chainId, string $listedSince, int $limit): ?int
     {
-        if ($chainId <= 0 || $listedSince === '') {
+        if ($chainId <= 0 || $listedSince === '' || $limit <= 0) {
             return 0;
         }
 
@@ -1008,9 +1009,12 @@ final class ValidatorRepository
                     uptime_missed_blocks = NULL
               WHERE chain_id = %d
                 AND status = 'active'
-                AND (last_indexed_at IS NULL OR last_indexed_at < %s)",
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)
+              ORDER BY last_indexed_at ASC, id ASC
+              LIMIT %d",
             $chainId,
-            $listedSince
+            $listedSince,
+            $limit
         ));
 
         return $changed === false ? null : (int) $changed;

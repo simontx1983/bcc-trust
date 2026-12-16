@@ -182,9 +182,9 @@ namespace BCC\Trust\Onchain\Repositories {
                 return \IndexRunRecorder::$unlisted;
             }
 
-            public static function retireUnlisted(int $chainId, string $listedSince): ?int
+            public static function retireUnlisted(int $chainId, string $listedSince, int $limit): ?int
             {
-                \IndexRunRecorder::record('validators.retireUnlisted', [$chainId, $listedSince]);
+                \IndexRunRecorder::record('validators.retireUnlisted', [$chainId, $listedSince, $limit]);
                 return \IndexRunRecorder::$retired;
             }
 

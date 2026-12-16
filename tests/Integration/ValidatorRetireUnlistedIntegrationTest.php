@@ -119,7 +119,7 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         ];
         $elsewhere = $this->row('elsewhere', self::OTHER);
 
-        self::assertSame(2, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF));
+        self::assertSame(2, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 100));
 
         self::assertSame(self::RETIRED, $this->row('gone'));
         self::assertSame(self::RETIRED, $this->row('never'));
@@ -127,13 +127,13 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
             self::assertSame($before, $this->row($addr), $addr);
         }
         self::assertSame($elsewhere, $this->row('elsewhere', self::OTHER), 'another chain');
-        self::assertSame(0, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF), 'a second run changes nothing');
+        self::assertSame(0, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 100), 'a second run changes nothing');
     }
 
     public function testAValidatorThatReturnsIsWrittenBack(): void
     {
         $this->seed('back', self::BEFORE);
-        ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF);
+        ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 100);
 
         ValidatorRepository::bulkUpsert([$this->incoming('back')], 3600);
 
@@ -188,6 +188,21 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         return $dropped;
     }
 
+    /**
+     * @param array<string> $addresses
+     * @return list<string> those now inactive, sorted
+     */
+    private function retiredAmong(array $addresses): array
+    {
+        $retired = array_values(array_filter(
+            $addresses,
+            fn (string $addr): bool => $this->row($addr)['status'] === 'inactive'
+        ));
+        sort($retired);
+
+        return $retired;
+    }
+
     private function recordCleanRun(int $at): void
     {
         self::assertTrue(ValidatorIndexCleanRuns::record(self::CHAIN, gmdate('Y-m-d H:i:s', $at)));
@@ -225,11 +240,13 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         }
     }
 
-    public function testRowsNobodyHasReadSinceAreRetiredHoweverManyThereAre(): void
+    public function testABacklogNobodyHasReadSinceClearsOverSeveralRuns(): void
     {
         $dropped = $this->aListThatIsNowShort(time() - 5 * DAY_IN_SECONDS);
 
         $this->retireAfterADayOfCleanRuns();
+        self::assertCount(3, $this->retiredAmong($dropped), 'one run takes three of the six');
+        $this->cleanRunThatRetires(time() + 60);
 
         foreach ($dropped as $addr) {
             self::assertSame('inactive', $this->row($addr)['status'], $addr);
@@ -264,20 +281,58 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
 
         $this->recordCleanRun($now - 3 * 3600);
         $this->cleanRunThatRetires($now);
+        self::assertCount(3, $this->retiredAmong($dropped), 'the count is reached: the first three go');
+        $this->cleanRunThatRetires($now + 60);
         foreach ($dropped as $addr) {
             self::assertSame('inactive', $this->row($addr)['status'], $addr);
         }
         self::assertSame('active', $this->row('v0')['status']);
     }
 
+    /**
+     * Solana and NEAR validators are not read one by one, so a list that stays
+     * short has only the per-run cap between it and the whole chain.
+     */
+    public function testAListThatStaysShortWithNoOneByOneReadsRetiresAFewARunOldestFirst(): void
+    {
+        $now     = time();
+        $listed  = [];
+        $dropped = [];
+        for ($i = 0; $i < 32; $i++) {
+            $listed[] = 'v' . $i;
+            $this->seed('v' . $i, gmdate('Y-m-d H:i:s', $now - 4 * DAY_IN_SECONDS));
+        }
+        // Seeded newest first, so row order cannot stand in for age.
+        for ($i = 7; $i >= 1; $i--) {
+            $dropped[$i] = 'gone' . $i;
+            $this->seed('gone' . $i, gmdate('Y-m-d H:i:s', $now - (4 + $i) * DAY_IN_SECONDS));
+        }
+        $this->seed('never', null);
+        ValidatorRepository::markIndexed(self::CHAIN, $listed, gmdate('Y-m-d H:i:s', $now));
+        $all = array_merge(array_values($dropped), ['never']);
+
+        $this->retireAfterADayOfCleanRuns();
+        self::assertSame(['gone6', 'gone7', 'never'], $this->retiredAmong($all));
+
+        $this->cleanRunThatRetires($now + 60);
+        self::assertSame(['gone3', 'gone4', 'gone5', 'gone6', 'gone7', 'never'], $this->retiredAmong($all));
+
+        $this->cleanRunThatRetires($now + 120);
+        self::assertCount(8, $this->retiredAmong($all));
+        foreach ($listed as $addr) {
+            self::assertSame('active', $this->row($addr)['status'], $addr);
+        }
+    }
+
     public function testAFailedWriteIsReportedAndABadCallWritesNothing(): void
     {
         $this->seed('gone', self::BEFORE);
 
-        self::assertSame(0, ValidatorRepository::retireUnlisted(0, self::CUTOFF));
-        self::assertSame(0, ValidatorRepository::retireUnlisted(self::CHAIN, ''));
+        self::assertSame(0, ValidatorRepository::retireUnlisted(0, self::CUTOFF, 100));
+        self::assertSame(0, ValidatorRepository::retireUnlisted(self::CHAIN, '', 100));
+        self::assertSame(0, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 0));
         $GLOBALS['wpdb']->failQueriesMatching = '/' . preg_quote("SET status = 'inactive'", '/') . '/';
-        self::assertNull(ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF));
+        self::assertNull(ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 100));
         $GLOBALS['wpdb']->clearFaultInjection();
 
         self::assertSame('active', $this->row('gone')['status']);

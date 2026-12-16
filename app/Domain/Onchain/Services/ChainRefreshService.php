@@ -239,6 +239,12 @@ class ChainRefreshService
     /** Clean runs that must all have left a row out: three days of them at one every four hours. */
     public const RETIRE_RUNS = 18;
 
+    /** The most rows one run may retire: this share of the chain's active rows, */
+    private const RETIRE_PER_RUN_PERCENT = 5;
+
+    /** and never less than this many, so a backlog on a small chain still clears. */
+    private const RETIRE_PER_RUN_MIN = 3;
+
     /** The most recently read rows one run may retire: this share of the chain's active rows, */
     private const RETIRE_RECENT_PERCENT = 5;
 
@@ -502,6 +508,9 @@ class ChainRefreshService
      * Both are needed. Time alone would count a stretch with no clean run at
      * all as time off the list, and runs started by hand can follow each other
      * within minutes.
+     *
+     * One run retires only a few, longest off the list first: a list that stays
+     * short long enough to pass both cannot empty a chain in one go.
      */
     private static function retireUnlisted(int $chainId, string $chainName, string $runAt): void
     {
@@ -538,13 +547,14 @@ class ChainRefreshService
             return;
         }
 
-        $changed = ValidatorRepository::retireUnlisted($chainId, $listedSince);
+        $most    = max(self::RETIRE_PER_RUN_MIN, intdiv($counts['active'] * self::RETIRE_PER_RUN_PERCENT, 100));
+        $changed = ValidatorRepository::retireUnlisted($chainId, $listedSince, $most);
         if ($changed === null) {
             \BCC\Core\Log\Logger::warning('[Onchain] Could not retire unlisted validators for ' . $chainName . '; they are tried again next run.');
             return;
         }
 
-        \BCC\Core\Log\Logger::info(sprintf('%s; %d marked inactive', $summary, $changed));
+        \BCC\Core\Log\Logger::info(sprintf('%s; %d marked inactive (at most %d a run)', $summary, $changed, $most));
     }
 
     /**

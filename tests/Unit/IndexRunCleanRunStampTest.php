@@ -169,9 +169,9 @@ final class IndexRunCleanRunStampTest extends TestCase
         $this->runTheDecidingCleanRun();
 
         self::assertSame([[self::CHAIN_A, self::HORIZON, self::HORIZON]], \IndexRunRecorder::callsOf('validators.countUnlisted'));
-        self::assertSame([[self::CHAIN_A, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame([[self::CHAIN_A, self::HORIZON, 5]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
         self::assertSame(
-            ['[Onchain] Chain-a: unlisted among 100 active validator(s): 2 read in the last 72 h (limit 5), 40 not read; 42 marked inactive'],
+            ['[Onchain] Chain-a: unlisted among 100 active validator(s): 2 read in the last 72 h (limit 5), 40 not read; 42 marked inactive (at most 5 a run)'],
             self::logged('info', 'unlisted among')
         );
     }
@@ -184,7 +184,7 @@ final class IndexRunCleanRunStampTest extends TestCase
 
         ChainRefreshService::index_validators();
 
-        self::assertSame([[self::CHAIN_A, '2026-11-01 08:00:00']], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame('2026-11-01 08:00:00', \IndexRunRecorder::callsOf('validators.retireUnlisted')[0][1]);
     }
 
     /** @return array<string, array{int, int, int, bool}> active, recently read, not read, retires */
@@ -215,6 +215,28 @@ final class IndexRunCleanRunStampTest extends TestCase
             self::assertStringContainsString("{$recent} read in the last 72 h", $skipped[0]);
             self::assertStringContainsString("{$unread} not read", $skipped[0]);
         }
+    }
+
+    /** @return array<string, array{int, int}> active rows, the most one run retires */
+    public static function perRunCaps(): array
+    {
+        return [
+            'a large chain, 5%'        => [2000, 100],
+            '5% of 100'                => [100, 5],
+            'rounded down'             => [139, 6],
+            'a small chain, three'     => [20, 3],
+            'no active rows, still 3'  => [0, 3],
+        ];
+    }
+
+    #[DataProvider('perRunCaps')]
+    public function testOneRunRetiresOnlySoMany(int $active, int $cap): void
+    {
+        \IndexRunRecorder::$unlisted = ['active' => $active, 'recent' => 0, 'unread' => $active];
+
+        $this->runTheDecidingCleanRun();
+
+        self::assertSame([[self::CHAIN_A, self::HORIZON, $cap]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
     }
 
     public function testAFailedCountRetiresNothing(): void
@@ -347,7 +369,7 @@ final class IndexRunCleanRunStampTest extends TestCase
             [self::CHAIN_A => self::history(), self::CHAIN_B => array_merge([self::RUN_AT], self::history())],
             \IndexRunRecorder::$options[self::OPTION]
         );
-        self::assertSame([[self::CHAIN_B, self::HORIZON]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame([[self::CHAIN_B, self::HORIZON, 5]], \IndexRunRecorder::callsOf('validators.retireUnlisted'));
         self::assertCount(1, self::logged('info', '(Chain-a: got 10 against baseline 40)'));
     }
 
