@@ -39,10 +39,6 @@ namespace {
         public static array $logosRefreshed = [];
         /** How many times the published-logo batch ran. */
         public static int $logoBatches = 0;
-        /** @var list<int> rows whose logo was refreshed after their read */
-        public static array $logosRefreshed = [];
-        /** How many times the published-logo batch ran. */
-        public static int $logoBatches = 0;
     }
 
     function wp_cache_incr(string $k, int $by, string $g): bool { return false; }
