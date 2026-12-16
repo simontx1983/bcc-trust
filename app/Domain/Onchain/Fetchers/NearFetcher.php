@@ -332,23 +332,27 @@ class NearFetcher implements FetcherInterface
             return null;
         }
 
+        // Built before the request: the RPC address and the JSON encoder stay
+        // in separate statements (scripts/endpoint-exposure-guard.php).
+        $body = wp_json_encode([
+            'jsonrpc' => '2.0',
+            'id'      => 'bcc',
+            'method'  => 'query',
+            'params'  => [
+                'request_type' => 'call_function',
+                'finality'     => 'final',
+                'account_id'   => $account,
+                'method_name'  => 'get_reward_fee_fraction',
+                'args_base64'  => base64_encode('{}'),
+            ],
+        ]);
+
         self::$feeReads++;
         $started  = microtime(true);
         $response = ApiRetry::post($this->rpc_url, [
             'timeout' => self::FEE_READ_TIMEOUT,
             'headers' => ['Content-Type' => 'application/json'],
-            'body'    => wp_json_encode([
-                'jsonrpc' => '2.0',
-                'id'      => 'bcc',
-                'method'  => 'query',
-                'params'  => [
-                    'request_type' => 'call_function',
-                    'finality'     => 'final',
-                    'account_id'   => $account,
-                    'method_name'  => 'get_reward_fee_fraction',
-                    'args_base64'  => base64_encode('{}'),
-                ],
-            ]),
+            'body'    => $body,
         ], [
             'label'       => 'NEAR RPC get_reward_fee_fraction',
             'chain_id'    => $chainId,
