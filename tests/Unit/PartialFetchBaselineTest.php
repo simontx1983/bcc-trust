@@ -1145,7 +1145,7 @@ final class PartialFetchBaselineTest extends TestCase
     {
         $code = self::code(self::source());
 
-        [$start, $end] = self::blockSpan($code, 'if ($mintBaselineVerified) {');
+        [$start, $end] = self::blockSpan($code, 'if ($mintBaselineVerified && !$namesUnread) {');
         $branch = substr($code, $start, $end - $start);
 
         self::assertStringContainsString(
@@ -1170,7 +1170,7 @@ final class PartialFetchBaselineTest extends TestCase
         $code = self::code(self::source());
 
         // recordSuccess and the baseline write sit OUTSIDE the mint gate
-        [$mintStart, $mintEnd] = self::blockSpan($code, 'if ($mintBaselineVerified) {');
+        [$mintStart, $mintEnd] = self::blockSpan($code, 'if ($mintBaselineVerified && !$namesUnread) {');
         $mintBranch = substr($code, $mintStart, $mintEnd - $mintStart);
 
         self::assertStringNotContainsString('recordSuccess', $mintBranch);

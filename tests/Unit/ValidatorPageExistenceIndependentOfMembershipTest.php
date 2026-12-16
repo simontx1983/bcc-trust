@@ -204,9 +204,9 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
             'both conjuncts must be required: a present baseline AND a fresh one'
         );
         self::assertStringContainsString(
-            'if ($mintBaselineVerified) {',
+            'if ($mintBaselineVerified && !$namesUnread) {',
             $code,
-            'the healthy list may only be populated behind that flag'
+            'the healthy list may only be populated behind that flag, and only when the names were read'
         );
         self::assertStringContainsString(
             '$healthyChainFetches[$chainId] =',
