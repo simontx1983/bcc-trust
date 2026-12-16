@@ -236,6 +236,8 @@ require_once BCC_TRUST_PATH . 'includes/database/flush-object-cache-display-name
 // groups whose _bcc_gate_chain_id no longer resolves; healthy groups are left
 // untouched.
 require_once BCC_TRUST_PATH . 'includes/database/repair-orphaned-cosmos-gates.php';
+// One-time refresh of the stored Hall descriptions and Polygon's token.
+require_once BCC_TRUST_PATH . 'includes/database/refresh-chain-identity.php';
 // One-shot retirement of the pre-2026-08 CW-721 discovery scan state:
 // the per-chain `bcc_trust_cw721_scan_{id}` option cursor and the
 // `bcc_trust_cw721_code_ids_{id}` transient. Both belonged to the closed
