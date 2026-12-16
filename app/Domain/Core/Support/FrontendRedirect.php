@@ -89,6 +89,30 @@ final class FrontendRedirect
     }
 
     /**
+     * The allowed origin (scheme://host[:port]) of a caller-supplied return
+     * URL, or null when it is not on the allowlist. The path, query and
+     * fragment are discarded on purpose: the link flows always land on a
+     * fixed page chosen by the server, so a caller never chooses where the
+     * one-time ticket is delivered.
+     */
+    public static function originOf(string $url): ?string
+    {
+        $valid = self::validateReturnTo($url);
+        if ($valid === null) {
+            return null;
+        }
+        $parts = wp_parse_url($valid);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return null;
+        }
+        $origin = strtolower((string) $parts['scheme']) . '://' . strtolower((string) $parts['host']);
+        if (isset($parts['port'])) {
+            $origin .= ':' . $parts['port'];
+        }
+        return $origin;
+    }
+
+    /**
      * Build a default return URL on the first configured frontend origin
      * with a trailing path. Falls back to home_url() (legacy WP-side
      * surface) when BCC_FRONTEND_ORIGIN is undefined.

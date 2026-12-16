@@ -4,6 +4,7 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\DTO\RowAssert;
 use BCC\Trust\Core\DTO\XConnectionDTO;
+use BCC\Trust\Core\Exceptions\AccountAlreadyLinkedException;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 
 if (!defined('ABSPATH')) {
@@ -109,17 +110,22 @@ class XRepository {
             'last_synced'       => current_time('mysql'),
         ];
 
-        // Prevent the same X account from being linked to multiple WP users.
+        // A connection without a provider account id cannot be told apart from
+        // another member's, and a NULL id escapes the unique_provider index:
+        // refuse it (S-6).
         $providerId = $xData['id'] ?? null;
-        if ($providerId !== null) {
-            $existingOwner = $wpdb->get_var($wpdb->prepare(
-                "SELECT user_id FROM {$this->table} WHERE type = 'x' AND provider_id = %s AND user_id != %d LIMIT 1",
-                (string) $providerId,
-                $userId
-            ));
-            if ($existingOwner) {
-                throw new RepositoryException('This X account is already linked to another user.');
-            }
+        if ($providerId === null || $providerId === '' || $providerId === 0 || $providerId === '0') {
+            throw new RepositoryException('X account id missing; connection not saved.');
+        }
+
+        // Prevent the same X account from being linked to multiple WP users.
+        $existingOwner = $wpdb->get_var($wpdb->prepare(
+            "SELECT user_id FROM {$this->table} WHERE type = 'x' AND provider_id = %s AND user_id != %d LIMIT 1",
+            (string) $providerId,
+            $userId
+        ));
+        if ($existingOwner) {
+            throw new AccountAlreadyLinkedException('This X account is already linked to another user.');
         }
 
         $exists = $wpdb->get_var($wpdb->prepare(

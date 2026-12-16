@@ -13,7 +13,9 @@ namespace BCC\Trust\Core\Services\x;
 
 use Exception;
 use BCC\Trust\Core\DTO\XConnectionDTO;
+use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\XRepository;
+use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
 
 if (!defined('ABSPATH')) {
@@ -35,13 +37,18 @@ class XVerificationService {
     }
 
     /**
-     * Return the X OAuth authorisation URL.
+     * Return the X OAuth authorisation URL for the signed-in member.
+     *
+     * @param string|null $origin allowed frontend origin to return to (never a path)
      */
-    public function getAuthUrl(): string {
-        if (!get_current_user_id()) {
+    public function getAuthUrl(?string $origin = null): string {
+        $userId = get_current_user_id();
+        if (!$userId) {
             throw new Exception('User must be logged in');
         }
-        return $this->oauthService->getAuthUrl();
+        $verifier = $this->oauthService->newCodeVerifier();
+        $state    = (new OAuthLinkState())->mint('x', $userId, $origin, $verifier);
+        return $this->oauthService->getAuthUrl($state, $verifier);
     }
 
     /**
@@ -118,46 +125,34 @@ class XVerificationService {
     }
 
     /**
-     * Complete an X OAuth connection for a user.
+     * Exchange the callback's code and read the profile, while the code is
+     * fresh (X's authorization code lives about 30 seconds). Binds nothing:
+     * the result is parked until the member completes the link with their
+     * bearer and the ticket (see bind()).
      *
-     * Reads any previously-stored impact before overwriting it so the
-     * page-score update is always idempotent (no double-counting).
+     * Fails closed: if no tier returns a real X account id and username,
+     * nothing is linked (no placeholder identity).
      *
-     * @param int    $userId WordPress user ID (resolved from validated state)
-     * @param string $code   OAuth code from X callback
-     * @return array<string, mixed> username, email, trust_boost, fraud_reduction, user_id
+     * @return array{access_token:string, refresh_token:?string, expires_in:?int, profile:array<string, mixed>}
+     * @throws OAuthLinkException NO_ACCOUNT when X gives no real account
      */
-    public function connect(int $userId, string $code): array {
-        if (!$userId) {
-            throw new Exception('Invalid user ID');
-        }
+    public function exchange(string $code, string $codeVerifier): array {
         if (!$code) {
             throw new Exception('Missing OAuth code');
         }
-        if (!get_userdata($userId)) {
-            throw new Exception('User not found');
-        }
 
-        // Capture old impact BEFORE anything is overwritten
-        $old_conn   = $this->repository->getConnection($userId);
-        $old_impact = $old_conn !== null
-            ? $old_conn->x_trust_boost - (float) $old_conn->x_fraud_reduction
-            : 0.0;
-
-        // Exchange code for access token (PKCE flow needs userId for verifier).
-        // Returns full token response — may include id_token when openid scope is granted.
-        $tokenResponse = $this->oauthService->getAccessToken($code, $userId);
+        // Returns the full token response, which may include id_token when the openid scope is granted.
+        $tokenResponse = $this->oauthService->getAccessToken($code, $codeVerifier);
 
         $accessToken = $tokenResponse['access_token'] ?? '';
-
         if (!$accessToken) {
             throw new Exception('Failed to retrieve X access token');
         }
 
-        // ── Extract user info (4-tier fallback) ──────────────────────────
+        // ── Extract user info (3-tier lookup) ────────────────────────────
         $xData = null;
 
-        // Tier 1: OIDC id_token (free — no API call, decoded from JWT)
+        // Tier 1: OIDC id_token (free: no API call, decoded from JWT)
         if (!empty($tokenResponse['id_token'])) {
             $parts = explode('.', $tokenResponse['id_token']);
             if (count($parts) === 3) {
@@ -180,23 +175,14 @@ class XVerificationService {
                 $apiResult = $this->apiService->getUserData($accessToken);
                 if (!empty($apiResult['username'])) {
                     $xData = $apiResult;
-                    \BCC\Core\Log\Logger::info('x_verification_tier_succeeded', [
-                        'tier'     => 'v2',
-                        'user_id'  => $userId,
-                        'username' => $apiResult['username'],
-                    ]);
+                    \BCC\Core\Log\Logger::info('x_verification_tier_succeeded', ['tier' => 'v2']);
                 } else {
-                    \BCC\Core\Log\Logger::warning('x_verification_tier_empty_response', [
-                        'tier'    => 'v2',
-                        'user_id' => $userId,
-                    ]);
+                    \BCC\Core\Log\Logger::warning('x_verification_tier_empty_response', ['tier' => 'v2']);
                 }
             } catch (\Throwable $e) {
                 \BCC\Core\Log\Logger::warning('x_verification_tier_failed', [
                     'tier'      => 'v2',
-                    'user_id'   => $userId,
                     'exception' => get_class($e),
-                    'message'   => $e->getMessage(),
                 ]);
             }
         }
@@ -207,45 +193,79 @@ class XVerificationService {
                 $v1Data = $this->apiService->getUserDataV1Fallback($accessToken);
                 if ($v1Data && !empty($v1Data['username'])) {
                     $xData = $v1Data;
-                    \BCC\Core\Log\Logger::info('x_verification_tier_succeeded', [
-                        'tier'     => 'v1.1',
-                        'user_id'  => $userId,
-                        'username' => $v1Data['username'],
-                    ]);
+                    \BCC\Core\Log\Logger::info('x_verification_tier_succeeded', ['tier' => 'v1.1']);
                 }
             } catch (\Throwable $e) {
                 \BCC\Core\Log\Logger::warning('x_verification_tier_failed', [
                     'tier'      => 'v1.1',
-                    'user_id'   => $userId,
                     'exception' => get_class($e),
-                    'message'   => $e->getMessage(),
                 ]);
             }
         }
 
-        // Tier 4: Placeholder — OAuth proves identity regardless
-        if (empty($xData['username'])) {
-            \BCC\Core\Log\Logger::error('x_verification_all_tiers_failed', [
-                'user_id' => $userId,
-                'note'    => 'OAuth succeeded but no tier returned a username; falling back to placeholder identity',
+        // No placeholder identity: a connection without a real account id
+        // cannot be told apart from another member's, and must not be stored.
+        if (!self::isRealAccount($xData)) {
+            \BCC\Core\Log\Logger::error('x_verification_no_real_account', [
+                'note' => 'OAuth succeeded but no tier returned a numeric account id and a username; nothing is linked',
             ]);
-            $xData = $xData ?? [];
-            $xData['id']       = $xData['id'] ?? ('x_' . $userId);
-            $xData['username'] = $xData['username'] ?? ('user_' . $userId);
-            $xData['name']     = $xData['name'] ?? '';
+            throw new OAuthLinkException(OAuthLinkException::NO_ACCOUNT);
         }
 
-        // Persist connection (void — throws on failure). Capture the refresh
-        // token + expiry so a later stored-token API call (e.g. the share-X
-        // quest check) can refresh instead of failing once the ~2h access
-        // token expires.
         $refreshToken = isset($tokenResponse['refresh_token']) && is_string($tokenResponse['refresh_token'])
             ? $tokenResponse['refresh_token']
             : null;
         $expiresIn = isset($tokenResponse['expires_in']) && is_numeric($tokenResponse['expires_in'])
             ? (int) $tokenResponse['expires_in']
             : null;
-        $this->repository->saveConnection($userId, $xData, $accessToken, $refreshToken, $expiresIn);
+
+        return [
+            'access_token'  => $accessToken,
+            'refresh_token' => $refreshToken,
+            'expires_in'    => $expiresIn,
+            'profile'       => $xData,
+        ];
+    }
+
+    /**
+     * Bind a parked, exchanged result to the member who claimed it.
+     *
+     * Reads any previously-stored impact before overwriting it so the
+     * page-score update is always idempotent (no double-counting).
+     *
+     * @param int $userId WordPress user ID: the bearer's member, never read from the provider redirect
+     * @param array{access_token:string, refresh_token:?string, expires_in:?int, profile:array<string, mixed>} $parked
+     * @return array<string, mixed> username, email, trust_boost, fraud_reduction, user_id
+     */
+    public function bind(int $userId, array $parked): array {
+        if (!$userId) {
+            throw new Exception('Invalid user ID');
+        }
+        if (!get_userdata($userId)) {
+            throw new Exception('User not found');
+        }
+
+        $xData = $parked['profile'];
+        if (!self::isRealAccount($xData)) {
+            throw new OAuthLinkException(OAuthLinkException::NO_ACCOUNT);
+        }
+
+        // Capture old impact BEFORE anything is overwritten
+        $old_conn   = $this->repository->getConnection($userId);
+        $old_impact = $old_conn !== null
+            ? $old_conn->x_trust_boost - (float) $old_conn->x_fraud_reduction
+            : 0.0;
+
+        // Persist connection (void: throws on failure). The refresh token and
+        // expiry travel with the access token so a later stored-token API call
+        // (the share-X quest check) can refresh once the ~2h access token expires.
+        $this->repository->saveConnection(
+            $userId,
+            $xData,
+            $parked['access_token'],
+            $parked['refresh_token'],
+            $parked['expires_in']
+        );
 
         // Calculate and store trust scores
         $trustBoost     = $this->scoreService->calculateTrustBoost($xData);
@@ -333,6 +353,25 @@ class XVerificationService {
     | PRIVATE HELPERS
     |--------------------------------------------------------------------------
     */
+
+    /**
+     * A real X account: a numeric account id and a username. The old
+     * placeholder identity (`x_<member>` / `user_<member>`) never qualifies.
+     *
+     * @param array<string, mixed>|null $xData
+     * @phpstan-assert-if-true array<string, mixed> $xData
+     */
+    private static function isRealAccount(?array $xData): bool {
+        if ($xData === null) {
+            return false;
+        }
+        $id = $xData['id'] ?? null;
+        $username = $xData['username'] ?? '';
+        return (is_string($id) || is_int($id))
+            && preg_match('/^[0-9]+$/', (string) $id) === 1
+            && is_string($username)
+            && $username !== '';
+    }
 
     /**
      * Flag all pages owned by this user for deferred score recalculation.
