@@ -265,7 +265,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         // No existing row on the initial fetch, so an unlearnable count stays
         // NULL ("unknown") rather than becoming a fabricated 0.
-        $delegator_count = $this->fetchDelegatorCount($valoper, null);
+        $delegator_count = $this->readDelegatorCount($valoper);
 
         $uptime            = $this->fetchUptime($val);
         $voting_power_rank = $this->fetchVotingPowerRank($valoper);
@@ -292,6 +292,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'total_stake'              => $total_stake,
             'self_stake'               => $self_stake,
             'delegator_count'          => $delegator_count,
+            // True only when the count above was READ this call (it is null
+            // otherwise, so false here): the repository stamps the count's own
+            // clock from it.
+            'delegator_count_read'     => $delegator_count !== null,
             'uptime_30d'               => $uptime,
 
             'jailed_count'             => $jailed_count,
@@ -375,22 +379,38 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $self_stake = (float) $previousSelf;
         }
 
-        // ── Delegator count: skip if fetched < 5–9 days ago ─────────────
+        // ── Delegator count: skip if READ < 5–9 days ago ────────────────
         // Base window 7 days ± 2 days of jitter per validator.
+        //
+        // ⚠ AGED FROM THE COUNT'S OWN CLOCK (`delegator_count_at`), NOT FROM
+        // `$rowAge`. `fetched_at` is re-stamped by every enrichment, by the
+        // index sweep and by upsert(), so a count aged from it never came due
+        // once it held a value. `delegator_count_at` moves only when the count
+        // was read successfully; NULL (never read, or every read since the
+        // column existed has failed) is due.
         $previousDelegators = $existingRow ? ($existingRow->delegator_count ?? null) : null;
         $delegatorsTtl      = (int) ((5 + $jitter * 4) * DAY_IN_SECONDS);
+        $countReadAt        = $existingRow->delegator_count_at ?? null;
+        $countAge           = $countReadAt ? (time() - (int) strtotime((string) $countReadAt)) : PHP_INT_MAX;
         // Treat 0 as "never fetched" — active validators always have >= 1 delegator (self).
-        $delegatorsStale    = $previousDelegators === null || (int) $previousDelegators === 0 || $rowAge >= $delegatorsTtl;
+        $delegatorsStale    = $previousDelegators === null || (int) $previousDelegators === 0 || $countAge >= $delegatorsTtl;
 
         $previousDelegatorCount = $previousDelegators === null
             ? null
             : DelegatorCount::parseTotal($previousDelegators);
 
+        // `$countRead` is what the repository stamps the count's clock from:
+        // true ONLY when a usable answer arrived THIS call. A skipped-as-fresh
+        // count, a failed or refused request and a body with no total are all
+        // false, so none of them can postpone the next attempt.
+        $countRead = false;
         if ($delegatorsStale) {
-            // ⚠ On ANY unusable answer this returns the PREVIOUS value, so a
+            // ⚠ On ANY unusable answer the PREVIOUS value is kept, so a
             // refused or failed request re-persists exactly what was already
-            // stored instead of overwriting it with 0.
-            $delegator_count = $this->fetchDelegatorCount($valoper, $previousDelegatorCount);
+            // stored instead of overwriting it with 0 — and the clock stays put.
+            $freshCount      = $this->readDelegatorCount($valoper);
+            $countRead       = $freshCount !== null;
+            $delegator_count = DelegatorCount::resolve($freshCount, $previousDelegatorCount);
         } else {
             $delegator_count = $previousDelegatorCount;
         }
@@ -422,6 +442,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'total_stake'              => $total_stake,
             'self_stake'               => $self_stake,
             'delegator_count'          => $delegator_count,
+            'delegator_count_read'     => $countRead,
             'uptime_30d'               => $uptime,
 
             'jailed_count'             => $jailed_count,
@@ -430,7 +451,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * How many delegators does this validator have — or keep what we had.
+     * The delegator count the chain gave THIS call, or `null` when it did not
+     * give a usable one (failed or refused request, a body with no total, a
+     * malformed or overflowing total). `null` is "not learned", never zero. A
+     * caller keeps what it already had with
+     * `DelegatorCount::resolve($read, $previous)`, and uses `!== null` to know
+     * whether the count's own clock may move.
      *
      * ⚠ THIS USES {@see lcdGetResult()}, NOT {@see lcdGet()}, AND THAT IS THE
      * WHOLE POINT. `lcdGet()` folds a transport error, a 429, a 4xx refusal, a
@@ -445,10 +471,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * breaker as `http_5xx` / `standard_request` exactly as before. Failing
      * safe on the VALUE must never make the provider's failure invisible.
      *
-     * @param  int|null $previous the count already persisted, if any.
-     * @return int|null           >= 0 when learned; `$previous` when not.
+     * @return int|null >= 0 when learned; null when not.
      */
-    private function fetchDelegatorCount(string $valoper, ?int $previous): ?int
+    private function readDelegatorCount(string $valoper): ?int
     {
         $result = $this->lcdGetResult("/cosmos/staking/v1beta1/validators/{$valoper}/delegations", [
             'pagination.limit'       => 1,
@@ -456,13 +481,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         ]);
 
         if (!$result['ok']) {
-            return $previous;
+            return null;
         }
 
-        return DelegatorCount::resolve(
-            DelegatorCount::fromDelegationsResponse($result['data']),
-            $previous
-        );
+        return DelegatorCount::fromDelegationsResponse($result['data']);
     }
 
     /**
