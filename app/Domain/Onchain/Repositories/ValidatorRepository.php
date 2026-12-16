@@ -319,6 +319,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
@@ -328,6 +329,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE w.post_id = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ), __FUNCTION__, $failClosed);
@@ -348,6 +350,7 @@ final class ValidatorRepository
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE pm.meta_key = '_bcc_onchain_validator_id'
                 AND pm.post_id  = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ), __FUNCTION__, $failClosed);

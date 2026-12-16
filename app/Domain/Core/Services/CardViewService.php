@@ -66,6 +66,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageFacts;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
@@ -1740,7 +1741,9 @@ final class CardViewService
         $row = $validatorRows !== null
             ? ($validatorRows[0] ?? null)
             : ValidatorRepository::findFirstByPageId($pageId);
-        if ($row === null) {
+        // Nothing is offered on a stopped network: no wallet can be linked on
+        // one. Staff can still verify an operator by hand.
+        if ($row === null || StoppedNetworks::isStoppedRow($row)) {
             return null;
         }
         $support = ValidatorClaimSupport::assess(

@@ -1082,6 +1082,13 @@ final class PagePostsIntegrationTest extends TestCase
         $kujira = (int) ($existing ?? $wpdb->insert_id);
 
         try {
+            // Unclaimed, so a claim is on offer while the network runs.
+            self::assertNotFalse($wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE entity_id = " . $this->validatorA));
+            $running = Plugin::instance()->cardViewService()->getCard('validator', 'page-a', self::OPERATOR);
+            self::assertIsArray($running);
+            self::assertIsArray($running['claim_target'], 'the control: a running network offers the claim');
+            self::assertTrue($running['permissions']['can_claim']['allowed']);
+
             self::assertNotFalse($wpdb->insert($wallets, [
                 'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A, 'wallet_address' => 'stopped-fixture',
                 'chain_id' => $kujira, 'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
@@ -1100,13 +1107,19 @@ final class PagePostsIntegrationTest extends TestCase
             ], ['id' => $this->validatorA]), 'validator fixture: ' . $wpdb->last_error);
 
             $cards  = Plugin::instance()->cardViewService();
-            $single = $cards->getCard('validator', 'page-a', 0);
-            $listed = $cards->getPageCardForList('validator', self::PAGE_A, 0, [
+            $single = $cards->getCard('validator', 'page-a', self::OPERATOR);
+            $listed = $cards->getPageCardForList('validator', self::PAGE_A, self::OPERATOR, [
                 'validator_rows' => \BCC\Trust\Onchain\Repositories\ValidatorRepository::findCardRowsByPageIds([self::PAGE_A]),
             ]);
 
             self::assertIsArray($single);
             self::assertIsArray($listed);
+            // The old chain record is still there: no claim all the same.
+            foreach (['single' => $single, 'listed' => $listed] as $which => $card) {
+                self::assertNull($card['claim_target'], $which);
+                self::assertFalse($card['permissions']['can_claim']['allowed'], $which);
+                self::assertSame('not_applicable', $card['permissions']['can_claim']['reason_code'] ?? null, $which);
+            }
             self::assertSame(['slug' => 'kujira', 'name' => 'Kujira'], $single['chain']);
             self::assertSame(['reason' => 'stopped_by_team', 'year' => 2026], $single['chain_stopped']);
             self::assertFalse($single['indexable']);
@@ -1133,6 +1146,7 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame(['slug' => 'stargaze', 'name' => 'Stargaze'], $chainless['chain']);
             self::assertSame(['reason' => 'listed_as_shut_down', 'year' => null], $chainless['chain_stopped']);
             self::assertNull($chainless['onchain_signals']);
+            self::assertNull($chainless['claim_target'], 'record gone: no claim either');
             self::assertFalse($chainless['indexable']);
         } finally {
             $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
