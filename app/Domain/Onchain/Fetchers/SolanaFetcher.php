@@ -1733,7 +1733,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * ownership walk can tell a `result` WITH an `items` list from one
      * without — see {@see dasItems()}.
      *
-     * @param array<string, mixed> $params
+     * @param array<int|string, mixed> $params JSON-RPC params: by name (DAS) or by position
      * @return mixed
      */
     private function rpcResult(string $method, array $params, ?ProviderOutcomeReceipt $outcome = null, bool $breakerFree = false)

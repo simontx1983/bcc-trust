@@ -56,7 +56,9 @@ final class SolanaValidatorNames
      * Look-alikes folded together for the collision test only. Lower case,
      * after case folding. Digits that read as letters are included on purpose.
      *
-     * @var array<string, string>
+     * (PHP stores the digit keys as integers.)
+     *
+     * @var array<int|string, string>
      */
     private const LOOKALIKES = [
         '0' => 'o', '1' => 'l', 'i' => 'l', 'ı' => 'l', 'ǀ' => 'l', 'і' => 'l', 'ј' => 'j',
