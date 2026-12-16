@@ -185,9 +185,10 @@ final class ValidatorReadQueueIntegrationTest extends TestCase
 
     /**
      * The worst case for the other rows: so many claimed ones that they always
-     * fill their fifth. A twelfth of the real numbers (5 places a run for 72
-     * others, as 60 places for 864), hourly runs over four simulated days,
-     * starting with every row due at once. A row is read every 12 to 36 h.
+     * fill their fifth. A twelfth of a real run's places (5, not 60) and 72
+     * others, which need about four fifths of what is left to them. Hourly runs
+     * over four simulated days, starting with every row due at once. A row is
+     * read every 12 to 36 h.
      */
     public function testWithClaimedRowsFillingTheirShareEveryOtherRowIsStillReadWithinItsTime(): void
     {
