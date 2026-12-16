@@ -738,8 +738,11 @@ final class PostsService
      * Symmetric counterpart to createReview: the security-critical
      * removal pipeline (score reversal, cache invalidation, fraud
      * audit) lives in VoteService::removePageVote — we call that
-     * directly. The explanation column drops with the row, so no
-     * follow-up cleanup is needed.
+     * directly. The vote row is only soft-deleted, so the written text
+     * does NOT go with it by itself: VoteRepository::delete sets the
+     * `explanation` column to NULL in the same UPDATE as the status
+     * change, inside the removal transaction. So there is no follow-up
+     * cleanup, and the text is gone as soon as the removal commits.
      *
      * Idempotent: removing when no vote exists returns success
      * (vote_id 0). Caller can refetch the card view-model to confirm

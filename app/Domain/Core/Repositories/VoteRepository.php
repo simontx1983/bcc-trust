@@ -628,7 +628,22 @@ class VoteRepository {
     }
 
     /**
-     * Soft-delete a vote row (sets status = 0).
+     * Soft-delete a vote row (sets status = 0) and ERASE the review text
+     * that was written on it.
+     *
+     * This is the member's own removal of their review. The row stays (its
+     * score reversal and audit trail point at it), but `explanation`, the
+     * member's written text, is set to NULL in the SAME UPDATE, so the
+     * status change and the erasure commit or roll back together. Nothing
+     * else needs to run to make the text go: every reader of the text
+     * already skips a row whose status is not 1, and this makes the
+     * stored value match what they show.
+     *
+     * `reason` is left alone. It holds a fixed system code or NULL, never
+     * text a member typed.
+     *
+     * The staff removal path (VoteRemovalService, status 3) and the dispute
+     * paths (status 2) are separate methods and keep the text.
      *
      * Edge recalculation and stats updates are intentionally NOT performed
      * here. The caller (VoteService::removePageVote) dispatches async jobs via
@@ -654,15 +669,16 @@ class VoteRepository {
         $result = $wpdb->update(
             $this->table,
             [
-                'status'     => 0,
-                'updated_at' => current_time( 'mysql' ),
+                'status'      => 0,
+                'explanation' => null,
+                'updated_at'  => current_time( 'mysql' ),
             ],
             [
                 'voter_user_id' => $voterId,
                 'page_id'       => $pageId,
                 'status'        => 1,
             ],
-            [ '%d', '%s' ],
+            [ '%d', '%s', '%s' ],
             [ '%d', '%d', '%d' ]
         );
 
