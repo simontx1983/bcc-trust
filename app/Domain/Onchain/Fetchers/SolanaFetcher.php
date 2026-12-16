@@ -42,8 +42,9 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * makes, so it is cached rather than made on every index run.
      */
     private const NAMES_CACHE_PREFIX = 'bcc_sol_names_';
-    private const NAMES_TTL          = DAY_IN_SECONDS;
-    private const NAMES_FAILED_TTL   = 3 * HOUR_IN_SECONDS;
+    // Plain seconds: a class constant must not need WordPress loaded.
+    private const NAMES_TTL          = 86400;
+    private const NAMES_FAILED_TTL   = 10800;
 
     /** count_holdings walk: DAS page size and page ceiling (10 × 1000 assets). */
     private const COUNT_PAGE_LIMIT = 1000;
