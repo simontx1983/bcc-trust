@@ -17,6 +17,7 @@ if (!defined('ABSPATH')) {
  *     moniker: string|null,
  *     status: string,
  *     commission_rate: string|null,
+ *     commission_read_at?: string|null,
  *     total_stake: string|null,
  *     self_stake: string|null,
  *     delegator_count: string|null,
@@ -185,7 +186,7 @@ final class ValidatorRepository
 
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
-                 commission_rate, total_stake, self_stake, delegator_count, delegator_count_at,
+                 commission_rate, commission_read_at, total_stake, self_stake, delegator_count, delegator_count_at,
                  uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
@@ -800,6 +801,13 @@ final class ValidatorRepository
         // due. NULL means due.
         if (self::countWasRead($data)) {
             $sets[]   = 'delegator_count_at = %s';
+            $params[] = current_time('mysql', true);
+        }
+
+        // When the fee question was last answered (NEAR). It orders the next
+        // reads, so a read that did not happen must not move it.
+        if (($data['commission_read'] ?? false) === true) {
+            $sets[]   = 'commission_read_at = %s';
             $params[] = current_time('mysql', true);
         }
 

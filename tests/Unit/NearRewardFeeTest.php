@@ -163,6 +163,24 @@ final class NearRewardFeeTest extends TestCase
         self::assertSame(6, self::feeReads());
     }
 
+    public function testOnlyAPoolThatAnsweredIsMarkedAsRead(): void
+    {
+        \BccWire::$queue = [
+            self::pools(3),
+            self::view('{"numerator":1,"denominator":100}'),
+            self::view('"not a fraction"'),
+            ['code' => 500, 'body' => ''],
+        ];
+
+        $marked = [];
+        for ($i = 0; $i < 3; $i++) {
+            \BccBreakerStore::reset();
+            $marked[] = self::fetcher()->enrich_validator("p{$i}.poolv1.near")['commission_read'] ?? false;
+        }
+
+        self::assertSame([true, true, false], $marked);
+    }
+
     public function testARunReadsAtMostAHundredFees(): void
     {
         \BccWire::$queue  = [self::pools(110)];

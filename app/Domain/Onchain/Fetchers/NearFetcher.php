@@ -80,6 +80,8 @@ class NearFetcher implements FetcherInterface
 
     public function supports_feature(string $feature): bool
     {
+        // The figures come from the one list. The reward fee is a request per
+        // row on top, bounded by the FEE_ limits above.
         return in_array($feature, ['validator', 'validator_list_read'], true);
     }
 
@@ -163,7 +165,8 @@ class NearFetcher implements FetcherInterface
      * Enrich a validator: the list row, plus its staking pool's reward fee,
      * which the validator list does not carry (one extra view call).
      *
-     * `commission_rate` is present only when the fee was read this call.
+     * `commission_rate` is present only when the fee was read this call, and
+     * `commission_read` when the pool answered, readable or not.
      *
      * @return array<string, mixed>
      */
@@ -174,7 +177,11 @@ class NearFetcher implements FetcherInterface
             return [];
         }
 
-        $fee = $this->rewardFeePercent($address);
+        $answered = false;
+        $fee      = $this->rewardFeePercent($address, $answered);
+        if ($answered) {
+            $validator['commission_read'] = true;
+        }
         if ($fee !== null) {
             $validator['commission_rate'] = $fee;
         }
@@ -320,8 +327,11 @@ class NearFetcher implements FetcherInterface
      * view, or null when it was not read: over this run's bounds, the chain's
      * breaker resting, a failed request, or an account that does not answer
      * with a sane fraction. Never guessed, and a failure never fails the row.
+     *
+     * @param bool $answered Set when the request got a 200, so a pool that
+     *        cannot be read takes its turn and a rate limit or timeout does not.
      */
-    private function rewardFeePercent(string $account): ?float
+    private function rewardFeePercent(string $account, bool &$answered): ?float
     {
         $chainId = (int) $this->chain->id;
         if (self::$feeReads >= self::FEE_READS_PER_RUN
@@ -368,6 +378,7 @@ class NearFetcher implements FetcherInterface
             return null;
         }
         self::$feeFailuresInARow = 0;
+        $answered = true;
 
         // The view's return value arrives as a list of bytes of its JSON.
         $json  = json_decode(wp_remote_retrieve_body($response), true);

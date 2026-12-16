@@ -175,6 +175,7 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
         $GLOBALS['__s2_wire'] = $list('1000000000000000000000000');
         ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
         self::assertNull($row()->commission_rate, 'the list has no fee: none, not 0');
+        self::assertNull($row()->commission_read_at, 'never asked');
 
         // The list is already held for this run, so the only request left is the fee.
         $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
@@ -182,13 +183,22 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
         ]])]];
         self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
         self::assertSame('7.00', $row()->commission_rate);
+        self::assertNotNull($row()->commission_read_at);
 
         // A fee that cannot be read at the next enrichment keeps the stored one.
         $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => ['error' => 'MethodNotFound']])]];
-        $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00'], ['chain_id' => $chainId]);
+        $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00', 'commission_read_at' => '2026-01-01 00:00:00'], ['chain_id' => $chainId]);
         self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
         self::assertNotSame('2026-01-01 00:00:00', $row()->fetched_at, 'the row was written');
         self::assertSame('7.00', $row()->commission_rate);
+        self::assertNotSame('2026-01-01 00:00:00', $row()->commission_read_at, 'the pool answered, so it goes to the back');
+
+        // No answer (the request failed): the row keeps its place.
+        $GLOBALS['__s2_wire'] = [];
+        $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00', 'commission_read_at' => '2026-01-01 00:00:00'], ['chain_id' => $chainId]);
+        self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        self::assertNotSame('2026-01-01 00:00:00', $row()->fetched_at, 'the row was written');
+        self::assertSame('2026-01-01 00:00:00', $row()->commission_read_at);
 
         // A changed stake (the row is rewritten), then the same again (unchanged).
         foreach (['updated' => '2000000000000000000000000', 'unchanged' => '2000000000000000000000000'] as $outcome => $stake) {
