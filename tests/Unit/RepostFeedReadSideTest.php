@@ -284,6 +284,11 @@ final class RepostFeedReadSideTest extends TestCase
 
                 return $this->mine;
             }
+
+            public function repostableFor(array $actIds, int $viewerId): ?array
+            {
+                return array_fill_keys($actIds, false);
+            }
         };
 
         return new FeedRankingService(

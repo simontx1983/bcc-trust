@@ -66,6 +66,13 @@ final class PostGroupFactsRepository
     private const ROW_CAP = 100;
 
     /**
+     * Upper bound on posts per {@see forPosts()} call. A feed page is
+     * clamped to 50 items upstream; a larger input is refused (null), never
+     * silently truncated.
+     */
+    public const BATCH_CAP = 100;
+
+    /**
      * The post's group facts, or NULL when they cannot be read. Each gate
      * must treat null as "refuse".
      *
@@ -110,6 +117,98 @@ final class PostGroupFactsRepository
             return null;
         }
 
+        return self::factsFromRows($rows);
+    }
+
+    /**
+     * {@see forPost()} for many posts, in ONE bounded statement (the repost
+     * affordance on a feed page: one read for the whole page instead of one
+     * per card).
+     *
+     * ⚠⚠ THE SAME FACTS, BUILT THE SAME WAY. Every post's rows go through
+     * {@see factsFromRows()}, the one fold `forPost()` uses, so the single
+     * and the batched answer cannot drift apart.
+     *
+     * ⚠⚠ FAIL-CLOSED, AND PER POST. The result is `null` when the read as a
+     * whole cannot be trusted (a failed or pre-flush-bailed statement, more
+     * than {@see BATCH_CAP} ids, or a statement that hit its row bound and
+     * so cannot be proven complete). Otherwise every id asked for is a key
+     * of the answer, and a post whose own rows exceed {@see ROW_CAP} is
+     * `null` there, exactly as `forPost()` refuses it. A post with NO group
+     * meta is a real answer: facts with an empty group list, never a
+     * missing key, so "no group" cannot be mistaken for "not read".
+     *
+     * @param list<int> $postIds wp_posts ids
+     * @return array<int, array<string, mixed>|null>|null post id => facts (null = that post's rows cannot be trusted); null = the read failed
+     * @phpstan-return array<int, PostGroupFacts|null>|null
+     */
+    public static function forPosts(array $postIds): ?array
+    {
+        $ids = [];
+        foreach ($postIds as $id) {
+            $id = (int) $id;
+            if ($id <= 0) {
+                return null;
+            }
+            $ids[$id] = $id;
+        }
+        if (count($ids) > self::BATCH_CAP) {
+            return null;
+        }
+        if ($ids === []) {
+            return [];
+        }
+        $ids = array_values($ids);
+
+        global $wpdb;
+
+        // One row bound for the whole statement: each post may carry up to
+        // ROW_CAP rows, so a statement that returns the bound + 1 cannot be
+        // proven complete and is refused whole.
+        $bound = count($ids) * self::ROW_CAP;
+        $rows  = self::trustedRows((string) $wpdb->prepare(
+            "SELECT post_id, meta_key, meta_value
+               FROM {$wpdb->postmeta}
+              WHERE post_id IN (" . implode(', ', array_fill(0, count($ids), '%d')) . ")
+                AND meta_key IN (%s, %s, %s)
+              ORDER BY post_id ASC, meta_id ASC
+              LIMIT %d",
+            ...array_merge(
+                $ids,
+                [
+                    self::META_GROUP_ID,
+                    self::META_VISIBILITY,
+                    GroupSyndicationGate::META_PRIVACY_AT_POST,
+                    $bound + 1,
+                ]
+            )
+        ));
+        if ($rows === null || count($rows) > $bound) {
+            return null;
+        }
+
+        $byPost = [];
+        foreach ($rows as $row) {
+            $byPost[(int) ($row->post_id ?? 0)][] = $row;
+        }
+
+        $out = [];
+        foreach ($ids as $id) {
+            $own      = $byPost[$id] ?? [];
+            $out[$id] = count($own) > self::ROW_CAP ? null : self::factsFromRows($own);
+        }
+
+        return $out;
+    }
+
+    /**
+     * One post's facts from its meta rows, in meta_id order.
+     *
+     * @param list<object> $rows
+     * @phpstan-return PostGroupFacts
+     */
+    private static function factsFromRows(array $rows): array
+    {
         // ⚠⚠ EVERY value is collected, not just the first. Folding the
         // duplicates is done below, STRICTEST-WINS — see the two helpers.
         $groupValues     = [];

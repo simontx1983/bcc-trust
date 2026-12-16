@@ -52,6 +52,12 @@ final class PostGroupFactsWpdb
     /** How many facts reads ran. */
     public int $factsReads = 0;
 
+    /** How many of them were the BATCHED statement (forPosts). */
+    public int $batchReads = 0;
+
+    /** @var list<int> the post ids the last statement was prepared for (the leading integer arguments) */
+    public array $preparedIds = [];
+
     /** The last statement prepared, and its arguments. */
     public string $lastSql = '';
 
@@ -59,6 +65,9 @@ final class PostGroupFactsWpdb
     public array $lastArgs = [];
 
     private int $preparedPostId = 0;
+
+    /** The LIMIT the last batched statement carried. */
+    private int $batchLimit = PHP_INT_MAX;
 
     /** @var callable(int, string): mixed */
     private $meta;
@@ -77,7 +86,14 @@ final class PostGroupFactsWpdb
 
     public static function isFactsRead(string $sql): bool
     {
-        return str_contains($sql, 'SELECT meta_key, meta_value') && str_contains($sql, 'meta_key IN (');
+        return (str_contains($sql, 'SELECT meta_key, meta_value') || self::isBatchRead($sql))
+            && str_contains($sql, 'meta_key IN (');
+    }
+
+    /** The forPosts() statement: it also selects the post id. */
+    public static function isBatchRead(string $sql): bool
+    {
+        return str_contains($sql, 'SELECT post_id, meta_key, meta_value');
     }
 
     /**
@@ -105,6 +121,18 @@ final class PostGroupFactsWpdb
     public function prepare(string $sql, ...$args): string
     {
         $this->preparedPostId = (int) ($args[0] ?? 0);
+        $this->preparedIds    = [];
+        foreach ($args as $arg) {
+            if (!is_int($arg)) {
+                break;
+            }
+            $this->preparedIds[] = $arg;
+        }
+        // forPosts(): the ids come first, then the three meta keys (strings,
+        // which end the loop above), then the row bound as the LAST argument.
+        if (self::isBatchRead($sql)) {
+            $this->batchLimit = (int) end($args);
+        }
         $this->lastSql        = $sql;
         $this->lastArgs       = $args;
         return $sql;
@@ -116,6 +144,9 @@ final class PostGroupFactsWpdb
             throw new \LogicException('PostGroupFactsWpdb answers only the group-facts read; got: ' . $sql);
         }
         $this->factsReads++;
+        if (self::isBatchRead($sql)) {
+            $this->batchReads++;
+        }
         if ($this->bailBeforeFlush) {
             return false;
         }
@@ -124,7 +155,20 @@ final class PostGroupFactsWpdb
             $this->last_result = [];
             return false;
         }
-        $this->last_error  = '';
+        $this->last_error = '';
+        if (self::isBatchRead($sql)) {
+            // Every id's rows, in post_id then meta_id order, each tagged
+            // with its post id, and cut at the statement's LIMIT as MySQL does.
+            $rows = [];
+            foreach ($this->preparedIds as $postId) {
+                foreach ($this->dbRows[$postId] ?? self::rowsFromMeta($postId, $this->meta) as $row) {
+                    $rows[] = (object) (['post_id' => (string) $postId] + (array) $row);
+                }
+            }
+            $this->last_result = array_slice($rows, 0, $this->batchLimit);
+
+            return count($this->last_result);
+        }
         $this->last_result = $this->dbRows[$this->preparedPostId]
             ?? self::rowsFromMeta($this->preparedPostId, $this->meta);
 
