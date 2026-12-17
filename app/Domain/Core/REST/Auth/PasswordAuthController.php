@@ -283,7 +283,7 @@ final class PasswordAuthController
         // in login() checks this meta and blocks '0' values, so the user
         // cannot sign in until /auth/verify-email succeeds.
         // (Wallet signup also starts at '0' — see WalletAuthController.)
-        update_user_meta($userIdInt, AuthSupport::META_EMAIL_VERIFIED, '0');
+        AuthSupport::markSignupAwaitingEmail($userIdInt);
 
         // OTP (code path) + single-use token (link path), stored, then the
         // verification email. Best-effort: a mail failure records a
@@ -924,6 +924,7 @@ final class PasswordAuthController
         // person still controls. Sessions are revoked just below anyway.
         if (self::isPendingEmailSignup($userId)) {
             update_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, '1');
+            delete_user_meta($userId, AuthSupport::META_WELCOME_DUE); // this path never sent a welcome
             AuthSupport::burnEmailOtp($userId);
             Logger::audit('email_verified', [
                 'user_id' => $userId,

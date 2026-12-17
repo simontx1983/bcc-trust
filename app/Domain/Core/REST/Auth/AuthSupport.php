@@ -423,6 +423,15 @@ final class AuthSupport
     public const META_EMAIL_VERIFIED = '_bcc_email_verified';
 
     /**
+     * User meta key: '1' while a SIGN-UP is still waiting for its email code, so
+     * the code that finishes it sends the welcome mail, once. Written with the
+     * sign-up's '0' (markSignupAwaitingEmail); removed when the welcome goes, when
+     * a password reset confirms the address, and when the address changes outside
+     * BCC. A legacy account, an email change or a second confirmation never has it.
+     */
+    public const META_WELCOME_DUE = '_bcc_welcome_due';
+
+    /**
      * H1: user meta holding the generation of the user's emailed
      * verification links (see storeVerifyToken). Absent = 0. Only
      * revokeEmailVerification() bumps it.
@@ -604,6 +613,14 @@ final class AuthSupport
             return ApiResponse::error('bcc_internal_error', 'User not found.', 500);
         }
 
+        // Only the code that finishes a SIGN-UP gets the welcome mail. A member
+        // confirming an older address (no marker), after an address change, or a
+        // second time never does; the key is removed before anything is sent, so
+        // it goes once.
+        $welcomeDue = (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
+            && (string) get_user_meta($userId, self::META_EMAIL_VERIFIED, true) === '0';
+        delete_user_meta($userId, self::META_WELCOME_DUE);
+
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '1');
 
         // Clean up the OTP transient regardless of which path was used.
@@ -646,11 +663,13 @@ final class AuthSupport
         // Welcome email — best-effort, never throws. Sent once at the moment
         // the account transitions from pending → active. FrontendRedirect
         // resolves the floor URL from the same env var used everywhere else.
-        AuthMailer::sendWelcomeEmail(
-            $user->user_email,
-            $handle,
-            FrontendRedirect::defaultReturn('/')
-        );
+        if ($welcomeDue) {
+            AuthMailer::sendWelcomeEmail(
+                $user->user_email,
+                $handle,
+                FrontendRedirect::defaultReturn('/')
+            );
+        }
 
         $response = ApiResponse::ok([
             'user_id'          => $userId,
@@ -851,6 +870,7 @@ final class AuthSupport
             return;
         }
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        delete_user_meta($userId, self::META_WELCOME_DUE); // an address change is not a sign-up
         self::burnEmailOtp($userId);
         update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1));
         delete_user_meta($userId, PendingEmailService::META_PENDING_SIGNUP_EMAIL);
@@ -908,6 +928,16 @@ final class AuthSupport
     }
 
     /**
+     * A new account whose email is not proven yet: '0' (the sign-in and link-by-email
+     * gates) and the welcome mail owed to the code that finishes this sign-up.
+     */
+    public static function markSignupAwaitingEmail(int $userId): void
+    {
+        update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        update_user_meta($userId, self::META_WELCOME_DUE, '1');
+    }
+
+    /**
      * Email state for a freshly created wallet-signup account.
      *
      * Sets META_EMAIL_VERIFIED = '0' — a wallet signature proves control of
@@ -919,7 +949,7 @@ final class AuthSupport
      */
     public static function startWalletSignupEmailVerification(int $userId, string $email): void
     {
-        update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        self::markSignupAwaitingEmail($userId);
 
         if ($email === '' || AccountRecoveryService::isPlaceholderEmail($email)) {
             return;

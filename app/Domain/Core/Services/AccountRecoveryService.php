@@ -108,6 +108,34 @@ final class AccountRecoveryService
     }
 
     /**
+     * Is the account's own address confirmed by its owner? The settings page
+     * uses it to offer "Confirm my email".
+     *
+     * true  = the address is proven ('1');
+     * false = a real address that is not proven yet: waiting for its code
+     *         ('0') or from before the flag existed ('', which signs in and
+     *         recovers as proven but gets no sign-in notices);
+     * null  = nothing to confirm: no address, one that is not well formed, or
+     *         a wallet-signup placeholder with no inbox (the same test the
+     *         mailer and the resend route use, isUsableEmail()).
+     *
+     * Own account only; it carries no address.
+     */
+    public static function emailConfirmed(int $userId): ?bool
+    {
+        if ($userId <= 0) {
+            return null;
+        }
+
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User || !self::isUsableEmail((string) $user->user_email)) {
+            return null;
+        }
+
+        return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) === '1';
+    }
+
+    /**
      * F-253: '1' when the member knows their password, '0' when the account
      * was minted with a random, never-shown one (wallet and OAuth signup).
      * Written at signup; flipped to '1' whenever a password is actually set
