@@ -510,8 +510,8 @@ final class HallsService
     {
         $validators = [];
         foreach ($validatorRows as $v) {
-            // Only an active validator is shown with a rank. A jailed one is
-            // still listed here, with whatever rank it last held left out.
+            // Only an active validator is shown with a rank. The preview query
+            // already leaves inactive and jailed ones out; this checks again.
             $unranked = in_array((string) ($v->status ?? ''), ['inactive', 'jailed'], true);
 
             // Preview rows are already filtered for a stale chain and for

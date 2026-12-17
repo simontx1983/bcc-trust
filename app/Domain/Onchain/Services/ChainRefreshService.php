@@ -379,6 +379,23 @@ class ChainRefreshService
         return $age >= 0 ? $age : null;
     }
 
+    /**
+     * Did this answer come without names? A driver that reads names apart from
+     * its list (Solana) marks every row `keep_moniker` when it could not.
+     *
+     * @param array<int, mixed> $validators
+     */
+    private static function namesUnread(array $validators): bool
+    {
+        foreach ($validators as $validator) {
+            if (is_array($validator) && ($validator['keep_moniker'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function deadMarkingEnabled(): bool
     {
         $raw = get_option(self::DEAD_MARKING_OPTION, false);
@@ -913,7 +930,16 @@ class ChainRefreshService
                                 }
                             }
 
-                            if ($mintBaselineVerified) {
+                            // A new row whose name could not be read holds the
+                            // short address. Its page waits for a run that
+                            // reads the names, rather than taking its title
+                            // and web address from that.
+                            $namesUnread = self::namesUnread($validators);
+                            if ($namesUnread) {
+                                \BCC\Core\Log\Logger::info('[Onchain] ' . $chain->name . ': no pages created this run, the validator names could not be read.');
+                            }
+
+                            if ($mintBaselineVerified && !$namesUnread) {
                                 $healthyChainFetches[$chainId] = ValidatorRepository::idsForOperatorAddresses(
                                     $chainId,
                                     $fetchedAddresses
@@ -1051,6 +1077,13 @@ class ChainRefreshService
                 } catch (\Throwable $e) {
                     \BCC\Core\Log\Logger::error('[Onchain] ValidatorPageMinter::mintMissing failed: ' . $e->getMessage());
                 }
+            }
+
+            // Titles of unclaimed pages follow the names stored above.
+            try {
+                ValidatorPageTitleSync::run();
+            } catch (\Throwable $e) {
+                \BCC\Core\Log\Logger::error('[Onchain] ValidatorPageTitleSync::run failed: ' . $e->getMessage());
             }
         } finally {
             self::releaseLock('index_validators');

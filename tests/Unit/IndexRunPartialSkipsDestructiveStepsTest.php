@@ -246,7 +246,30 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         }
 
         preg_match_all('/catch\s*\(\s*([^\s$)]+)/', $code, $m);
-        self::assertCount(3, $m[1], 'the service has exactly three catch sites');
-        self::assertSame(['\\Throwable', '\\Throwable', '\\Throwable'], $m[1]);
+        self::assertCount(4, $m[1], 'the service has exactly four catch sites');
+        self::assertSame(array_fill(0, 4, '\\Throwable'), $m[1]);
+    }
+
+    /**
+     * Names that could not be read leave every new row with its address, and
+     * a page's title and web address are written once. Such a chain waits.
+     */
+    public function testAChainWhoseNamesWereNotReadIsIndexedButGetsNoPages(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        $this->chain(self::CHAIN_B, 'chain-b');
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = array_map(
+            static fn (array $v): array => $v + ['keep_moniker' => true],
+            self::validators(40)
+        );
+        \IndexRunRecorder::$fetchResults[self::CHAIN_B] = self::validators(40);
+
+        ChainRefreshService::index_validators();
+
+        self::assertSame([40, 40], \IndexRunRecorder::callsOf('validators.bulkUpsert'));
+        self::assertSame([self::CHAIN_B], \IndexRunRecorder::callsOf('mintMissing'));
+        // Holding pages back is not a partial fetch: the list itself was whole.
+        self::assertSame([[self::CHAIN_A, self::CHAIN_B]], \IndexRunRecorder::callsOf('markDeadValidators'));
+        self::assertCount(1, \IndexRunRecorder::callsOf('titleSync.run'));
     }
 }

@@ -37,6 +37,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Services\ChainRefreshService;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
+use BCC\Trust\Onchain\Services\ValidatorPageTitleSync;
 use WP_CLI;
 
 if (!defined('ABSPATH')) {
@@ -179,5 +180,70 @@ final class BackfillValidatorPagesCommand
             ? 'Dry-run complete — no DB writes performed.'
             : 'Backfill complete.'
         );
+    }
+
+    /**
+     * Follow the validators' stored names in the titles of unclaimed pages, or
+     * put the first titles back.
+     *
+     * The index run does the same by itself, 200 titles a run. Setting the
+     * option `bcc_validator_title_sync_stopped` to 1 stops it.
+     *
+     * ## OPTIONS
+     *
+     * [--dry-run]
+     * : Count what would change; write nothing.
+     *
+     * [--undo]
+     * : Put back each title as it was before the first change. Needs the stop
+     *   option set, or the next index run would follow the names again.
+     *
+     * ## EXAMPLES
+     *
+     *   wp bcc-trust validators page-titles --dry-run
+     *   wp option update bcc_validator_title_sync_stopped 1
+     *   wp bcc-trust validators page-titles --undo
+     *
+     * @subcommand page-titles
+     * @when after_wp_load
+     *
+     * @param array<int, string>    $args
+     * @param array<string, string> $assoc_args
+     */
+    public function page_titles(array $args, array $assoc_args): void
+    {
+        unset($args);
+        $dryRun = isset($assoc_args['dry-run']);
+        $undo   = isset($assoc_args['undo']);
+
+        if ($undo && !$dryRun && !ValidatorPageTitleSync::isStopped()) {
+            WP_CLI::error(sprintf('Set the option %s to 1 first, or the next index run follows the names again.', ValidatorPageTitleSync::STOP_OPTION));
+            return;
+        }
+        if (!$dryRun && !AdvisoryLock::acquire(ChainRefreshService::INDEX_VALIDATORS_LOCK, 0)) {
+            WP_CLI::error('The chain-refresh cron is indexing validators right now. Try again in a few minutes.');
+            return;
+        }
+
+        try {
+            $result = $undo ? ValidatorPageTitleSync::undo($dryRun) : ValidatorPageTitleSync::run($dryRun);
+        } finally {
+            if (!$dryRun) {
+                AdvisoryLock::release(ChainRefreshService::INDEX_VALIDATORS_LOCK);
+            }
+        }
+
+        foreach ($result as $name => $value) {
+            WP_CLI::line(sprintf('%s: %s', $name, is_bool($value) ? ($value ? 'yes' : 'no') : (string) $value));
+        }
+        if (($result['stopped'] ?? false) === true) {
+            WP_CLI::warning(sprintf('Nothing done: the option %s is set.', ValidatorPageTitleSync::STOP_OPTION));
+            return;
+        }
+        if ($result['failed'] > 0 || !$result['complete']) {
+            WP_CLI::warning('Not everything was done. Run it again.');
+            return;
+        }
+        WP_CLI::success($dryRun ? 'Dry run: nothing written.' : 'Done.');
     }
 }

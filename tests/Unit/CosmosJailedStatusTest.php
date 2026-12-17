@@ -54,7 +54,7 @@ final class CosmosJailedStatusTest extends TestCase
      *
      * @return array<string, mixed>
      */
-    private static function record(string $bondStatus, ?bool $flag): array
+    private static function record(string $bondStatus, bool|string|null $flag): array
     {
         $record = [
             'operator_address' => self::VALOPER,
@@ -93,7 +93,7 @@ final class CosmosJailedStatusTest extends TestCase
         \BccWire::$always = ['code' => 200, 'body' => '{}'];
     }
 
-    /** @return iterable<string, array{string, bool|null, string, int}> */
+    /** @return iterable<string, array{string, bool|string|null, string, int}> */
     public static function records(): iterable
     {
         yield 'jailed, unbonding'          => ['BOND_STATUS_UNBONDING', true, 'jailed', 1];
@@ -105,10 +105,11 @@ final class CosmosJailedStatusTest extends TestCase
         yield 'bonded'                     => ['BOND_STATUS_BONDED', false, 'active', 0];
         yield 'no flag, unbonded'          => ['BOND_STATUS_UNBONDED', null, 'inactive', 0];
         yield 'unreadable bond, no jail'   => ['', false, 'unknown', 0];
+        yield 'a text flag is not a yes'   => ['BOND_STATUS_BONDED', 'false', 'active', 0];
     }
 
     #[DataProvider('records')]
-    public function testTheFirstReadStoresIt(string $bond, ?bool $flag, string $status, int $count): void
+    public function testTheFirstReadStoresIt(string $bond, bool|string|null $flag, string $status, int $count): void
     {
         $this->arm([], self::record($bond, $flag));
 
@@ -118,7 +119,7 @@ final class CosmosJailedStatusTest extends TestCase
     }
 
     #[DataProvider('records')]
-    public function testTheEnrichmentStoresIt(string $bond, ?bool $flag, string $status, int $count): void
+    public function testTheEnrichmentStoresIt(string $bond, bool|string|null $flag, string $status, int $count): void
     {
         $this->arm([], self::record($bond, $flag));
 
@@ -137,7 +138,7 @@ final class CosmosJailedStatusTest extends TestCase
 
     /** A validator can be jailed and still in the bonded list until the block ends. */
     #[DataProvider('records')]
-    public function testTheIndexRunStoresIt(string $bond, ?bool $flag, string $status, int $count): void
+    public function testTheIndexRunStoresIt(string $bond, bool|string|null $flag, string $status, int $count): void
     {
         $this->arm([self::record($bond, $flag)], []);
 
