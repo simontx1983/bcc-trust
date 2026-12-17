@@ -239,7 +239,7 @@ final class PasswordAuthController
         // TOCTOU traps that lie to the client when they pass and the DB
         // serializer subsequently rejects.
         $login  = AuthSupport::deriveLogin($handle);
-        $userId = wp_insert_user([
+        $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
             'user_login'   => $login,
             'user_email'   => $email,
             'user_pass'    => $password,
@@ -250,10 +250,8 @@ final class PasswordAuthController
             // and leaves it alone.
             'meta_input'   => [
                 HandleService::META_HANDLE => $handle,
-                // F-253: the member chose this password.
-                \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD => '1',
             ],
-        ]);
+        ], true); // the member chose this password
 
         if (is_wp_error($userId)) {
             $code = $userId->get_error_code();
@@ -371,7 +369,7 @@ final class PasswordAuthController
     {
         if ($userId <= 0
             || (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) !== '0'
-            || (string) get_user_meta($userId, \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD, true) !== '1'
+            || \BCC\Trust\Core\Services\AccountRecoveryService::hasPassword($userId) !== true
         ) {
             return false;
         }

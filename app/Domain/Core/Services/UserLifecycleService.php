@@ -186,6 +186,12 @@ class UserLifecycleService
     public function onPasswordSet(mixed $password, mixed $userId): void
     {
         unset($password);
+        // Creating an account sets a password, but that is not the member
+        // setting one: AccountRecoveryService::createAccount() writes the
+        // record itself.
+        if (AccountRecoveryService::isCreatingAccount()) {
+            return;
+        }
         AccountRecoveryService::markHasPassword((int) $userId);
     }
 

@@ -766,7 +766,7 @@ final class WalletAuthController
         $login    = AuthSupport::deriveLogin($handle);
         $password = wp_generate_password(64, true, true);
 
-        $userId = wp_insert_user([
+        $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
             'user_login'   => $login,
             'user_email'   => $email,
             'user_pass'    => $password,
@@ -777,10 +777,8 @@ final class WalletAuthController
             // and leaves it alone.
             'meta_input'   => [
                 HandleService::META_HANDLE => $handle,
-                // F-253: the password above is random and never shown.
-                \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD => '0',
             ],
-        ]);
+        ], false); // the password above is random and never shown
 
         if (is_wp_error($userId)) {
             $code = $userId->get_error_code();
