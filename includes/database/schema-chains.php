@@ -362,7 +362,7 @@ function bcc_onchain_create_chains_table(): void {
             'slug'         => 'near',
             'name'         => 'NEAR Protocol',
             'chain_type'   => 'near',
-            'rpc_url'      => 'https://rpc.mainnet.near.org',
+            'rpc_url'      => 'https://rpc.mainnet.fastnear.com',
             'explorer_url' => 'https://nearblocks.io',
             'native_token' => 'NEAR',
         ],

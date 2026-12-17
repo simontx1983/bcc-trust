@@ -17,7 +17,7 @@ use BCC\Trust\Onchain\Support\StakeAmount;
  * NEAR Protocol Validator Fetcher
  *
  * Uses the NEAR JSON-RPC `validators` method to fetch all active validators.
- * Endpoint: https://rpc.mainnet.near.org
+ * Endpoint: the chain row's `rpc_url`, else {@see self::DEFAULT_RPC_URL}.
  *
  * Stake amounts are in yoctoNEAR (1 NEAR = 1e24 yoctoNEAR).
  * Validator names are readable pool IDs (e.g. "astro-stakers.poolv1.near").
@@ -26,6 +26,15 @@ use BCC\Trust\Onchain\Support\StakeAmount;
  */
 class NearFetcher implements FetcherInterface
 {
+    /** Keyless public RPC, one of the providers NEAR's own docs list. */
+    public const DEFAULT_RPC_URL = 'https://rpc.mainnet.fastnear.com';
+
+    /**
+     * Earlier seeded values that are moved to the default. NEAR deprecated its
+     * own public endpoint in 2025 and limits it to stop production use.
+     */
+    public const RETIRED_RPC_URLS = ['https://rpc.mainnet.near.org'];
+
     /** @var ChainRow */
     private object $chain;
     private string $rpc_url;
@@ -64,7 +73,7 @@ class NearFetcher implements FetcherInterface
     public function __construct(object $chain)
     {
         $this->chain   = $chain;
-        $this->rpc_url = $chain->rpc_url ?? 'https://rpc.mainnet.near.org';
+        $this->rpc_url = $chain->rpc_url ?? self::DEFAULT_RPC_URL;
     }
 
     /** @return ChainRow */
