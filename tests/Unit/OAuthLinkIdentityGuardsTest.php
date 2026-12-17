@@ -314,6 +314,23 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertStringContainsString('sign in with X was just added', self::securityMail()[0]['body']);
     }
 
+    public function testARepeatXConnectOfAnIdentityAlreadyBoundSendsNothing(): void
+    {
+        $this->proven();
+        $GLOBALS['__bcc_ph']['conn_holders'] = [self::USER];
+        $svc = $this->xService($saved, throwAfterSave: false);
+        try {
+            $svc->bind(self::USER, [
+                'access_token' => 'a', 'refresh_token' => 'r', 'expires_in' => 7200,
+                'profile'      => ['id' => '123456', 'username' => 'alice'],
+            ]);
+        } catch (\Throwable $e) {
+            // The score stage needs more than this double.
+        }
+
+        self::assertSame([], self::securityMail());
+    }
+
     public function testARepeatConnectOfAnIdentityAlreadyBoundSendsNothing(): void
     {
         $this->proven();
