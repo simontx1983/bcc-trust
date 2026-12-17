@@ -34,6 +34,7 @@ use BCC\Trust\Core\ValueObjects\GroupVerification;
 use BCC\Trust\Onchain\OnchainPlugin;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig;
@@ -353,6 +354,7 @@ final class ValidatorGroupsEndpoint
      *     native_token: string|null,
      *     chain_name?: string|null,
      *     chain_id?: int,
+     *     chain_slug?: string|null,
      *     page_slug: string|null,
      *     last_indexed_at?: string|null
      * }|null $row
@@ -382,7 +384,10 @@ final class ValidatorGroupsEndpoint
         // either), or for an `active` row its clean index runs no longer
         // list. F-635: the stake and delegator figures are as old as that
         // status, so the same decision serves them as null.
-        $hidden = ValidatorStatusProjection::hidesStoredRow((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null);
+        // A stopped network has no current figures at all.
+        $stopped = StoppedNetworks::isStoppedRow($row);
+        $hidden  = $stopped
+            || ValidatorStatusProjection::hidesStoredRow((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null);
 
         return [
             'moniker'           => $row->moniker !== null && $row->moniker !== '' ? (string) $row->moniker : null,
@@ -390,7 +395,7 @@ final class ValidatorGroupsEndpoint
             'status'            => $hidden
                 ? ValidatorStatusProjection::UNKNOWN
                 : ($row->status !== null && $row->status !== '' ? (string) $row->status : null),
-            'commission'        => $row->commission_rate !== null ? (float) $row->commission_rate : null,
+            'commission'        => !$stopped && $row->commission_rate !== null ? (float) $row->commission_rate : null,
             'total_stake'       => !$hidden && $row->total_stake !== null ? (float) $row->total_stake : null,
             'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
             'min_stake_display' => self::formatMinStakeDisplay($minStake, $row->native_token),

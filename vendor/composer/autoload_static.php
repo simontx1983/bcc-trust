@@ -821,6 +821,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Support\\SolanaEndpoints' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/SolanaEndpoints.php',
         'BCC\\Trust\\Onchain\\Support\\SolanaValidatorNames' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/SolanaValidatorNames.php',
         'BCC\\Trust\\Onchain\\Support\\StakeAmount' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/StakeAmount.php',
+        'BCC\\Trust\\Onchain\\Support\\StoppedNetworks' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/StoppedNetworks.php',
         'BCC\\Trust\\Onchain\\Support\\ValidatorIndexCleanRuns' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/ValidatorIndexCleanRuns.php',
         'BCC\\Trust\\Onchain\\Support\\ValidatorSignalsComposer' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/ValidatorSignalsComposer.php',
         'BCC\\Trust\\Onchain\\Support\\ValidatorStatusProjection' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/ValidatorStatusProjection.php',

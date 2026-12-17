@@ -2925,7 +2925,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         // Derive the valcons HRP from the operator address.
         // e.g. cosmosvaloper1... → cosmos, osmovaloper1... → osmo
-        $hrp = $this->getValconsHrp($operatorAddress);
+        $hrp = self::relatedPrefixes($operatorAddress)['consensus'] ?? null;
         if (!$hrp) {
             return null;
         }
@@ -2934,17 +2934,28 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * Extract the valcons HRP from an operator address.
-     * cosmosvaloper1... → cosmosvalcons
-     * osmovaloper1...   → osmovalcons
+     * The account and consensus HRPs that go with an operator address.
+     * cosmosvaloper1... → cosmos, cosmosvalcons
+     * crocncl1...       → cro, crocnclcons (listed below)
+     * Any other prefix answers null: it is not guessed.
+     *
+     * @return array{account: string, consensus: string}|null
      */
-    private function getValconsHrp(string $operatorAddress): ?string
+    private static function relatedPrefixes(string $operatorAddress): ?array
     {
         $pos = strpos($operatorAddress, 'valoper1');
-        if ($pos === false) {
-            return null;
+        if ($pos !== false) {
+            $base = substr($operatorAddress, 0, $pos);
+
+            return ['account' => $base, 'consensus' => $base . 'valcons'];
         }
-        return substr($operatorAddress, 0, $pos) . 'valcons';
+
+        // The bech32 separator is the last '1': the data part cannot hold one.
+        $separator = strrpos($operatorAddress, '1');
+
+        return $separator === false
+            ? null
+            : (self::IRREGULAR_OPERATOR_PREFIXES[substr($operatorAddress, 0, $separator)] ?? null);
     }
 
     // ── Bech32 encoding/decoding (delegates to bcc-core's strict Crypto\Bech32) ───
@@ -2979,13 +2990,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     public function valoperToAccountAddress(string $valoper): ?string
     {
-        $pos = strpos($valoper, 'valoper1');
-        if ($pos === false) {
+        $accountHrp = self::relatedPrefixes($valoper)['account'] ?? null; // "cosmos", "osmo", "cro", etc.
+        if ($accountHrp === null) {
             return null;
         }
 
-        $accountHrp = substr($valoper, 0, $pos); // "cosmos", "osmo", "akash", etc.
-        $rawBytes   = $this->bech32Decode($valoper);
+        $rawBytes = $this->bech32Decode($valoper);
         if ($rawBytes === null) {
             return null;
         }
@@ -3001,6 +3011,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     {
         return Bech32::decode($bech32)['bytes'] ?? null;
     }
+
+    /**
+     * Operator HRPs that do not end in `valoper`, with the account and
+     * consensus HRPs that go with them. Cronos POS (Crypto.org Chain).
+     */
+    private const IRREGULAR_OPERATOR_PREFIXES = [
+        'crocncl' => ['account' => 'cro', 'consensus' => 'crocnclcons'],
+    ];
 
     /** Bonded validators requested per LCD page. */
     private const BONDED_PAGE_LIMIT = 500;

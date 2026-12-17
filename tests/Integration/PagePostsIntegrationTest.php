@@ -11,6 +11,7 @@ use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Core\REST\PostsEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\PostsService;
+use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -411,6 +412,54 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame(404, $response->get_status(), "page {$pageId}");
             self::assertSame('bcc_not_found', $response->get_data()['error']['code'], "page {$pageId}");
         }
+    }
+
+    /** A removed network leaves the validator row but not its chain record. */
+    public function testAPageWhoseChainRecordIsGoneStillServesItsPosts(): void
+    {
+        $post = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $this->removeChainRecordOf($this->validatorA);
+
+        foreach ([self::OPERATOR, self::STRANGER, 0] as $viewer) {
+            $GLOBALS['__bcc_current_user'] = $viewer;
+            self::assertSame(['feed_' . $post], $this->ids($this->feed(self::PAGE_A)), "viewer {$viewer}");
+        }
+        self::assertSame(404, $this->feed(self::PAGE_NOT_VAL)->get_status(), 'a page no validator binds to');
+    }
+
+    /** Reading the posts grants nothing: rights still need the chain record. */
+    public function testAPageWhoseChainRecordIsGoneGainsNoOperatorRightsOrReplies(): void
+    {
+        $this->removeChainRecordOf($this->validatorA);
+
+        self::assertFalse(ValidatorPageOperatorAuthority::isValidatorPage(self::PAGE_A));
+        self::assertSame(
+            ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR,
+            ValidatorPageOperatorAuthority::decide(self::PAGE_A, self::OPERATOR)['reason']
+        );
+        $this->assertRefusedWithoutWrites(self::OPERATOR, self::PAGE_A);
+        self::assertFalse(Plugin::instance()->reviewReplyService()->answersFor(self::PAGE_A, self::OPERATOR));
+    }
+
+    public function testAnUnreadableValidatorLookupKeepsTheFeedClosed(): void
+    {
+        $this->postedActId(self::OPERATOR, self::PAGE_A);
+
+        $GLOBALS['wpdb']->failQueriesMatching = '/UNION ALL/';
+        self::assertSame(404, $this->feed(self::PAGE_A)->get_status());
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault really hit the lookup');
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        $GLOBALS['wpdb']->failSilentlyMatching = '/UNION ALL/';
+        self::assertSame(404, $this->feed(self::PAGE_A)->get_status());
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->silentFailures);
+    }
+
+    private function removeChainRecordOf(int $validatorId): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->update($wpdb->prefix . 'bcc_onchain_validators', ['chain_id' => 999999], ['id' => $validatorId]));
+        self::assertSame('0', (string) $wpdb->get_var("SELECT COUNT(*) FROM `{$wpdb->prefix}bcc_chains` WHERE id = 999999"));
     }
 
     public function testASecretPagesFeedAnswersAsAMissingPageToAViewerItDoesNotAdmit(): void
@@ -1032,7 +1081,7 @@ final class PagePostsIntegrationTest extends TestCase
         }
 
         $cards = Plugin::instance()->cardViewService();
-        $keys  = ['chain', 'chain_context', 'neighbours', 'also_listed', 'indexable'];
+        $keys  = ['chain', 'chain_stopped', 'chain_context', 'neighbours', 'also_listed', 'indexable'];
 
         $single = $cards->getCard('validator', 'page-a', 0);
         self::assertIsArray($single);
@@ -1042,6 +1091,7 @@ final class PagePostsIntegrationTest extends TestCase
         $chain = $wpdb->get_row("SELECT slug, name FROM `{$wpdb->prefix}bcc_chains` WHERE id = " . $this->chainId);
         self::assertSame(['slug' => $chain->slug, 'name' => $chain->name], $single['chain'], 'a claimed page sends its chain');
         self::assertTrue($single['indexable']);
+        self::assertNull($single['chain_stopped']);
 
         // The reads behind those keys, by their own column names.
         $GLOBALS['wpdb']->failQueriesMatching = '/AS kept_out|END AS unnamed/';
@@ -1114,6 +1164,188 @@ final class PagePostsIntegrationTest extends TestCase
         } finally {
             $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
             $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $second));
+        }
+    }
+
+    /**
+     * A page on a stopped network keeps its card, says why the chain figures
+     * are missing, sends none of them and is not for search.
+     */
+    public function testAStoppedNetworksPageSendsNoFiguresAndIsNotForSearch(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+
+        $existing = $wpdb->get_var("SELECT id FROM `{$chains}` WHERE slug = 'kujira'");
+        if ($existing === null) {
+            self::assertNotFalse($wpdb->insert($chains, [
+                'slug' => 'kujira', 'name' => 'Kujira', 'chain_type' => 'cosmos',
+            ]), 'chain fixture: ' . $wpdb->last_error);
+        }
+        $kujira = (int) ($existing ?? $wpdb->insert_id);
+
+        try {
+            // Unclaimed, so a claim is on offer while the network runs.
+            self::assertNotFalse($wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE entity_id = " . $this->validatorA));
+            $running = Plugin::instance()->cardViewService()->getCard('validator', 'page-a', self::OPERATOR);
+            self::assertIsArray($running);
+            self::assertIsArray($running['claim_target'], 'the control: a running network offers the claim');
+            self::assertTrue($running['permissions']['can_claim']['allowed']);
+
+            self::assertNotFalse($wpdb->insert($wallets, [
+                'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A, 'wallet_address' => 'stopped-fixture',
+                'chain_id' => $kujira, 'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+            ]), 'wallet fixture: ' . $wpdb->last_error);
+            self::assertNotFalse($wpdb->update($validators, [
+                'operator_address'  => 'kujiravaloper1stoppedfixture',
+                'chain_id'          => $kujira,
+                'wallet_link_id'    => (int) $wpdb->insert_id,
+                'status'            => 'active',
+                'commission_rate'   => '5.00',
+                'uptime_30d'        => '99.00',
+                'voting_power_rank' => 3,
+                'total_stake'       => '1000',
+                'delegator_count'   => 12,
+                'last_indexed_at'   => gmdate('Y-m-d H:i:s'),
+            ], ['id' => $this->validatorA]), 'validator fixture: ' . $wpdb->last_error);
+
+            $cards  = Plugin::instance()->cardViewService();
+            $single = $cards->getCard('validator', 'page-a', self::OPERATOR);
+            $listed = $cards->getPageCardForList('validator', self::PAGE_A, self::OPERATOR, [
+                'validator_rows' => \BCC\Trust\Onchain\Repositories\ValidatorRepository::findCardRowsByPageIds([self::PAGE_A]),
+            ]);
+
+            self::assertIsArray($single);
+            self::assertIsArray($listed);
+            // The old chain record is still there: no claim all the same.
+            foreach (['single' => $single, 'listed' => $listed] as $which => $card) {
+                self::assertNull($card['claim_target'], $which);
+                self::assertFalse($card['permissions']['can_claim']['allowed'], $which);
+                self::assertSame('not_applicable', $card['permissions']['can_claim']['reason_code'] ?? null, $which);
+            }
+            self::assertSame(['slug' => 'kujira', 'name' => 'Kujira'], $single['chain']);
+            self::assertSame(['reason' => 'stopped_by_team', 'year' => 2026], $single['chain_stopped']);
+            self::assertFalse($single['indexable']);
+            self::assertArrayNotHasKey('chain_stopped', $listed, 'the single card only');
+            foreach (['single' => $single, 'listed' => $listed] as $which => $card) {
+                $signals = $card['onchain_signals'];
+                self::assertIsArray($signals, $which);
+                self::assertSame('unknown', $signals['status'], $which);
+                foreach (['uptime_30d', 'commission_rate', 'voting_power_rank', 'total_stake', 'delegator_count'] as $figure) {
+                    self::assertNull($signals[$figure], $which . ' ' . $figure);
+                }
+            }
+
+            // The same page where the chain's own row is gone, as a removed
+            // network leaves it: the validator's address still names it.
+            self::assertNotFalse($wpdb->update($validators, [
+                'operator_address' => 'starsvaloper1stoppedfixture',
+                'chain_id'         => 999999,
+                'wallet_link_id'   => null,
+            ], ['id' => $this->validatorA]), 'chainless fixture: ' . $wpdb->last_error);
+
+            $chainless = $cards->getCard('validator', 'page-a', 0);
+            self::assertIsArray($chainless);
+            self::assertSame(['slug' => 'stargaze', 'name' => 'Stargaze'], $chainless['chain']);
+            self::assertSame(['reason' => 'listed_as_shut_down', 'year' => null], $chainless['chain_stopped']);
+            self::assertNull($chainless['onchain_signals']);
+            self::assertNull($chainless['claim_target'], 'record gone: no claim either');
+            self::assertFalse($chainless['indexable']);
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            if ($existing === null) {
+                $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $kujira));
+            }
+        }
+    }
+
+    /**
+     * A page with validators on a stopped and a running network is not on a
+     * stopped network: the card and the search rule say the same, whichever
+     * row was linked first and whichever chain name sorts first.
+     */
+    public function testAPageWithARunningAndAStoppedNetworkIsNotCalledStoppedInEitherOrder(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+
+        $existing = $wpdb->get_var("SELECT id FROM `{$chains}` WHERE slug = 'kujira'");
+        if ($existing === null) {
+            self::assertNotFalse($wpdb->insert($chains, [
+                'slug' => 'kujira', 'name' => 'Kujira', 'chain_type' => 'cosmos',
+            ]), 'chain fixture: ' . $wpdb->last_error);
+        }
+        $kujira = (int) ($existing ?? $wpdb->insert_id);
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => 'mixed-running', 'name' => 'Zulu Test Chain', 'chain_type' => 'cosmos',
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $running = (int) $wpdb->insert_id;
+
+        try {
+            self::assertNotFalse($wpdb->insert($validators, [
+                'operator_address' => 'mixedvaloper1second', 'chain_id' => $running, 'moniker' => 'Second Row',
+                'status' => 'active', 'commission_rate' => '5.00', 'expires_at' => '2030-01-01 00:00:00',
+            ]), 'validator fixture: ' . $wpdb->last_error);
+            $second = (int) $wpdb->insert_id;
+
+            // [the page's own validator, then the one linked after it].
+            $orders = [
+                'stopped first' => [
+                    [$this->validatorA, $kujira, 'kujiravaloper1mixedfirst'],
+                    [$second, $running, 'mixedvaloper1second'],
+                ],
+                'running first' => [
+                    [$this->validatorA, $running, 'mixedvaloper1first'],
+                    [$second, $kujira, 'kujiravaloper1mixedsecond'],
+                ],
+            ];
+            $cards = Plugin::instance()->cardViewService();
+
+            foreach ($orders as $order => $rows) {
+                $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+                foreach ($rows as [$validatorId, $chainId, $address]) {
+                    self::assertNotFalse($wpdb->insert($wallets, [
+                        'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A,
+                        'wallet_address' => 'mixed-' . $validatorId, 'chain_id' => $chainId,
+                        'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+                    ]), $order . ' wallet fixture: ' . $wpdb->last_error);
+                    self::assertNotFalse($wpdb->update($validators, [
+                        'operator_address' => $address,
+                        'chain_id'         => $chainId,
+                        'wallet_link_id'   => (int) $wpdb->insert_id,
+                    ], ['id' => $validatorId]), $order . ' validator fixture: ' . $wpdb->last_error);
+                }
+
+                $single = $cards->getCard('validator', 'page-a', 0);
+
+                self::assertIsArray($single, $order);
+                self::assertNull($single['chain_stopped'], $order);
+                self::assertNotSame('kujira', $single['chain']['slug'] ?? null, $order);
+                self::assertTrue($single['indexable'], $order);
+            }
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$validators}` WHERE operator_address = %s", 'mixedvaloper1second'));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $running));
+            if ($existing === null) {
+                $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $kujira));
+            }
         }
     }
 
