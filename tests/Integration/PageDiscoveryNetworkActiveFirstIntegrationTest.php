@@ -108,7 +108,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         $lead  = array_values(array_filter($order, fn (string $l): bool => $this->showsActive($l)));
 
         self::assertSame($lead, array_slice($order, 0, count($lead)), 'exactly the pages the card shows active lead');
-        self::assertEqualsCanonicalizing(['active_quiet', 'active_scored', 'duplicate_meta'], $lead, 'precondition: the fixture has these three');
+        self::assertEqualsCanonicalizing(['active_quiet', 'active_scored', 'duplicate_meta', 'two_active'], $lead, 'precondition: the fixture has these four');
 
         foreach (['unseen_active', 'stale_chain_active', 'unknown', 'inactive', 'locked_claimed', 'no_validator'] as $label) {
             self::assertFalse($this->showsActive($label), "{$label}: precondition, the card does not show it active");
@@ -119,7 +119,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
     public function testAHiddenRowCountsAsNotActive(): void
     {
         $order = $this->labels(self::discover($this->inputs()));
-        $last  = max(array_search('active_quiet', $order, true), array_search('active_scored', $order, true), array_search('duplicate_meta', $order, true));
+        $last  = max(array_search('active_quiet', $order, true), array_search('active_scored', $order, true), array_search('duplicate_meta', $order, true), array_search('two_active', $order, true));
 
         self::assertGreaterThan($last, array_search('unseen_active', $order, true), 'stored active, no longer listed by its chain');
         self::assertGreaterThan($last, array_search('stale_chain_active', $order, true), 'stored active, on a chain that stopped answering');
@@ -153,6 +153,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         }
 
         self::assertSame($this->labels($all), $paged, 'pages of 3 stitch back into the one list');
+        self::assertSame(array_values(array_unique($paged)), $paged, 'no page twice, a page with two active validator rows included');
         self::assertCount(count($this->ids), $paged, 'every fixture page, once');
         self::assertSame(count($this->ids), $all['total'], 'the count is unchanged by the key');
     }
@@ -166,7 +167,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         $filtered = array_values(array_unique($this->labels(self::discover($this->inputs(), 50, 1, 'solana'))));
         $lead     = array_values(array_filter($filtered, fn (string $l): bool => $this->showsActive($l)));
         self::assertSame($lead, array_slice($filtered, 0, count($lead)), 'with a chain filter active still leads');
-        self::assertEqualsCanonicalizing(['active_quiet', 'active_scored', 'duplicate_meta'], $lead, 'precondition: the three active pages are in the filtered list');
+        self::assertEqualsCanonicalizing(['active_quiet', 'active_scored', 'duplicate_meta', 'two_active'], $lead, 'precondition: the four active pages are in the filtered list');
         self::assertNotContains('no_validator', $filtered, 'the chain filter is the one that narrows the list, as before');
 
         // The status filter has no key of its own: it selects the one status, as before.
@@ -279,6 +280,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             'active_quiet'       => ['active', 'current', self::SEEN, '', []],
             'active_scored'      => ['active', 'current', self::SEEN, 'Net Epsilon', ['endorsement_count' => 1]],
             'duplicate_meta'     => ['active', 'current', self::SEEN, 'Net Zeta', ['follower_count' => 1]],
+            'two_active'         => ['active', 'current', self::SEEN, 'Net Eta', ['follower_count' => 1]],
             'no_validator'       => null,
         ];
 
@@ -318,6 +320,12 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             'post_id' => $this->ids['duplicate_meta'], 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $second,
         ]), 'duplicate meta fixture: ' . $wpdb->last_error);
 
+        // A page with two ACTIVE validator rows would be listed twice by a join that did not collapse them.
+        $third = $this->insertValidator($this->ids['two_active'] + 5000, $this->current, 'active', self::SEEN, 'Net Eta 2');
+        self::assertNotFalse($wpdb->insert($wpdb->postmeta, [
+            'post_id' => $this->ids['two_active'], 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $third,
+        ]), 'second active meta fixture: ' . $wpdb->last_error);
+
         // The locked-out page is CLAIMED, so only the network key can put it behind the quiet active one.
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
             'user_id'        => 995900,
@@ -338,14 +346,16 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             )),
             'fixture precondition: every page was inserted'
         );
-        self::assertSame(
-            2,
-            (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'",
-                $this->ids['duplicate_meta']
-            )),
-            'fixture precondition: the duplicate page has two validator rows'
-        );
+        foreach (['duplicate_meta', 'two_active'] as $label) {
+            self::assertSame(
+                2,
+                (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'",
+                    $this->ids[$label]
+                )),
+                "fixture precondition: {$label} has two validator rows"
+            );
+        }
     }
 
     private function insertValidator(int $pageId, int $chainId, string $status, string $indexed, string $moniker): int
