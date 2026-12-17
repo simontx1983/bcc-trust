@@ -12,8 +12,6 @@ use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\Repositories\XRepository;
 use BCC\Trust\Core\Services\OAuthIdentity;
 use PHPUnit\Framework\Attributes\Group;
-use PHPUnit\Framework\Attributes\PreserveGlobalState;
-use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -31,15 +29,9 @@ use PHPUnit\Framework\TestCase;
  *     moved or removed;
  *   - the guarded step refuses another member's identity and releases its
  *     lock whatever happens.
- *
- * Subprocess-only: other integration tests declare a `get_users()` stub in
- * `BCC\Trust\Core\Services`, the namespace of OAuthIdentity, and in one
- * process that stub would answer in place of the one defined here.
  */
 #[Group('integration')]
 #[Group('mariadb')]
-#[RunTestsInSeparateProcesses]
-#[PreserveGlobalState(false)]
 final class OAuthIdentityIntegrationTest extends TestCase
 {
     private const A = 7101;
