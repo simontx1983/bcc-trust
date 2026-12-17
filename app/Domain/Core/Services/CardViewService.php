@@ -432,10 +432,9 @@ final class CardViewService
         //
         // $name above is post_title. ValidatorPageTitleSync follows the name
         // on unclaimed pages only and a run behind, so a claimed page keeps
-        // an old title. Measured on production: 61 of 2,906 validator
-        // pages showed a stale name, and some were actively misleading -
-        // one rendered as "Cosmostation" while the operator had renamed
-        // itself "[Shutting down] cosmostation please redelegate".
+        // an old title. Some stale names were actively misleading: one page
+        // kept the operator's old name while the operator had renamed itself
+        // to say it was shutting down and to redelegate.
         //
         // ⚠ PAGE IDENTITY IS DELIBERATELY UNTOUCHED. $handle stays
         // post_name and nothing here writes to wp_posts, so every /v/<slug>
@@ -1741,8 +1740,8 @@ final class CardViewService
         $row = $validatorRows !== null
             ? ($validatorRows[0] ?? null)
             : ValidatorRepository::findFirstByPageId($pageId);
-        // Nothing is offered on a stopped network: no wallet can be linked on
-        // one. Staff can still verify an operator by hand.
+        // No claim is offered on a stopped network. Staff can still verify an
+        // operator by hand.
         if ($row === null || StoppedNetworks::isStoppedRow($row)) {
             return null;
         }

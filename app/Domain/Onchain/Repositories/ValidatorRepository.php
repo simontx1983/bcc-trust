@@ -1996,7 +1996,8 @@ final class ValidatorRepository
         $table  = self::table();
         $chains = ChainRepository::table();
 
-        $where  = ['v.wallet_link_id IS NULL'];
+        // A stopped network's pages stay, but it gets no new ones.
+        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
         $params = [];
 
         if ($chainId !== null) {
@@ -2087,7 +2088,8 @@ final class ValidatorRepository
         global $wpdb;
         $table = self::table();
 
-        $where  = ['v.wallet_link_id IS NULL'];
+        // A stopped network's pages stay, but it gets no new ones.
+        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
         $params = [];
 
         if ($chainId !== null) {

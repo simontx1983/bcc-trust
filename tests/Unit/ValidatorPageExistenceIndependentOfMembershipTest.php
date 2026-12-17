@@ -181,6 +181,7 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
         $repo = self::code(self::repository());
 
         self::assertStringContainsString("'v.wallet_link_id IS NULL'", $repo, 'claimed rows stay excluded');
+        self::assertStringContainsString("'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')", $repo, 'stopped networks stay excluded');
         self::assertStringContainsString('JOIN {$chains} c ON c.id = v.chain_id', $repo, 'orphan chains stay excluded');
         self::assertStringContainsString('pm.meta_id IS NULL', $repo, 'rows with a page stay excluded');
         self::assertStringContainsString('LIMIT %d OFFSET %d', $repo, 'the read stays bounded (§2)');

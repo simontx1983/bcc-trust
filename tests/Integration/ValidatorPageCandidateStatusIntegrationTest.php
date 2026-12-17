@@ -140,6 +140,19 @@ final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
         self::assertNotContains($claimed, $ids);
     }
 
+    /** Both stopped networks, whatever the row's status; the count agrees. */
+    public function testAValidatorOnAStoppedNetworkGetsNoNewPage(): void
+    {
+        $this->seedValidator('starsvaloper1fixture', 'active');
+        $this->seedValidator('kujiravaloper1fixture', 'inactive');
+        $running = $this->seedValidator('cosmosvaloper1fixture', 'active');
+
+        self::assertSame([$running], self::ids(ValidatorRepository::findMissingPlaceholderPage($this->chainId, 50, 0, null)));
+        self::assertSame([$running], self::ids(ValidatorRepository::findMissingPlaceholderPage(null, 50, 0, null)));
+        self::assertSame(1, ValidatorRepository::countMissingPlaceholderPage($this->chainId));
+        self::assertSame(1, ValidatorRepository::countMissingPlaceholderPage(null));
+    }
+
     /**
      * The old, fetch-scoped behaviour is still available and still exact —
      * the manual CLI path and any future caller can still pass a list.

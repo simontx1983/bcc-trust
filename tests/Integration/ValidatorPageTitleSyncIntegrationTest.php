@@ -55,23 +55,46 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
     private const ADDRESS = '7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2';
     private const SHORT   = '7Np41o...T4K2';
 
+    // Its own: other suites drop columns from the shared wp_posts.
+    private const POSTS = 'wp_bcc_title_sync_posts';
+
     private static int $seq = 0;
+
+    private string $sharedPosts = '';
 
     protected function setUp(): void
     {
+        global $wpdb;
+        $wpdb->query('DROP TABLE IF EXISTS `' . self::POSTS . '`');
+        self::assertNotFalse($wpdb->query('CREATE TABLE `' . self::POSTS . "` (
+            ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            post_title TEXT NOT NULL,
+            post_name VARCHAR(200) NOT NULL DEFAULT '',
+            post_author BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            post_type VARCHAR(20) NOT NULL DEFAULT 'post',
+            post_status VARCHAR(20) NOT NULL DEFAULT 'publish',
+            post_date_gmt DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+            post_modified_gmt DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00',
+            PRIMARY KEY (ID),
+            KEY type_status (post_type, post_status)
+        ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), $wpdb->last_error);
+        $this->sharedPosts = $wpdb->posts;
+        $wpdb->posts       = self::POSTS;
         $this->clean();
     }
 
     protected function tearDown(): void
     {
+        global $wpdb;
         $this->clean();
+        $wpdb->posts = $this->sharedPosts;
+        $wpdb->query('DROP TABLE IF EXISTS `' . self::POSTS . '`');
     }
 
     private function clean(): void
     {
         global $wpdb;
         $wpdb->query('TRUNCATE TABLE `' . ValidatorRepository::table() . '`');
-        $wpdb->query("DELETE FROM `{$wpdb->posts}` WHERE post_type = 'peepso-page'");
         foreach (['_bcc_onchain_validator_id', ValidatorPageTitleRepository::SAVED_META] as $key) {
             $wpdb->delete($wpdb->postmeta, ['meta_key' => $key]);
         }

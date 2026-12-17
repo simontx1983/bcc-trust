@@ -2,7 +2,17 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Onchain\Tests\Unit;
+namespace BCC\Trust\Onchain\Services {
+    // Namespaced: a stub file declares the global one without a guard.
+    if (!function_exists(__NAMESPACE__ . '\sanitize_text_field')) {
+        function sanitize_text_field(string $text): string
+        {
+            return trim(strip_tags($text));
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Tests\Unit {
 
 use BCC\Trust\Onchain\Services\ValidatorPageTitleSync;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -42,4 +52,6 @@ final class ValidatorPageTitleRulesTest extends TestCase
         self::assertFalse(ValidatorPageTitleSync::isAddressForm('', ''));
         self::assertFalse(ValidatorPageTitleSync::isAddressForm('...', ''));
     }
+}
+
 }
