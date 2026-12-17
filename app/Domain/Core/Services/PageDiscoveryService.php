@@ -53,9 +53,11 @@ class PageDiscoveryService {
      *     @type int      $page           Page number (1-based).
      *     @type string   $search         Search term.
      *     @type bool     $quiet_last     Internal, never a REST parameter. Under the default
-     *                                    (trust) sort, list pages with a score, a claim or a
-     *                                    follower before pages with none. Set only by the
-     *                                    Explore validator list. Part of the cache key.
+     *                                    (trust) sort and no `status`, list validators that show
+     *                                    `active` on their network first, and inside each half
+     *                                    pages with a score, a claim or a follower before pages
+     *                                    with none. Set only by the Explore validator list. Part
+     *                                    of the cache key.
      * }
      * @return array<string, mixed>
      */
@@ -164,20 +166,26 @@ class PageDiscoveryService {
         // is still answering (any other reads `unknown`). Active chains only:
         // a deactivated chain is not indexed, so its statuses are frozen.
         // F-635: the self-stake axes read the same set, see below.
-        $stakeAxis = $min_self_stake !== null || $sort === 'self_stake';
-        $currentChainIds = ($status !== '' || $stakeAxis)
+        // The active-first list (`quiet_last`, no `status`) reads the same set:
+        // a page leads when its validator shows `active` on a current chain.
+        $stakeAxis    = $min_self_stake !== null || $sort === 'self_stake';
+        $networkFirst = $quiet_last && $status === '';
+        $currentChainIds = ($status !== '' || $stakeAxis || $networkFirst)
             ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::currentAmong(array_map(
                 static fn (object $chain): int => (int) $chain->id,
                 \BCC\Trust\Onchain\Repositories\ChainRepository::getActive()
             ))
             : [];
-        $statusChainIds = $status !== '' ? $currentChainIds : [];
+        $statusChainIds = ($status !== '' || $networkFirst) ? $currentChainIds : [];
 
         // …and, for `status=active` only, only validators the chain's clean
         // index runs still list (an unlisted `active` row reads `unknown`).
         // No other stored status is judged, so jailed/inactive get no cutoff.
         $statusCutoffs = $statusChainIds !== []
-            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($status, $statusChainIds)
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs(
+                $networkFirst ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES : $status,
+                $statusChainIds
+            )
             : [];
 
         // F-635: `min_self_stake` and `sort=self_stake` read the self-stake a
@@ -579,7 +587,10 @@ class PageDiscoveryService {
         $chain_str   = $chain_slug !== '' ? $chain_slug : '0';
         $status_str  = $status !== '' ? $status : '0';
         $stake_str   = $min_self_stake !== null ? (string) $min_self_stake : '0';
-        $quiet_str   = $quiet_last ? '1' : '0';
+        // `ql2`: the list's order gained the network-active key. A cached page
+        // of the old order (`ql1`) is never read again, so no one sees it for
+        // up to the TTL after a deploy.
+        $quiet_str   = $quiet_last ? '2' : '0';
 
         return "bcc_discovery_{$type_str}_{$sort}_{$verified}_{$tier_str}_{$conf_str}_{$new_str}_{$mv_str}_{$limit}_{$page}_{$search_hash}_gs{$gs_str}_ch{$chain_str}_st{$status_str}_ss{$stake_str}_ql{$quiet_str}";
     }

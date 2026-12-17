@@ -563,20 +563,87 @@ namespace BCC\Trust\Core\Tests\Unit {
         }
 
         /**
-         * With the flag, the default ranking is ordered: quiet tier, THEN the
-         * named-first key, ranking, tiebreak (owner ruling: active first wins
-         * over named first, only for this list).
+         * With the flag, the default ranking is ordered: network-active key,
+         * then the quiet tier, THEN the named-first key, ranking, tiebreak
+         * (owner ruling: active first wins over named first, only for this list).
          */
         public function testTheQuietTierLeadsAndTheNamedKeyOrdersInsideIt(): void
         {
             foreach (['trust', ''] as $sort) {
                 $sql = self::quietMain($sort, true);
                 self::assertMatchesRegularExpression(
-                    '/ORDER BY CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
+                    '/ORDER BY CASE WHEN EXISTS \(.+?\) THEN 0 ELSE 1 END ASC,\s+CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
                     trim($sql),
                     "sort '{$sort}'"
                 );
             }
+        }
+
+        // ── Explore network-active first: `quiet_last` with no `status` ────
+
+        /**
+         * @param array<int, int|string> $chains current chains
+         * @param array<int, string> $cutoffs unseen cutoffs for `active`
+         * @return array{count: string, main: string}
+         */
+        private static function networkMain(array $chains, array $cutoffs = [], string $chain = '', string $status = '', string $sort = 'trust', bool $quietLast = true): array
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], $sort, false, '', 0.0, false, 0, 12, 2, '', false, $chain, $status, null, $chains, $cutoffs, [], [], $quietLast);
+            [$count, $main] = self::discoveryStatements();
+
+            return ['count' => $count, 'main' => $main];
+        }
+
+        /** The key is the outermost, and it reads the chain rule the `status` filter reads. */
+        public function testTheNetworkActiveKeyIsOutermostAndUsesTheStatusRule(): void
+        {
+            $sql = self::networkMain([3, 5, 8], [5 => '2026-11-24 08:00:00'])['main'];
+
+            self::assertMatchesRegularExpression('/ORDER BY CASE WHEN EXISTS \(\s*SELECT 1\s+FROM \S+ pm_active\b/', $sql, 'first in the ORDER BY');
+            self::assertStringContainsString("v_active.status = 'active' AND (v_active.chain_id IN (3,8) OR (v_active.chain_id = 5 AND v_active.last_indexed_at >= '2026-11-24 08:00:00'))", $sql, 'same terms as the status filter, on its own alias');
+            self::assertStringContainsString("pm_active.meta_key = '_bcc_onchain_validator_id'", $sql);
+            self::assertSame(1, substr_count($sql, 'v_active.status'), 'one key');
+            self::assertStringNotContainsString('INNER JOIN ' . ($GLOBALS['wpdb']->postmeta ?? 'wp_postmeta') . ' pm_validator', $sql, 'no join added to the list: pages with no validator row stay');
+        }
+
+        /** No current chain: nothing reads active, so every page is in the second half. */
+        public function testWithNoCurrentChainNoPageIsNetworkActive(): void
+        {
+            $sql = self::networkMain([])['main'];
+
+            self::assertStringContainsString("v_active.status = 'active' AND 1 = 0", $sql);
+        }
+
+        /** The COUNT never carries the key. */
+        public function testTheCountDoesNotCarryTheKey(): void
+        {
+            $count = self::networkMain([3])['count'];
+
+            self::assertStringNotContainsString('v_active', $count);
+            self::assertStringNotContainsString('pm_active', $count);
+            self::assertStringNotContainsString('ORDER BY', $count);
+        }
+
+        /** With the chain filter the validator row is already joined: the key reads it, no subquery. */
+        public function testWithAChainFilterTheKeyReadsTheJoinedRow(): void
+        {
+            $sql = self::networkMain([3, 5], [], 'cosmos')['main'];
+
+            self::assertMatchesRegularExpression("/ORDER BY CASE WHEN v_chain\\.status = 'active' AND v_chain\\.chain_id IN \\(3,5\\) THEN 0 ELSE 1 END ASC,\\s+CASE WHEN \\(/", $sql);
+            self::assertStringNotContainsString('v_active', $sql);
+            self::assertStringNotContainsString('pm_active', $sql);
+        }
+
+        /** The status filter, a chosen sort and the absent flag keep today's statement. */
+        public function testNothingElseGainsTheKey(): void
+        {
+            foreach (['endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                self::assertSame(self::networkMain([3], [], '', '', $sort, false)['main'], self::networkMain([3], [], '', '', $sort, true)['main'], "sort '{$sort}'");
+            }
+            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', 'jailed')['main'], 'a status filter keeps its order');
+            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', '', 'trust', false)['main'], 'without the flag');
+            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', '', 'newest')['main'], 'a chosen sort');
         }
 
         /** Without the flag the named-first key is still the FIRST key: F-560 is untouched. */

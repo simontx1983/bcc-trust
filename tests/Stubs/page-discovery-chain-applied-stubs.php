@@ -51,6 +51,22 @@ namespace {
             return true;
         }
     }
+    // The active-first list reads the current chains (ChainRepository::getActive()),
+    // which asks the transient store before the database. Nothing is cached here.
+    if (!function_exists('get_transient')) {
+        /** @return mixed */
+        function get_transient(string $key)
+        {
+            return false;
+        }
+    }
+    if (!function_exists('set_transient')) {
+        /** @param mixed $value */
+        function set_transient(string $key, $value, int $ttl = 0): bool
+        {
+            return true;
+        }
+    }
     if (!function_exists('apply_filters')) {
         /** @param mixed $value @return mixed */
         function apply_filters(string $hook, $value, ...$args)
