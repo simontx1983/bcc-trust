@@ -23,6 +23,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
@@ -217,14 +218,22 @@ class ClaimService {
         // front, with the same code and hint the card shows
         // (ValidatorClaimSupport), never as "connect a wallet" or a wallet
         // mismatch. The card and this write read the one rule.
+        //
+        // A validator on a stopped network is refused the same way: its card
+        // offers no claim (CardViewService::resolveClaimTarget()), so the write
+        // does not take one either. Staff can still verify an operator by hand.
         if ($entityType === 'validator') {
-            $support = ValidatorClaimSupport::assess(
-                (string) ($entity->chain_type ?? ''),
-                (string) $entityChainSlug,
-                (string) ($entity->chain_name ?? ''),
-                (string) ($entity->operator_address ?? ''),
-                (string) ($entity->vote_account ?? '')
-            );
+            if (StoppedNetworks::isStoppedRow($entity)) {
+                $support = ValidatorClaimSupport::onStoppedNetwork((string) ($entity->chain_name ?? ''));
+            } else {
+                $support = ValidatorClaimSupport::assess(
+                    (string) ($entity->chain_type ?? ''),
+                    (string) $entityChainSlug,
+                    (string) ($entity->chain_name ?? ''),
+                    (string) ($entity->operator_address ?? ''),
+                    (string) ($entity->vote_account ?? '')
+                );
+            }
             if (!$support['claimable']) {
                 if ($heldByNodeKey) {
                     return $alreadyVerified;

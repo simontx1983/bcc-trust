@@ -309,7 +309,7 @@ namespace BCC\Trust\Core\Tests\Unit {
                 self::assertStringNotContainsString('v_chain.status =', $sql);
                 self::assertStringNotContainsString('1 = 0', $sql);
                 self::assertSame(
-                    substr_count($sql, 'CASE WHEN v_chain.chain_id IN (3)'),
+                    substr_count($sql, 'AND (v_chain.chain_id IN (3)) THEN v_chain.self_stake'),
                     substr_count($sql, 'v_chain.chain_id IN'),
                     'every chain allowlist is a self-stake axis, none a status filter'
                 );
@@ -408,9 +408,22 @@ namespace BCC\Trust\Core\Tests\Unit {
          * The self-stake of a `v_chain` row as its card shows it, prepared
          * for chains 3 and 8 without a cutoff and chain 5 with one.
          */
-        private const SHOWN_SELF_STAKE_3_5_8 = "CASE WHEN v_chain.chain_id IN (3,8)"
-            . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-            . ' THEN v_chain.self_stake ELSE NULL END';
+        private static function shownSelfStake358(): string
+        {
+            return self::shownSelfStake(
+                "v_chain.chain_id IN (3,8)"
+                . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
+            );
+        }
+
+        /**
+         * A shown self-stake as the repository writes it: a validator on a
+         * stopped network has none, then the chain terms.
+         */
+        private static function shownSelfStake(string $chainTerms): string
+        {
+            return 'CASE WHEN ' . self::notStopped('v_chain') . ' AND (' . $chainTerms . ') THEN v_chain.self_stake ELSE NULL END';
+        }
 
         /**
          * The `min_self_stake` floor reads the shown self-stake, in the COUNT
@@ -423,7 +436,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.5, [], [], [3, 5, 8], [5 => '2026-11-24 08:00:00']);
 
             foreach (self::discoveryStatements() as $sql) {
-                self::assertStringContainsString(self::SHOWN_SELF_STAKE_3_5_8 . ' >= 1.500000', $sql);
+                self::assertStringContainsString(self::shownSelfStake358() . ' >= 1.500000', $sql);
                 self::assertStringNotContainsString('v_chain.self_stake >=', $sql, 'the stored figure is never the floor');
             }
         }
@@ -440,11 +453,11 @@ namespace BCC\Trust\Core\Tests\Unit {
 
             [$count, $main] = self::discoveryStatements();
             self::assertStringContainsString('COUNT(', $count);
-            self::assertStringNotContainsString('CASE WHEN v_chain', $count, 'the COUNT has no ORDER BY');
+            self::assertStringNotContainsString('THEN v_chain.self_stake', $count, 'the COUNT has no ORDER BY');
             self::assertStringNotContainsString('self_stake', $count);
 
             self::assertMatchesRegularExpression(
-                '/ORDER BY COALESCE\(.+\), 0\) ASC, ' . preg_quote(self::SHOWN_SELF_STAKE_3_5_8, '/') . ' DESC, p\.ID DESC\s+LIMIT 12 OFFSET 12$/s',
+                '/ORDER BY COALESCE\(.+\), 0\) ASC, ' . preg_quote(self::shownSelfStake358(), '/') . ' DESC, p\.ID DESC\s+LIMIT 12 OFFSET 12$/s',
                 trim($main)
             );
             self::assertStringContainsString("rm.reputation_tier = 'trusted'", $main, 'the WHERE values bind first');
@@ -456,9 +469,10 @@ namespace BCC\Trust\Core\Tests\Unit {
         {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 24, 3, 'moniker', false, 'cosmos', 'active', 2.0, [3, 5], [5 => '2026-11-24 08:00:00'], [3, 5], [5 => '2026-11-24 08:00:00']);
 
-            $shown = "CASE WHEN v_chain.chain_id IN (3)"
+            $shown = self::shownSelfStake(
+                "v_chain.chain_id IN (3)"
                 . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-                . ' THEN v_chain.self_stake ELSE NULL END';
+            );
 
             [$count, $main] = self::discoveryStatements();
             foreach ([$count, $main] as $sql) {
@@ -469,8 +483,8 @@ namespace BCC\Trust\Core\Tests\Unit {
                 self::assertStringContainsString($shown . ' >= 2.000000', $sql);
                 self::assertStringContainsString("p.post_title LIKE '%moniker%'", $sql);
             }
-            self::assertSame(1, substr_count($count, 'CASE WHEN v_chain'), 'the COUNT carries the floor only');
-            self::assertSame(2, substr_count($main, 'CASE WHEN v_chain'), 'the paged SELECT carries the floor and the sort');
+            self::assertSame(1, substr_count($count, 'THEN v_chain.self_stake'), 'the COUNT carries the floor only');
+            self::assertSame(2, substr_count($main, 'THEN v_chain.self_stake'), 'the paged SELECT carries the floor and the sort');
             self::assertMatchesRegularExpression('/ ' . preg_quote($shown, '/') . ' DESC, p\.ID DESC\s+LIMIT 24 OFFSET 48$/s', trim($main));
         }
 
@@ -479,7 +493,7 @@ namespace BCC\Trust\Core\Tests\Unit {
         {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], [], []);
 
-            $none = 'CASE WHEN 1 = 0 THEN v_chain.self_stake ELSE NULL END';
+            $none = self::shownSelfStake('1 = 0');
             [$count, $main] = self::discoveryStatements();
             self::assertStringContainsString($none . ' >= 1.000000', $count);
             self::assertStringContainsString($none . ' >= 1.000000', $main);
@@ -492,7 +506,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], ['3', 0, -1, 3, 8], [9 => '2026-11-24 08:00:00']);
 
             foreach (self::discoveryStatements() as $sql) {
-                self::assertStringContainsString('CASE WHEN v_chain.chain_id IN (3,8) THEN v_chain.self_stake ELSE NULL END >= 1.000000', $sql);
+                self::assertStringContainsString(self::shownSelfStake('v_chain.chain_id IN (3,8)') . ' >= 1.000000', $sql);
                 self::assertStringNotContainsString('chain_id = 9', $sql);
             }
         }
@@ -533,9 +547,10 @@ namespace BCC\Trust\Core\Tests\Unit {
             \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(5, '2026-11-24 12:00:00');
             \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
 
-            $shown = "CASE WHEN v_chain.chain_id IN (8)"
+            $shown = self::shownSelfStake(
+                "v_chain.chain_id IN (8)"
                 . " OR (v_chain.chain_id = 3 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-                . ' THEN v_chain.self_stake ELSE NULL END';
+            );
 
             $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
             $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
