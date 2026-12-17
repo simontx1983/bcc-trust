@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\BlogCoverImageWriter;
-use BCC\Trust\Tests\Stubs\ImageEditorSpy;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -47,41 +46,21 @@ require_once __DIR__ . '/../Stubs/peepso-add-post-guard-real.php';
  * not the postmeta. That is why the strip runs before the attachment is
  * inserted rather than being left to attachment metadata.
  *
- * ── WHAT THIS SUITE CAN AND CANNOT SEE ──────────────────────────────────
- * ⭐ Asserted BY VALUE: the stored-name mint and the strip decision table.
- * Those are the privacy logic, and a mutation to either is caught here.
+ * ── WHAT THIS SUITE CAN SEE ─────────────────────────────────────────────
+ * ⭐ Asserted BY VALUE: the stored-name mint.
  *
- * ⭐ Asserted BEHAVIOURALLY through a stubbed editor: that a strip is
- * actually attempted for a strippable mime, that GIF is left alone without
- * the editor being touched at all, and that a failure is REPORTED rather
- * than swallowed — which is what lets upload() fail closed.
+ * ⭐ Asserted by the shape of the code: the strip runs before the attachment
+ * exists, a refusal removes the moved file, and the ownership gate is intact.
  *
- * ⚠ NOT ASSERTED HERE, and deliberately so: the actual byte-level
- * strip. This file reaches the editor through a stub, so it can say a
- * strip was ATTEMPTED but never that bytes were removed.
- *
- * ⭐ That claim is covered next door, in
- * `CoverImageMetadataStripBehaviourTest`, which drives the same private
- * method against a genuine Imagick on a JPEG carrying real GPS and
- * asserts the Exif segment is gone from the stored bytes. Those cases
- * carry `#[RequiresPhpExtension('imagick')]`, so they SKIP rather than
- * fail on a host without it — read that suite's skip count before
- * treating the strip as proven on any given run.
+ * The bytes themselves (that the stored file no longer carries the
+ * uploader's EXIF, and that a format the rewrite does not know is refused)
+ * are asserted next door in `CoverImageMetadataStripBehaviourTest`, on real
+ * bytes, with no image library needed.
  */
 #[CoversNothing]
 #[RunTestsInSeparateProcesses]
 final class CoverImagePrivacyTest extends TestCase
 {
-    protected function setUp(): void
-    {
-        // ⚠ Required from setUp(), NOT file scope: this stub declares
-        // functions in the production namespace, and a file-scope require
-        // would declare them in the discovery parent and follow every
-        // other suite in the process.
-        require_once __DIR__ . '/../Stubs/upload-privacy-stubs.php';
-        ImageEditorSpy::reset();
-    }
-
     // ── 1. the stored name carries no caller-supplied byte ──────────────
 
     /**
@@ -161,185 +140,7 @@ final class CoverImagePrivacyTest extends TestCase
         self::assertCount(50, $seen, 'the random component must actually vary');
     }
 
-    // ── 2. the strip decision table ─────────────────────────────────────
-
-    /**
-     * @return list<array{0: string, 1: bool, 2: string}>
-     */
-    public static function stripDecisions(): array
-    {
-        return [
-            ['image/jpeg', true, 'JPEG is the EXIF/GPS carrier this control exists for'],
-            ['image/png', true, 'PNG can carry an eXIf chunk'],
-            ['image/webp', true, 'WebP can carry an EXIF chunk'],
-            ['image/gif', false, 'GIF would be flattened to one frame by a re-encode'],
-            // ⭐ The fail-closed direction. ALLOWED_MIMES gates upload() to
-            // the four above, so this is unreachable TODAY — but it is the
-            // case that decides what happens when someone widens the
-            // allowlist (HEIC being the obvious candidate, and HEIC is full
-            // of EXIF) and forgets this map.
-            ['image/heic', true, 'an unseen mime must be stripped, not skipped'],
-            ['image/avif', true, 'ditto'],
-            ['', true, 'an empty mime must not read as "nothing to do"'],
-        ];
-    }
-
-    #[DataProvider('stripDecisions')]
-    public function testTheStripDecisionFailsClosedForAnythingButGif(
-        string $mime,
-        bool $expected,
-        string $why
-    ): void {
-        self::assertSame($expected, BlogCoverImageWriter::metadataStripApplies($mime), $why);
-    }
-
-    public function testGifIsTheOnlyMimeEverSkipped(): void
-    {
-        $skipped = [];
-        foreach (['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'x/y'] as $m) {
-            if (!BlogCoverImageWriter::metadataStripApplies($m)) {
-                $skipped[] = $m;
-            }
-        }
-
-        self::assertSame(['image/gif'], $skipped);
-    }
-
-    // ── 3. the strip is actually attempted / reported ───────────────────
-
-    private static function strip(string $path, string $mime): bool
-    {
-        $m = new \ReflectionMethod(BlogCoverImageWriter::class, 'stripEmbeddedMetadata');
-        $m->setAccessible(true);
-
-        /** @var bool $out */
-        $out = $m->invoke(null, $path, $mime);
-
-        return $out;
-    }
-
-    /**
-     * ⚠⚠ WHY THE EDITOR IS REACHED AT ALL ON AN IMAGICK HOST, stated
-     * because it looks like luck and is not.
-     *
-     * The writer tries Imagick FIRST. These cases pass a path that does
-     * not exist, so `new \Imagick($path)` cannot read it and throws on
-     * every host that has the extension; the catch logs and execution
-     * falls through to the editor. So the editor-reached assertions below
-     * hold with OR without imagick loaded — by the file's absence, which
-     * this case pins, not by the extension's.
-     *
-     * ⭐ That fall-through is also the real fallback contract: an
-     * Imagick failure must be LOGGED and then handed to the editor, never
-     * swallowed into a silent success.
-     */
-    public function testAnImagickFailureIsLoggedAndThenFallsThroughToTheEditor(): void
-    {
-        $missing = '/tmp/cover-does-not-exist-' . bin2hex(random_bytes(6)) . '.jpg';
-        self::assertFileDoesNotExist($missing, 'the precondition this case rests on');
-
-        self::assertTrue(self::strip($missing, 'image/jpeg'));
-
-        self::assertSame(
-            [$missing],
-            ImageEditorSpy::$requested,
-            'the editor was asked for, whichever branch ran first'
-        );
-
-        if (class_exists('\Imagick')) {
-            self::assertNotSame(
-                [],
-                ImageEditorSpy::$warnings,
-                'an Imagick failure must be logged, not swallowed'
-            );
-        } else {
-            self::assertSame(
-                [],
-                ImageEditorSpy::$warnings,
-                'with no Imagick there is nothing to log on the way to the editor'
-            );
-        }
-    }
-
-    public function testAStrippableMimeActuallyReachesTheEditor(): void
-    {
-        self::assertTrue(self::strip('/tmp/cover-abc.jpg', 'image/jpeg'));
-
-        self::assertSame(
-            ['/tmp/cover-abc.jpg'],
-            ImageEditorSpy::$requested,
-            'the editor must be asked for exactly the stored path'
-        );
-        self::assertSame(
-            [['path' => '/tmp/cover-abc.jpg', 'mime' => 'image/jpeg']],
-            ImageEditorSpy::$saves,
-            'and the file must be re-written, which is what drops the metadata on GD'
-        );
-    }
-
-    /**
-     * ⚠ GIF must not merely "survive" — the editor must never be touched,
-     * because touching it is what flattens the animation.
-     */
-    public function testGifIsLeftAloneWithoutTheEditorBeingTouched(): void
-    {
-        self::assertTrue(self::strip('/tmp/cover-abc.gif', 'image/gif'));
-
-        self::assertSame([], ImageEditorSpy::$requested, 'no editor for a GIF');
-        self::assertSame([], ImageEditorSpy::$saves, 'and certainly no re-save');
-    }
-
-    /**
-     * ⭐ THE FAIL-CLOSED CONTRACT. upload() refuses when this returns
-     * false, so "no editor available" must not read as "nothing to strip".
-     */
-    public function testAnUnavailableEditorIsReportedAsFailureNotAsSuccess(): void
-    {
-        ImageEditorSpy::$mode = 'wp_error';
-
-        self::assertFalse(
-            self::strip('/tmp/cover-abc.jpg', 'image/jpeg'),
-            'a missing editor must fail closed — the caller refuses the upload on false'
-        );
-    }
-
-    /**
-     * ⭐ THE FAIL-OPEN THIS CLOSES, and it is not hypothetical: WordPress
-     * routes a save target through the filterable
-     * wp_get_image_editor_output_format() map, so an editor can re-encode
-     * to a NEW filename and report success while the unstripped original
-     * stays exactly where we put it. A strip that cannot prove it
-     * overwrote the file must not claim to have happened.
-     */
-    public function testASaveThatLandedOnAnotherPathIsNotAStrip(): void
-    {
-        ImageEditorSpy::$redirectTo = '/tmp/cover-abc.webp';
-
-        self::assertFalse(
-            self::strip('/tmp/cover-abc.jpg', 'image/jpeg'),
-            'the original is still unstripped at the path we asked for'
-        );
-        self::assertCount(1, ImageEditorSpy::$saves, 'it did attempt the write');
-    }
-
-    public function testASaveThatLandedOnTheRequestedPathIsAStrip(): void
-    {
-        self::assertTrue(self::strip('/tmp/cover-abc.jpg', 'image/jpeg'));
-        self::assertSame(
-            [['path' => '/tmp/cover-abc.jpg', 'mime' => 'image/jpeg']],
-            ImageEditorSpy::$saves
-        );
-    }
-
-    public function testAFailedSaveIsReportedAsFailure(): void
-    {
-        ImageEditorSpy::$saveSucceeds = false;
-
-        self::assertFalse(self::strip('/tmp/cover-abc.png', 'image/png'));
-        self::assertCount(1, ImageEditorSpy::$saves, 'it must have tried before giving up');
-    }
-
-    // ── 4. the wiring, including the rule I was told not to weaken ──────
+    // ── 2. the wiring, including the rule I was told not to weaken ──────
 
     private static function source(): string
     {
@@ -446,7 +247,7 @@ final class CoverImagePrivacyTest extends TestCase
     {
         $src = self::code(self::source());
 
-        $strip  = strpos($src, 'if (!self::stripEmbeddedMetadata($savedPath, $savedMime))');
+        $strip  = strpos($src, 'if (!self::stripEmbeddedMetadata($savedPath))');
         // ⚠ F-361 — the insert is now wrapped in
         // `PeepSoAddPostGuard::pinOnly()`, so the old anchor
         // `$attachmentId = wp_insert_attachment(` no longer exists: the
@@ -485,7 +286,7 @@ final class CoverImagePrivacyTest extends TestCase
     public function testARefusedUploadRemovesTheMovedFile(): void
     {
         $src = self::code(self::source());
-        $at  = strpos($src, 'if (!self::stripEmbeddedMetadata($savedPath, $savedMime))');
+        $at  = strpos($src, 'if (!self::stripEmbeddedMetadata($savedPath))');
         self::assertIsInt($at);
 
         $branch = substr($src, $at, 900);
