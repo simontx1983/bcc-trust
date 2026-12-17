@@ -475,4 +475,67 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
         self::assertSame('bcc_invalid_request', $out->get_data()['error']['code'] ?? null);
         self::assertSame('Could not read the image. Please upload a valid JPEG, PNG, or WebP.', $out->get_data()['error']['message'] ?? null);
     }
+
+    // ── the shared class is not there (core not yet deployed) ───────────
+
+    /**
+     * Loads what the cases below call, then hides bcc-core's ImageNormaliser from every autoloader. Separate process only: the bootstrap's autoloader is what normally finds it.
+     */
+    private function withoutTheNormaliser(): void
+    {
+        self::assertFalse(class_exists(\BCC\Core\Media\ImageNormaliser::class, false), 'a fresh process has not loaded it');
+        require_once __DIR__ . '/../Stubs/profile-image-gate-stubs.php';
+        if (!class_exists(\BCC\Core\Log\Logger::class, false)) {
+            eval('namespace BCC\\Core\\Log; final class Logger { public static function warning(string $m, array $c = []): void {} }');
+        }
+        foreach ([BlogCoverImageWriter::class, \BCC\Trust\Core\REST\MyProfileEndpoint::class, \BCC\Trust\Core\Support\ApiResponse::class] as $loaded) {
+            self::assertTrue(class_exists($loaded), $loaded);
+        }
+        // Every other class still loads (PHPUnit needs its own); only this one is made unfindable.
+        $loaders = spl_autoload_functions();
+        foreach ($loaders as $loader) {
+            spl_autoload_unregister($loader);
+        }
+        spl_autoload_register(static function (string $class) use ($loaders): void {
+            if ($class === \BCC\Core\Media\ImageNormaliser::class) {
+                return;
+            }
+            foreach ($loaders as $loader) {
+                $loader($class);
+                if (class_exists($class, false) || interface_exists($class, false) || trait_exists($class, false)) {
+                    return;
+                }
+            }
+        });
+        self::assertFalse(class_exists(\BCC\Core\Media\ImageNormaliser::class), 'the precondition: the class cannot be found');
+    }
+
+    #[RunInSeparateProcess]
+    public function testTheBlogCoverStripFailsClosedWhenTheSharedClassIsMissing(): void
+    {
+        $path   = $this->fixtureFile();
+        $before = (string) file_get_contents($path);
+        $this->withoutTheNormaliser();
+
+        self::assertFalse(self::strip($path), 'no class, no strip, so the upload is refused');
+        self::assertSame($before, (string) file_get_contents($path));
+    }
+
+    #[RunInSeparateProcess]
+    public function testTheProfileGateFailsClosedWhenTheSharedClassIsMissing(): void
+    {
+        $path = $this->fixtureFile();
+        $GLOBALS['__bcc_profile_gate_files'] = [
+            'file' => ['name' => 'x.jpg', 'type' => 'image/jpeg', 'tmp_name' => $path, 'error' => 0, 'size' => (int) filesize($path)],
+        ];
+        $this->withoutTheNormaliser();
+        $m = new \ReflectionMethod(\BCC\Trust\Core\REST\MyProfileEndpoint::class, 'extractFile');
+        $m->setAccessible(true);
+
+        $out = $m->invoke(null, new \WP_REST_Request(), 'file', 5 * 1024 * 1024);
+
+        self::assertInstanceOf(\WP_REST_Response::class, $out, 'refused, not passed through unclean');
+        self::assertSame(422, $out->get_status());
+        self::assertContains('APP1', self::markers((string) file_get_contents($path)), 'and the file was not touched');
+    }
 }
