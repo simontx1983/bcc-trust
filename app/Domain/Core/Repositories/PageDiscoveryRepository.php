@@ -142,6 +142,130 @@ final class PageDiscoveryRepository
     }
 
     /**
+     * The chain half of "this validator row's card shows its stored status":
+     * the one rule behind the `status` filter and the active-first key
+     * ({@see self::networkActiveSql()}).
+     *
+     * A validator on a stopped network ({@see \BCC\Trust\Onchain\Support\StoppedNetworks})
+     * never counts, whatever its stored status: its card has no current
+     * figures and reads `unknown` (ValidatorSignalsComposer::compose()).
+     *
+     * F-584: a stored status counts only on a chain still answering
+     * ($chainIds, from ValidatorStatusProjection); on any other chain it
+     * reads `unknown`, which no filter value selects. No current chain
+     * matches nothing (`1 = 0`). A chain with an unseen cutoff matches only
+     * the validators its clean index runs still list (ValidatorStatusProjection
+     * gives cutoffs for `active` only); every other current chain matches as
+     * before.
+     *
+     * Appends its placeholders' values to $params in the order they appear:
+     * the IN list of current chains without a cutoff, then for each chain
+     * with one its id and the cutoff.
+     *
+     * @param string $alias the validators table's alias in the statement
+     * @param array<int, int|string> $chainIds the chains whose validator status is current
+     * @param array<int, string> $cutoffs chain id => the instant `last_indexed_at` must reach
+     * @param array<int|float|string> $params the statement's values so far, in placeholder order
+     */
+    private static function shownStatusChainSql(string $alias, array $chainIds, array $cutoffs, array &$params): string
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $chainIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        if ($ids === []) {
+            return '1 = 0';
+        }
+
+        $plain      = [];
+        $pairTerms  = [];
+        $pairParams = [];
+        foreach ($ids as $chainId) {
+            $cutoff = $cutoffs[$chainId] ?? null;
+            if (is_string($cutoff) && $cutoff !== '') {
+                $pairTerms[]  = "({$alias}.chain_id = %d AND {$alias}.last_indexed_at >= %s)";
+                $pairParams[] = $chainId;
+                $pairParams[] = $cutoff;
+            } else {
+                $plain[] = $chainId;
+            }
+        }
+        $inTerm = $plain !== []
+            ? "{$alias}.chain_id IN (" . implode(',', array_fill(0, count($plain), '%d')) . ')'
+            : null;
+        // Placeholders in the order they appear: the IN list, then each pair.
+        $sql    = $pairTerms === []
+            ? (string) $inTerm
+            : '(' . implode(' OR ', $inTerm !== null ? array_merge([$inTerm], $pairTerms) : $pairTerms) . ')';
+        $params = array_merge($params, $plain, $pairParams);
+
+        // The stopped-network term has no placeholders, so the order above holds.
+        return 'NOT ' . \BCC\Trust\Onchain\Support\StoppedNetworks::stoppedSql("{$alias}.operator_address") . ' AND ' . $sql;
+    }
+
+    /**
+     * 0 for a validator page whose card would SHOW status `active`, 1 for
+     * every other page: locked out, inactive, `unknown`, a row the status
+     * projection hides (a stale chain, or an `active` row its chain no longer
+     * lists), and a page with no validator row at all. Explore's validator
+     * list orders by it BEFORE everything else under the default ranking
+     * (see {@see self::queryFromReadModel()}'s `$quiet_last`), so what a
+     * visitor can act on leads, and the page-activity key (quietSql()) then
+     * orders inside each half.
+     *
+     * The rule is the `status` filter's own for `active` (a stored `active`
+     * row on a current chain, past the unseen cutoff, not on a stopped
+     * network), through
+     * shownStatusChainSql(): one definition, no second copy.
+     *
+     * With the validator join present ($joined, the chain filter) the key
+     * reads that row and needs no join of its own. Otherwise it LEFT JOINs the
+     * set of active pages, built once as a DISTINCT derived table: one pass
+     * over the validator links instead of a lookup per listed page, a page
+     * with a duplicate validator meta row is still listed once, and a page
+     * with none is not dropped. The COUNT queries never carry it.
+     *
+     * The join's placeholders bind where the join sits in the statement, in
+     * $joinParams; the key's own, if any, in $keyParams.
+     *
+     * @param bool $joined whether the statement already joins the page's validator row as `v_chain`
+     * @param array<int, int|string> $chainIds the chains whose validator status is current
+     * @param array<int, string> $cutoffs chain id => unseen cutoff for `active`
+     * @param array<int|float|string> $joinParams the join's values, in placeholder order
+     * @param array<int|float|string> $keyParams the key's values, in placeholder order
+     * @return array{join: string, key: string}
+     */
+    public static function networkActiveSql(bool $joined, array $chainIds, array $cutoffs, array &$joinParams, array &$keyParams): array
+    {
+        $judged = \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES;
+
+        if ($joined) {
+            $keyParams[] = $judged;
+            $shown       = 'v_chain.status = %s AND ' . self::shownStatusChainSql('v_chain', $chainIds, $cutoffs, $keyParams);
+
+            return ['join' => '', 'key' => "CASE WHEN {$shown} THEN 0 ELSE 1 END"];
+        }
+
+        global $wpdb;
+        $validators = \BCC\Core\DB\DB::table('onchain_validators');
+
+        $joinParams[] = $judged;
+        $shown        = 'v_active.status = %s AND ' . self::shownStatusChainSql('v_active', $chainIds, $cutoffs, $joinParams);
+
+        return [
+            'join' => "LEFT JOIN (
+                SELECT DISTINCT pm_active.post_id
+                FROM {$wpdb->postmeta} pm_active
+                INNER JOIN {$validators} v_active
+                        ON v_active.id = CAST(pm_active.meta_value AS UNSIGNED)
+                WHERE pm_active.meta_key = '_bcc_onchain_validator_id'
+                  AND {$shown}
+            ) net_active ON net_active.post_id = p.ID",
+            'key'  => 'CASE WHEN net_active.post_id IS NULL THEN 1 ELSE 0 END',
+        ];
+    }
+
+    /**
      * F-635: the self-stake of the `v_chain` row AS ITS CARD SHOWS IT: the
      * stored `self_stake`, or NULL for a row the status projection hides
      * (CardViewService serves `onchain_signals.self_stake` as null for it).
@@ -205,10 +329,12 @@ final class PageDiscoveryRepository
      *
      * @param string[] $types
      * @param array<int, int|string> $status_chain_ids the chains whose validator status is
-     *        current (F-584); used only with a `status` filter, where none matches nothing.
+     *        current (F-584); used with a `status` filter, where none matches nothing, and by
+     *        the network-active key (`quiet_last` with no `status`), where none makes every
+     *        page not-active.
      * @param array<int, string> $status_unseen_cutoffs chain id => the instant a validator's
-     *        `last_indexed_at` must reach to count as still listed on that chain; used only
-     *        with a `status` filter, for chains in $status_chain_ids.
+     *        `last_indexed_at` must reach to count as still listed on that chain; used with a
+     *        `status` filter and by the network-active key, for chains in $status_chain_ids.
      * @param array<int, int|string> $stake_chain_ids the chains whose validator figures are
      *        current (F-635); used only with a `min_self_stake` floor or `sort=self_stake`,
      *        where a row on any other chain has no self-stake (NULL). None hides every row.
@@ -338,44 +464,9 @@ final class PageDiscoveryRepository
             $params[] = $status;
 
             // F-584: a stored status counts only on a chain still answering
-            // ($status_chain_ids, from ValidatorStatusProjection). On any
-            // other chain it reads `unknown`, which no filter value selects.
-            // No current chain (or none passed) matches nothing.
-            $chainIds = array_values(array_unique(array_filter(
-                array_map('intval', $status_chain_ids),
-                static fn (int $id): bool => $id > 0
-            )));
-            if ($chainIds === []) {
-                $where[] = '1 = 0';
-            } else {
-                // A chain with an unseen cutoff matches only the validators
-                // its clean index runs still list (ValidatorStatusProjection,
-                // which gives cutoffs for `status=active` only); every other
-                // current chain matches as before.
-                $plain      = [];
-                $pairTerms  = [];
-                $pairParams = [];
-                foreach ($chainIds as $chainId) {
-                    $cutoff = $status_unseen_cutoffs[$chainId] ?? null;
-                    if (is_string($cutoff) && $cutoff !== '') {
-                        $pairTerms[]  = '(v_chain.chain_id = %d AND v_chain.last_indexed_at >= %s)';
-                        $pairParams[] = $chainId;
-                        $pairParams[] = $cutoff;
-                    } else {
-                        $plain[] = $chainId;
-                    }
-                }
-                $inTerm = $plain !== []
-                    ? 'v_chain.chain_id IN (' . implode(',', array_fill(0, count($plain), '%d')) . ')'
-                    : null;
-                if ($pairTerms === []) {
-                    $where[] = (string) $inTerm;
-                } else {
-                    // Placeholders in the order they appear: the IN list, then each pair.
-                    $where[] = '(' . implode(' OR ', $inTerm !== null ? array_merge([$inTerm], $pairTerms) : $pairTerms) . ')';
-                }
-                $params = array_merge($params, $plain, $pairParams);
-            }
+            // ($status_chain_ids, from ValidatorStatusProjection), see
+            // shownStatusChainSql().
+            $where[] = self::shownStatusChainSql('v_chain', $status_chain_ids, $status_unseen_cutoffs, $params);
         }
         if ($min_self_stake !== null) {
             // F-635: the floor reads the self-stake the row's card shows, so
@@ -488,6 +579,22 @@ final class PageDiscoveryRepository
             ? self::quietSql($quiet_params) . ' ASC, '
             : '';
 
+        // Network-active first (the same list, the same conditions, and no
+        // status filter): a validator whose card shows `active` leads every
+        // other page, and the key above orders inside each half. Its join, when
+        // it needs one, sits after the others, so its placeholders bind before
+        // the WHERE's; the key's own bind after the WHERE's and before the key
+        // above's.
+        $active_join_params = [];
+        $active_key_params  = [];
+        $active_join        = '';
+        $active_first       = '';
+        if ($quiet_last && ($sort === 'trust' || $sort === '') && $status === '') {
+            $active       = self::networkActiveSql($needs_validator_join, $status_chain_ids, $status_unseen_cutoffs, $active_join_params, $active_key_params);
+            $active_join  = $active['join'];
+            $active_first = $active['key'] . ' ASC, ';
+        }
+
         $main_sql = "SELECT p.ID, p.post_title, p.post_date, p.post_name,
                 rm.owner_id, rm.trust_score, rm.reputation_tier,
                 rm.confidence_score, rm.onchain_bonus,
@@ -497,10 +604,13 @@ final class PageDiscoveryRepository
             FROM {$wpdb->posts} p
             INNER JOIN {$rm_table} rm ON rm.page_id = p.ID
             {$chain_joins}
+            {$active_join}
             WHERE {$where_clause}
-            ORDER BY {$quiet_first}{$unnamed_first}, {$orderby}, p.ID DESC
+            ORDER BY {$active_first}{$quiet_first}{$unnamed_first}, {$orderby}, p.ID DESC
             LIMIT %d OFFSET %d";
-        // When asked: active pages before quiet ones (quietSql()). Then
+        // When asked: pages whose validator shows `active` on its network
+        // first (networkActiveSql()), then active pages before quiet ones
+        // (quietSql()). Then
         // F-560: named validators first (unnamedValidatorSql()), then the
         // chosen sort, then the tiebreak.
         // F-143: `p.ID DESC` is the unique tiebreak. Every sort key above
@@ -508,7 +618,9 @@ final class PageDiscoveryRepository
         // MySQL returns tied rows in no fixed order, so LIMIT/OFFSET pages
         // skipped or repeated pages that tied across a page boundary.
 
-        $all_params = array_merge($params, $quiet_params, $order_params, [$limit, $offset]);
+        // The join sits before the WHERE, so its values come first. It is only built when
+        // no chain join is, so `$params` holds no chain-join value that would precede it.
+        $all_params = array_merge($active_join_params, $params, $active_key_params, $quiet_params, $order_params, [$limit, $offset]);
 
         // The row shape is restated here because trustedRows() takes an
         // arbitrary SQL string and can only promise list<object>; this

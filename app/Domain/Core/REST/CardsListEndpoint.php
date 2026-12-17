@@ -229,8 +229,9 @@ final class CardsListEndpoint
     }
 
     /**
-     * Whether discovery lists pages with a score, a claim or a follower
-     * before pages with none (`quiet_last`). Explore's validator list under
+     * Whether discovery lists validators that show `active` on their network
+     * first, and inside that pages with a score, a claim or a follower before
+     * pages with none (`quiet_last`). Explore's validator list under
      * its default ranking, and nothing else: another kind, a chosen sort
      * (`newest`, `endorsements`, `followers`, `self_stake`) and every other
      * discovery caller keep today's order.
