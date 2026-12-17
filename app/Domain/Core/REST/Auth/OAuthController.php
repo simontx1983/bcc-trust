@@ -720,6 +720,10 @@ final class OAuthController
             // provider sign-in — oauthLogin matches by provider ID first, so the
             // user keeps signing in with the provider they signed up with.
             update_user_meta($userIdInt, AuthSupport::META_EMAIL_VERIFIED, $emailProviderVerified ? '1' : '0');
+            if (!$emailProviderVerified) {
+                // The sign-up is still waiting for its code: that code sends the welcome mail.
+                update_user_meta($userIdInt, AuthSupport::META_WELCOME_DUE, '1');
+            }
             if ($provider !== '' && $providerId !== '') {
                 update_user_meta($userIdInt, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
             }

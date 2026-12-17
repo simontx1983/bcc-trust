@@ -13,6 +13,7 @@ use BCC\Trust\Core\REST\RecoveryEmailEndpoint;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\PendingEmailService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -1095,6 +1096,55 @@ final class AccountWalletConfirmTest extends TestCase
 
         AccountRecoveryService::markHasPassword(self::USER);
         self::assertTrue(AccountRecoveryService::hasPassword(self::USER));
+    }
+
+    // ── email_confirmed ─────────────────────────────────────────────────
+
+    /** @return array<string, array{string|null, string, bool|null}> */
+    public static function emailConfirmedCases(): array
+    {
+        return [
+            'proven'                     => ['1', 'real@example.com', true],
+            'waiting for its code'       => ['0', 'real@example.com', false],
+            'from before the flag'       => [null, 'real@example.com', false],
+            'a wallet placeholder'       => [null, self::PLACEHOLDER, null],
+            'a placeholder, marker 0'    => ['0', self::PLACEHOLDER, null],
+            'a placeholder, marker 1'    => ['1', self::PLACEHOLDER, null],
+            'no address'                 => ['1', '', null],
+            'an address that is no email' => ['0', 'not-an-email', null],
+        ];
+    }
+
+    #[DataProvider('emailConfirmedCases')]
+    public function testEmailConfirmedTellsProvenFromUnprovenFromNothingToConfirm(?string $marker, string $email, ?bool $expected): void
+    {
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = $email;
+        unset($GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED]);
+        if ($marker !== null) {
+            $GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED] = $marker;
+        }
+
+        self::assertSame($expected, AccountRecoveryService::emailConfirmed(self::USER));
+        self::assertNull(AccountRecoveryService::emailConfirmed(0), 'no account, nothing to confirm');
+    }
+
+    public function testTheWalletsRecoveryBlockCarriesEmailConfirmedAndNoAddress(): void
+    {
+        $posture = new \ReflectionMethod(\BCC\Trust\Onchain\Controllers\WalletController::class, 'recoveryPosture');
+        $posture->setAccessible(true);
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = 'real@example.com';
+        $GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED] = '0';
+
+        $block = $posture->invoke(null, self::USER, 2);
+
+        self::assertFalse($block['email_confirmed']);
+        self::assertSame(2, $block['verified_wallet_count']);
+        self::assertSame(
+            ['available_at', 'available_reason', 'email_confirmed', 'has_password', 'has_recovery_email', 'verified_wallet_count'],
+            (static function (array $b): array { ksort($b); return array_keys($b); })($block),
+            'the existing fields, plus email_confirmed'
+        );
+        self::assertStringNotContainsString('real@example.com', (string) json_encode($block), 'the address is not in the block');
     }
 
     /** F-294 (user decision): settings accept the same 8-character minimum as sign-up and reset. */

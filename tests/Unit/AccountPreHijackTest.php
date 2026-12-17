@@ -216,6 +216,119 @@ final class AccountPreHijackTest extends TestCase
         self::assertSame('google-sub-victim', self::oauthLink(self::OWNER));
     }
 
+    /** @return array<string, array{0: ?string}> */
+    public static function unprovenStarts(): array
+    {
+        return [
+            "waiting for its code ('0')" => ['0'],
+            'from before the flag'       => [null],
+        ];
+    }
+
+    /**
+     * GET /wallets reads `email_confirmed` straight from the account's own record on every
+     * request (the response is no-store, no cache or generation counter sits on the path), so
+     * the answer changes the moment the verify call returns: the Settings row disappears
+     * without a reload.
+     */
+    #[DataProvider('unprovenStarts')]
+    public function testEmailConfirmedIsTrueTheMomentTheCodeIsAccepted(?string $start): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, $start);
+        (new EmailVerificationController())->resendVerification(new \WP_REST_Request(['email' => self::VICTIM]));
+        self::assertCount(1, self::mail());
+        self::assertFalse(\BCC\Trust\Core\Services\AccountRecoveryService::emailConfirmed(self::OWNER), 'control: not confirmed yet');
+
+        $res = (new EmailVerificationController())->verifyEmail(
+            new \WP_REST_Request(['email' => self::VICTIM, 'code' => self::otpFrom(self::mail()[0]['html'])])
+        );
+
+        self::assertSame(200, $res->get_status());
+        self::assertTrue(\BCC\Trust\Core\Services\AccountRecoveryService::emailConfirmed(self::OWNER));
+    }
+
+    // ── the welcome mail goes to a new sign-up, once, and to nobody else ──
+
+    /** @return list<string> subjects of the welcome mails sent so far */
+    private static function welcomeMails(): array
+    {
+        return array_values(array_filter(
+            array_map(static fn (array $m): string => (string) $m['subject'], self::mail()),
+            static fn (string $subject): bool => str_starts_with($subject, 'Welcome to ')
+        ));
+    }
+
+    private static function verifyWithTheLatestCode(): \WP_REST_Response
+    {
+        $codes = array_values(array_filter(self::mail(), static fn (array $m): bool => !str_starts_with((string) $m['subject'], 'Welcome to ')));
+
+        return (new EmailVerificationController())->verifyEmail(
+            new \WP_REST_Request(['email' => self::VICTIM, 'code' => self::otpFrom((string) end($codes)['html'])])
+        );
+    }
+
+    public function testTheCodeThatFinishesANewSignUpSendsTheWelcomeOnce(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null);
+        AuthSupport::startWalletSignupEmailVerification(self::OWNER, self::VICTIM);
+        self::assertSame([], self::welcomeMails(), 'nothing before the code');
+
+        self::assertSame(200, self::verifyWithTheLatestCode()->get_status());
+        self::assertCount(1, self::welcomeMails());
+
+        // The same finish again (a second verify) sends nothing.
+        AuthSupport::finalizeVerification(self::OWNER);
+        self::assertCount(1, self::welcomeMails());
+    }
+
+    public function testAStaleWelcomeKeyOnAnAlreadyProvenAccountSendsNothing(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, '1');
+        $GLOBALS['__bcc_ph']['meta'][self::OWNER][AuthSupport::META_WELCOME_DUE] = '1';
+
+        AuthSupport::finalizeVerification(self::OWNER);
+
+        self::assertSame([], self::welcomeMails());
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][self::OWNER]);
+    }
+
+    public function testAMemberFromBeforeTheFlagConfirmingTheirAddressGetsNoWelcome(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null); // no marker: a legacy account
+        (new EmailVerificationController())->resendVerification(new \WP_REST_Request(['email' => self::VICTIM]));
+
+        self::assertSame(200, self::verifyWithTheLatestCode()->get_status());
+
+        self::assertSame('1', self::flag(self::OWNER), 'confirmed');
+        self::assertSame([], self::welcomeMails());
+    }
+
+    public function testConfirmingAgainAfterAnAddressChangeOutsideBccSendsNoSecondWelcome(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null);
+        AuthSupport::startWalletSignupEmailVerification(self::OWNER, self::VICTIM);
+        self::verifyWithTheLatestCode();
+        self::assertCount(1, self::welcomeMails());
+
+        AuthSupport::revokeEmailVerification(self::OWNER);   // user_email changed in wp-admin: '0' again
+        (new EmailVerificationController())->resendVerification(new \WP_REST_Request(['email' => self::VICTIM]));
+        self::assertSame(200, self::verifyWithTheLatestCode()->get_status());
+
+        self::assertCount(1, self::welcomeMails(), 'one welcome in the account\'s life');
+    }
+
+    public function testAnAddressChangeOutsideBccBeforeTheFirstCodeEndsTheSignUpWelcome(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null);
+        AuthSupport::startWalletSignupEmailVerification(self::OWNER, self::VICTIM);
+
+        AuthSupport::revokeEmailVerification(self::OWNER);
+        (new EmailVerificationController())->resendVerification(new \WP_REST_Request(['email' => self::VICTIM]));
+        self::verifyWithTheLatestCode();
+
+        self::assertSame([], self::welcomeMails(), 'the address is no longer the one the sign-up typed');
+    }
+
     // ── revocation: sessions that predate the event must not survive ────
 
     private static function decodeError(string $token): ?string

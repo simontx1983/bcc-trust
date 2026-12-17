@@ -134,17 +134,32 @@ class WalletController
         // usable for wallet login.
         $resp = ApiResponse::ok([
             'items'    => $items,
-            'recovery' => [
-                'has_recovery_email'    => AccountRecoveryService::hasRecoveryEmail($userId),
-                'verified_wallet_count' => WalletRepository::getVerifiedCountsForUsers([$userId])[$userId] ?? 0,
-                // F-253: true / false / null (unknown, older account). Picks
-                // the confirmation the account forms ask for: the current
-                // password, or a signature from a verified wallet.
-                'has_password'          => AccountRecoveryService::hasPassword($userId),
-            ] + self::recoveryAvailability($userId),
+            'recovery' => self::recoveryPosture($userId, WalletRepository::getVerifiedCountsForUsers([$userId])[$userId] ?? 0),
         ]);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
+    }
+
+    /**
+     * The `recovery` block of GET /wallets (own account only, no address in it).
+     *
+     * @return array{has_recovery_email: bool, verified_wallet_count: int, has_password: bool|null, email_confirmed: bool|null, available_at: string|null, available_reason: string|null}
+     */
+    private static function recoveryPosture(int $userId, int $verifiedWalletCount): array
+    {
+        return [
+            'has_recovery_email'    => AccountRecoveryService::hasRecoveryEmail($userId),
+            'verified_wallet_count' => $verifiedWalletCount,
+            // F-253: true / false / null (unknown, older account). Picks
+            // the confirmation the account forms ask for: the current
+            // password, or a signature from a verified wallet.
+            'has_password'          => AccountRecoveryService::hasPassword($userId),
+            // true = proven; false = a real address not proven yet (waiting
+            // for its code, or from before the flag); null = nothing to
+            // confirm (no address, or a wallet placeholder). Drives the
+            // "Confirm my email" row in settings.
+            'email_confirmed'       => AccountRecoveryService::emailConfirmed($userId),
+        ] + self::recoveryAvailability($userId);
     }
 
     /**
