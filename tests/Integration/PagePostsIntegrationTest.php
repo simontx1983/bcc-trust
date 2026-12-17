@@ -1268,6 +1268,88 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
+     * A page with validators on a stopped and a running network is not on a
+     * stopped network: the card and the search rule say the same, whichever
+     * row was linked first and whichever chain name sorts first.
+     */
+    public function testAPageWithARunningAndAStoppedNetworkIsNotCalledStoppedInEitherOrder(): void
+    {
+        global $wpdb;
+        $readModel = \BCC\Trust\Core\Database\TableRegistry::pageReadModel();
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $readModel)) !== $readModel) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            \bcc_trust_create_page_tables();
+        }
+
+        $chains     = $wpdb->prefix . 'bcc_chains';
+        $validators = $wpdb->prefix . 'bcc_onchain_validators';
+        $wallets    = \BCC\Trust\Onchain\Repositories\WalletRepository::table();
+
+        $existing = $wpdb->get_var("SELECT id FROM `{$chains}` WHERE slug = 'kujira'");
+        if ($existing === null) {
+            self::assertNotFalse($wpdb->insert($chains, [
+                'slug' => 'kujira', 'name' => 'Kujira', 'chain_type' => 'cosmos',
+            ]), 'chain fixture: ' . $wpdb->last_error);
+        }
+        $kujira = (int) ($existing ?? $wpdb->insert_id);
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => 'mixed-running', 'name' => 'Zulu Test Chain', 'chain_type' => 'cosmos',
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $running = (int) $wpdb->insert_id;
+
+        try {
+            self::assertNotFalse($wpdb->insert($validators, [
+                'operator_address' => 'mixedvaloper1second', 'chain_id' => $running, 'moniker' => 'Second Row',
+                'status' => 'active', 'commission_rate' => '5.00', 'expires_at' => '2030-01-01 00:00:00',
+            ]), 'validator fixture: ' . $wpdb->last_error);
+            $second = (int) $wpdb->insert_id;
+
+            // [the page's own validator, then the one linked after it].
+            $orders = [
+                'stopped first' => [
+                    [$this->validatorA, $kujira, 'kujiravaloper1mixedfirst'],
+                    [$second, $running, 'mixedvaloper1second'],
+                ],
+                'running first' => [
+                    [$this->validatorA, $running, 'mixedvaloper1first'],
+                    [$second, $kujira, 'kujiravaloper1mixedsecond'],
+                ],
+            ];
+            $cards = Plugin::instance()->cardViewService();
+
+            foreach ($orders as $order => $rows) {
+                $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+                foreach ($rows as [$validatorId, $chainId, $address]) {
+                    self::assertNotFalse($wpdb->insert($wallets, [
+                        'user_id' => self::OPERATOR, 'post_id' => self::PAGE_A,
+                        'wallet_address' => 'mixed-' . $validatorId, 'chain_id' => $chainId,
+                        'is_primary' => 0, 'created_at' => gmdate('Y-m-d H:i:s'),
+                    ]), $order . ' wallet fixture: ' . $wpdb->last_error);
+                    self::assertNotFalse($wpdb->update($validators, [
+                        'operator_address' => $address,
+                        'chain_id'         => $chainId,
+                        'wallet_link_id'   => (int) $wpdb->insert_id,
+                    ], ['id' => $validatorId]), $order . ' validator fixture: ' . $wpdb->last_error);
+                }
+
+                $single = $cards->getCard('validator', 'page-a', 0);
+
+                self::assertIsArray($single, $order);
+                self::assertNull($single['chain_stopped'], $order);
+                self::assertNotSame('kujira', $single['chain']['slug'] ?? null, $order);
+                self::assertTrue($single['indexable'], $order);
+            }
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$validators}` WHERE operator_address = %s", 'mixedvaloper1second'));
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $running));
+            if ($existing === null) {
+                $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $kujira));
+            }
+        }
+    }
+
+    /**
      * `can_post_as_entity` reads the mirror row and post_author moves with the
      * claim flow. Neither may open the composer, or the write gate behind it.
      */
