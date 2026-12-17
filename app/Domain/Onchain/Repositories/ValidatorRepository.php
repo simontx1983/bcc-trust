@@ -17,6 +17,7 @@ if (!defined('ABSPATH')) {
  *     moniker: string|null,
  *     status: string,
  *     commission_rate: string|null,
+ *     commission_read_at?: string|null,
  *     total_stake: string|null,
  *     self_stake: string|null,
  *     delegator_count: string|null,
@@ -185,7 +186,7 @@ final class ValidatorRepository
 
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
-                 commission_rate, total_stake, self_stake, delegator_count, delegator_count_at,
+                 commission_rate, commission_read_at, total_stake, self_stake, delegator_count, delegator_count_at,
                  uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
@@ -803,6 +804,13 @@ final class ValidatorRepository
             $params[] = current_time('mysql', true);
         }
 
+        // When the fee question was last answered (NEAR). It orders the next
+        // reads, so a read that did not happen must not move it.
+        if (($data['commission_read'] ?? false) === true) {
+            $sets[]   = 'commission_read_at = %s';
+            $params[] = current_time('mysql', true);
+        }
+
         // Always update timestamps.
         $sets[]   = 'fetched_at = %s';
         $params[] = current_time('mysql', true);
@@ -1129,6 +1137,9 @@ final class ValidatorRepository
             // key the column is left exactly as it is. Only the base58
             // alphabet is accepted, so the SQL fragment built from it can
             // carry no quote and no `%` into the prepare() below.
+            // A list that carries no fee (NEAR) leaves the key out; the fee
+            // enrichment stored is then kept.
+            $ownsCommission = array_key_exists('commission_rate', $data);
             $ownsVote    = array_key_exists('vote_account', $data);
             $voteAccount = $ownsVote && is_string($data['vote_account'])
                 && preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $data['vote_account']) === 1
@@ -1182,7 +1193,7 @@ final class ValidatorRepository
             // ── EXISTING: check if anything the indexer owns has changed ─
             $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
                 || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
-                || round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2)
+                || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
                 || (int) ($data['voting_power_rank'] ?? 0)  !== (int) ($prev->voting_power_rank ?? 0)
@@ -1212,6 +1223,9 @@ final class ValidatorRepository
             $sqlStake = ($data['total_stake'] ?? null) !== null
                 ? $wpdb->prepare('%f', (float) $data['total_stake'])
                 : 'NULL';
+            if (!$ownsCommission) {
+                $sqlCommission = 'commission_rate';
+            }
 
             // Build nullable voting_power_rank to preserve NULL (not 0)
             // for validators that left the active set.

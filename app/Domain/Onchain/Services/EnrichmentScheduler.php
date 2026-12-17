@@ -46,7 +46,8 @@ final class EnrichmentScheduler
     const MAX_API_CALLS_PER_RUN   = 200;  // global safety cap
     const MAX_API_CALLS_PER_CHAIN = 60;   // per-chain fairness cap
     // A 'validator_list_read' chain answers every row from one list request,
-    // so its rows have places of their own and cost the others nothing.
+    // so its rows have places of their own and cost the others no requests.
+    // (NEAR also asks each pool for its fee, within limits of its own.)
     const MAX_LIST_ROWS_PER_CHAIN = 100;
 
     // ── Refresh intervals (seconds) ─────────────────────────────────────────
@@ -112,8 +113,8 @@ final class EnrichmentScheduler
 
             [$perRowChains, $listChains] = self::readableChains();
 
-            // The list chains first: one request each, so they cannot use up
-            // the run's time.
+            // The list chains first: one list request each, and any extra reads
+            // bounded by the driver, so they cannot use up the run's time.
             $listRows = ValidatorRepository::fetchEnrichmentBatch(
                 $listChains,
                 self::MAX_LIST_ROWS_PER_CHAIN,
@@ -134,6 +135,8 @@ final class EnrichmentScheduler
             }
 
             self::log(sprintf('Scheduler: %d + %d validators due.', count($rows), count($listRows)));
+
+            $listRows = self::unreadFeesFirst($listRows);
 
             $goOn = self::readRows($listRows, count($listRows), self::MAX_LIST_ROWS_PER_CHAIN, false, $runStartedAt, $result);
             if ($goOn) {
@@ -215,6 +218,35 @@ final class EnrichmentScheduler
         }
 
         return [$perRow, $list];
+    }
+
+    /**
+     * The list rows in the order their fee is read: never answered first, then
+     * the longest since it did (a driver has time for only some each run). Only
+     * the rows that have a place are reordered, so who gets a turn does not
+     * change. Rows of a chain with no fee read have no stamp and keep their order.
+     *
+     * @param list<ValidatorRow> $rows
+     * @return list<ValidatorRow>
+     */
+    private static function unreadFeesFirst(array $rows): array
+    {
+        $placed = [];
+        $rest   = [];
+        $taken  = [];
+        foreach ($rows as $row) {
+            $chainId         = (int) $row->chain_id;
+            $taken[$chainId] = ($taken[$chainId] ?? 0) + 1;
+            if ($taken[$chainId] <= self::MAX_LIST_ROWS_PER_CHAIN) {
+                $placed[] = $row;
+            } else {
+                $rest[] = $row;
+            }
+        }
+        // Stable: rows never answered keep their due order.
+        usort($placed, static fn (object $a, object $b): int => strcmp((string) ($a->commission_read_at ?? ''), (string) ($b->commission_read_at ?? '')));
+
+        return [...$placed, ...$rest];
     }
 
     /**
@@ -321,8 +353,8 @@ final class EnrichmentScheduler
                 // │ MAX_API_CALLS_PER_RUN cap still works for the    │
                 // │ same reason at the global scope.                  │
                 // └────────────────────────────────────────────────────┘
-                // A row answered from the run's one list costs no request of
-                // its own, so it is not charged.
+                // A row answered from the run's one list is not charged; a
+                // driver's extra read for it is bounded by the driver.
                 if ($charged) {
                     self::trackApiCall($chainId);
                 }

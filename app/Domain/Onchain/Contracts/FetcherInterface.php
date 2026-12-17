@@ -24,8 +24,10 @@ interface FetcherInterface
      * @param string $feature One of: 'validator', 'delegations', 'holdings_count',
      *                        'holdings_list', 'nft', 'dao', 'contracts',
      *                        'validator_list_read' (enrich_validator() answers
-     *                        from the chain's one validator list, so a run
-     *                        makes one request however many rows it reads)
+     *                        from the chain's one validator list; its rows have
+     *                        places of their own in a run and are not charged to
+     *                        the request budget, so a driver that adds requests
+     *                        of its own bounds them itself)
      */
     public function supports_feature(string $feature): bool;
 

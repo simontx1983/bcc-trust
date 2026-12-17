@@ -35,6 +35,7 @@ function bcc_onchain_create_validators_table(): void {
         moniker VARCHAR(200) DEFAULT NULL,
         status VARCHAR(20) NOT NULL DEFAULT 'unknown',
         commission_rate DECIMAL(5,2) DEFAULT NULL,
+        commission_read_at DATETIME DEFAULT NULL,
         total_stake DECIMAL(30,8) DEFAULT NULL,
         self_stake DECIMAL(30,8) DEFAULT NULL,
         delegator_count INT UNSIGNED DEFAULT NULL,
