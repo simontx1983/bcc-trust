@@ -280,9 +280,15 @@ final class PageDiscoveryRepository
      * a NULL `last_indexed_at` fails the comparison, as isUnseen() treats it).
      * Any other row, and every row when no chain is current, is NULL.
      *
+     * A validator on a stopped network ({@see \BCC\Trust\Onchain\Support\StoppedNetworks})
+     * is NULL too, whatever its row holds: its card sends no figures
+     * (ValidatorSignalsComposer::compose()), so the floor and the order read
+     * it as a row with no stake reading, as they do for the hidden rows above.
+     *
      * Appends its placeholders' values to $params in the order they appear:
      * the IN list of current chains without a cutoff, then for each chain
-     * with one its id, the judged status and the cutoff.
+     * with one its id, the judged status and the cutoff. The stopped-network
+     * term has no placeholders.
      *
      * @param array<int, int|string> $chainIds the current chains
      * @param array<int, string> $cutoffs chain id => unseen cutoff
@@ -321,7 +327,8 @@ final class PageDiscoveryRepository
 
         $params = array_merge($params, $plain, $pairParams);
 
-        return 'CASE WHEN ' . implode(' OR ', $terms) . ' THEN v_chain.self_stake ELSE NULL END';
+        return 'CASE WHEN NOT ' . \BCC\Trust\Onchain\Support\StoppedNetworks::stoppedSql('v_chain.operator_address')
+            . ' AND (' . implode(' OR ', $terms) . ') THEN v_chain.self_stake ELSE NULL END';
     }
 
     /**

@@ -98,6 +98,17 @@ final class ValidatorClaimSupportTest extends TestCase
     }
 
     /** The address lives in ONE constant: the hint reads it, and the source spells it once. */
+    public function testAStoppedNetworkIsFinalAndNamesTheNetworkAndWhereToWrite(): void
+    {
+        $support = ValidatorClaimSupport::onStoppedNetwork('Stargaze');
+
+        self::assertFalse($support['claimable']);
+        self::assertSame('network_stopped', $support['reason_code']);
+        self::assertStringStartsWith('Stargaze has stopped', (string) $support['hint']);
+        self::assertStringContainsString(ValidatorClaimSupport::VERIFICATION_CONTACT_EMAIL, (string) $support['hint']);
+        self::assertStringStartsWith('This network has stopped', (string) ValidatorClaimSupport::onStoppedNetwork(' ')['hint']);
+    }
+
     public function testTheContactAddressIsOneConstant(): void
     {
         self::assertSame('phillip@bluecollarcrypto.io', ValidatorClaimSupport::VERIFICATION_CONTACT_EMAIL);

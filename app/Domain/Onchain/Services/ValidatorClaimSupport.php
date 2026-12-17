@@ -70,6 +70,9 @@ final class ValidatorClaimSupport
     /** EVM chains have no validator pages. */
     public const REASON_EVM_NO_VALIDATOR_PAGES = 'evm_no_validator_pages';
 
+    /** The validator's network has stopped for good ({@see \BCC\Trust\Onchain\Support\StoppedNetworks}). */
+    public const REASON_NETWORK_STOPPED = 'network_stopped';
+
     /** Any other chain, or a claimable type whose stored address cannot be matched. */
     public const REASON_OPERATOR_UNPROVABLE = 'operator_unprovable';
 
@@ -138,6 +141,24 @@ final class ValidatorClaimSupport
     {
         return "Wallet claiming isn't available on {$chain} yet. Email " . self::VERIFICATION_CONTACT_EMAIL
             . " and we'll verify you as this validator's operator.";
+    }
+
+    /**
+     * A validator on a stopped network: no claim is offered on its card and
+     * the write refuses it with this code and hint. Staff can still verify an
+     * operator by hand, so the hint says where to write, as contactBcc() does.
+     *
+     * @phpstan-return ClaimSupport
+     */
+    public static function onStoppedNetwork(string $chainName): array
+    {
+        $name = trim($chainName);
+
+        return self::unclaimable(
+            self::REASON_NETWORK_STOPPED,
+            ($name !== '' ? $name : 'This network') . ' has stopped, so its validators can no longer be claimed with a wallet. Email '
+            . self::VERIFICATION_CONTACT_EMAIL . " and we'll verify you as this validator's operator."
+        );
     }
 
     /**

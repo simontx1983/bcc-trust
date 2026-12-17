@@ -161,6 +161,35 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         );
     }
 
+    /**
+     * The self-stake floor and sort read the self-stake the card shows, and a
+     * stopped network's card shows none (ValidatorSignalsComposer), so such a
+     * row has no stake reading: below any floor, last in a stake sort. Every
+     * row here stores the same figure, so only the shown rule can tell them apart.
+     */
+    public function testAStoppedNetworkRowHasNoSelfStakeForTheFloorOrTheSort(): void
+    {
+        $in = $this->inputs();
+
+        $floored = $this->labels(PageDiscoveryRepository::queryFromReadModel(
+            ['validator'], 'trust', false, '', 0.0, false, 0, 50, 1, self::SEARCH,
+            false, '', '', 1.0, $in['chains'], $in['cutoffs'], $in['chains'], $in['cutoffs'], true
+        ));
+        self::assertNotContains('stopped_active', $floored, 'under the floor');
+        self::assertContains('active_scored', $floored, 'a shown row with the same stored figure passes it');
+        self::assertNotContains('stale_chain_active', $floored, 'as does not a row whose chain is stale (unchanged)');
+
+        $sorted = array_values(array_unique($this->labels(PageDiscoveryRepository::queryFromReadModel(
+            ['validator'], 'self_stake', false, '', 0.0, false, 0, 50, 1, self::SEARCH,
+            false, '', '', null, $in['chains'], $in['cutoffs'], $in['chains'], $in['cutoffs'], false
+        ))));
+        $stoppedAt = array_search('stopped_active', $sorted, true);
+        self::assertNotFalse($stoppedAt);
+        foreach (['active_scored', 'duplicate_meta', 'two_active'] as $label) {
+            self::assertGreaterThan(array_search($label, $sorted, true), $stoppedAt, "{$label} (a shown stake) sorts ahead of it");
+        }
+    }
+
     // ── what stays as it was ────────────────────────────────────────────
 
     /** Inside each half the order is exactly today's: the same list with no chain current at all. */
@@ -420,6 +449,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             'moniker'          => $moniker,
             'status'           => $status,
             'last_indexed_at'  => $indexed,
+            'self_stake'       => '100.00000000',
             'expires_at'       => '2030-01-01 00:00:00',
         ]), 'validator fixture: ' . $wpdb->last_error);
 
