@@ -82,6 +82,30 @@ final class SolanaValidatorNamesTest extends TestCase
         self::assertSame(2, $out['accounts']);
     }
 
+    public function testTheSameReadKeepsWhatWasPublishedForAPicture(): void
+    {
+        $with = static function (string $identity, array $data): array {
+            $account = self::info($identity, null);
+            $account['account']['data']['parsed']['info']['configData'] = $data;
+
+            return $account;
+        };
+
+        $out = Names::fromConfigAccounts([
+            $with('IdA', ['name' => 'Alpha', 'iconUrl' => ' https://a.example/i.png ']),
+            $with('IdB', ['keybaseUsername' => 'bee_1']),
+            $with('IdC', ['iconUrl' => 'https://c.example/' . str_repeat('x', 2048), 'keybaseUsername' => 'not a name']),
+            $with('IdD', ['iconUrl' => ['nested'], 'keybaseUsername' => str_repeat('k', 17)]),
+            $with('IdE', ['iconUrl' => 'https://old.example/i.png']),
+            $with('IdE', ['iconUrl' => 'https://new.example/i.png']),
+        ]);
+
+        self::assertSame([
+            'IdA' => ['icon' => 'https://a.example/i.png', 'keybase' => ''],
+            'IdB' => ['icon' => '', 'keybase' => 'bee_1'],
+        ], $out['logos']);
+    }
+
     // ── clean ────────────────────────────────────────────────────────────
 
     /** @return array<string, array{string, ?string}> */

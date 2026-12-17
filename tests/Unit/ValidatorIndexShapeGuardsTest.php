@@ -47,7 +47,7 @@ final class ValidatorIndexShapeGuardsTest extends TestCase
         \BCC\Core\Log\Logger::reset();
         // These tests are about the vote set. A cached (empty) names read keeps
         // the Solana index from taking the next queued response for names.
-        set_transient('bcc_sol_names_41', ['raw' => [], 'accounts' => 0, 'ambiguous' => 0]);
+        set_transient('bcc_sol_names_41', ['raw' => [], 'logos' => [], 'accounts' => 0, 'ambiguous' => 0]);
     }
 
     /** @param mixed $payload */

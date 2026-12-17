@@ -202,8 +202,11 @@ final class ChainsNftDiscoveryTabTest extends TestCase
         // per-chain "Create Chain Hall" control lives on this page.
         // `nft-discovery` must never be in it — NftDiscoveryPage owns that
         // surface and redirects the legacy URL on admin_init.
+        //
+        // `logos` (ValidatorLogoPanel) is the staff take-down for automatic
+        // validator logos.
         $this->assertStringContainsString(
-            "in_array(\$activeTab, ['validators', 'identity', 'halls'], true)",
+            "in_array(\$activeTab, ['validators', 'identity', 'halls', ValidatorLogoPanel::SUBTAB], true)",
             $source
         );
 

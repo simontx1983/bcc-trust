@@ -9,6 +9,9 @@
  *   GET https://keybase.io/_/api/1.0/user/lookup.json?key_suffix=<id>&fields=pictures
  *   → { status:{code:0}, them:[ { pictures:{ primary:{ url:"https://…" } } } ] }
  *
+ * Solana operators publish a Keybase USERNAME instead, looked up the same
+ * way with `usernames=` ({@see resolveByUsername()}).
+ *
  * The call goes through ApiRetry (→ SafeHttpClient) so it inherits SSRF
  * hardening, retry, and circuit-breaking. We only RESOLVE the URL here;
  * the downloading + byte-validation happens in ValidatorLogoService.
@@ -38,8 +41,23 @@ final class KeybaseLogoResolver implements LogoResolver
             return null;
         }
 
+        return self::pictureFor('key_suffix', $identity);
+    }
+
+    /** The profile picture of a published Keybase username, or null. */
+    public function resolveByUsername(string $username): ?string
+    {
+        if (preg_match('/^[A-Za-z0-9_]{1,16}$/', $username) !== 1) {
+            return null;
+        }
+
+        return self::pictureFor('usernames', $username);
+    }
+
+    private static function pictureFor(string $key, string $value): ?string
+    {
         $url = self::ENDPOINT
-            . '?key_suffix=' . rawurlencode($identity)
+            . '?' . $key . '=' . rawurlencode($value)
             . '&fields=pictures';
 
         $resp = ApiRetry::get(

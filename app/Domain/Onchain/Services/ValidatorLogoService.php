@@ -2,11 +2,15 @@
 /**
  * ValidatorLogoService — auto-import a validator's logo into WP media.
  *
- * Runs inside the hourly enrichment (EnrichmentScheduler::enrichRow) after
- * the signal upsert. For a validator with a usable identity hint it:
+ * Two callers, both on the hourly enrichment cron. A chain that answers one
+ * request per validator (Cosmos) refreshes a logo right after that read
+ * ({@see maybeRefresh()}). Solana has its sources from the daily name read,
+ * so it is filled in small batches after the queue
+ * ({@see fetchPublished()}). For each it:
  *
  *   1. Resolves a remote image URL via the chain's LogoResolver
- *      (Phase 1: KeybaseLogoResolver for Cosmos `description.identity`).
+ *      (KeybaseLogoResolver for Cosmos `description.identity`,
+ *      SolanaValidatorInfoResolver for Solana validator info).
  *   2. Downloads it through the SSRF-hardened transport (ApiRetry →
  *      SafeHttpClient: no redirects, private-IP/metadata blocks, DNS
  *      pinning, size cap) and re-validates the bytes are a real image.
@@ -21,6 +25,9 @@
  *     hammer Keybase. An identity change is picked up within that window.
  *   - Low-trust: validator-info on some chains is unauthenticated-writable;
  *     the auto logo is cosmetic and the claimer override is the trust anchor.
+ *     The address and the picture come from strangers: see sideload().
+ *   - Staff can remove one ({@see remove()}); it then stays removed until
+ *     allowed again.
  *
  * @package BCC\Trust\Onchain\Services
  */
@@ -29,6 +36,8 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Core\Log\Logger;
 use BCC\Trust\Onchain\Contracts\LogoResolver;
+use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
@@ -49,6 +58,16 @@ final class ValidatorLogoService
      * treated as "abnormal → reject" rather than storing a truncated image.
      */
     private const MAX_IMAGE_BYTES = 1_048_576; // 1 MiB
+
+    /**
+     * Longest side accepted. The byte cap does not bound this: a small file
+     * can unpack to a picture too big to hold in memory.
+     */
+    private const MAX_SIDE_PIXELS = 4096;
+
+    /** Solana logos fetched per scheduler run, and the time they may take. */
+    private const FETCHES_PER_RUN    = 20;
+    private const FETCH_TIME_BUDGET  = 60;
 
     /** @var list<string> Image MIME allowlist (no SVG — XSS surface). */
     private const ALLOWED_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -73,10 +92,178 @@ final class ValidatorLogoService
         }
     }
 
+    /**
+     * Fetch the published logos that are due, a bounded batch per chain, never
+     * tried first. Never throws.
+     */
+    public static function fetchPublished(): void
+    {
+        try {
+            $startedAt = microtime(true);
+
+            foreach (ChainRepository::getActive() as $chain) {
+                if ($chain->chain_type !== 'solana') {
+                    continue;
+                }
+                self::fetchForChain((int) $chain->id, $startedAt);
+            }
+        } catch (\Throwable $e) {
+            Logger::warning('[ValidatorLogoService] published logo batch failed', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    private static function fetchForChain(int $chainId, float $startedAt): void
+    {
+        $sources = SolanaFetcher::publishedLogoSources($chainId);
+        if ($sources === []) {
+            return;
+        }
+
+        $rows = ValidatorRepository::logoFetchCandidates(
+            $chainId,
+            array_map('strval', array_keys($sources)),
+            gmdate('Y-m-d H:i:s', time() - self::RECHECK_INTERVAL),
+            self::FETCHES_PER_RUN
+        );
+        if ($rows === []) {
+            return;
+        }
+
+        $resolver = new SolanaValidatorInfoResolver($sources);
+        $tried    = 0;
+        $stored   = 0;
+
+        foreach ($rows as $row) {
+            if ((microtime(true) - $startedAt) >= self::FETCH_TIME_BUDGET) {
+                break;
+            }
+            $tried++;
+            if (self::fetchRow($row, $resolver)) {
+                $stored++;
+            }
+        }
+
+        Logger::info(sprintf(
+            '[Validator logos] chain %d: %d picked, %d tried, %d stored',
+            $chainId,
+            count($rows),
+            $tried,
+            $stored
+        ));
+    }
+
+    /**
+     * @param object{id: string, operator_address: string, logo_url: string|null, logo_source_ref: string|null} $row
+     * @return bool Whether a new picture was stored.
+     */
+    private static function fetchRow(object $row, SolanaValidatorInfoResolver $resolver): bool
+    {
+        $validatorId = (int) $row->id;
+        try {
+            $remoteUrl = $resolver->resolveImageUrl($row->operator_address);
+            if ($remoteUrl === null) {
+                ValidatorRepository::markLogoTried($validatorId, $resolver->sourceKey($row->operator_address));
+                return false;
+            }
+
+            if (!self::needsResideload($row->logo_url, $row->logo_source_ref, $remoteUrl)) {
+                ValidatorRepository::markLogoChecked($validatorId);
+                return false;
+            }
+
+            $new = self::sideload($remoteUrl, $validatorId);
+            if ($new === null) {
+                // A failed download keeps whatever picture is there.
+                ValidatorRepository::markLogoTried($validatorId, $remoteUrl);
+                return false;
+            }
+
+            self::commitLogo($validatorId, $new, $remoteUrl, $row->logo_url);
+            return true;
+        } catch (\Throwable $e) {
+            Logger::warning('[ValidatorLogoService] unexpected failure', [
+                'validator_id' => $validatorId,
+                'error'        => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
+
+    /**
+     * Staff take-down of one validator's automatic logo: the row stops showing
+     * it at once, the file is deleted, and nothing fetches it again.
+     *
+     * @return string 'removed', 'removed_file_kept' or 'not_found'
+     */
+    public static function remove(int $validatorId): string
+    {
+        $state = ValidatorRepository::getLogoState($validatorId);
+        if ($state === null || !ValidatorRepository::removeLogo($validatorId)) {
+            return 'not_found';
+        }
+
+        $previous = is_string($state->logo_url ?? null) ? (string) $state->logo_url : '';
+        if ($previous === '') {
+            return 'removed';
+        }
+
+        $local = (string) \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase($previous);
+
+        return self::deleteReplacedLogo($validatorId, $local) ? 'removed' : 'removed_file_kept';
+    }
+
+    /**
+     * Undo a take-down and try to fetch the logo again straight away.
+     *
+     * @return string 'restored', 'allowed' (nothing could be fetched now; a
+     *                later run tries again) or 'not_found'
+     */
+    public static function allow(int $validatorId): string
+    {
+        if (!ValidatorRepository::allowLogo($validatorId)) {
+            return 'not_found';
+        }
+
+        $state = ValidatorRepository::getLogoState($validatorId);
+        if ($state === null) {
+            return 'not_found';
+        }
+
+        $chain = ChainRepository::getById((int) $state->chain_id);
+        if ($chain !== null && $chain->chain_type === 'solana') {
+            // Without the published sources there is nothing to try yet, and
+            // nothing to record: the row stays first in line.
+            $sources = SolanaFetcher::publishedLogoSources((int) $chain->id);
+            if ($sources !== []) {
+                self::fetchRow((object) [
+                    'id'               => (string) $validatorId,
+                    'operator_address' => $state->operator_address,
+                    'logo_url'         => null,
+                    'logo_source_ref'  => null,
+                ], new SolanaValidatorInfoResolver($sources));
+            }
+        } else {
+            self::maybeRefresh($validatorId);
+        }
+
+        $after = ValidatorRepository::getLogoState($validatorId);
+
+        return $after !== null && is_string($after->logo_url ?? null) && $after->logo_url !== ''
+            ? 'restored'
+            : 'allowed';
+    }
+
     private static function run(int $validatorId): void
     {
         $state = ValidatorRepository::getLogoState($validatorId);
         if ($state === null) {
+            return;
+        }
+
+        // Removed by staff: nothing to do until it is allowed again.
+        if (($state->logo_source_ref ?? null) === ValidatorRepository::LOGO_REMOVED_REF) {
             return;
         }
 
@@ -160,25 +347,27 @@ final class ValidatorLogoService
      * claimer's own upload, a page thumbnail, a foreign or external URL —
      * is left alone.
      */
-    private static function deleteReplacedLogo(int $validatorId, string $previousUrl): void
+    private static function deleteReplacedLogo(int $validatorId, string $previousUrl): bool
     {
         $attachmentId = (int) attachment_url_to_postid($previousUrl);
         if ($attachmentId <= 0) {
-            return;
+            return false;
         }
 
         $file = (string) get_attached_file($attachmentId);
         $post = get_post($attachmentId);
-        $ours = preg_match('/^validator-' . $validatorId . '-logo(-\d+)?\.(png|jpe?g|webp)$/i', basename($file)) === 1
+        // WordPress renames a large or rotated upload `-scaled` / `-rotated`.
+        $ours = preg_match('/^validator-' . $validatorId . '-logo(-\d+)?(-scaled|-rotated)?\.(png|jpe?g|webp)$/i', basename($file)) === 1
             && $post instanceof \WP_Post
             && $post->post_type === 'attachment'
             && (int) $post->post_parent === 0;
 
         if (!$ours) {
-            return;
+            return false;
         }
 
         wp_delete_attachment($attachmentId, true);
+        return true;
     }
 
     /**
@@ -216,16 +405,23 @@ final class ValidatorLogoService
      * the new attachment's id and local URL, or null on any failure. SSRF defence is
      * inherited from ApiRetry → SafeHttpClient (no redirects, private-IP
      * + metadata blocks, DNS pinning, size cap); on top we re-validate the
-     * bytes are a real, allowlisted, fully-decodable image.
+     * bytes are a real, allowlisted, fully-decodable image no larger than
+     * MAX_SIDE_PIXELS a side. The request names no site: the address may be
+     * anybody's server.
      *
      * @return array{id: int, url: string}|null
      */
     private static function sideload(string $remoteUrl, int $validatorId): ?array
     {
+        // No retry: a failed download is tried again at the next check.
         $resp = ApiRetry::get(
             $remoteUrl,
-            ['timeout' => 8, 'limit_response_size' => self::MAX_IMAGE_BYTES],
-            ['label' => 'Validator logo download', 'max_retries' => 1]
+            [
+                'timeout'             => 8,
+                'limit_response_size' => self::MAX_IMAGE_BYTES,
+                'user-agent'          => 'bcc-logo-fetch',
+            ],
+            ['label' => 'Validator logo download', 'max_retries' => 0]
         );
 
         if (is_wp_error($resp)) {
@@ -262,13 +458,22 @@ final class ValidatorLogoService
 
         // Primary validation: the real MIME from image content (rejects
         // non-images, polyglots, and truncations that aren't decodable).
+        // Reads the header only, so the size is known before anything decodes.
         $dims = @getimagesize($tmp);
-        if ($dims === false || $dims[0] <= 0 || $dims[1] <= 0) {
+        if ($dims === false || $dims[0] <= 0 || $dims[1] <= 0
+            || $dims[0] > self::MAX_SIDE_PIXELS || $dims[1] > self::MAX_SIDE_PIXELS
+        ) {
             @unlink($tmp);
             return null;
         }
         $mime = $dims['mime'];
         if (!in_array($mime, self::ALLOWED_MIMES, true)) {
+            @unlink($tmp);
+            return null;
+        }
+
+        // A good header does not make a picture: it has to decode.
+        if (is_wp_error(wp_get_image_editor($tmp, ['mime_type' => $mime]))) {
             @unlink($tmp);
             return null;
         }
@@ -301,10 +506,14 @@ final class ValidatorLogoService
         // this runs from cron / an admin action, so no member's request is in
         // flight, but a reachability judgment is exactly what the guard
         // exists to replace.
+        // The title is ours: WordPress would otherwise take it from the text
+        // embedded in the stranger's file.
         $attachmentId = PeepSoAddPostGuard::pinOnly(
             [],
             static fn () => media_handle_sideload($fileArray, 0, null, [
-                'test_form' => false,
+                'post_title'   => "Validator {$validatorId} logo",
+                'post_content' => '',
+                'post_excerpt' => '',
             ])
         );
 

@@ -182,6 +182,12 @@ if (!defined('ABSPATH')) {
  */
 final class ValidatorRepository
 {
+    /**
+     * `logo_source_ref` of a logo staff removed. No real source looks like it,
+     * and nothing fetches a logo for a validator that carries it.
+     */
+    public const LOGO_REMOVED_REF = 'removed-by-staff';
+
     use GuardsReadFailures;
 
     /** @var string Explicit column list — must match schema-validators.php. */
@@ -2307,7 +2313,7 @@ final class ValidatorRepository
      * Read the logo-resolution state for a single validator (by PK).
      * Used by ValidatorLogoService to gate re-resolution.
      *
-     * @return object{id: string, chain_id: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null
+     * @return object{id: string, chain_id: string, operator_address: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null
      */
     public static function getLogoState(int $validatorId): ?object
     {
@@ -2318,9 +2324,9 @@ final class ValidatorRepository
         global $wpdb;
         $table = self::table();
 
-        /** @var object{id: string, chain_id: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null $row */
+        /** @var object{id: string, chain_id: string, operator_address: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null $row */
         $row = $wpdb->get_row($wpdb->prepare(
-            "SELECT id, chain_id, identity, logo_url, logo_source_ref, logo_checked_at
+            "SELECT id, chain_id, operator_address, identity, logo_url, logo_source_ref, logo_checked_at
                FROM {$table}
               WHERE id = %d
               LIMIT 1",
@@ -2333,6 +2339,9 @@ final class ValidatorRepository
     /**
      * Persist a resolved, locally-hosted logo for a validator. Stamps
      * logo_checked_at so the resolver throttle restarts.
+     *
+     * False when nothing was written, which includes a logo staff removed
+     * while this one was being downloaded: the caller discards its upload.
      */
     public static function setLogo(int $validatorId, string $localUrl, string $sourceRef): bool
     {
@@ -2341,20 +2350,196 @@ final class ValidatorRepository
         }
 
         global $wpdb;
+        $table = self::table();
 
-        $result = $wpdb->update(
-            self::table(),
-            [
-                'logo_url'        => $localUrl,
-                'logo_source_ref' => $sourceRef,
-                'logo_checked_at' => current_time('mysql', true),
-            ],
-            ['id' => $validatorId],
-            ['%s', '%s', '%s'],
-            ['%d']
-        );
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_url = %s, logo_source_ref = %s, logo_checked_at = %s
+              WHERE id = %d
+                AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
+            $localUrl,
+            $sourceRef,
+            current_time('mysql', true),
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
+
+        if ($result === false) {
+            return false;
+        }
+
+        // No row changed: it already held these values, or staff removed it.
+        return (int) $result > 0 || (self::getLogoState($validatorId)->logo_url ?? null) === $localUrl;
+    }
+
+    /**
+     * Stamp a fetch that stored nothing. A validator with no picture also
+     * records what was tried, which is what makes it wait for the next check;
+     * one that has a picture keeps the source of that picture.
+     */
+    public static function markLogoTried(int $validatorId, string $sourceRef): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_source_ref = IF(logo_url IS NULL OR logo_url = '', %s, logo_source_ref),
+                    logo_checked_at = %s
+              WHERE id = %d
+                AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
+            $sourceRef,
+            current_time('mysql', true),
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
 
         return $result !== false;
+    }
+
+    /**
+     * Which of these validators are due a logo fetch, those never tried first.
+     *
+     * "Never tried" is an empty source, whatever its check stamp says: rows
+     * were stamped before this chain had a logo source at all.
+     *
+     * @param list<string> $operatorAddresses those that published a source
+     * @return list<object{id: string, operator_address: string, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function logoFetchCandidates(int $chainId, array $operatorAddresses, string $checkedBefore, int $limit): array
+    {
+        if ($chainId <= 0 || $operatorAddresses === [] || $limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+        $in    = implode(',', array_fill(0, count($operatorAddresses), '%s'));
+
+        /** @var list<object{id: string, operator_address: string, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, operator_address, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE chain_id = %d
+                AND operator_address IN ({$in})
+                AND (logo_source_ref IS NULL
+                     OR (logo_source_ref <> %s
+                         AND (logo_checked_at IS NULL OR logo_checked_at < %s)))
+              ORDER BY logo_source_ref IS NOT NULL, logo_checked_at, id
+              LIMIT %d",
+            ...array_merge([$chainId], $operatorAddresses, [self::LOGO_REMOVED_REF, $checkedBefore, $limit])
+        ));
+
+        return $rows ?? [];
+    }
+
+    /**
+     * Staff take-down: drop the logo and mark it so that nothing fetches one
+     * for this validator again until it is allowed.
+     */
+    public static function removeLogo(int $validatorId): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_url = NULL, logo_source_ref = %s, logo_checked_at = %s
+              WHERE id = %d",
+            self::LOGO_REMOVED_REF,
+            current_time('mysql', true),
+            $validatorId
+        ));
+
+        return $result !== false;
+    }
+
+    /** Undo a take-down: the validator is due a fetch again. */
+    public static function allowLogo(int $validatorId): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_source_ref = NULL, logo_checked_at = NULL
+              WHERE id = %d AND logo_source_ref = %s",
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
+
+        return is_int($result) && $result > 0;
+    }
+
+    /**
+     * For the staff logo screen: validators whose name contains the term or
+     * whose address is it.
+     *
+     * @return list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function searchForLogoStaff(string $term, int $limit): array
+    {
+        $term = trim($term);
+        if ($term === '' || $limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, chain_id, operator_address, moniker, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE operator_address = %s OR moniker LIKE %s
+              ORDER BY moniker, id
+              LIMIT %d",
+            $term,
+            '%' . $wpdb->esc_like($term) . '%',
+            $limit
+        ));
+
+        return $rows ?? [];
+    }
+
+    /**
+     * The validators whose logo staff removed, newest first.
+     *
+     * @return list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function removedLogos(int $limit): array
+    {
+        if ($limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, chain_id, operator_address, moniker, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE logo_source_ref = %s
+              ORDER BY logo_checked_at DESC, id DESC
+              LIMIT %d",
+            self::LOGO_REMOVED_REF,
+            $limit
+        ));
+
+        return $rows ?? [];
     }
 
     /**
