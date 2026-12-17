@@ -107,6 +107,12 @@ final class ValidatorClaimSupportTest extends TestCase
         self::assertStringStartsWith('Stargaze has stopped', (string) $support['hint']);
         self::assertStringContainsString(ValidatorClaimSupport::VERIFICATION_CONTACT_EMAIL, (string) $support['hint']);
         self::assertStringStartsWith('This network has stopped', (string) ValidatorClaimSupport::onStoppedNetwork(' ')['hint']);
+        // The owner approved this exact wording; any change goes back to the owner.
+        self::assertSame(
+            "Stargaze has stopped, so its validators can no longer be claimed with a wallet. Email "
+            . ValidatorClaimSupport::VERIFICATION_CONTACT_EMAIL . " and we'll verify you as this validator's operator.",
+            $support['hint']
+        );
     }
 
     public function testTheContactAddressIsOneConstant(): void
