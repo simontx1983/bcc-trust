@@ -49,6 +49,9 @@ final class PendingEmailService
     /** Email-verified usermeta key (AuthSupport::META_EMAIL_VERIFIED). */
     private const META_EMAIL_VERIFIED = '_bcc_email_verified';
 
+    /** The sign-up welcome key (AuthSupport::META_WELCOME_DUE): a pending-email confirm is not a sign-up's code. */
+    private const META_WELCOME_DUE = '_bcc_welcome_due';
+
     /**
      * F-294: the address a WALLET sign-up typed, held pending until it is
      * verified (user_email keeps the wallet placeholder meanwhile). An
@@ -239,6 +242,9 @@ final class PendingEmailService
         }
 
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '1');
+        // A wallet sign-up that adds its first address here never gets the sign-up welcome
+        // (that goes with the sign-up's own code), so its key must not stay behind.
+        delete_user_meta($userId, self::META_WELCOME_DUE);
         // F-294: a real address is in place now; a wallet sign-up's
         // still-pending one is moot.
         delete_user_meta($userId, self::META_PENDING_SIGNUP_EMAIL);
