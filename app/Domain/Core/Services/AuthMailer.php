@@ -26,6 +26,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Mail\BccMailer;
 use BCC\Trust\Core\Support\FrontendRedirect;
+use BCC\Trust\Core\Support\PlainTextFields;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -128,7 +129,7 @@ final class AuthMailer
         }
 
         $siteName    = get_bloginfo('name') ?: 'BCC';
-        $displayName = $user->display_name ?: $user->user_login;
+        $displayName = PlainTextFields::forMail($user->display_name ?: $user->user_login);
         $handle      = trim((string) get_user_meta($userId, HandleService::META_HANDLE, true));
         $subject     = sprintf('[%s] Verify your email address', $siteName);
 
@@ -206,7 +207,7 @@ final class AuthMailer
         }
 
         $siteName    = get_bloginfo('name') ?: 'BCC';
-        $displayName = $user->display_name ?: $user->user_login;
+        $displayName = PlainTextFields::forMail($user->display_name ?: $user->user_login);
         $requestedAt = gmdate('Y-m-d H:i:s') . ' UTC';
         $subject     = sprintf('[%s] Reset your password', $siteName);
 
@@ -658,7 +659,7 @@ HTML;
             return;
         }
         $siteName    = get_bloginfo('name') ?: 'BCC';
-        $displayName = $user->display_name ?: $user->user_login;
+        $displayName = PlainTextFields::forMail($user->display_name ?: $user->user_login);
         $subject     = sprintf('[%s] Your login verification code', $siteName);
         BccMailer::send(
             $to,

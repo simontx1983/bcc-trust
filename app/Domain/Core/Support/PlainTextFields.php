@@ -50,6 +50,17 @@ final class PlainTextFields
     }
 
     /**
+     * A member's name as it goes into an email: the text as typed, with control
+     * characters and line breaks turned into single spaces, so a name can never
+     * add a line to a subject or header. An HTML mail still escapes it, as it
+     * did before; a plain-text mail now shows "Tom & Jerry", not "Tom &amp; Jerry".
+     */
+    public static function forMail(string $name): string
+    {
+        return trim((string) preg_replace('~[\p{C}\s]+~u', ' ', self::decode($name)));
+    }
+
+    /**
      * $data with every listed key's string value decoded, at any depth.
      * Arrays only: a value under a listed key that is not a string is left as it is.
      *
