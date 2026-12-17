@@ -330,10 +330,15 @@ final class AccountSecurityMailer
     {
         $user = get_userdata($userId);
         if (!$user instanceof \WP_User || !$user->user_email) {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_NO_ADDRESS);
             return;
         }
-        if ((string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) !== '1'
-            || !AccountRecoveryService::isUsableEmail((string) $user->user_email)) {
+        if ((string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) !== '1') {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_ADDRESS_UNPROVEN);
+            return;
+        }
+        if (!AccountRecoveryService::isUsableEmail((string) $user->user_email)) {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_ADDRESS_UNUSABLE);
             return;
         }
 
@@ -344,6 +349,7 @@ final class AccountSecurityMailer
             default   => '',
         };
         if ($name === '') {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_PROVIDER_UNKNOWN);
             return;
         }
 
@@ -369,7 +375,39 @@ final class AccountSecurityMailer
             $siteName
         );
 
-        self::send($user->user_email, $subject, $body, 'sign_in_method_added_send_failed', $userId);
+        if (self::send($user->user_email, $subject, $body, 'sign_in_method_added_send_failed', $userId)) {
+            self::noticeOutcome($userId, $provider, 'sent');
+        }
+        // A failed send is logged and counted by send() itself.
+    }
+
+    /** Why the sign-in notice was not sent (the log line's `reason`). */
+    public const NOTICE_ALREADY_HELD     = 'already_held';     // the member already held this sign-in: not a new way in
+    public const NOTICE_NO_ADDRESS       = 'no_address';
+    public const NOTICE_ADDRESS_UNPROVEN = 'address_unproven'; // the address is not confirmed ('0', or from before the flag)
+    public const NOTICE_ADDRESS_UNUSABLE = 'address_unusable'; // a wallet placeholder, or not a well-formed address
+    public const NOTICE_PROVIDER_UNKNOWN = 'provider_unknown';
+
+    /**
+     * One log line for the sign-in notice, so a missing mail can be explained:
+     * `sent`, or `skipped` with the reason. No address, only the member's id,
+     * as the failure lines of this class carry it.
+     */
+    public static function noticeOutcome(int $userId, string $provider, string $outcome, string $reason = ''): void
+    {
+        if (!class_exists('\\BCC\\Core\\Log\\Logger')) {
+            return;
+        }
+        $context = [
+            'event'    => 'sign_in_method_added',
+            'outcome'  => $outcome,
+            'provider' => in_array($provider, ['google', 'github', 'twitter'], true) ? $provider : 'other',
+            'user_id'  => $userId,
+        ];
+        if ($reason !== '') {
+            $context['reason'] = $reason;
+        }
+        \BCC\Core\Log\Logger::info('[bcc-trust] sign-in notice', $context);
     }
 
     /**
@@ -701,10 +739,10 @@ final class AccountSecurityMailer
      * Send wrapper. Never throws; logs + records DegradationMetric on
      * failure. Caller's mutation has already committed.
      */
-    private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): void
+    private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): bool
     {
         if ($to === '' || !is_email($to)) {
-            return;
+            return false;
         }
 
         $headers = [];
@@ -740,6 +778,8 @@ final class AccountSecurityMailer
             // mail subsystem unhealthy on a security-critical path.
             \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', $failureEvent);
         }
+
+        return $sent;
     }
 
     /**

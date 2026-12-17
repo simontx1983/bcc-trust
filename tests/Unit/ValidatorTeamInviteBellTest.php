@@ -36,7 +36,7 @@ final class ValidatorTeamInviteBellTest extends TestCase
     {
         parent::setUp();
         if (!function_exists('get_userdata')) {
-            eval('function get_userdata(int $id) { return $id > 0 ? (object) ["ID" => $id, "display_name" => "Member " . $id, "user_login" => "login-" . $id] : false; }');
+            eval('function get_userdata(int $id) { return $id > 0 ? (object) ["ID" => $id, "display_name" => ($GLOBALS["__bcc_names"][$id] ?? "Member " . $id), "user_login" => "login-" . $id] : false; }');
         }
         require_once __DIR__ . '/../Stubs/mention-audience-stubs.php';
         if (!function_exists('get_users')) {
@@ -81,6 +81,16 @@ final class ValidatorTeamInviteBellTest extends TestCase
         self::assertSame(NotificationType::VALIDATOR_TEAM_INVITED, $bells[0]['type']);
         self::assertSame(self::PAGE, $bells[0]['external_id']);
         self::assertSame('Member 2 invited you to join the team of Iqlusion & Co as a representative.', $bells[0]['message']);
+    }
+
+    /** A stored name is written as it was typed ("&amp;"), and a bell is plain text: the inviter's name reads "&". */
+    public function testTheInvitersStoredNameIsReadBackInTheBellText(): void
+    {
+        $GLOBALS['__bcc_names'] = [self::INVITER => 'Ana &amp; Bo'];
+
+        self::dispatcher()->onValidatorTeamInvited(self::PAGE, self::INVITEE, self::INVITER, 'member', 'representative', 900);
+
+        self::assertStringStartsWith('Ana & Bo invited you', self::bells()[0]['message']);
     }
 
     public function testAnAdministratorRoleReadsGrammatically(): void

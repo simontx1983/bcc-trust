@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Core\Support\PlainTextFields;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -236,6 +237,19 @@ final class CardBioWordCutTest extends TestCase
             . ' must agree about this field'
         );
         self::assertSame($this->words(25) . '…', $card['bio']);
+    }
+
+    /**
+     * ⭐ The community card's bio is read back ONCE: the card cuts the stored text as typed, the
+     * response envelope reads `bio` one more time, so a stored `&amp;lt;3` is the typed `&lt;3`
+     * on the wire, not `<3`.
+     */
+    public function testACommunityCardsBioIsReadBackOnceThroughTheEnvelope(): void
+    {
+        $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
+        $card    = $service->getCommunityCardFromGroupData(self::groupData('Fish &amp; chips &amp;lt;3'), 0);
+
+        self::assertSame('Fish & chips &lt;3', PlainTextFields::inResponse($card)['bio']);
     }
 
     /** An absent group description is still '', not null. */

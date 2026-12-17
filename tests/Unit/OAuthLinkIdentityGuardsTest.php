@@ -339,6 +339,26 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         }
 
         self::assertSame([], self::securityMail());
+        self::assertSame([self::alreadyHeldLog('twitter')], self::noticeLog(), 'and the log says why');
+    }
+
+    /** @return list<array<string, mixed>> the sign-in notice log lines */
+    private static function noticeLog(): array
+    {
+        $lines = [];
+        foreach ($GLOBALS['__bcc_ph']['log_info'] ?? [] as [$message, $context]) {
+            if ($message === '[bcc-trust] sign-in notice') {
+                $lines[] = $context;
+            }
+        }
+
+        return $lines;
+    }
+
+    /** @return array<string, mixed> */
+    private static function alreadyHeldLog(string $provider): array
+    {
+        return ['event' => 'sign_in_method_added', 'outcome' => 'skipped', 'provider' => $provider, 'user_id' => self::USER, 'reason' => 'already_held'];
     }
 
     public function testARepeatConnectOfAnIdentityAlreadyBoundSendsNothing(): void
@@ -349,6 +369,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         $this->bindGitHub();
 
         self::assertSame([], self::securityMail());
+        self::assertSame([self::alreadyHeldLog('github')], self::noticeLog(), 'and the log says why');
         self::assertCount(1, self::markerWrites('github'), 'the connection is still saved and marked');
     }
 
@@ -360,6 +381,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         $this->bindGitHub();
 
         self::assertSame([], self::securityMail(), 'it already was a way to sign in');
+        self::assertSame([self::alreadyHeldLog('github')], self::noticeLog());
     }
 
     public function testAnUnprovenOrPlaceholderAddressIsToldNothing(): void
@@ -367,12 +389,14 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         // The address is not proven.
         $this->bindGitHub();
         self::assertSame([], self::securityMail());
+        self::assertSame('address_unproven', self::noticeLog()[0]['reason']);
 
         // Proven, but the wallet placeholder.
         $this->proven();
         $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = 'wallet_1@noreply.bcc.local';
         $this->bindGitHub();
         self::assertSame([], self::securityMail());
+        self::assertSame('address_unusable', self::noticeLog()[1]['reason']);
     }
 
     public function testAFailingMailerLeavesTheConnectAndItsMarkerIntact(): void

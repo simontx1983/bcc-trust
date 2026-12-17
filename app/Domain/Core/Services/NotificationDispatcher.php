@@ -1907,7 +1907,7 @@ final class NotificationDispatcher
                 $from = $actorId;
                 $user = get_userdata($actorId);
                 $who  = is_object($user)
-                    ? mb_substr(\BCC\Trust\Core\Support\PublicIdentity::forUser($user, $inviteeId)['display_name'], 0, 80)
+                    ? mb_substr(\BCC\Trust\Core\Support\PlainTextFields::decode(\BCC\Trust\Core\Support\PublicIdentity::forUser($user, $inviteeId)['display_name']), 0, 80)
                     : 'A member';
             } else {
                 $from = self::resolveSystemSenderId();
@@ -2089,7 +2089,7 @@ final class NotificationDispatcher
 
         if ($actorKind !== 'member') {
             $superseded = $action === 'owner_superseded' || $action === 'owner_superseded_by_owner_key';
-            $staff = !$superseded && $actorId !== null && $actorId > 0 ? (string) (get_userdata($actorId)->display_name ?? 'A staff member') : 'The system';
+            $staff = !$superseded && $actorId !== null && $actorId > 0 ? \BCC\Trust\Core\Support\PlainTextFields::decode((string) (get_userdata($actorId)->display_name ?? 'A staff member')) : 'The system';
             $verb  = match ($action) {
                 'owner_linked'  => 'linked an owner to',
                 'owner_revoked' => 'revoked the owner of',
