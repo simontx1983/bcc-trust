@@ -61,6 +61,13 @@ final class PerIdentityThrottleTest extends TestCase
         // linkedAccount() makes the lookup find one.
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
+            public string $usermeta = 'wp_usermeta';
+            public string $last_error = '';
+            /** @return list<string> the connections store: nobody holds the identity */
+            public function get_col(string $sql): array
+            {
+                return [];
+            }
             /** @param mixed ...$args */
             public function prepare(string $sql, ...$args): string
             {
@@ -82,9 +89,9 @@ final class PerIdentityThrottleTest extends TestCase
 
     // ── /auth/oauth (F-131) ─────────────────────────────────────────────
 
-    private static function oauth(string $providerId, bool $signed = true): int
+    private static function oauth(string $providerId, bool $signed = true, string $provider = 'google'): int
     {
-        $params = ['provider' => 'google', 'provider_id' => $providerId, 'email' => '', 'display_name' => 'G'];
+        $params = ['provider' => $provider, 'provider_id' => $providerId, 'email' => '', 'display_name' => 'G'];
         $req    = new \WP_REST_Request($params);
         if ($signed) {
             $ts    = (string) time();
@@ -96,9 +103,21 @@ final class PerIdentityThrottleTest extends TestCase
         return (new OAuthController())->oauthLogin($req)->get_status();
     }
 
-    private static function oauthKey(string $providerId): string
+    private static function oauthKey(string $providerId, string $provider = 'google'): string
     {
-        return 'oauth_login:' . substr(hash('sha256', "google\n" . $providerId), 0, 32);
+        return 'oauth_login:' . substr(hash('sha256', $provider . "\n" . $providerId), 0, 32);
+    }
+
+    public function testGitHubIsThrottledPerIdentityAndApartFromGoogleWithTheSameId(): void
+    {
+        for ($i = 1; $i <= AuthSupport::OAUTH_LOGIN_RATE_LIMIT; $i++) {
+            self::assertSame(200, self::oauth('4242', provider: 'github'), "GitHub sign-in #$i");
+        }
+
+        self::assertSame(429, self::oauth('4242', provider: 'github'));
+        self::assertSame(200, self::oauth('4242'), 'a Google identity with the same id is a different bucket');
+        self::assertSame(200, self::oauth('4243', provider: 'github'), 'another GitHub identity is not locked out');
+        self::assertContains(self::oauthKey('4242', 'github'), $GLOBALS['__bcc_ph']['throttle_keys']);
     }
 
     public function testOauthIsThrottledPerProviderIdentityNotShared(): void

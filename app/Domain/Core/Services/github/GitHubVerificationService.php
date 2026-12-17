@@ -15,6 +15,8 @@ use Exception;
 use BCC\Trust\Core\DTO\GitHubConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\GitHubRepository;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
+use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
 
@@ -111,37 +113,58 @@ class GitHubVerificationService {
             ? $old_conn->github_trust_boost - (float) $old_conn->github_fraud_reduction
             : 0.0;
 
-        // Persist connection (void: throws on failure)
-        $this->repository->saveConnection($userId, $githubData, $accessToken);
+        // Persist connection (void: throws on failure). This guarded step is
+        // the only one that also marks the connection as a sign-in, under the
+        // identity's lock and only when no other member holds it.
+        $newlyASignIn = (new OAuthIdentity())->bindLink(
+            $userId,
+            'github',
+            (string) (int) $githubData['id'],
+            function () use ($userId, $githubData, $accessToken): void {
+                $this->repository->saveConnection($userId, $githubData, $accessToken);
+            }
+        );
+        // Members are told when a sign-in method is added, last, so a slow
+        // mail server holds up nothing before it. `finally` so an error in the
+        // score steps below cannot leave a sign-in method added unannounced.
+        try {
+            // Calculate and store trust scores
+            $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
+            $fraudReduction = $this->scoreService->calculateFraudReduction($githubData, $trustBoost);
+            $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
 
-        // Calculate and store trust scores
-        $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
-        $fraudReduction = $this->scoreService->calculateFraudReduction($githubData, $trustBoost);
-        $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
+            // Idempotent page score update: remove old impact, apply new
+            $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
 
-        // Idempotent page score update: remove old impact, apply new
-        $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
+            // Invalidate cached GitHub data so widgets reflect the new connection immediately.
+            delete_transient( 'bcc_trust_github_' . $userId );
 
-        // Invalidate cached GitHub data so widgets reflect the new connection immediately.
-        delete_transient( 'bcc_trust_github_' . $userId );
+            AuditLogger::log('github_verified', $userId, [
+                'username'        => $githubData['login'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'followers'       => $githubData['followers'] ?? 0,
+                'repos'           => $githubData['public_repos'] ?? 0,
+            ], 'user');
 
-        AuditLogger::log('github_verified', $userId, [
-            'username'        => $githubData['login'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'followers'       => $githubData['followers'] ?? 0,
-            'repos'           => $githubData['public_repos'] ?? 0,
-        ], 'user');
+            // Signal quest completion: verify_github unlocks endorsements.
+            do_action('bcc_trust_quest_signal', $userId, 'verify_github');
 
-        // Signal quest completion: verify_github unlocks endorsements.
-        do_action('bcc_trust_quest_signal', $userId, 'verify_github');
-
-        return [
-            'username'        => $githubData['login'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'user_id'         => $userId,
-        ];
+            return [
+                'username'        => $githubData['login'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'user_id'         => $userId,
+            ];
+        } finally {
+            if ($newlyASignIn) {
+                try {
+                    AccountSecurityMailer::signInMethodAdded($userId, 'github', true);
+                } catch (\Throwable $e) {
+                    // counted by the mailer when it can be; the connection stands
+                }
+            }
+        }
     }
 
     /**
@@ -204,6 +227,7 @@ class GitHubVerificationService {
         $old_fraud_reduction = $connection !== null ? $connection->github_fraud_reduction : 0;
 
         $this->repository->disconnect($userId);
+        (new OAuthIdentity())->unbindLink($userId, 'github');
 
         // new_impact = 0, so page scores drop by the previously applied amount
         $this->updatePageScores($userId, 0, 0, $old_trust_boost - $old_fraud_reduction);

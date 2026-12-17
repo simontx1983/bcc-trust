@@ -15,6 +15,8 @@ use Exception;
 use BCC\Trust\Core\DTO\XConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\XRepository;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
+use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
 
@@ -259,44 +261,66 @@ class XVerificationService {
         // Persist connection (void: throws on failure). The refresh token and
         // expiry travel with the access token so a later stored-token API call
         // (the share-X quest check) can refresh once the ~2h access token expires.
-        $this->repository->saveConnection(
+        // The guarded step is the only one that also marks the connection as
+        // a sign-in (see OAuthIdentity::bindLink()). The sign-in name of X is
+        // `twitter`.
+        $newlyASignIn = (new OAuthIdentity())->bindLink(
             $userId,
-            $xData,
-            $parked['access_token'],
-            $parked['refresh_token'],
-            $parked['expires_in']
+            'twitter',
+            (string) $xData['id'],
+            function () use ($userId, $xData, $parked): void {
+                $this->repository->saveConnection(
+                    $userId,
+                    $xData,
+                    $parked['access_token'],
+                    $parked['refresh_token'],
+                    $parked['expires_in']
+                );
+            }
         );
+        // Members are told when a sign-in method is added, last, so a slow
+        // mail server holds up nothing before it. `finally` so an error in the
+        // score steps below cannot leave a sign-in method added unannounced.
+        try {
+            // Calculate and store trust scores
+            $trustBoost     = $this->scoreService->calculateTrustBoost($xData);
+            $fraudReduction = $this->scoreService->calculateFraudReduction($xData, $trustBoost);
+            $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
 
-        // Calculate and store trust scores
-        $trustBoost     = $this->scoreService->calculateTrustBoost($xData);
-        $fraudReduction = $this->scoreService->calculateFraudReduction($xData, $trustBoost);
-        $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
+            // Idempotent page score update: remove old impact, apply new
+            $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
 
-        // Idempotent page score update: remove old impact, apply new
-        $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
+            // Invalidate cached X data
+            delete_transient('bcc_trust_x_' . $userId);
 
-        // Invalidate cached X data
-        delete_transient('bcc_trust_x_' . $userId);
+            AuditLogger::log('x_verified', $userId, [
+                'username'        => $xData['username'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+            ], 'user');
 
-        AuditLogger::log('x_verified', $userId, [
-            'username'        => $xData['username'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-        ], 'user');
+            // Signal quest completion for X verification.
+            do_action('bcc_trust_quest_signal', $userId, 'verify_x');
 
-        // Signal quest completion for X verification.
-        do_action('bcc_trust_quest_signal', $userId, 'verify_x');
+            // Notify read-model sync that owner data changed.
+            do_action('bcc_trust_verification_changed', $userId);
 
-        // Notify read-model sync that owner data changed.
-        do_action('bcc_trust_verification_changed', $userId);
-
-        return [
-            'username'        => $xData['username'],
-            'email'           => $xData['email'] ?? null,
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'user_id'         => $userId,
-        ];
+            return [
+                'username'        => $xData['username'],
+                'email'           => $xData['email'] ?? null,
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'user_id'         => $userId,
+            ];
+        } finally {
+            if ($newlyASignIn) {
+                try {
+                    AccountSecurityMailer::signInMethodAdded($userId, 'twitter', true);
+                } catch (\Throwable $e) {
+                    // counted by the mailer when it can be; the connection stands
+                }
+            }
+        }
     }
 
     /**
@@ -317,6 +341,7 @@ class XVerificationService {
         $old_fraud_reduction = $connection !== null ? $connection->x_fraud_reduction : 0;
 
         $this->repository->disconnect($userId);
+        (new OAuthIdentity())->unbindLink($userId, 'twitter');
 
         // new_impact = 0, so page scores drop by the previously applied amount
         $this->updatePageScores($userId, 0, 0, $old_trust_boost - $old_fraud_reduction);

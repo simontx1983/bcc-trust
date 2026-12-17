@@ -50,7 +50,8 @@
  * password_changed_send_failed, account_deleted_send_failed,
  * wallet_linked_send_failed, wallet_unlinked_send_failed,
  * sessions_revoked_all_send_failed, password_reset_requested_send_failed,
- * validator_owner_replaced_send_failed, validator_team_changed_send_failed}. The taxonomy is registered in
+ * validator_owner_replaced_send_failed, validator_team_changed_send_failed,
+ * sign_in_method_added_send_failed}. The taxonomy is registered in
  * bcc-core/bcc-core.php so /system/health surfaces sustained failure
  * on a hot security surface.
  *
@@ -302,6 +303,71 @@ final class AccountSecurityMailer
         );
 
         self::send($user->user_email, $subject, $body, 'wallet_linked_send_failed', $userId);
+    }
+
+    /**
+     * A new way to sign in was attached to the account: a GitHub or X
+     * connection that now signs its member in, or a provider linked by the
+     * email match at sign-in. Like walletLinked(), it broadens who can reach
+     * the account, so it is told out-of-band.
+     *
+     * Goes only to an address the member has proven (the account's email flag
+     * is '1') and that is usable (not the wallet placeholder): an unproven
+     * address may be someone else's. Names the provider only, never an
+     * account id or handle. Carries no IP address: the request that adds a
+     * method can come through the website's own server, so an address could
+     * show ours and worry a member for nothing. Never throws; a failed send
+     * is counted.
+     *
+     * @param string $provider the sign-in name: google, github or twitter
+     * @param bool $removableInSettings whether the member can remove it under
+     *        their connections (GitHub and X through Connect); a link made by
+     *        the email match has no such setting
+     */
+    public static function signInMethodAdded(int $userId, string $provider, bool $removableInSettings): void
+    {
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User || !$user->user_email) {
+            return;
+        }
+        if ((string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) !== '1'
+            || !AccountRecoveryService::isUsableEmail((string) $user->user_email)) {
+            return;
+        }
+
+        $name = match ($provider) {
+            'github'  => 'GitHub',
+            'twitter' => 'X',
+            'google'  => 'Google',
+            default   => '',
+        };
+        if ($name === '') {
+            return;
+        }
+
+        $siteName = get_bloginfo('name') ?: 'BCC';
+        $subject  = sprintf('[%s] A new way to sign in was added to your account', $siteName);
+        $undo     = $removableInSettings
+            ? 'sign in, remove the connection in your account settings, change your password, and contact support.'
+            : 'sign in, change your password, and contact support.';
+        $body     = sprintf(
+            "Hello %s,\n\n"
+            . "A way to sign in with %s was just added to your %s account.\n\n"
+            . "When: %s\n\n"
+            . "That %s account can now be used to sign in to this account. "
+            . "If you did this, you don't need to do anything.\n\n"
+            . "If you did not, %s\n\n"
+            . "— The %s Team",
+            $user->display_name,
+            $name,
+            $siteName,
+            gmdate('Y-m-d H:i:s') . ' UTC',
+            $name,
+            $undo,
+            $siteName
+        );
+
+        self::send($user->user_email, $subject, $body, 'sign_in_method_added_send_failed', $userId);
     }
 
     /**
