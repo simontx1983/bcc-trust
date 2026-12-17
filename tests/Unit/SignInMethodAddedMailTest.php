@@ -33,17 +33,10 @@ final class SignInMethodAddedMailTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
-        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
         $GLOBALS['__bcc_ph'] = [
             'users' => [self::USER => ['email' => 'member@example.test', 'login' => 'member', 'display' => 'Member Name']],
             'meta'  => [self::USER => ['_bcc_email_verified' => '1']],
         ];
-    }
-
-    protected function tearDown(): void
-    {
-        unset($_SERVER['REMOTE_ADDR']);
-        parent::tearDown();
     }
 
     private static function sent(): array
@@ -61,10 +54,12 @@ final class SignInMethodAddedMailTest extends TestCase
         self::assertSame('[' . get_bloginfo('name') . '] A new way to sign in was added to your account', $subject);
         self::assertStringContainsString('Hello Member Name,', $body);
         self::assertStringContainsString('A way to sign in with GitHub was just added to your', $body);
-        self::assertStringContainsString('that GitHub account can now be used to sign in to this account', $body);
+        self::assertStringContainsString("That GitHub account can now be used to sign in to this account. If you did this, you don't need to do anything.", $body);
+        self::assertStringNotContainsString('Adding it means', $body);
         self::assertStringContainsString('If you did this, you don\'t need to do anything.', $body);
         self::assertStringContainsString('If you did not, sign in, remove the connection in your account settings, change your password, and contact support.', $body);
-        self::assertStringContainsString('203.0.113.9', $body, 'the IP, as the other security mails show it');
+        self::assertStringNotContainsString('IP:', $body, 'no address: the request can come through the website\'s own server');
+        self::assertDoesNotMatchRegularExpression('/\d+\.\d+\.\d+\.\d+/', $body);
     }
 
     public function testWhereThereIsNoSettingTheRemoveStepIsLeftOut(): void

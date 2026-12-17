@@ -50,7 +50,8 @@
  * password_changed_send_failed, account_deleted_send_failed,
  * wallet_linked_send_failed, wallet_unlinked_send_failed,
  * sessions_revoked_all_send_failed, password_reset_requested_send_failed,
- * validator_owner_replaced_send_failed, validator_team_changed_send_failed}. The taxonomy is registered in
+ * validator_owner_replaced_send_failed, validator_team_changed_send_failed,
+ * sign_in_method_added_send_failed}. The taxonomy is registered in
  * bcc-core/bcc-core.php so /system/health surfaces sustained failure
  * on a hot security surface.
  *
@@ -313,7 +314,10 @@ final class AccountSecurityMailer
      * Goes only to an address the member has proven (the account's email flag
      * is '1') and that is usable (not the wallet placeholder): an unproven
      * address may be someone else's. Names the provider only, never an
-     * account id or handle. Never throws; a failed send is counted.
+     * account id or handle. Carries no IP address: the request that adds a
+     * method can come through the website's own server, so an address could
+     * show ours and worry a member for nothing. Never throws; a failed send
+     * is counted.
      *
      * @param string $provider the sign-in name: google, github or twitter
      * @param bool $removableInSettings whether the member can remove it under
@@ -349,9 +353,8 @@ final class AccountSecurityMailer
         $body     = sprintf(
             "Hello %s,\n\n"
             . "A way to sign in with %s was just added to your %s account.\n\n"
-            . "When: %s\n"
-            . "IP:   %s\n\n"
-            . "Adding it means that %s account can now be used to sign in to this account. "
+            . "When: %s\n\n"
+            . "That %s account can now be used to sign in to this account. "
             . "If you did this, you don't need to do anything.\n\n"
             . "If you did not, %s\n\n"
             . "— The %s Team",
@@ -359,7 +362,6 @@ final class AccountSecurityMailer
             $name,
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
-            self::clientIp(),
             $name,
             $undo,
             $siteName

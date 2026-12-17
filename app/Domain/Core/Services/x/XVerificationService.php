@@ -278,46 +278,49 @@ class XVerificationService {
                 );
             }
         );
-        if ($newlyASignIn) {
-            // Members are told when a sign-in method is added. Best effort:
-            // a failed mail never undoes or blocks the connection.
-            try {
-                AccountSecurityMailer::signInMethodAdded($userId, 'twitter', true);
-            } catch (\Throwable $e) {
-                // counted by the mailer when it can be; the connection stands
+        // Members are told when a sign-in method is added, last, so a slow
+        // mail server holds up nothing before it. `finally` so an error in the
+        // score steps below cannot leave a sign-in method added unannounced.
+        try {
+            // Calculate and store trust scores
+            $trustBoost     = $this->scoreService->calculateTrustBoost($xData);
+            $fraudReduction = $this->scoreService->calculateFraudReduction($xData, $trustBoost);
+            $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
+
+            // Idempotent page score update: remove old impact, apply new
+            $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
+
+            // Invalidate cached X data
+            delete_transient('bcc_trust_x_' . $userId);
+
+            AuditLogger::log('x_verified', $userId, [
+                'username'        => $xData['username'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+            ], 'user');
+
+            // Signal quest completion for X verification.
+            do_action('bcc_trust_quest_signal', $userId, 'verify_x');
+
+            // Notify read-model sync that owner data changed.
+            do_action('bcc_trust_verification_changed', $userId);
+
+            return [
+                'username'        => $xData['username'],
+                'email'           => $xData['email'] ?? null,
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'user_id'         => $userId,
+            ];
+        } finally {
+            if ($newlyASignIn) {
+                try {
+                    AccountSecurityMailer::signInMethodAdded($userId, 'twitter', true);
+                } catch (\Throwable $e) {
+                    // counted by the mailer when it can be; the connection stands
+                }
             }
         }
-
-        // Calculate and store trust scores
-        $trustBoost     = $this->scoreService->calculateTrustBoost($xData);
-        $fraudReduction = $this->scoreService->calculateFraudReduction($xData, $trustBoost);
-        $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
-
-        // Idempotent page score update: remove old impact, apply new
-        $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
-
-        // Invalidate cached X data
-        delete_transient('bcc_trust_x_' . $userId);
-
-        AuditLogger::log('x_verified', $userId, [
-            'username'        => $xData['username'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-        ], 'user');
-
-        // Signal quest completion for X verification.
-        do_action('bcc_trust_quest_signal', $userId, 'verify_x');
-
-        // Notify read-model sync that owner data changed.
-        do_action('bcc_trust_verification_changed', $userId);
-
-        return [
-            'username'        => $xData['username'],
-            'email'           => $xData['email'] ?? null,
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'user_id'         => $userId,
-        ];
     }
 
     /**

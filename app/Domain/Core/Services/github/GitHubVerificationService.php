@@ -124,44 +124,47 @@ class GitHubVerificationService {
                 $this->repository->saveConnection($userId, $githubData, $accessToken);
             }
         );
-        if ($newlyASignIn) {
-            // Members are told when a sign-in method is added. Best effort:
-            // a failed mail never undoes or blocks the connection.
-            try {
-                AccountSecurityMailer::signInMethodAdded($userId, 'github', true);
-            } catch (\Throwable $e) {
-                // counted by the mailer when it can be; the connection stands
+        // Members are told when a sign-in method is added, last, so a slow
+        // mail server holds up nothing before it. `finally` so an error in the
+        // score steps below cannot leave a sign-in method added unannounced.
+        try {
+            // Calculate and store trust scores
+            $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
+            $fraudReduction = $this->scoreService->calculateFraudReduction($githubData, $trustBoost);
+            $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
+
+            // Idempotent page score update: remove old impact, apply new
+            $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
+
+            // Invalidate cached GitHub data so widgets reflect the new connection immediately.
+            delete_transient( 'bcc_trust_github_' . $userId );
+
+            AuditLogger::log('github_verified', $userId, [
+                'username'        => $githubData['login'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'followers'       => $githubData['followers'] ?? 0,
+                'repos'           => $githubData['public_repos'] ?? 0,
+            ], 'user');
+
+            // Signal quest completion: verify_github unlocks endorsements.
+            do_action('bcc_trust_quest_signal', $userId, 'verify_github');
+
+            return [
+                'username'        => $githubData['login'],
+                'trust_boost'     => $trustBoost,
+                'fraud_reduction' => $fraudReduction,
+                'user_id'         => $userId,
+            ];
+        } finally {
+            if ($newlyASignIn) {
+                try {
+                    AccountSecurityMailer::signInMethodAdded($userId, 'github', true);
+                } catch (\Throwable $e) {
+                    // counted by the mailer when it can be; the connection stands
+                }
             }
         }
-
-        // Calculate and store trust scores
-        $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
-        $fraudReduction = $this->scoreService->calculateFraudReduction($githubData, $trustBoost);
-        $this->repository->applyTrustBoost($userId, $trustBoost, $fraudReduction);
-
-        // Idempotent page score update: remove old impact, apply new
-        $this->updatePageScores($userId, $trustBoost, $fraudReduction, $old_impact);
-
-        // Invalidate cached GitHub data so widgets reflect the new connection immediately.
-        delete_transient( 'bcc_trust_github_' . $userId );
-
-        AuditLogger::log('github_verified', $userId, [
-            'username'        => $githubData['login'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'followers'       => $githubData['followers'] ?? 0,
-            'repos'           => $githubData['public_repos'] ?? 0,
-        ], 'user');
-
-        // Signal quest completion: verify_github unlocks endorsements.
-        do_action('bcc_trust_quest_signal', $userId, 'verify_github');
-
-        return [
-            'username'        => $githubData['login'],
-            'trust_boost'     => $trustBoost,
-            'fraud_reduction' => $fraudReduction,
-            'user_id'         => $userId,
-        ];
     }
 
     /**
