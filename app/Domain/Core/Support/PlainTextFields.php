@@ -58,10 +58,23 @@ final class PlainTextFields
      */
     public static function inResponse(array $data): array
     {
+        return self::walk($data, array_flip(self::KEYS));
+    }
+
+    /**
+     * The walk runs on every success answer, so the listed keys are looked up
+     * by key (one hash probe), not searched for on every string leaf.
+     *
+     * @param array<array-key, mixed>  $data
+     * @param array<string, int>       $lookup KEYS flipped
+     * @return array<array-key, mixed>
+     */
+    private static function walk(array $data, array $lookup): array
+    {
         foreach ($data as $key => $value) {
             if (is_array($value)) {
-                $data[$key] = self::inResponse($value);
-            } elseif (is_string($value) && is_string($key) && in_array($key, self::KEYS, true)) {
+                $data[$key] = self::walk($value, $lookup);
+            } elseif (is_string($value) && isset($lookup[$key])) {
                 $data[$key] = self::decode($value);
             }
         }
