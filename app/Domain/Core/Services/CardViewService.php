@@ -1230,7 +1230,7 @@ final class CardViewService
             // GroupsService::getGroup); 25 words after 200 characters
             // is strictly tighter, so nothing regresses. '' when
             // unset, matching the page/member convention.
-            'bio'                 => self::truncateBio((string) ($groupData['description'] ?? '')),
+            'bio'                 => self::bioForResponse((string) ($groupData['description'] ?? '')),
             // The group's cover, PRODUCER-SUPPLIED exactly as `image_url`
             // above is, because this builder's contract is pure
             // composition with zero queries: a meta read here would be
@@ -1999,7 +1999,7 @@ final class CardViewService
             // we don't want bleeding into a single-line back-face bio.
             $raw = wp_strip_all_tags((string) $post->post_content);
         }
-        return self::truncateBio($raw);
+        return self::bioForResponse($raw);
     }
 
     /**
@@ -2036,7 +2036,19 @@ final class CardViewService
         }
 
         $raw = (string) ($user->description ?? '');
-        return self::truncateBio($raw);
+        return self::bioForResponse($raw);
+    }
+
+    /**
+     * The card's `bio` as it goes into the response. {@see truncateBio()} reads the stored
+     * text as typed to count it; the response envelope then reads every `bio` ONCE more
+     * (PlainTextFields). So the cut text is escaped again here, and that single pass gives
+     * back exactly what truncateBio returned: stored `&amp;lt;3` is the typed text `&lt;3`
+     * on the card, as it is on the profile, not `<3`.
+     */
+    private static function bioForResponse(string $raw): string
+    {
+        return htmlspecialchars(self::truncateBio($raw), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
     /** Structure A row 16 — the front-face bio is bounded in WORDS. */

@@ -137,6 +137,7 @@ namespace BCC\Core\Log {
             /** @param array<string, mixed> $context */
             public static function info(string $message, array $context = []): void
             {
+                $GLOBALS['__bcc_ph']['log_info'][] = [$message, $context];
             }
 
             /** @param array<string, mixed> $context */

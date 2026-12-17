@@ -313,12 +313,15 @@ class XVerificationService {
                 'user_id'         => $userId,
             ];
         } finally {
-            if ($newlyASignIn) {
-                try {
+            try {
+                if ($newlyASignIn) {
                     AccountSecurityMailer::signInMethodAdded($userId, 'twitter', true);
-                } catch (\Throwable $e) {
-                    // counted by the mailer when it can be; the connection stands
+                } else {
+                    // A repeat of a sign-in the member already held sends nothing; say so in the log.
+                    AccountSecurityMailer::noticeOutcome($userId, 'twitter', 'skipped', AccountSecurityMailer::NOTICE_ALREADY_HELD);
                 }
+            } catch (\Throwable $e) {
+                // counted by the mailer when it can be; the connection stands
             }
         }
     }

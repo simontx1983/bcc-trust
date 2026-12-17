@@ -44,6 +44,78 @@ final class SignInMethodAddedMailTest extends TestCase
         return $GLOBALS['__bcc_ph']['security_mail'] ?? [];
     }
 
+    /** @return list<array<string, mixed>> the sign-in notice log lines, oldest first */
+    private static function noticeLog(): array
+    {
+        $lines = [];
+        foreach ($GLOBALS['__bcc_ph']['log_info'] ?? [] as [$message, $context]) {
+            if ($message === '[bcc-trust] sign-in notice') {
+                $lines[] = $context;
+            }
+        }
+
+        return $lines;
+    }
+
+    public function testASentNoticeIsLoggedWithTheProviderAndNoAddress(): void
+    {
+        AccountSecurityMailer::signInMethodAdded(self::USER, 'github', true);
+
+        self::assertSame(
+            [['event' => 'sign_in_method_added', 'outcome' => 'sent', 'provider' => 'github', 'user_id' => self::USER]],
+            self::noticeLog()
+        );
+        self::assertStringNotContainsString('member@example.test', (string) json_encode(self::noticeLog()), 'no address in the log');
+    }
+
+    /** @return array<string, array{?string, string, string}> */
+    public static function skippedWithItsReason(): array
+    {
+        return [
+            'pending (0)'          => ['0', 'member@example.test', 'address_unproven'],
+            'from before the flag' => [null, 'member@example.test', 'address_unproven'],
+            'placeholder'          => ['1', 'wallet_ab12@noreply.bcc.local', 'address_unusable'],
+            'not an address'       => ['1', 'not-an-address', 'address_unusable'],
+            'no address'           => ['1', '', 'no_address'],
+        ];
+    }
+
+    #[DataProvider('skippedWithItsReason')]
+    public function testASkippedNoticeIsLoggedWithItsReason(?string $flag, string $email, string $reason): void
+    {
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = $email;
+        if ($flag === null) {
+            unset($GLOBALS['__bcc_ph']['meta'][self::USER]['_bcc_email_verified']);
+        } else {
+            $GLOBALS['__bcc_ph']['meta'][self::USER]['_bcc_email_verified'] = $flag;
+        }
+
+        AccountSecurityMailer::signInMethodAdded(self::USER, 'twitter', true);
+
+        self::assertSame(
+            [['event' => 'sign_in_method_added', 'outcome' => 'skipped', 'provider' => 'twitter', 'user_id' => self::USER, 'reason' => $reason]],
+            self::noticeLog()
+        );
+        self::assertSame([], self::sent());
+    }
+
+    public function testAnUnknownProviderIsLoggedAsOtherAndNeverEchoed(): void
+    {
+        AccountSecurityMailer::signInMethodAdded(self::USER, 'gitlab', false);
+
+        self::assertSame('other', self::noticeLog()[0]['provider']);
+        self::assertSame('provider_unknown', self::noticeLog()[0]['reason']);
+    }
+
+    public function testAFailedSendIsNotLoggedAsSent(): void
+    {
+        $GLOBALS['__bcc_ph']['wp_mail_fail'] = true;
+
+        AccountSecurityMailer::signInMethodAdded(self::USER, 'github', true);
+
+        self::assertSame([], self::noticeLog(), 'the failure has its own error line and metric');
+    }
+
     public function testAProvenAddressIsToldWhatWasAddedAndWhatToDo(): void
     {
         AccountSecurityMailer::signInMethodAdded(self::USER, 'github', true);

@@ -15,7 +15,12 @@
  * result is a JSON string, and every reader draws it as text (a React text
  * node, Next.js metadata, the JSON-LD serialiser that escapes `<`, `>` and `&`).
  *
- * Decoding is ONE pass, as the encoding was: "&amp;amp;" is the text "&amp;".
+ * Decoding is ONE pass over what is stored. WordPress saves these fields without
+ * double-encoding (`_wp_specialchars(…, double_encode=false)`), so a typed "&amp;"
+ * is stored as "&amp;" and reads back as "&" (the contract's §1.10 says the same);
+ * a stored "&amp;amp;", which only another path writes, reads as the text "&amp;".
+ * A value that is already plain and goes through the envelope is escaped first
+ * (CardViewService::bioForResponse), so the envelope's pass returns it unchanged.
  *
  * Keys not listed here are never touched, so a field that holds HTML or
  * Markdown is safe. Add a key only when its value is text a person or an
