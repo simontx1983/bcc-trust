@@ -15,6 +15,7 @@ use Exception;
 use BCC\Trust\Core\DTO\GitHubConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\GitHubRepository;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
@@ -115,7 +116,7 @@ class GitHubVerificationService {
         // Persist connection (void: throws on failure). This guarded step is
         // the only one that also marks the connection as a sign-in, under the
         // identity's lock and only when no other member holds it.
-        (new OAuthIdentity())->bindLink(
+        $newlyASignIn = (new OAuthIdentity())->bindLink(
             $userId,
             'github',
             (string) (int) $githubData['id'],
@@ -123,6 +124,15 @@ class GitHubVerificationService {
                 $this->repository->saveConnection($userId, $githubData, $accessToken);
             }
         );
+        if ($newlyASignIn) {
+            // Members are told when a sign-in method is added. Best effort:
+            // a failed mail never undoes or blocks the connection.
+            try {
+                AccountSecurityMailer::signInMethodAdded($userId, 'github', true);
+            } catch (\Throwable $e) {
+                // counted by the mailer when it can be; the connection stands
+            }
+        }
 
         // Calculate and store trust scores
         $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);

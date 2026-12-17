@@ -595,3 +595,47 @@ namespace {
         }
     }
 }
+
+namespace BCC\Core\Observability {
+    if (!class_exists(DegradationMetrics::class, false)) {
+        final class DegradationMetrics
+        {
+            public static function record(string $subsystem, string $event = 'activation'): void
+            {
+                $GLOBALS['__bcc_ph']['metrics'][] = $subsystem . ':' . $event;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Security {
+    if (!class_exists(IpResolver::class, false)) {
+        final class IpResolver
+        {
+            public static function getClientIp(): string
+            {
+                return '203.0.113.9';
+            }
+        }
+    }
+}
+
+namespace {
+    if (!function_exists('wp_mail')) {
+        /**
+         * The account-security mails (AccountSecurityMailer), recorded in
+         * `security_mail`; `wp_mail_fail` makes the send fail, `wp_mail_throws`
+         * makes it throw.
+         *
+         * @param array<int, string>|string $headers
+         */
+        function wp_mail(string $to, string $subject, string $body, $headers = []): bool
+        {
+            if (!empty($GLOBALS['__bcc_ph']['wp_mail_throws'])) {
+                throw new \RuntimeException('mailer misconfigured');
+            }
+            $GLOBALS['__bcc_ph']['security_mail'][] = ['to' => $to, 'subject' => $subject, 'body' => $body];
+            return empty($GLOBALS['__bcc_ph']['wp_mail_fail']);
+        }
+    }
+}

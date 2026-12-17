@@ -70,9 +70,9 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             public function __call(string $name, array $args): mixed
             {
                 $this->calls[] = $name;
-                // No other member holds the identity; writes succeed.
+                // No other member holds the identity (unless a test says so); writes succeed.
                 return match ($name) {
-                    'get_col' => [],
+                    'get_col' => $GLOBALS['__bcc_ph']['conn_holders'] ?? [],
                     'query'   => 1,
                     default   => null,
                 };
@@ -259,6 +259,128 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         $locks = $GLOBALS['__bcc_ph']['locks'];
         self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[0]);
         self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[1]);
+    }
+
+    // ── members are told when a connection becomes a sign-in method ──────
+
+    /** @return list<array{to: string, subject: string, body: string}> */
+    private static function securityMail(): array
+    {
+        return $GLOBALS['__bcc_ph']['security_mail'] ?? [];
+    }
+
+    private function proven(): void
+    {
+        $GLOBALS['__bcc_ph']['meta'][self::USER]['_bcc_email_verified'] = '1';
+    }
+
+    private function bindGitHub(): void
+    {
+        try {
+            $this->gitHubService($events)->bind(self::USER, self::gitHubParked());
+        } catch (\LogicException $e) {
+            self::assertSame('stop-after-marker', $e->getMessage());
+        }
+    }
+
+    public function testAGitHubConnectThatBecomesASignInTellsTheMemberOnce(): void
+    {
+        $this->proven();
+
+        $this->bindGitHub();
+
+        self::assertCount(1, self::securityMail());
+        $mail = self::securityMail()[0];
+        self::assertSame('m@example.test', $mail['to']);
+        self::assertStringContainsString('sign in with GitHub', $mail['body']);
+        self::assertStringContainsString('remove the connection in your account settings', $mail['body'], 'Connect has a setting to remove it under');
+        self::assertStringNotContainsString('4242', $mail['body']);
+    }
+
+    public function testAnXConnectTellsTheMemberWithTheXName(): void
+    {
+        $this->proven();
+        $svc = $this->xService($saved, throwAfterSave: false);
+        try {
+            $svc->bind(self::USER, [
+                'access_token' => 'a', 'refresh_token' => 'r', 'expires_in' => 7200,
+                'profile'      => ['id' => '123456', 'username' => 'alice'],
+            ]);
+        } catch (\Throwable $e) {
+            // The score stage needs more than this double.
+        }
+
+        self::assertCount(1, self::securityMail());
+        self::assertStringContainsString('sign in with X was just added', self::securityMail()[0]['body']);
+    }
+
+    public function testARepeatConnectOfAnIdentityAlreadyBoundSendsNothing(): void
+    {
+        $this->proven();
+        $GLOBALS['__bcc_ph']['conn_holders'] = [self::USER]; // already bound to this member
+
+        $this->bindGitHub();
+
+        self::assertSame([], self::securityMail());
+        self::assertCount(1, self::markerWrites('github'), 'the connection is still saved and marked');
+    }
+
+    public function testAConnectOfAnIdentityAlreadyLinkedBySignInSendsNothing(): void
+    {
+        $this->proven();
+        $GLOBALS['__bcc_ph']['meta'][self::USER]['_bcc_oauth_github'] = '4242'; // linked at an earlier sign-in
+
+        $this->bindGitHub();
+
+        self::assertSame([], self::securityMail(), 'it already was a way to sign in');
+    }
+
+    public function testAnUnprovenOrPlaceholderAddressIsToldNothing(): void
+    {
+        // The address is not proven.
+        $this->bindGitHub();
+        self::assertSame([], self::securityMail());
+
+        // Proven, but the wallet placeholder.
+        $this->proven();
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = 'wallet_1@noreply.bcc.local';
+        $this->bindGitHub();
+        self::assertSame([], self::securityMail());
+    }
+
+    public function testAFailingMailerLeavesTheConnectAndItsMarkerIntact(): void
+    {
+        $this->proven();
+        $GLOBALS['__bcc_ph']['wp_mail_throws'] = true;
+
+        $this->bindGitHub();
+
+        self::assertSame([[self::USER, '_bcc_oauth_link_bound_github', '4242']], self::markerWrites('github'));
+        self::assertSame([], self::securityMail());
+    }
+
+    public function testAFailedSaveSendsNothing(): void
+    {
+        $this->proven();
+        try {
+            $this->gitHubService($events, failSave: true)->bind(self::USER, self::gitHubParked());
+        } catch (\RuntimeException $e) {
+            // expected
+        }
+
+        self::assertSame([], self::securityMail());
+    }
+
+    public function testARefreshSendsNothing(): void
+    {
+        $this->proven();
+        try {
+            $this->gitHubService($events)->refresh(self::USER);
+        } catch (\LogicException $e) {
+            // stop-after-marker
+        }
+
+        self::assertSame([], self::securityMail());
     }
 
     public function testAFailedSaveWritesNoMarkerAndReleasesTheLock(): void

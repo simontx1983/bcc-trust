@@ -15,6 +15,7 @@ use Exception;
 use BCC\Trust\Core\DTO\XConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\XRepository;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
@@ -263,7 +264,7 @@ class XVerificationService {
         // The guarded step is the only one that also marks the connection as
         // a sign-in (see OAuthIdentity::bindLink()). The sign-in name of X is
         // `twitter`.
-        (new OAuthIdentity())->bindLink(
+        $newlyASignIn = (new OAuthIdentity())->bindLink(
             $userId,
             'twitter',
             (string) $xData['id'],
@@ -277,6 +278,15 @@ class XVerificationService {
                 );
             }
         );
+        if ($newlyASignIn) {
+            // Members are told when a sign-in method is added. Best effort:
+            // a failed mail never undoes or blocks the connection.
+            try {
+                AccountSecurityMailer::signInMethodAdded($userId, 'twitter', true);
+            } catch (\Throwable $e) {
+                // counted by the mailer when it can be; the connection stands
+            }
+        }
 
         // Calculate and store trust scores
         $trustBoost     = $this->scoreService->calculateTrustBoost($xData);

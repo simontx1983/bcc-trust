@@ -284,6 +284,25 @@ final class OAuthIdentityIntegrationTest extends TestCase
         self::assertSame([self::A], $this->identity->holders('github', '4242'));
     }
 
+    public function testBindLinkSaysWhetherTheConnectionIsNewlyASignInMethod(): void
+    {
+        self::assertTrue(
+            $this->identity->bindLink(self::A, 'github', '4242', fn () => $this->saveGitHub(self::A, 4242)),
+            'the first bind makes it a way to sign in'
+        );
+        self::assertFalse(
+            $this->identity->bindLink(self::A, 'github', '4242', fn () => $this->saveGitHub(self::A, 4242)),
+            'a repeat of the same identity is not new'
+        );
+    }
+
+    public function testBindLinkIsNotNewWhenTheMemberAlreadySignsInWithTheIdentity(): void
+    {
+        $this->link(self::A, 'github', '4242');
+
+        self::assertFalse($this->identity->bindLink(self::A, 'github', '4242', fn () => $this->saveGitHub(self::A, 4242)));
+    }
+
     public function testAFailedSaveWritesNoMarkerAndReleasesTheLock(): void
     {
         try {

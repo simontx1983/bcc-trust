@@ -585,6 +585,83 @@ final class AccountPreHijackTest extends TestCase
         self::assertCount(1, self::audits('oauth_identity_ambiguous'));
     }
 
+    // ── members are told when a sign-in method is added ─────────────────
+
+    /** @return list<array{to: string, subject: string, body: string}> */
+    private static function securityMail(): array
+    {
+        return $GLOBALS['__bcc_ph']['security_mail'] ?? [];
+    }
+
+    public function testTheFirstLinkByEmailTellsTheMemberOnce(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+
+        self::assertSame(200, self::signInRes('github', '4242', 'o@example.test', true)->get_status());
+
+        self::assertCount(1, self::securityMail());
+        $mail = self::securityMail()[0];
+        self::assertSame('o@example.test', $mail['to']);
+        self::assertStringContainsString('A new way to sign in was added to your account', $mail['subject']);
+        self::assertStringContainsString('sign in with GitHub', $mail['body']);
+        self::assertStringNotContainsString('remove the connection', $mail['body'], 'an email-match link has no setting to remove it under');
+        self::assertStringNotContainsString('4242', $mail['body'], 'no provider account id');
+    }
+
+    public function testAPlainSignInWithAnExistingLinkSendsNothing(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::link(self::OWNER, 'github', '4242');
+
+        self::signInRes('github', '4242', 'o@example.test', true);
+        self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertSame([], self::securityMail());
+    }
+
+    public function testASecondSignInAfterTheFirstLinkSendsNoSecondMail(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+
+        self::signInRes('github', '4242', 'o@example.test', true);
+        self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertCount(1, self::securityMail());
+    }
+
+    public function testNothingIsSentWhenTheLinkIsRefused(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '0');
+        self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_rows'] = [self::OWNER];
+        self::signInRes('github', '4242', 'a@example.test', true);
+
+        self::assertSame([], self::securityMail());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function mailerFailures(): array
+    {
+        return ['send fails' => ['wp_mail_fail'], 'mailer throws' => ['wp_mail_throws']];
+    }
+
+    #[DataProvider('mailerFailures')]
+    public function testAFailingMailerLeavesTheSignInAndTheLinkIntact(string $failure): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        $GLOBALS['__bcc_ph'][$failure] = true;
+
+        $res = self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertSame(200, $res->get_status());
+        $data = $res->get_data();
+        self::assertIsArray($data);
+        self::assertNotEmpty($data['data']['token']);
+        self::assertSame('4242', self::linkOf(self::OWNER, 'github'));
+    }
+
     public function testTheEmailLinkLooksAgainInsideTheIdentityLock(): void
     {
         self::addUser(self::OWNER, 'o@example.test', '1');

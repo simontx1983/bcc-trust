@@ -178,22 +178,28 @@ final class OAuthIdentity
      * make one count for sign-in.
      *
      * @param callable():void $save writes the connection row; throws when it cannot
+     * @return bool true when this made the member's account newly reachable
+     *         through the provider account (they did not hold it before), the
+     *         moment to tell them; false for a repeat of one already held
      * @throws OAuthLinkException UNAVAILABLE when the lock cannot be taken
      * @throws AccountAlreadyLinkedException when another member holds the identity
      */
-    public function bindLink(int $userId, string $provider, string $providerId, callable $save): void
+    public function bindLink(int $userId, string $provider, string $providerId, callable $save): bool
     {
         if (!self::acquire($provider, $providerId)) {
             throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
         }
         try {
-            foreach ($this->holders($provider, $providerId) as $holder) {
+            $holders = $this->holders($provider, $providerId);
+            foreach ($holders as $holder) {
                 if ($holder !== $userId) {
                     throw new AccountAlreadyLinkedException('This account is already linked to another user.');
                 }
             }
             $save();
             $this->repository->setBound($userId, $provider, $providerId);
+
+            return $holders === [];
         } finally {
             self::release($provider, $providerId);
         }

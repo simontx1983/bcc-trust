@@ -21,6 +21,7 @@ namespace BCC\Trust\Core\REST\Auth;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Services\OAuthIdentity;
@@ -335,6 +336,15 @@ final class OAuthController
                     // above) do not reach this branch, so only the first link
                     // revokes.
                     JwtToken::revokeAllForUser($userId);
+                    // Members are told when a sign-in method is added. This
+                    // link has no setting to remove it under, so the notice
+                    // omits that step. Best effort: a failed mail never
+                    // blocks the sign-in.
+                    try {
+                        AccountSecurityMailer::signInMethodAdded($userId, $provider, false);
+                    } catch (\Throwable $e) {
+                        // counted by the mailer when it can be; the sign-in stands
+                    }
                 }
             }
         }
