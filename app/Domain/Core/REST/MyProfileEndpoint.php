@@ -48,6 +48,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Media\ImageNormaliser;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
 use WP_REST_Request;
@@ -680,6 +681,18 @@ final class MyProfileEndpoint
             return ApiResponse::error(
                 'bcc_invalid_request',
                 'Image dimensions are too large. Please upload a smaller image.',
+                422
+            );
+        }
+
+        // Turn the picture upright and drop its embedded metadata, in place,
+        // before PeepSo stores it. The temp file stays an upload, so the
+        // move that follows still works. Fails closed: a picture that cannot
+        // be cleaned is refused.
+        if (!class_exists(ImageNormaliser::class) || !ImageNormaliser::normalise($file['tmp_name'])) {
+            return ApiResponse::error(
+                'bcc_invalid_request',
+                'Could not read the image. Please upload a valid JPEG, PNG, or WebP.',
                 422
             );
         }
