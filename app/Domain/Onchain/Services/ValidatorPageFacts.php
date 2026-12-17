@@ -8,6 +8,7 @@ use BCC\Trust\Core\Support\CacheGeneration;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorPeerRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
@@ -30,6 +31,12 @@ if (!defined('ABSPATH')) {
  * validators read `unknown`, and that is the chain's state, not a verdict
  * on them.
  *
+ * ── Stopped networks ─────────────────────────────────────────────────────
+ * A validator on a network in {@see StoppedNetworks} names that network
+ * (from the list, even where its chain row is missing), says why it stopped,
+ * and carries no chain figures and no neighbours. A stopped row is never
+ * listed on another page.
+ *
  * ── Failed reads ─────────────────────────────────────────────────────────
  * A failed read leaves its fact out: `chain_context` null, `neighbours` and
  * `also_listed` empty. Nothing is guessed, and nothing is cached.
@@ -45,7 +52,8 @@ if (!defined('ABSPATH')) {
  * @phpstan-type ChainContext array{active_count: int, median_commission: float|null, median_delegators: int|null}
  * @phpstan-type Neighbour array{name: string, rank: int, url: string}
  * @phpstan-type Listed array{chain: ChainRef, name: string, rank: int|null, url: string}
- * @phpstan-type Facts array{chain: ChainRef|null, chain_context: ChainContext|null, neighbours: list<Neighbour>, also_listed: list<Listed>}
+ * @phpstan-type Stopped array{reason: string, year: int|null}
+ * @phpstan-type Facts array{chain: ChainRef|null, chain_stopped: Stopped|null, chain_context: ChainContext|null, neighbours: list<Neighbour>, also_listed: list<Listed>}
  * @phpstan-type ShownRow array{id: int, name: string, rank: int|null, commission: float|null}
  *
  * @package BCC\Trust\Onchain\Services
@@ -73,7 +81,7 @@ final class ValidatorPageFacts
      */
     public static function forValidator(int $validatorId): array
     {
-        $empty = ['chain' => null, 'chain_context' => null, 'neighbours' => [], 'also_listed' => []];
+        $empty = ['chain' => null, 'chain_stopped' => null, 'chain_context' => null, 'neighbours' => [], 'also_listed' => []];
 
         try {
             $self = ValidatorPeerRepository::findOne($validatorId);
@@ -92,7 +100,11 @@ final class ValidatorPageFacts
         $out = $empty;
         $out['chain'] = $chain;
 
-        if ($chain !== null) {
+        $stopped = StoppedNetworks::forOperator((string) ($self->operator_address ?? ''));
+        if ($stopped !== null) {
+            $out['chain']         = ['slug' => $stopped['slug'], 'name' => $stopped['name']];
+            $out['chain_stopped'] = ['reason' => $stopped['reason'], 'year' => $stopped['year']];
+        } elseif ($chain !== null) {
             $rows = self::shownRowsOnChain($chainId);
             if ($rows !== null) {
                 $out['chain_context'] = self::chainContext($rows);
@@ -302,6 +314,10 @@ final class ValidatorPageFacts
 
         $same = [];
         foreach ($raw as $row) {
+            // A stopped network is not somewhere the operator is now.
+            if (StoppedNetworks::isStoppedSlug((string) $row->chain_slug)) {
+                continue;
+            }
             // The database compares names loosely (case, accents). A match
             // here is the same name, case aside, and the identical code.
             if (mb_strtolower(trim((string) $row->moniker)) !== mb_strtolower($moniker)

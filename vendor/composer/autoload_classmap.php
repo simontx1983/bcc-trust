@@ -667,6 +667,7 @@ return array(
     'BCC\\Trust\\Onchain\\Support\\SolanaEndpoints' => $baseDir . '/app/Domain/Onchain/Support/SolanaEndpoints.php',
     'BCC\\Trust\\Onchain\\Support\\SolanaValidatorNames' => $baseDir . '/app/Domain/Onchain/Support/SolanaValidatorNames.php',
     'BCC\\Trust\\Onchain\\Support\\StakeAmount' => $baseDir . '/app/Domain/Onchain/Support/StakeAmount.php',
+    'BCC\\Trust\\Onchain\\Support\\StoppedNetworks' => $baseDir . '/app/Domain/Onchain/Support/StoppedNetworks.php',
     'BCC\\Trust\\Onchain\\Support\\ValidatorIndexCleanRuns' => $baseDir . '/app/Domain/Onchain/Support/ValidatorIndexCleanRuns.php',
     'BCC\\Trust\\Onchain\\Support\\ValidatorSignalsComposer' => $baseDir . '/app/Domain/Onchain/Support/ValidatorSignalsComposer.php',
     'BCC\\Trust\\Onchain\\Support\\ValidatorStatusProjection' => $baseDir . '/app/Domain/Onchain/Support/ValidatorStatusProjection.php',

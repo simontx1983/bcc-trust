@@ -26,8 +26,13 @@ if (!defined('ABSPATH')) {
  * because they are only written on rows the index returns. An `inactive` or
  * `jailed` validator has no rank either: only the active set is ranked.
  *
+ * A row on a stopped network ({@see StoppedNetworks}) has no current figures
+ * at all: status `unknown`, and uptime, commission, rank, stake and delegator
+ * count null.
+ *
  * @phpstan-type SignalsRow object{
  *     status: string,
+ *     chain_slug?: string|null,
  *     chain_id: int|numeric-string,
  *     last_indexed_at: string|null,
  *     uptime_30d: string|null,
@@ -75,6 +80,13 @@ final class ValidatorSignalsComposer
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
 
         $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
+
+        // A stopped network's stored rates are not current either.
+        if (StoppedNetworks::isStoppedRow($row)) {
+            $hidden = true;
+            $comm   = null;
+            $signed = ['percent' => null, 'window_blocks' => null, 'missed_blocks' => null];
+        }
 
         // An `inactive` or `jailed` validator is shown without a rank,
         // whatever its row holds. A stored `unknown` does not say it left the

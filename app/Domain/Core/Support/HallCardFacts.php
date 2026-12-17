@@ -19,6 +19,7 @@ namespace BCC\Trust\Core\Support;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -59,13 +60,14 @@ final class HallCardFacts {
 
     /**
      * The chain's validator count, or null when it is unknown (the counts
-     * could not be read, or the chain no longer resolves). A chain with no
-     * validators is a real 0.
+     * could not be read, or the chain no longer resolves) or the network has
+     * stopped (what is stored is not current). A chain with no validators is
+     * a real 0.
      *
      * @param array<int, ValidatorCountByChain>|null $counts
      */
     private static function validatorCount(?array $counts, ?string $chainSlug): ?int {
-        if ($counts === null || $chainSlug === null || $chainSlug === '') {
+        if ($counts === null || $chainSlug === null || $chainSlug === '' || StoppedNetworks::isStoppedSlug($chainSlug)) {
             return null;
         }
         $chainId = ChainRepository::resolveIdAnyState($chainSlug);

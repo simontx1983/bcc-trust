@@ -66,6 +66,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageFacts;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
@@ -619,8 +620,13 @@ final class CardViewService
         // PublicIndexRepository::pageIsIndexable().
         if ($prefetched === null) {
             if ($kind === 'validator') {
-                $facts                  = ValidatorPageFacts::forValidator((int) ($chainRows[0]->validator_id ?? 0));
+                // A page whose chain row is missing has no chain rows; its own
+                // validator still says which network it was on.
+                $validatorId            = (int) ($chainRows[0]->validator_id
+                    ?? get_post_meta($pageId, '_bcc_onchain_validator_id', true));
+                $facts                  = ValidatorPageFacts::forValidator($validatorId);
                 $card['chain']          = $facts['chain'];
+                $card['chain_stopped']  = $facts['chain_stopped'];
                 $card['chain_context']  = $facts['chain_context'];
                 $card['neighbours']     = $facts['neighbours'];
                 $card['also_listed']    = $facts['also_listed'];
@@ -1735,7 +1741,9 @@ final class CardViewService
         $row = $validatorRows !== null
             ? ($validatorRows[0] ?? null)
             : ValidatorRepository::findFirstByPageId($pageId);
-        if ($row === null) {
+        // Nothing is offered on a stopped network: no wallet can be linked on
+        // one. Staff can still verify an operator by hand.
+        if ($row === null || StoppedNetworks::isStoppedRow($row)) {
             return null;
         }
         $support = ValidatorClaimSupport::assess(

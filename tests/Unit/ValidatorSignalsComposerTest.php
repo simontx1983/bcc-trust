@@ -96,6 +96,20 @@ final class ValidatorSignalsComposerTest extends TestCase
         ], ValidatorSignalsComposer::compose(self::row()));
     }
 
+    /** ⭐ A stopped network has no current figures, however fresh its row looks. */
+    public function testAStoppedNetworksRowSendsNoFigures(): void
+    {
+        foreach ([['chain_slug' => 'kujira'], ['operator_address' => 'starsvaloper1abc']] as $stopped) {
+            $s = ValidatorSignalsComposer::compose(self::row($stopped));
+
+            self::assertSame('unknown', $s['status']);
+            foreach (['uptime_30d', 'commission_rate', 'voting_power_rank', 'total_stake', 'self_stake', 'delegator_count'] as $figure) {
+                self::assertNull($s[$figure], $figure);
+            }
+            self::assertSame(0, $s['jailed_count'], 'past jailings are history, not a current figure');
+        }
+    }
+
     /** ⭐ A stale chain reads `unknown` and its rank, stake and delegators are withheld. */
     public function testAStaleChainHidesTheStoredRow(): void
     {

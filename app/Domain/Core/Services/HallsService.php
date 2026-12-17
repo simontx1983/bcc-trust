@@ -39,6 +39,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
@@ -89,7 +90,7 @@ final class HallsService
      *     hall_kind: 'chain'|'topic'|null,
      *     topic: array{slug: string, label: string}|null,
      *     member_count: int,
-     *     validator_count: int,
+     *     validator_count: int|null,
      *     collection_count: int,
      *     viewer_membership: array{is_member: bool, is_primary: bool, joined_at: string|null}|null,
      *     links: array{self: string},
@@ -127,7 +128,7 @@ final class HallsService
                 'hall_kind'         => $kindFacts[$groupId]['hall_kind'] ?? null,
                 'topic'             => $kindFacts[$groupId]['topic'] ?? null,
                 'member_count'      => (int) $row->member_count,
-                'validator_count'   => (int) ($contentCounts[$groupId]['validators'] ?? 0),
+                'validator_count'   => self::validatorCountFor($chainSlugs[$groupId] ?? null, $contentCounts[$groupId] ?? null),
                 'collection_count'  => (int) ($contentCounts[$groupId]['collections'] ?? 0),
                 'viewer_membership' => $this->renderViewerMembership(
                     $viewerId,
@@ -256,7 +257,7 @@ final class HallsService
      *   hall_kind: 'chain'|'topic'|null,
      *   topic: array{slug: string, label: string}|null,
      *   member_count: int,
-     *   validator_count: int,
+     *   validator_count: int|null,
      *   collection_count: int,
      *   validators: list<array{id: int, moniker: string, logo_url: string|null, total_stake: string|null, delegator_count: int|null, uptime_30d: string|null, voting_power_rank: int|null, commission_rate: string|null}>,
      *   collections: list<array{id: int, name: string|null, image_url: string|null, image_fallback_url: string|null, contract_address: string}>,
@@ -290,7 +291,7 @@ final class HallsService
             'hall_kind'         => $kindFacts[$groupId]['hall_kind'] ?? null,
             'topic'             => $kindFacts[$groupId]['topic'] ?? null,
             'member_count'      => (int) $row->member_count,
-            'validator_count'   => (int) ($contentCounts[$groupId]['validators'] ?? 0),
+            'validator_count'   => self::validatorCountFor($chainSlug, $contentCounts[$groupId] ?? null),
             'collection_count'  => (int) ($contentCounts[$groupId]['collections'] ?? 0),
             'validators'        => $preview['validators'],
             'collections'       => $preview['collections'],
@@ -428,12 +429,28 @@ final class HallsService
         }
 
         // Ordered by total_stake DESC in the repository — the "who secures
-        // this chain" question a newcomer actually has.
+        // this chain" question a newcomer actually has. Nobody secures a
+        // stopped network, so it previews no validators.
         return self::previewFromRows(
-            self::previewValidatorRows($chainId),
+            StoppedNetworks::isStoppedSlug($chainSlug) ? [] : self::previewValidatorRows($chainId),
             CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT),
             (string) (ChainRepository::getById($chainId)->chain_type ?? '')
         );
+    }
+
+    /**
+     * A Hall's validator count: null for a stopped network, whose stored rows
+     * are not current; otherwise the chain's count, 0 when it has none.
+     *
+     * @param array{validators: int, collections: int}|null $counts
+     */
+    private static function validatorCountFor(?string $chainSlug, ?array $counts): ?int
+    {
+        if (StoppedNetworks::isStoppedSlug($chainSlug)) {
+            return null;
+        }
+
+        return (int) ($counts['validators'] ?? 0);
     }
 
     /**

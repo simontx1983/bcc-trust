@@ -209,15 +209,31 @@ final class ValidatorPageOperatorAuthority
      */
     public static function isValidatorPage(int $pageId): bool
     {
-        $post = get_post($pageId);
-        if (!$post instanceof \WP_Post
-            || $post->post_type !== self::PAGE_POST_TYPE
-            || $post->post_status !== 'publish'
-        ) {
-            return false;
-        }
+        return self::isPublishedPage($pageId)
+            && \BCC\Trust\Onchain\Repositories\ValidatorRepository::findFirstByPageId($pageId) !== null;
+    }
 
-        return \BCC\Trust\Onchain\Repositories\ValidatorRepository::findFirstByPageId($pageId) !== null;
+    /**
+     * May the public read what was written on this page? A published
+     * `peepso-page` a validator row binds to, even when that validator's
+     * chain record is gone, so a removed network's page keeps its posts.
+     *
+     * ⚠ READING ONLY. Posting and review replies use
+     * {@see isValidatorPage()}, which requires the chain record.
+     */
+    public static function servesPagePosts(int $pageId): bool
+    {
+        return self::isPublishedPage($pageId)
+            && \BCC\Trust\Onchain\Repositories\ValidatorRepository::isBoundToPage($pageId);
+    }
+
+    private static function isPublishedPage(int $pageId): bool
+    {
+        $post = get_post($pageId);
+
+        return $post instanceof \WP_Post
+            && $post->post_type === self::PAGE_POST_TYPE
+            && $post->post_status === 'publish';
     }
 
     /**

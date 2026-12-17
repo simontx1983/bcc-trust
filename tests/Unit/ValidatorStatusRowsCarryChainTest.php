@@ -53,6 +53,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'delegator_count' => '12',
                 'native_token'    => 'atom',
                 'chain_name'      => 'Cosmos Hub',
+                'chain_slug'      => 'cosmos',
                 'chain_id'        => '7',
                 'page_slug'       => null,
                 'page_title'      => null,

@@ -79,11 +79,17 @@ final class CosmosUptimeWindowTest extends TestCase
      * @param array{code: int, body: string} $params
      * @param array{code: int, body: string} $signing
      */
-    private function arm(array $params, array $signing, string $status = 'BOND_STATUS_BONDED', bool $jailed = false): void
-    {
+    private function arm(
+        array $params,
+        array $signing,
+        string $status = 'BOND_STATUS_BONDED',
+        bool $jailed = false,
+        string $operator = self::VALOPER,
+        ?string $consensusKey = null
+    ): void {
         $validator = [
-            'operator_address' => self::VALOPER,
-            'consensus_pubkey' => ['key' => base64_encode(str_repeat('k', 32))],
+            'operator_address' => $operator,
+            'consensus_pubkey' => ['key' => $consensusKey ?? base64_encode(str_repeat('k', 32))],
             'tokens'           => '1000000000',
             'status'           => $status,
             'jailed'           => $jailed,
@@ -94,7 +100,7 @@ final class CosmosUptimeWindowTest extends TestCase
         \BccWire::$routes = [
             ['/slashing/v1beta1/params', $params],
             ['/slashing/v1beta1/signing_infos/', $signing],
-            ['/validators/' . self::VALOPER, self::ok(['validator' => $validator])],
+            ['/validators/' . $operator, self::ok(['validator' => $validator])],
             ['/cosmos/staking/v1beta1/validators?', self::ok([
                 'validators' => $status === 'BOND_STATUS_BONDED' && !$jailed ? [$validator] : [],
                 'pagination' => ['next_key' => null],
@@ -141,6 +147,37 @@ final class CosmosUptimeWindowTest extends TestCase
         self::assertSame(80000, $out['uptime_window_blocks']);
         self::assertSame(20000, $out['uptime_missed_blocks']);
         self::assertTrue($out['uptime_read']);
+    }
+
+    // A Cronos POS validator as its public LCD gave it, and the consensus and
+    // account addresses that LCD answered for.
+    private const CRO_OPERATOR  = 'crocncl1qvhu7slzcdf3rer07y3au2xwxkwugr77xsylxv';
+    private const CRO_KEY       = 'HEE3jCwlaosm0iKqO2zYewI4ZC9acNYn6WUKzTag4wg=';
+    private const CRO_CONSENSUS = 'crocnclcons16akkp0c6j4xds26v6n53k954fy0qtfwrd9ty7c';
+    private const CRO_ACCOUNT   = 'cro1qvhu7slzcdf3rer07y3au2xwxkwugr779a8kys';
+
+    public function testACronosValidatorIsReadUnderItsOwnPrefixes(): void
+    {
+        $this->arm(self::params('5000'), self::signing('23228222', '5'), operator: self::CRO_OPERATOR, consensusKey: self::CRO_KEY);
+
+        // No stored row, so its self-delegation is read too.
+        $out = $this->fetcher()->enrich_validator(self::CRO_OPERATOR, null);
+
+        self::assertSame(99.9, $out['uptime_30d']);
+        self::assertSame(1, $this->requests('/signing_infos/' . self::CRO_CONSENSUS));
+        self::assertSame(1, $this->requests('/delegations/' . self::CRO_ACCOUNT), 'its own stake, read from its account');
+    }
+
+    public function testAnUnlistedOperatorPrefixIsNotGuessed(): void
+    {
+        $operator = \BCC\Core\Crypto\Bech32::encode('abcncl', str_repeat('a', 20));
+        $this->arm(self::params('5000'), self::signing('23228222', '5'), operator: $operator, consensusKey: self::CRO_KEY);
+
+        $out = $this->fetcher()->enrich_validator($operator, $this->row(null));
+
+        self::assertNotLearned($out);
+        self::assertSame(0, $this->requests('/signing_infos/'));
+        self::assertNull($this->fetcher()->valoperToAccountAddress($operator));
     }
 
     public function testAValidatorThatHasNotCoveredTheWindowIsMeasuredOverItsBlocks(): void
