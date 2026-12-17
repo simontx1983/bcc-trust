@@ -431,6 +431,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\PeepSoFriendGate' => $baseDir . '/app/Domain/Core/Support/PeepSoFriendGate.php',
     'BCC\\Trust\\Core\\Support\\PeepSoNameParts' => $baseDir . '/app/Domain/Core/Support/PeepSoNameParts.php',
     'BCC\\Trust\\Core\\Support\\Permission' => $baseDir . '/app/Domain/Core/Support/Permission.php',
+    'BCC\\Trust\\Core\\Support\\PlainTextFields' => $baseDir . '/app/Domain/Core/Support/PlainTextFields.php',
     'BCC\\Trust\\Core\\Support\\PostReachDisclosure' => $baseDir . '/app/Domain/Core/Support/PostReachDisclosure.php',
     'BCC\\Trust\\Core\\Support\\PrivacySettings' => $baseDir . '/app/Domain/Core/Support/PrivacySettings.php',
     'BCC\\Trust\\Core\\Support\\ProfileAccess' => $baseDir . '/app/Domain/Core/Support/ProfileAccess.php',
