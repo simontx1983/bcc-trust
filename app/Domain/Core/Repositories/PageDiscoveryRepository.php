@@ -146,6 +146,10 @@ final class PageDiscoveryRepository
      * the one rule behind the `status` filter and the active-first key
      * ({@see self::networkActiveSql()}).
      *
+     * A validator on a stopped network ({@see \BCC\Trust\Onchain\Support\StoppedNetworks})
+     * never counts, whatever its stored status: its card has no current
+     * figures and reads `unknown` (ValidatorSignalsComposer::compose()).
+     *
      * F-584: a stored status counts only on a chain still answering
      * ($chainIds, from ValidatorStatusProjection); on any other chain it
      * reads `unknown`, which no filter value selects. No current chain
@@ -195,7 +199,8 @@ final class PageDiscoveryRepository
             : '(' . implode(' OR ', $inTerm !== null ? array_merge([$inTerm], $pairTerms) : $pairTerms) . ')';
         $params = array_merge($params, $plain, $pairParams);
 
-        return $sql;
+        // The stopped-network term has no placeholders, so the order above holds.
+        return 'NOT ' . \BCC\Trust\Onchain\Support\StoppedNetworks::stoppedSql("{$alias}.operator_address") . ' AND ' . $sql;
     }
 
     /**
@@ -209,7 +214,8 @@ final class PageDiscoveryRepository
      * orders inside each half.
      *
      * The rule is the `status` filter's own for `active` (a stored `active`
-     * row on a current chain, past the unseen cutoff), through
+     * row on a current chain, past the unseen cutoff, not on a stopped
+     * network), through
      * shownStatusChainSql(): one definition, no second copy.
      *
      * With the validator join present ($joined, the chain filter) the key

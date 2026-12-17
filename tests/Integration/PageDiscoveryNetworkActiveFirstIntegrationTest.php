@@ -8,6 +8,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -37,6 +38,8 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
     private const HIGH = 995199;
 
     private const ADDRESS = 'cosmosvaloper1netactfx';
+    /** An operator prefix of a stopped network (StoppedNetworks), so the row's card reads `unknown`. */
+    private const STOPPED_ADDRESS = 'kujiravaloper1netactfx';
     private const SEARCH  = 'NetActFixture';
 
     private const CUTOFF = '2026-06-01 00:00:00';
@@ -46,7 +49,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
     /** @var array<string, int> label => page id */
     private array $ids = [];
 
-    /** @var array<string, array{status: string, chain: string, indexed: string}> label => validator fixture */
+    /** @var array<string, array{status: string, chain: string, indexed: string, stopped: bool}> label => validator fixture */
     private array $validators = [];
 
     private int $current = 0;
@@ -110,7 +113,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         self::assertSame($lead, array_slice($order, 0, count($lead)), 'exactly the pages the card shows active lead');
         self::assertEqualsCanonicalizing(['active_quiet', 'active_scored', 'duplicate_meta', 'two_active'], $lead, 'precondition: the fixture has these four');
 
-        foreach (['unseen_active', 'stale_chain_active', 'unknown', 'inactive', 'locked_claimed', 'no_validator'] as $label) {
+        foreach (['unseen_active', 'stale_chain_active', 'stopped_active', 'unknown', 'inactive', 'locked_claimed', 'no_validator'] as $label) {
             self::assertFalse($this->showsActive($label), "{$label}: precondition, the card does not show it active");
         }
     }
@@ -123,6 +126,39 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
 
         self::assertGreaterThan($last, array_search('unseen_active', $order, true), 'stored active, no longer listed by its chain');
         self::assertGreaterThan($last, array_search('stale_chain_active', $order, true), 'stored active, on a chain that stopped answering');
+    }
+
+    /**
+     * A row stored `active` on a current chain, but on a stopped network: its
+     * card reads `unknown`, so it does not lead, however much activity its page has.
+     */
+    public function testAStoppedNetworkRowStoredActiveDoesNotLead(): void
+    {
+        $order = $this->labels(self::discover($this->inputs()));
+        $last  = max(array_search('active_quiet', $order, true), array_search('active_scored', $order, true), array_search('duplicate_meta', $order, true), array_search('two_active', $order, true));
+
+        self::assertGreaterThan($last, array_search('stopped_active', $order, true), 'behind every page that shows active');
+
+        $filtered = array_values(array_unique($this->labels(self::discover($this->inputs(), 50, 1, 'solana'))));
+        self::assertContains('stopped_active', $filtered, 'precondition: it is in the chain-filtered list');
+        self::assertGreaterThan(
+            max(array_map(static fn (string $l) => array_search($l, $filtered, true), ['active_quiet', 'active_scored', 'duplicate_meta', 'two_active'])),
+            array_search('stopped_active', $filtered, true),
+            'with a chain filter too'
+        );
+    }
+
+    /** The `status` filter agrees with the card: a stopped-network row is not "active". */
+    public function testTheStatusFilterAgreesWithTheCardOnAStoppedNetwork(): void
+    {
+        $active = $this->labels(self::discover($this->inputs(), 50, 1, '', 'active'));
+
+        self::assertNotContains('stopped_active', $active);
+        self::assertEqualsCanonicalizing(
+            array_values(array_filter(array_keys($this->ids), fn (string $l): bool => $this->showsActive($l))),
+            array_values(array_unique($active)),
+            'status=active lists exactly the pages whose card shows active'
+        );
     }
 
     // ── what stays as it was ────────────────────────────────────────────
@@ -175,6 +211,11 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             ['locked_claimed', 'duplicate_meta'],
             $this->labels(self::discover($this->inputs(), 50, 1, '', 'jailed')),
             'status=jailed lists the jailed rows, a page with two validator rows once'
+        );
+        self::assertSame(
+            ['inactive'],
+            $this->labels(self::discover($this->inputs(), 50, 1, '', 'inactive')),
+            'status=inactive is as it was'
         );
     }
 
@@ -239,6 +280,12 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             return false;
         }
 
+        // The card hides a stopped network's row (ValidatorSignalsComposer::compose()),
+        // which the projection alone does not know.
+        if ($v['stopped']) {
+            return false;
+        }
+
         return ValidatorStatusProjection::effective(
             $v['status'],
             $v['chain'] === 'current' ? $this->current : $this->stale,
@@ -281,6 +328,7 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             'active_scored'      => ['active', 'current', self::SEEN, 'Net Epsilon', ['endorsement_count' => 1]],
             'duplicate_meta'     => ['active', 'current', self::SEEN, 'Net Zeta', ['follower_count' => 1]],
             'two_active'         => ['active', 'current', self::SEEN, 'Net Eta', ['follower_count' => 1]],
+            'stopped_active'     => ['active', 'current', self::SEEN, 'Net Theta', ['endorsement_count' => 1, 'follower_count' => 1], self::STOPPED_ADDRESS],
             'no_validator'       => null,
         ];
 
@@ -307,8 +355,12 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
             }
 
             [$status, $chain, $indexed, $moniker] = $def;
-            $this->validators[$label] = ['status' => $status, 'chain' => $chain, 'indexed' => $indexed];
-            $validatorId = $this->insertValidator($id, $chain === 'current' ? $this->current : $this->stale, $status, $indexed, $moniker);
+            $address = $def[5] ?? self::ADDRESS;
+            $this->validators[$label] = [
+                'status' => $status, 'chain' => $chain, 'indexed' => $indexed,
+                'stopped' => StoppedNetworks::forOperator($address . $id) !== null,
+            ];
+            $validatorId = $this->insertValidator($id, $chain === 'current' ? $this->current : $this->stale, $status, $indexed, $moniker, $address);
             self::assertNotFalse($wpdb->insert($wpdb->postmeta, [
                 'post_id' => $id, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $validatorId,
             ]), 'meta fixture: ' . $wpdb->last_error);
@@ -358,12 +410,12 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         }
     }
 
-    private function insertValidator(int $pageId, int $chainId, string $status, string $indexed, string $moniker): int
+    private function insertValidator(int $pageId, int $chainId, string $status, string $indexed, string $moniker, string $address = self::ADDRESS): int
     {
         global $wpdb;
 
         self::assertNotFalse($wpdb->insert(ValidatorRepository::table(), [
-            'operator_address' => self::ADDRESS . $pageId,
+            'operator_address' => $address . $pageId,
             'chain_id'         => $chainId,
             'moniker'          => $moniker,
             'status'           => $status,
@@ -413,7 +465,9 @@ final class PageDiscoveryNetworkActiveFirstIntegrationTest extends TestCase
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id BETWEEN %d AND %d", self::LOW, self::HIGH));
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID BETWEEN %d AND %d", self::LOW, self::HIGH));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . TableRegistry::pageReadModel() . '` WHERE page_id BETWEEN %d AND %d', self::LOW, self::HIGH));
-        $wpdb->query($wpdb->prepare('DELETE FROM `' . ValidatorRepository::table() . '` WHERE operator_address LIKE %s', self::ADDRESS . '%'));
+        foreach ([self::ADDRESS, self::STOPPED_ADDRESS] as $prefix) {
+            $wpdb->query($wpdb->prepare('DELETE FROM `' . ValidatorRepository::table() . '` WHERE operator_address LIKE %s', $prefix . '%'));
+        }
         $wpdb->query($wpdb->prepare(
             "DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE entity_type = 'page' AND entity_id BETWEEN %d AND %d",
             self::LOW, self::HIGH
