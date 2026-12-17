@@ -212,41 +212,51 @@ final class PageDiscoveryRepository
      * row on a current chain, past the unseen cutoff), through
      * shownStatusChainSql(): one definition, no second copy.
      *
-     * With the validator join present ($joined, the chain filter) it reads
-     * that row; otherwise an EXISTS subquery, never a join, so a page with a
-     * duplicate validator meta row is still listed once and a page with none
-     * is not dropped. The COUNT queries never carry it.
+     * With the validator join present ($joined, the chain filter) the key
+     * reads that row and needs no join of its own. Otherwise it LEFT JOINs the
+     * set of active pages, built once as a DISTINCT derived table: one pass
+     * over the validator links instead of a lookup per listed page, a page
+     * with a duplicate validator meta row is still listed once, and a page
+     * with none is not dropped. The COUNT queries never carry it.
      *
-     * Appends its placeholders' values to $params in the order they appear.
+     * The join's placeholders bind where the join sits in the statement, in
+     * $joinParams; the key's own, if any, in $keyParams.
      *
      * @param bool $joined whether the statement already joins the page's validator row as `v_chain`
      * @param array<int, int|string> $chainIds the chains whose validator status is current
      * @param array<int, string> $cutoffs chain id => unseen cutoff for `active`
-     * @param array<int|float|string> $params the statement's values so far, in placeholder order
+     * @param array<int|float|string> $joinParams the join's values, in placeholder order
+     * @param array<int|float|string> $keyParams the key's values, in placeholder order
+     * @return array{join: string, key: string}
      */
-    public static function networkActiveSql(bool $joined, array $chainIds, array $cutoffs, array &$params): string
+    public static function networkActiveSql(bool $joined, array $chainIds, array $cutoffs, array &$joinParams, array &$keyParams): array
     {
-        $alias  = $joined ? 'v_chain' : 'v_active';
         $judged = \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES;
 
-        $params[] = $judged;
-        $shown    = "{$alias}.status = %s AND " . self::shownStatusChainSql($alias, $chainIds, $cutoffs, $params);
         if ($joined) {
-            return "CASE WHEN {$shown} THEN 0 ELSE 1 END";
+            $keyParams[] = $judged;
+            $shown       = 'v_chain.status = %s AND ' . self::shownStatusChainSql('v_chain', $chainIds, $cutoffs, $keyParams);
+
+            return ['join' => '', 'key' => "CASE WHEN {$shown} THEN 0 ELSE 1 END"];
         }
 
         global $wpdb;
         $validators = \BCC\Core\DB\DB::table('onchain_validators');
 
-        return "CASE WHEN EXISTS (
-                SELECT 1
+        $joinParams[] = $judged;
+        $shown        = 'v_active.status = %s AND ' . self::shownStatusChainSql('v_active', $chainIds, $cutoffs, $joinParams);
+
+        return [
+            'join' => "LEFT JOIN (
+                SELECT DISTINCT pm_active.post_id
                 FROM {$wpdb->postmeta} pm_active
                 INNER JOIN {$validators} v_active
                         ON v_active.id = CAST(pm_active.meta_value AS UNSIGNED)
-                WHERE pm_active.post_id = p.ID
-                  AND pm_active.meta_key = '_bcc_onchain_validator_id'
+                WHERE pm_active.meta_key = '_bcc_onchain_validator_id'
                   AND {$shown}
-            ) THEN 0 ELSE 1 END";
+            ) net_active ON net_active.post_id = p.ID",
+            'key'  => 'CASE WHEN net_active.post_id IS NULL THEN 1 ELSE 0 END',
+        ];
     }
 
     /**
@@ -565,12 +575,19 @@ final class PageDiscoveryRepository
 
         // Network-active first (the same list, the same conditions, and no
         // status filter): a validator whose card shows `active` leads every
-        // other page, and the key above orders inside each half. Its
-        // placeholders bind after the WHERE's and before the key above's.
-        $active_params = [];
-        $active_first  = ($quiet_last && ($sort === 'trust' || $sort === '') && $status === '')
-            ? self::networkActiveSql($needs_validator_join, $status_chain_ids, $status_unseen_cutoffs, $active_params) . ' ASC, '
-            : '';
+        // other page, and the key above orders inside each half. Its join, when
+        // it needs one, sits after the others, so its placeholders bind before
+        // the WHERE's; the key's own bind after the WHERE's and before the key
+        // above's.
+        $active_join_params = [];
+        $active_key_params  = [];
+        $active_join        = '';
+        $active_first       = '';
+        if ($quiet_last && ($sort === 'trust' || $sort === '') && $status === '') {
+            $active       = self::networkActiveSql($needs_validator_join, $status_chain_ids, $status_unseen_cutoffs, $active_join_params, $active_key_params);
+            $active_join  = $active['join'];
+            $active_first = $active['key'] . ' ASC, ';
+        }
 
         $main_sql = "SELECT p.ID, p.post_title, p.post_date, p.post_name,
                 rm.owner_id, rm.trust_score, rm.reputation_tier,
@@ -581,6 +598,7 @@ final class PageDiscoveryRepository
             FROM {$wpdb->posts} p
             INNER JOIN {$rm_table} rm ON rm.page_id = p.ID
             {$chain_joins}
+            {$active_join}
             WHERE {$where_clause}
             ORDER BY {$active_first}{$quiet_first}{$unnamed_first}, {$orderby}, p.ID DESC
             LIMIT %d OFFSET %d";
@@ -594,7 +612,9 @@ final class PageDiscoveryRepository
         // MySQL returns tied rows in no fixed order, so LIMIT/OFFSET pages
         // skipped or repeated pages that tied across a page boundary.
 
-        $all_params = array_merge($params, $active_params, $quiet_params, $order_params, [$limit, $offset]);
+        // The join sits before the WHERE, so its values come first. It is only built when
+        // no chain join is, so `$params` holds no chain-join value that would precede it.
+        $all_params = array_merge($active_join_params, $params, $active_key_params, $quiet_params, $order_params, [$limit, $offset]);
 
         // The row shape is restated here because trustedRows() takes an
         // arbitrary SQL string and can only promise list<object>; this

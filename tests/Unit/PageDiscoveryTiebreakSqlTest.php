@@ -572,10 +572,61 @@ namespace BCC\Trust\Core\Tests\Unit {
             foreach (['trust', ''] as $sort) {
                 $sql = self::quietMain($sort, true);
                 self::assertMatchesRegularExpression(
-                    '/ORDER BY CASE WHEN EXISTS \(.+?\) THEN 0 ELSE 1 END ASC,\s+CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
+                    '/ORDER BY CASE WHEN net_active\.post_id IS NULL THEN 1 ELSE 0 END ASC,\s+CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
                     trim($sql),
                     "sort '{$sort}'"
                 );
+            }
+        }
+
+        /**
+         * End to end through PageDiscoveryService: the active-first list gets the
+         * current chains and the `active` cutoffs (a stale chain is left out), and
+         * a status filter keeps its order with no key.
+         */
+        public function testTheServicePassesTheCurrentChainsAndCutoffsToTheNetworkActiveKey(): void
+        {
+            require_once __DIR__ . '/../Stubs/breaker-real-stubs.php';
+            \BccBreakerStore::reset();
+            \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
+            \BccBreakerStore::$cache['bcc_chains:active_all'] = [
+                (object) ['id' => '3', 'slug' => 'cosmos', 'chain_type' => 'cosmos'],
+                (object) ['id' => '5', 'slug' => 'kujira', 'chain_type' => 'cosmos'],
+                (object) ['id' => '8', 'slug' => 'solana', 'chain_type' => 'solana'],
+            ];
+            update_option('bcc_onchain_last_success_3', time() - 60, false);
+            update_option('bcc_onchain_last_success_5', time() - (\BCC\Trust\Onchain\Support\ValidatorStatusProjection::STALE_AFTER + 1), false); // stale
+            update_option('bcc_onchain_last_success_8', time() - 60, false);
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 08:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 12:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
+
+            $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
+            $query->setAccessible(true);
+
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, true);
+            [$count, $main] = self::discoveryStatements();
+            self::assertStringContainsString(
+                "v_active.status = 'active' AND (v_active.chain_id IN (8) OR (v_active.chain_id = 3 AND v_active.last_indexed_at >= '2026-11-24 08:00:00'))",
+                $main
+            );
+            self::assertStringNotContainsString('chain_id = 5', $main, 'a stale chain is not current');
+            self::assertStringNotContainsString('v_active', $count);
+
+            // A status filter, with the flag: its own list, no key.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'jailed', null, true);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('net_active', $sql);
+            }
+
+            // Without the flag the service reads no chain at all.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, false);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('net_active', $sql);
+                self::assertStringNotContainsString('v_chain', $sql);
             }
         }
 
@@ -600,11 +651,12 @@ namespace BCC\Trust\Core\Tests\Unit {
         {
             $sql = self::networkMain([3, 5, 8], [5 => '2026-11-24 08:00:00'])['main'];
 
-            self::assertMatchesRegularExpression('/ORDER BY CASE WHEN EXISTS \(\s*SELECT 1\s+FROM \S+ pm_active\b/', $sql, 'first in the ORDER BY');
+            self::assertStringContainsString('ORDER BY CASE WHEN net_active.post_id IS NULL THEN 1 ELSE 0 END ASC,', $sql, 'first in the ORDER BY');
+            self::assertMatchesRegularExpression('/\sLEFT JOIN \(\s*SELECT DISTINCT pm_active\.post_id\s+FROM \S+ pm_active\b.+\) net_active ON net_active\.post_id = p\.ID\s+WHERE /s', $sql, 'a LEFT JOIN of the active set, before the WHERE');
             self::assertStringContainsString("v_active.status = 'active' AND (v_active.chain_id IN (3,8) OR (v_active.chain_id = 5 AND v_active.last_indexed_at >= '2026-11-24 08:00:00'))", $sql, 'same terms as the status filter, on its own alias');
             self::assertStringContainsString("pm_active.meta_key = '_bcc_onchain_validator_id'", $sql);
             self::assertSame(1, substr_count($sql, 'v_active.status'), 'one key');
-            self::assertStringNotContainsString('INNER JOIN ' . ($GLOBALS['wpdb']->postmeta ?? 'wp_postmeta') . ' pm_validator', $sql, 'no join added to the list: pages with no validator row stay');
+            self::assertStringNotContainsString('pm_validator', $sql, 'no INNER JOIN to the validator row: pages with none stay in the list');
         }
 
         /** No current chain: nothing reads active, so every page is in the second half. */
@@ -621,7 +673,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             $count = self::networkMain([3])['count'];
 
             self::assertStringNotContainsString('v_active', $count);
-            self::assertStringNotContainsString('pm_active', $count);
+            self::assertStringNotContainsString('net_active', $count);
             self::assertStringNotContainsString('ORDER BY', $count);
         }
 
@@ -632,7 +684,7 @@ namespace BCC\Trust\Core\Tests\Unit {
 
             self::assertMatchesRegularExpression("/ORDER BY CASE WHEN v_chain\\.status = 'active' AND v_chain\\.chain_id IN \\(3,5\\) THEN 0 ELSE 1 END ASC,\\s+CASE WHEN \\(/", $sql);
             self::assertStringNotContainsString('v_active', $sql);
-            self::assertStringNotContainsString('pm_active', $sql);
+            self::assertStringNotContainsString('net_active', $sql);
         }
 
         /** The status filter, a chosen sort and the absent flag keep today's statement. */
@@ -641,9 +693,9 @@ namespace BCC\Trust\Core\Tests\Unit {
             foreach (['endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
                 self::assertSame(self::networkMain([3], [], '', '', $sort, false)['main'], self::networkMain([3], [], '', '', $sort, true)['main'], "sort '{$sort}'");
             }
-            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', 'jailed')['main'], 'a status filter keeps its order');
-            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', '', 'trust', false)['main'], 'without the flag');
-            self::assertStringNotContainsString('v_active', self::networkMain([3], [], '', '', 'newest')['main'], 'a chosen sort');
+            self::assertStringNotContainsString('net_active', self::networkMain([3], [], '', 'jailed')['main'], 'a status filter keeps its order');
+            self::assertStringNotContainsString('net_active', self::networkMain([3], [], '', '', 'trust', false)['main'], 'without the flag');
+            self::assertStringNotContainsString('net_active', self::networkMain([3], [], '', '', 'newest')['main'], 'a chosen sort');
         }
 
         /** Without the flag the named-first key is still the FIRST key: F-560 is untouched. */
