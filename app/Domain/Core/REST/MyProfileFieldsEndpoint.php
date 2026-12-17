@@ -39,6 +39,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\PlainTextFields;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -399,7 +400,7 @@ final class MyProfileFieldsEndpoint
             'label'              => $field->title !== '' ? $field->title : $key,
             'help_text'          => $field->desc !== '' ? $field->desc : null,
             'type'               => $type,
-            'value'              => self::normalizeValueForWire($field),
+            'value'              => self::plainTextValue(self::normalizeValueForWire($field), $type),
             'visibility'         => self::tokenForAcc((int) $field->acc),
             'visibility_locked'  => self::fieldVisibilityIsLocked($field),
             'editable'           => !self::fieldIsLockedForEdit($field),
@@ -408,6 +409,23 @@ final class MyProfileFieldsEndpoint
             'options'            => self::resolveOptions($field, $type),
             'order'              => self::propInt($field, 'meta', 'order'),
         ];
+    }
+
+    /**
+     * A text or textarea answer as the member typed it: WordPress stores the
+     * About text entity-encoded ("&amp;"), and the edit box would show that.
+     * Other types (a URL, a date, a choice) are never rewritten.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    private static function plainTextValue($value, string $type)
+    {
+        if (is_string($value) && ($type === 'text' || $type === 'textarea')) {
+            return PlainTextFields::decode($value);
+        }
+
+        return $value;
     }
 
     private static function trimKey(string $rawKey): string

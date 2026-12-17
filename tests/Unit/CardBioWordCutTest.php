@@ -118,6 +118,27 @@ final class CardBioWordCutTest extends TestCase
         self::assertSame(121, $this->length($out)); // 120 + the '…'
     }
 
+    /** A stored "&amp;" is the text "&": it reads as typed, and counts as ONE character. */
+    public function testStoredEntitiesReadAsTypedAndCountAsOneCharacter(): void
+    {
+        self::assertSame('Tom & Jerry\'s "Lab" <3', $this->cut('Tom &amp; Jerry&#039;s &quot;Lab&quot; &lt;3'));
+
+        // 100 + " & " + 17 = exactly the 120-character bound as typed; counted as stored ("&amp;" = 5) it would be cut.
+        $typed  = str_repeat('x', 100) . ' & ' . str_repeat('y', 17);
+        $stored = str_repeat('x', 100) . ' &amp; ' . str_repeat('y', 17);
+        self::assertSame(120, $this->length($typed));
+        self::assertSame($typed, $this->cut($stored));
+    }
+
+    /** A cut never lands inside an entity: there is no "&am…". */
+    public function testACutNeverLeavesAHalfEntity(): void
+    {
+        $out = $this->cut(str_repeat('z', 118) . '&amp;&amp;&amp;');
+
+        self::assertStringNotContainsString('&am', $out);
+        self::assertStringNotContainsString('&amp', $out);
+    }
+
     /** And a multibyte cut never produces invalid UTF-8. */
     public function testAMultibyteCutStaysValidUtf8(): void
     {
