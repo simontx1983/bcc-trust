@@ -241,6 +241,7 @@ final class AccountSecurityMailer
             return;
         }
 
+        $greetingName = PlainTextFields::forMail((string) $displayName);
         $siteName = get_bloginfo('name') ?: 'BCC';
         $subject  = sprintf('[%s] Your account was deleted', $siteName);
         $body     = sprintf(
@@ -254,7 +255,7 @@ final class AccountSecurityMailer
             . "We retain audit records that can help reconstruct the timeline "
             . "even after account deletion.\n\n"
             . "— The %s Team",
-            $displayName !== null && $displayName !== '' ? $displayName : 'there',
+            $greetingName !== '' ? $greetingName : 'there',
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),

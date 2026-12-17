@@ -8,6 +8,7 @@ use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Support\PlainTextFields;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -102,6 +103,67 @@ final class MailDisplayNameTest extends TestCase
         self::assertStringContainsString('Hello Mallory Bcc: victim@example.test Subject: hi,', $text['body']);
         self::assertStringNotContainsString("Mallory\r", $text['body']);
         self::assertStringNotContainsString("Mallory\n", $text['body']);
+    }
+
+    /**
+     * Every account-security mail that greets by name, so one site left raw
+     * cannot hide: each must show the text as typed.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function everyGreetingMail(): array
+    {
+        return [
+            'email changed'    => ['emailChanged'],
+            'password changed' => ['passwordChanged'],
+            'recovery email'   => ['recoveryEmailConfirmed'],
+            'account deleted'  => ['accountDeleted'],
+            'sessions revoked' => ['sessionsRevokedAll'],
+            'password reset'   => ['passwordResetRequested'],
+            'wallet linked'    => ['walletLinked'],
+            'wallet unlinked'  => ['walletUnlinked'],
+        ];
+    }
+
+    #[DataProvider('everyGreetingMail')]
+    public function testEveryGreetingShowsTheNameAsTyped(string $method): void
+    {
+        match ($method) {
+            'emailChanged'           => AccountSecurityMailer::emailChanged(self::USER, 'old@example.test', 'new@example.test'),
+            'passwordChanged'        => AccountSecurityMailer::passwordChanged(self::USER),
+            'recoveryEmailConfirmed' => AccountSecurityMailer::recoveryEmailConfirmed(self::USER, 'new@example.test'),
+            'accountDeleted'         => AccountSecurityMailer::accountDeleted('member@example.test', self::STORED),
+            'sessionsRevokedAll'     => AccountSecurityMailer::sessionsRevokedAll(self::USER),
+            'passwordResetRequested' => AccountSecurityMailer::passwordResetRequested(self::USER, 'https://example.test/reset'),
+            'walletLinked'           => AccountSecurityMailer::walletLinked(self::USER, 'cosmos', 'cosmos1abcdefghijklmnopqrstuvwxyz0123456789ab'),
+            'walletUnlinked'         => AccountSecurityMailer::walletUnlinked(self::USER, 'cosmos', 'cosmos1abcdefghijklmnopqrstuvwxyz0123456789ab'),
+        };
+
+        $mails = $GLOBALS['__bcc_ph']['security_mail'] ?? [];
+        self::assertNotSame([], $mails, 'the mail was sent');
+        foreach ($mails as $mail) {
+            self::assertStringContainsString('Hello Tom & Jerry <3,', $mail['body']);
+            self::assertStringNotContainsString('&amp;', $mail['body']);
+        }
+    }
+
+    /**
+     * A guard for the greetings no behaviour test above reaches (a validator
+     * mail needs a whole page fixture): no mail file reads a member's name raw.
+     * It is a source scan, so it cannot see HOW a name is used; it only keeps
+     * a new raw `->display_name` from slipping in.
+     */
+    public function testNoMailReadsAMembersNameRaw(): void
+    {
+        $root  = dirname(__DIR__, 2) . '/app/Domain/';
+        $files = ['Core/Services/AccountSecurityMailer.php', 'Core/Services/AuthMailer.php', 'Disputes/Services/DisputeNotificationService.php'];
+        foreach ($files as $file) {
+            $source = (string) file_get_contents($root . $file);
+            preg_match_all('~[^\n]*->display_name[^\n]*~', $source, $lines);
+            foreach ($lines[0] as $line) {
+                self::assertMatchesRegularExpression('~PlainTextFields::(forMail|decode)\(~', $line, $file . ': ' . trim($line));
+            }
+        }
     }
 
     public function testForMailKeepsAPlainNameAndAHandleFallback(): void
