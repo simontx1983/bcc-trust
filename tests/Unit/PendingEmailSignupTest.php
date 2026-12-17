@@ -162,7 +162,7 @@ final class PendingEmailSignupTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function liveAccounts(): iterable
     {
-        foreach (['confirmed', 'legacy no marker', 'no password (wallet or OAuth signup)', 'Google linked', 'GitHub connection bound', 'wallet linked', 'wallet read fails'] as $case) {
+        foreach (['confirmed', 'legacy no marker', 'no password (wallet or OAuth signup)', 'Google linked', 'GitHub connection bound', 'doubled has-password record', 'wallet linked', 'wallet read fails'] as $case) {
             yield $case => [$case];
         }
     }
@@ -178,6 +178,8 @@ final class PendingEmailSignupTest extends TestCase
             'no password (wallet or OAuth signup)' => $meta[AccountRecoveryService::META_HAS_PASSWORD] = '0',
             'Google linked'                        => $meta[AuthSupport::META_OAUTH_PREFIX . 'google'] = 'sub-1',
             'GitHub connection bound'              => $meta[OAuthIdentityRepository::BOUND_PREFIX . 'github'] = '4242',
+            // Core's '1' then the '0': a wallet or OAuth sign-up made before one row was written.
+            'doubled has-password record'          => $meta[AccountRecoveryService::META_HAS_PASSWORD] = ['1', '0'],
             'wallet linked'                        => $GLOBALS['__bcc_ph']['wallets'][self::STALE] = [(object) ['id' => 1]],
             'wallet read fails'                    => $GLOBALS['__bcc_ph']['wallet_read_fails'] = true,
         };
