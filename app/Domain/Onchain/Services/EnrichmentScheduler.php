@@ -46,7 +46,8 @@ final class EnrichmentScheduler
     const MAX_API_CALLS_PER_RUN   = 200;  // global safety cap
     const MAX_API_CALLS_PER_CHAIN = 60;   // per-chain fairness cap
     // A 'validator_list_read' chain answers every row from one list request,
-    // so its rows have places of their own and cost the others nothing.
+    // so its rows have places of their own and cost the others no requests.
+    // (NEAR also asks each pool for its fee, within limits of its own.)
     const MAX_LIST_ROWS_PER_CHAIN = 100;
 
     // ── Refresh intervals (seconds) ─────────────────────────────────────────
@@ -74,6 +75,9 @@ final class EnrichmentScheduler
     // transient outage; without this cap a full batch can exceed
     // LOCK_TTL and PHP max_execution_time mid-write.
     const BATCH_TIME_BUDGET = 480;                     // 8 min
+    // What the logo batch after the queue may need of that budget: its own
+    // 60 s plus one fetch already under way.
+    const LOGO_TIME_RESERVE = 90;
 
     /**
      * Run the enrichment scheduler. Called by the hourly cron hook.
@@ -112,8 +116,8 @@ final class EnrichmentScheduler
 
             [$perRowChains, $listChains] = self::readableChains();
 
-            // The list chains first: one request each, so they cannot use up
-            // the run's time.
+            // The list chains first: one list request each, and any extra reads
+            // bounded by the driver, so they cannot use up the run's time.
             $listRows = ValidatorRepository::fetchEnrichmentBatch(
                 $listChains,
                 self::MAX_LIST_ROWS_PER_CHAIN,
@@ -130,10 +134,13 @@ final class EnrichmentScheduler
             if ($listRows === [] && $rows === []) {
                 $result['stopped_reason'] = 'no_work';
                 self::log('Scheduler: no validators due for enrichment.');
+                self::fetchPublishedLogos($runStartedAt);
                 return $result;
             }
 
             self::log(sprintf('Scheduler: %d + %d validators due.', count($rows), count($listRows)));
+
+            $listRows = self::unreadFeesFirst($listRows);
 
             $goOn = self::readRows($listRows, count($listRows), self::MAX_LIST_ROWS_PER_CHAIN, false, $runStartedAt, $result);
             if ($goOn) {
@@ -143,6 +150,9 @@ final class EnrichmentScheduler
             $result['api_calls'] = max(0, self::getApiCount() - self::$apiBaseline);
             $result['seconds']   = (int) round(microtime(true) - $runStartedAt);
             self::recordBacklog($perRowChains + $listChains, $result);
+
+            // Last, so that pictures never take a validator read's place.
+            self::fetchPublishedLogos($runStartedAt);
 
         } catch (RepositoryReadFailure $e) {
             $result['stopped_reason'] = 'queue_read_failed';
@@ -183,6 +193,19 @@ final class EnrichmentScheduler
     }
 
     /**
+     * Fetch some of the logos operators published, when the run has time left
+     * for the whole batch inside its own budget.
+     */
+    private static function fetchPublishedLogos(float $runStartedAt): void
+    {
+        if ((microtime(true) - $runStartedAt) >= self::BATCH_TIME_BUDGET - self::LOGO_TIME_RESERVE) {
+            return;
+        }
+
+        ValidatorLogoService::fetchPublished();
+    }
+
+    /**
      * The active chains this run can read, as fetchEnrichmentBatch() takes
      * them: those that cost a request per row, and those that answer from one
      * list. A chain that is resting, or has no driver for validators, is left
@@ -215,6 +238,35 @@ final class EnrichmentScheduler
         }
 
         return [$perRow, $list];
+    }
+
+    /**
+     * The list rows in the order their fee is read: never answered first, then
+     * the longest since it did (a driver has time for only some each run). Only
+     * the rows that have a place are reordered, so who gets a turn does not
+     * change. Rows of a chain with no fee read have no stamp and keep their order.
+     *
+     * @param list<ValidatorRow> $rows
+     * @return list<ValidatorRow>
+     */
+    private static function unreadFeesFirst(array $rows): array
+    {
+        $placed = [];
+        $rest   = [];
+        $taken  = [];
+        foreach ($rows as $row) {
+            $chainId         = (int) $row->chain_id;
+            $taken[$chainId] = ($taken[$chainId] ?? 0) + 1;
+            if ($taken[$chainId] <= self::MAX_LIST_ROWS_PER_CHAIN) {
+                $placed[] = $row;
+            } else {
+                $rest[] = $row;
+            }
+        }
+        // Stable: rows never answered keep their due order.
+        usort($placed, static fn (object $a, object $b): int => strcmp((string) ($a->commission_read_at ?? ''), (string) ($b->commission_read_at ?? '')));
+
+        return [...$placed, ...$rest];
     }
 
     /**
@@ -321,8 +373,8 @@ final class EnrichmentScheduler
                 // │ MAX_API_CALLS_PER_RUN cap still works for the    │
                 // │ same reason at the global scope.                  │
                 // └────────────────────────────────────────────────────┘
-                // A row answered from the run's one list costs no request of
-                // its own, so it is not charged.
+                // A row answered from the run's one list is not charged; a
+                // driver's extra read for it is bounded by the driver.
                 if ($charged) {
                     self::trackApiCall($chainId);
                 }
@@ -463,10 +515,13 @@ final class EnrichmentScheduler
             );
         }
 
-        // Auto-import the validator's logo (Phase 1: Cosmos Keybase identity).
+        // Auto-import the validator's logo (Cosmos Keybase identity).
         // Best-effort + throttled + self-swallowing — a logo miss is cosmetic
-        // and must never fail or slow the signal enrichment above.
-        ValidatorLogoService::maybeRefresh((int) $row->id);
+        // and must never fail or slow the signal enrichment above. Solana's
+        // are fetched after the queue instead (fetchPublishedLogos()).
+        if ($chain->chain_type !== 'solana') {
+            ValidatorLogoService::maybeRefresh((int) $row->id);
+        }
 
         return true;
     }

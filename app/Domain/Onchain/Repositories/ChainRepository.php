@@ -580,30 +580,53 @@ final class ChainRepository
      */
     public static function updateRestUrl(int $chainId, string $restUrl, array $expected): int
     {
-        if ($chainId <= 0 || trim($restUrl) === '') {
+        return self::swapUrl('rest_url', $chainId, $restUrl, $expected);
+    }
+
+    /**
+     * {@see updateRestUrl()} for `rpc_url`: the same compare-and-swap.
+     *
+     * @param array{rpc_url: string|null, slug: string, is_active: int} $expected the reviewed state
+     * @return int 1 moved, 0 a predicate did not match, -1 a database error
+     */
+    public static function updateRpcUrl(int $chainId, string $rpcUrl, array $expected): int
+    {
+        return self::swapUrl('rpc_url', $chainId, $rpcUrl, $expected);
+    }
+
+    /**
+     * The one statement behind both. The column name comes only from the two
+     * named methods above, never from their callers.
+     *
+     * @param 'rest_url'|'rpc_url' $column
+     * @param array<string, mixed> $expected
+     */
+    private static function swapUrl(string $column, int $chainId, string $url, array $expected): int
+    {
+        if ($chainId <= 0 || trim($url) === '') {
             return 0;
         }
 
         global $wpdb;
         $table = self::table();
 
-        $expectedRestUrl = $expected['rest_url'] ?? null;
+        $expectedUrl = $expected[$column] ?? null;
 
-        $incumbent = $expectedRestUrl === null
-            ? 'rest_url IS NULL'
-            : 'CAST(rest_url AS BINARY) = CAST(%s AS BINARY)';
+        $incumbent = $expectedUrl === null
+            ? "{$column} IS NULL"
+            : "CAST({$column} AS BINARY) = CAST(%s AS BINARY)";
 
         $sql = "UPDATE {$table}
-                   SET rest_url = %s
+                   SET {$column} = %s
                  WHERE id = %d
                    AND {$incumbent}
                    AND CAST(slug AS BINARY) = CAST(%s AS BINARY)
                    AND is_active = %d
                  LIMIT 1";
 
-        $args = [$restUrl, $chainId];
-        if ($expectedRestUrl !== null) {
-            $args[] = $expectedRestUrl;
+        $args = [$url, $chainId];
+        if ($expectedUrl !== null) {
+            $args[] = $expectedUrl;
         }
         $args[] = (string) $expected['slug'];
         $args[] = (int) $expected['is_active'];

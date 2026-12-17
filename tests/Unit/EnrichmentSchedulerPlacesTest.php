@@ -61,6 +61,28 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame('batch_complete', $result['stopped_reason']);
     }
 
+    /** A driver has time to read only some fees a run, so none may wait behind the others for good. */
+    public function testListRowsAreReadNeverAnsweredFirstThenOldestAndWhoIsReadStaysTheSame(): void
+    {
+        \EnrichmentRun::$chains = [9 => self::LIST];
+        self::due(9, 102);
+        foreach (\EnrichmentRun::$due[9] as $i => $row) {
+            $row->commission_read_at = '2026-12-10 00:00:00';
+        }
+        \EnrichmentRun::$due[9][3]->commission_read_at  = '2026-12-01 00:00:00';
+        \EnrichmentRun::$due[9][5]->commission_read_at  = null;
+        \EnrichmentRun::$due[9][7]->commission_read_at  = null;
+        // Past the chain's places: never answered, but not due long enough to have one.
+        \EnrichmentRun::$due[9][101]->commission_read_at = null;
+
+        EnrichmentScheduler::run();
+
+        self::assertSame(['9-5', '9-7', '9-3', '9-0', '9-1'], array_slice(\EnrichmentRun::$read, 0, 5));
+        self::assertCount(100, \EnrichmentRun::$read);
+        self::assertNotContains('9-101', \EnrichmentRun::$read);
+        self::assertNotContains('9-100', \EnrichmentRun::$read);
+    }
+
     public function testOneChainTakesAtMostItsShareEvenWhenPlacesAreLeft(): void
     {
         \EnrichmentRun::$chains = [1 => self::PER_ROW, 2 => self::PER_ROW];
@@ -120,6 +142,28 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame([[[9 => null], 100, 200], [[1 => '2026-12-01 00:00:00'], 60, 120]], \EnrichmentRun::$batches);
         self::assertSame(['9-0', '9-1', '1-0', '1-1'], \EnrichmentRun::$read);
         self::assertSame(0, $result['skipped']);
+    }
+
+    public function testSolanaLogosComeAfterTheQueueNotOnEachRowsRead(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 9 => self::LIST + ['type' => 'solana']];
+        self::due(1, 2);
+        self::due(9, 2);
+
+        EnrichmentScheduler::run();
+
+        self::assertSame([1000, 1001], \EnrichmentRun::$logosRefreshed);
+        self::assertSame(1, \EnrichmentRun::$logoBatches);
+    }
+
+    public function testARunWithNothingDueStillFetchesLogos(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW];
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame('no_work', $result['stopped_reason']);
+        self::assertSame(1, \EnrichmentRun::$logoBatches);
     }
 
     /** The rows of a chain that starts resting mid-run are passed over, and others take the places. */

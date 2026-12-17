@@ -1630,7 +1630,8 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return null;
         }
 
-        if (is_array($cached) && is_array($cached['raw'] ?? null)) {
+        // An entry written before the pictures were kept is read again.
+        if (is_array($cached) && is_array($cached['raw'] ?? null) && is_array($cached['logos'] ?? null)) {
             $stats = $cached;
         } else {
             $source = 'chain';
@@ -1658,6 +1659,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             // stored name would be overwritten with the short address.
             $stats = [
                 'raw'       => $parsed['names'],
+                'logos'     => $parsed['logos'],
                 'accounts'  => $parsed['accounts'],
                 'ambiguous' => $parsed['ambiguous'],
             ];
@@ -1680,6 +1682,26 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         ));
 
         return $resolved['monikers'];
+    }
+
+    /**
+     * What this chain's operators published for a picture, from the last name
+     * read. Never reads the chain: empty until the index run has read names,
+     * and again once that answer has expired.
+     *
+     * @return array<string, array{icon: string, keybase: string}> identity => sources
+     */
+    public static function publishedLogoSources(int $chainId): array
+    {
+        $cached = get_transient(self::NAMES_CACHE_PREFIX . $chainId);
+        if (!is_array($cached) || !is_array($cached['logos'] ?? null)) {
+            return [];
+        }
+
+        /** @var array<string, array{icon: string, keybase: string}> $logos */
+        $logos = $cached['logos'];
+
+        return $logos;
     }
 
     /**

@@ -50,6 +50,7 @@ final class ValidatorSignalsComposerTest extends TestCase
             'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => self::R0,
             // A chain whose stored percentage is served as it is; cosmos() below is the measured kind.
             'chain_type' => 'near', 'uptime_at' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
+            'chain_slug' => 'near', 'chain_name' => 'NEAR',
         ]);
     }
 
@@ -108,7 +109,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         self::assertNull($s['total_stake']);
         self::assertNull($s['self_stake']);
         self::assertNull($s['delegator_count']);
-        self::assertSame(0.995, $s['uptime_30d'], 'uptime and commission are not figures the index writes only on listed rows');
+        self::assertNull($s['uptime_30d'], 'a hidden row shows no signing figure on any chain');
+        self::assertSame(0.05, $s['commission_rate'], 'a commission is a setting, not a measurement');
         self::assertSame(0, $s['jailed_count']);
     }
 
@@ -187,7 +189,11 @@ final class ValidatorSignalsComposerTest extends TestCase
         $method = new \ReflectionMethod(CardViewService::class, 'resolveOnchainSignals');
         $method->setAccessible(true);
 
-        self::assertSame(ValidatorSignalsComposer::compose($row), $method->invoke(null, 'validator', 9, [$row]));
+        // The card adds the chain the row belongs to, and nothing else.
+        self::assertSame(
+            ValidatorSignalsComposer::compose($row) + ['chain' => ['slug' => 'near', 'name' => 'NEAR']],
+            $method->invoke(null, 'validator', 9, [$row])
+        );
     }
 
     public function testTheCardKeepsNoSecondCopyOfTheProjectionRules(): void

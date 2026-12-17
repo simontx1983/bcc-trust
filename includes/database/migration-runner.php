@@ -495,6 +495,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_polkadot_endpoint_repointed_v1',
                 'callback'    => 'bcc_trust_repoint_polkadot_endpoint',
             ],
+            // NEAR's row still on the deprecated seeded address moves the same
+            // way (`rpc_url`).
+            [
+                'id'          => 'repoint_near_endpoint_v1',
+                'done_option' => 'bcc_trust_near_endpoint_repointed_v1',
+                'callback'    => 'bcc_trust_repoint_near_endpoint',
+            ],
             // Replaces the seeded Hall descriptions, and Polygon's MATIC token,
             // only where the stored value is still the old seeded one.
             [

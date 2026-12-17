@@ -148,6 +148,119 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
         self::assertSame(2, $card[$small], 'two active validators on one chain never both show rank 1');
     }
 
+    /**
+     * NEAR's list carries no fee, so the index must leave the one enrichment
+     * stored, on a row it rewrites and on one it finds unchanged.
+     */
+    public function testTheIndexKeepsTheFeeEnrichmentStored(): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => self::SLUG_PREFIX . 'fee', 'name' => 'Rank Fix fee', 'chain_type' => 'near',
+            'rpc_url' => 'https://rankfix-fee.example.test', 'is_active' => 1,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $chainId = (int) $wpdb->insert_id;
+        update_option('bcc_onchain_last_success_' . $chainId, time());
+        $chain = \BCC\Trust\Onchain\Repositories\ChainRepository::getById($chainId);
+        self::assertNotNull($chain);
+
+        $list = static fn (string $stake): array => [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'current_validators' => [['account_id' => 'rankfix-fee.poolv1.near', 'stake' => $stake, 'num_produced_blocks' => 9, 'num_expected_blocks' => 10]],
+        ]])]];
+        $table   = ValidatorRepository::table();
+        $row     = static fn (): object => $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE chain_id = %d", $chainId));
+        $fetcher = FetcherFactory::make_for_chain($chain);
+
+        $GLOBALS['__s2_wire'] = $list('1000000000000000000000000');
+        ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+        self::assertNull($row()->commission_rate, 'the list has no fee: none, not 0');
+        self::assertNull($row()->commission_read_at, 'never asked');
+
+        // The list is already held for this run, so the only request left is the fee.
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'result' => array_values((array) unpack('C*', '{"numerator":7,"denominator":100}')),
+        ]])]];
+        self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        self::assertSame('7.00', $row()->commission_rate);
+        self::assertNotNull($row()->commission_read_at);
+
+        // A fee that cannot be read at the next enrichment keeps the stored one.
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => ['error' => 'MethodNotFound']])]];
+        $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00', 'commission_read_at' => '2026-01-01 00:00:00'], ['chain_id' => $chainId]);
+        self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        self::assertNotSame('2026-01-01 00:00:00', $row()->fetched_at, 'the row was written');
+        self::assertSame('7.00', $row()->commission_rate);
+        self::assertNotSame('2026-01-01 00:00:00', $row()->commission_read_at, 'the pool answered, so it goes to the back');
+
+        // No answer (the request failed): the row keeps its place.
+        $GLOBALS['__s2_wire'] = [];
+        $wpdb->update($table, ['fetched_at' => '2026-01-01 00:00:00', 'commission_read_at' => '2026-01-01 00:00:00'], ['chain_id' => $chainId]);
+        self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        self::assertNotSame('2026-01-01 00:00:00', $row()->fetched_at, 'the row was written');
+        self::assertSame('2026-01-01 00:00:00', $row()->commission_read_at);
+
+        // A changed stake (the row is rewritten), then the same again (unchanged).
+        foreach (['updated' => '2000000000000000000000000', 'unchanged' => '2000000000000000000000000'] as $outcome => $stake) {
+            $GLOBALS['__s2_wire'] = $list($stake);
+            $stats = ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+            self::assertSame(1, $stats[$outcome], $outcome);
+            self::assertSame('7.00', $row()->commission_rate, "the fee survives an {$outcome} row");
+        }
+        self::assertSame(0.07, ValidatorSignalsComposer::compose((object) ((array) $row() + ['chain_slug' => 'rankfix-fee']))['commission_rate']);
+    }
+
+    /**
+     * With one fee read in a run, a pool that answers but cannot be read takes
+     * its turn and then goes to the back, so the next run reaches the other one.
+     */
+    public function testAPoolWithoutTheFeeMethodDoesNotHoldItsPlaceAtTheFront(): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => self::SLUG_PREFIX . 'turn', 'name' => 'Rank Fix turn', 'chain_type' => 'near',
+            'rpc_url' => 'https://rankfix-turn.example.test', 'is_active' => 1,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $chainId = (int) $wpdb->insert_id;
+        update_option('bcc_onchain_last_success_' . $chainId, time());
+        $chain = \BCC\Trust\Onchain\Repositories\ChainRepository::getById($chainId);
+        self::assertNotNull($chain);
+
+        $pool = static fn (string $id): array => ['account_id' => $id, 'stake' => '1000000000000000000000000', 'num_produced_blocks' => 9, 'num_expected_blocks' => 10];
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'current_validators' => [$pool('rankfix-odd.poolv1.near'), $pool('rankfix-plain.poolv1.near')],
+        ]])]];
+        ValidatorRepository::bulkUpsert(FetcherFactory::make_for_chain($chain)->fetch_all_validators(), 3600);
+
+        $table = ValidatorRepository::table();
+        $reads = new \ReflectionProperty(\BCC\Trust\Onchain\Fetchers\NearFetcher::class, 'feeReads');
+        $cap   = (new \ReflectionClassConstant(\BCC\Trust\Onchain\Fetchers\NearFetcher::class, 'FEE_READS_PER_RUN'))->getValue();
+        // Both due, the pool without the method for longer.
+        $makeDue = static function () use ($wpdb, $table, $chainId): void {
+            foreach (['rankfix-odd.poolv1.near' => '2026-01-01 00:00:00', 'rankfix-plain.poolv1.near' => '2026-01-02 00:00:00'] as $address => $due) {
+                $wpdb->update($table, ['next_enrichment_at' => $due, 'retry_after' => null], ['chain_id' => $chainId, 'operator_address' => $address]);
+            }
+        };
+        $row = static fn (string $address): object => $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE chain_id = %d AND operator_address = %s", $chainId, $address));
+
+        $makeDue();
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => ['error' => 'MethodNotFound']])]];
+        $reads->setValue(null, $cap - 1);
+        EnrichmentScheduler::run();
+        self::assertNotNull($row('rankfix-odd.poolv1.near')->commission_read_at, 'it answered');
+        self::assertNull($row('rankfix-plain.poolv1.near')->commission_read_at, 'no read was left for it');
+
+        $makeDue();
+        $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+            'result' => array_values((array) unpack('C*', '{"numerator":7,"denominator":100}')),
+        ]])]];
+        $reads->setValue(null, $cap - 1);
+        EnrichmentScheduler::run();
+        self::assertSame('7.00', $row('rankfix-plain.poolv1.near')->commission_rate, 'the unread pool went first');
+        self::assertNull($row('rankfix-odd.poolv1.near')->commission_rate);
+    }
+
     /** @return array<string, int> operator address => stored rank, by rank */
     private function ranks(int $chainId): array
     {

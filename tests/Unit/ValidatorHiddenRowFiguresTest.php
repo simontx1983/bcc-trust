@@ -90,7 +90,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $lastIndexedAt,
                 // A chain whose stored percentage is served as it is.
-                'chain_type' => 'near',
+                'chain_slug' => 'near', 'chain_name' => 'NEAR', 'chain_type' => 'near',
             ]);
 
             /** @var array<string, mixed>|null */
@@ -170,7 +170,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame('unknown', $s['status']);
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
             // Uptime, commission and jailed count are not part of F-635 and keep showing.
-            self::assertSame([0.995, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+            self::assertSame([null, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
         }
 
         /** A Cosmos signing figure reaches the card with the blocks it covers, and not from a hidden row. */
