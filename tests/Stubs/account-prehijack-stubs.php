@@ -603,18 +603,10 @@ namespace BCC\Core\Observability {
             public static function record(string $subsystem, string $event = 'activation'): void
             {
                 $GLOBALS['__bcc_ph']['metrics'][] = $subsystem . ':' . $event;
-            }
-        }
-    }
-}
-
-namespace BCC\Trust\Core\Security {
-    if (!class_exists(IpResolver::class, false)) {
-        final class IpResolver
-        {
-            public static function getClientIp(): string
-            {
-                return '203.0.113.9';
+                // A test that also loads the breached-password stubs reads its calls here.
+                if (isset($GLOBALS['__bcc_hibp']) && is_array($GLOBALS['__bcc_hibp'])) {
+                    $GLOBALS['__bcc_hibp']['metrics'][] = $subsystem . '/' . $event;
+                }
             }
         }
     }

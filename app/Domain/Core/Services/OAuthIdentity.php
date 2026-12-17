@@ -34,8 +34,8 @@ if (!defined('ABSPATH')) {
 
 final class OAuthIdentity
 {
-    /** User meta prefix of the sign-in link; same value as AuthSupport::META_OAUTH_PREFIX. */
-    public const META_PREFIX = '_bcc_oauth_';
+    /** User meta prefix of the sign-in link: the one prefix AuthSupport owns. */
+    public const META_PREFIX = \BCC\Trust\Core\REST\Auth\AuthSupport::META_OAUTH_PREFIX;
 
     /** Seconds a writer waits for another writer of the same identity. */
     public const LOCK_WAIT = 5;
@@ -88,7 +88,7 @@ final class OAuthIdentity
         }
 
         $ids = [];
-        $linked = get_users([
+        $linked = \get_users([
             'meta_key'   => self::META_PREFIX . $provider,
             'meta_value' => $providerId,
             'orderby'    => 'ID',

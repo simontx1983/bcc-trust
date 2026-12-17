@@ -22,6 +22,7 @@ namespace BCC\Trust\Core\REST\Auth;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Security\TurnstileVerifier;
@@ -360,7 +361,7 @@ final class PasswordAuthController
      * A PURE email-signup account still waiting on email confirmation:
      * created by password signup (bcc_has_password '1'), email never proven
      * (_bcc_email_verified exactly '0'), and NO other way in — no OAuth
-     * link and no linked wallet. Such an account can never have signed in:
+     * link, no connection bound as a sign-in method, and no linked wallet. Such an account can never have signed in:
      * the password sign-in gate refuses '0' and there is no other
      * credential. Shared by F-285 (reclaim) and F-287 (a reset confirms it).
      *
@@ -375,7 +376,11 @@ final class PasswordAuthController
             return false;
         }
         foreach (array_keys((array) get_user_meta($userId)) as $metaKey) {
-            if (str_starts_with((string) $metaKey, AuthSupport::META_OAUTH_PREFIX)) {
+            // A sign-in link, or a connection bound as a way to sign in
+            // (its marker is outside the sign-in link prefix on purpose).
+            if (str_starts_with((string) $metaKey, AuthSupport::META_OAUTH_PREFIX)
+                || str_starts_with((string) $metaKey, OAuthIdentityRepository::BOUND_PREFIX)
+            ) {
                 return false;
             }
         }

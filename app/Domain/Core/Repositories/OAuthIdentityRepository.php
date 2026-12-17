@@ -11,7 +11,7 @@
  *
  * A connection row is a trust signal, not a credential. It counts for
  * sign-in only when its member also carries the bound marker
- * (`_bcc_oauth_link_bound_<provider>` = the id), which only the guarded
+ * (`_bcc_link_bound_<provider>` = the id), which only the guarded
  * `complete` step writes (see OAuthIdentity::bindLink()). `refresh` and
  * `saveConnection` never write it.
  *
@@ -29,8 +29,13 @@ if (!defined('ABSPATH')) {
 
 class OAuthIdentityRepository
 {
-    /** User meta key prefix of the bound marker; value = the provider account id. */
-    public const BOUND_PREFIX = '_bcc_oauth_link_bound_';
+    /**
+     * User meta key prefix of the bound marker; value = the provider account id.
+     * Deliberately NOT under AuthSupport::META_OAUTH_PREFIX: readers of that
+     * prefix (the pending-signup reclaim, the wallet-signup email release)
+     * take it to mean "signed up or linked by an OAuth sign-in".
+     */
+    public const BOUND_PREFIX = '_bcc_link_bound_';
 
     /**
      * Members whose ACTIVE connection row of $type for $providerId carries the

@@ -112,7 +112,7 @@ final class OAuthIdentityIntegrationTest extends TestCase
         return (string) $wpdb->get_var($wpdb->prepare(
             "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
             $userId,
-            '_bcc_oauth_link_bound_' . $provider
+            '_bcc_link_bound_' . $provider
         ));
     }
 
@@ -188,7 +188,7 @@ final class OAuthIdentityIntegrationTest extends TestCase
         self::assertSame(1, (int) $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s",
             self::A,
-            '_bcc_oauth_link_bound_github'
+            '_bcc_link_bound_github'
         )));
     }
 

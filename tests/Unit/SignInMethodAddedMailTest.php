@@ -33,10 +33,17 @@ final class SignInMethodAddedMailTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
         $GLOBALS['__bcc_ph'] = [
             'users' => [self::USER => ['email' => 'member@example.test', 'login' => 'member', 'display' => 'Member Name']],
             'meta'  => [self::USER => ['_bcc_email_verified' => '1']],
         ];
+    }
+
+    protected function tearDown(): void
+    {
+        unset($_SERVER['REMOTE_ADDR']);
+        parent::tearDown();
     }
 
     private static function sent(): array

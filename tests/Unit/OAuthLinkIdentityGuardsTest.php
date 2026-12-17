@@ -174,7 +174,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
     {
         $out = [];
         foreach ($GLOBALS['wpdb']->prepared as [$sql, $args]) {
-            if (str_starts_with(ltrim($sql), 'INSERT INTO') && in_array('_bcc_oauth_link_bound_' . $provider, $args, true)) {
+            if (str_starts_with(ltrim($sql), 'INSERT INTO') && in_array('_bcc_link_bound_' . $provider, $args, true)) {
                 $out[] = $args;
             }
         }
@@ -255,7 +255,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         }
 
         self::assertSame(['save'], $events);
-        self::assertSame([[self::USER, '_bcc_oauth_link_bound_github', '4242']], self::markerWrites('github'));
+        self::assertSame([[self::USER, '_bcc_link_bound_github', '4242']], self::markerWrites('github'));
         $locks = $GLOBALS['__bcc_ph']['locks'];
         self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[0]);
         self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[1]);
@@ -372,7 +372,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
 
         $this->bindGitHub();
 
-        self::assertSame([[self::USER, '_bcc_oauth_link_bound_github', '4242']], self::markerWrites('github'));
+        self::assertSame([[self::USER, '_bcc_link_bound_github', '4242']], self::markerWrites('github'));
         self::assertSame([], self::securityMail());
     }
 
@@ -470,7 +470,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertSame(['disconnect'], $events);
         $deletes = array_filter(
             $GLOBALS['wpdb']->prepared,
-            static fn (array $p): bool => str_starts_with(ltrim($p[0]), 'DELETE FROM') && in_array('_bcc_oauth_link_bound_github', $p[1], true)
+            static fn (array $p): bool => str_starts_with(ltrim($p[0]), 'DELETE FROM') && in_array('_bcc_link_bound_github', $p[1], true)
         );
         self::assertCount(1, $deletes);
     }
@@ -490,7 +490,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         }
 
         self::assertCount(1, $saved);
-        self::assertSame([[self::USER, '_bcc_oauth_link_bound_twitter', '123456']], self::markerWrites('twitter'));
+        self::assertSame([[self::USER, '_bcc_link_bound_twitter', '123456']], self::markerWrites('twitter'));
         self::assertSame([], self::markerWrites('x'), 'the marker never uses the connection name');
     }
 
@@ -506,7 +506,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertSame([[self::USER, 'disconnect', null, null]], $saved);
         $deletes = array_filter(
             $GLOBALS['wpdb']->prepared,
-            static fn (array $p): bool => str_starts_with(ltrim($p[0]), 'DELETE FROM') && in_array('_bcc_oauth_link_bound_twitter', $p[1], true)
+            static fn (array $p): bool => str_starts_with(ltrim($p[0]), 'DELETE FROM') && in_array('_bcc_link_bound_twitter', $p[1], true)
         );
         self::assertCount(1, $deletes);
     }

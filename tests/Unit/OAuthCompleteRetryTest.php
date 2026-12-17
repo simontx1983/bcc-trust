@@ -270,7 +270,7 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame('4242', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_OAUTH_PREFIX . 'github']);
         self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_EMAIL_VERIFIED], 'a verified GitHub email starts proven');
         // Not a verified link: no bound marker, no connection (the double throws on any write).
-        self::assertArrayNotHasKey('_bcc_oauth_link_bound_github', $GLOBALS['__bcc_ph']['meta'][$id]);
+        self::assertArrayNotHasKey('_bcc_link_bound_github', $GLOBALS['__bcc_ph']['meta'][$id]);
         // The identity's lock enclosed the account write and was released.
         $locks = $GLOBALS['__bcc_ph']['locks'];
         self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[1]);
