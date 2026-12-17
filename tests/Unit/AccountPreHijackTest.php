@@ -849,6 +849,9 @@ final class AccountPreHijackTest extends TestCase
         self::assertStringContainsString("\$emailProviderVerified = (\$data['email_verified'] ?? false) === true", $src);
         self::assertStringNotContainsString("\$emailProviderVerified = \$email !== '' && is_email(\$email);", $src);
         self::assertStringContainsString("AuthSupport::META_EMAIL_VERIFIED, \$emailProviderVerified ? '1' : '0'", $src);
+        // An unproven typed address: its code finishes the sign-up and sends the welcome.
+        self::assertStringContainsString("if (!\$emailProviderVerified) {", $src);
+        self::assertStringContainsString("AuthSupport::META_WELCOME_DUE, '1'", $src);
     }
 
     // ── wallet signup email state ───────────────────────────────────────

@@ -1133,11 +1133,12 @@ final class AccountWalletConfirmTest extends TestCase
         $posture = new \ReflectionMethod(\BCC\Trust\Onchain\Controllers\WalletController::class, 'recoveryPosture');
         $posture->setAccessible(true);
         $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = 'real@example.com';
-        $GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED] = '0';
+        unset($GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED]); // from before the flag
 
         $block = $posture->invoke(null, self::USER, 2);
 
-        self::assertFalse($block['email_confirmed']);
+        self::assertFalse($block['email_confirmed'], 'unproven, though it already counts as a recovery email');
+        self::assertTrue($block['has_recovery_email']);
         self::assertSame(2, $block['verified_wallet_count']);
         self::assertSame(
             ['available_at', 'available_reason', 'email_confirmed', 'has_password', 'has_recovery_email', 'verified_wallet_count'],

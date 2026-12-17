@@ -195,10 +195,12 @@ final class PendingEmailSignupTest extends TestCase
     {
         self::pending(self::STALE, 'alice', 'alice@example.test', 2 * self::DAY);
         $GLOBALS['__bcc_ph']['transients']['bcc_otp_' . self::STALE] = 'pending-code-hash';
+        $GLOBALS['__bcc_ph']['meta'][self::STALE][AuthSupport::META_WELCOME_DUE] = '1';
 
         self::assertSame(200, self::reset(self::STALE));
 
         self::assertSame('1', self::verified(self::STALE));
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][self::STALE], 'this path sends no welcome, so none stays owed');
         self::assertArrayNotHasKey('bcc_otp_' . self::STALE, $GLOBALS['__bcc_ph']['transients'], 'the pending code is burned');
         self::assertContains('bcc_email_verified', $GLOBALS['__bcc_ph']['actions']);
     }
