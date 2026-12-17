@@ -30,6 +30,9 @@ final class WalletRepository
 {
     use GuardsReadFailures;
 
+    /** Addresses per lookup query in findIdsByChainAddresses(). */
+    private const FIND_IDS_CHUNK = 500;
+
     public static function table(): string
     {
         return DB::table('wallet_links');
@@ -1045,10 +1048,16 @@ final class WalletRepository
      * keyed by lowercased address. Addresses with no link on this chain
      * are absent from the result. Used by the NftHoldingsIndexer batch
      * write path so per-event lookups are amortized into one query
-     * per indexer batch.
+     * per chunk of FIND_IDS_CHUNK addresses.
+     *
+     * The deduped list is looked up in chunks, never truncated: a batch with
+     * more distinct addresses than one query takes still resolves every
+     * linked address. If any chunk's read does not run the whole call throws
+     * rather than hand back a partial map that looks complete.
      *
      * @param list<string> $addresses
      * @return array<string, int>  lowercased_address => wallet_link_id
+     * @throws RepositoryReadFailure when a chunk's read did not run
      */
     public static function findIdsByChainAddresses(int $chainId, array $addresses): array
     {
@@ -1056,7 +1065,7 @@ final class WalletRepository
             return [];
         }
 
-        // Lowercase + dedupe + cap at 1000 per batch (defensive bound).
+        // Lowercase + dedupe.
         $clean = [];
         foreach ($addresses as $a) {
             if (!is_string($a) || $a === '') {
@@ -1065,33 +1074,43 @@ final class WalletRepository
             $clean[strtolower($a)] = true;
         }
         $clean = array_keys($clean);
-        if (count($clean) > 1000) {
-            $clean = array_slice($clean, 0, 1000);
-        }
         if ($clean === []) {
             return [];
         }
 
         global $wpdb;
-        $table = self::table();
+        $table  = self::table();
+        $chunks = array_chunk($clean, self::FIND_IDS_CHUNK);
 
-        $placeholders = implode(',', array_fill(0, count($clean), '%s'));
-        $params       = array_merge([$chainId], $clean);
-
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, wallet_address
-               FROM {$table}
-              WHERE chain_id = %d
-                AND wallet_address IN ({$placeholders})",
-            $params
-        ));
+        if (count($chunks) > 1) {
+            \BCC\Core\Log\Logger::warning('[WalletRepository] address lookup needed more than one chunk', [
+                'addresses' => count($clean),
+                'chunks'    => count($chunks),
+            ]);
+        }
 
         $out = [];
-        if (is_array($rows)) {
+        foreach ($chunks as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '%s'));
+            $params       = array_merge([$chainId], $chunk);
+
+            // runRead, not get_results: a failed chunk must throw, never read
+            // as "none of these addresses is linked" (the indexer would count
+            // the events skipped and advance past them).
+            /** @var list<object{id: string, wallet_address: string}> $rows */
+            $rows = self::runRead($wpdb->prepare(
+                "SELECT id, wallet_address
+                   FROM {$table}
+                  WHERE chain_id = %d
+                    AND wallet_address IN ({$placeholders})",
+                $params
+            ), 'findIdsByChainAddresses', true);
+
             foreach ($rows as $row) {
                 $out[strtolower((string) $row->wallet_address)] = (int) $row->id;
             }
         }
+
         return $out;
     }
 }

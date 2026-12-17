@@ -594,7 +594,14 @@ class BlockchainQueryService {
             return false;
         }
 
-        $linkIds = \BCC\Trust\Onchain\Repositories\WalletRepository::findIdsByChainAddresses($chainId, [$wallet]);
+        try {
+            $linkIds = \BCC\Trust\Onchain\Repositories\WalletRepository::findIdsByChainAddresses($chainId, [$wallet]);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            // Unchanged answer for this one-address check: an unreadable link
+            // table has never made a wallet a holder (the failure is logged
+            // by the repository).
+            return false;
+        }
         if ($linkIds === []) {
             return false;
         }
