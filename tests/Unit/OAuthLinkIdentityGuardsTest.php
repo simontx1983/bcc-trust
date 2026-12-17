@@ -219,6 +219,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
 
             public function calculateTrustBoost(array $githubData): float
             {
+                $GLOBALS['__bcc_ph']['order'][] = 'score';
                 throw new \LogicException('stop-after-marker');
             }
         };
@@ -295,6 +296,15 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertStringContainsString('sign in with GitHub', $mail['body']);
         self::assertStringContainsString('remove the connection in your account settings', $mail['body'], 'Connect has a setting to remove it under');
         self::assertStringNotContainsString('4242', $mail['body']);
+    }
+
+    public function testTheNoticeGoesAfterTheScoreStepsEvenWhenTheyFail(): void
+    {
+        $this->proven();
+
+        $this->bindGitHub();
+
+        self::assertSame(['score', 'mail'], $GLOBALS['__bcc_ph']['order'] ?? []);
     }
 
     public function testAnXConnectTellsTheMemberWithTheXName(): void

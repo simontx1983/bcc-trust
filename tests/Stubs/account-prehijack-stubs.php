@@ -627,6 +627,7 @@ namespace {
                 throw new \RuntimeException('mailer misconfigured');
             }
             $GLOBALS['__bcc_ph']['security_mail'][] = ['to' => $to, 'subject' => $subject, 'body' => $body];
+            $GLOBALS['__bcc_ph']['order'][] = 'mail';
             return empty($GLOBALS['__bcc_ph']['wp_mail_fail']);
         }
     }
