@@ -952,7 +952,7 @@ final class AuthSupport
      *
      * Requires the signed bridge payload to say so explicitly
      * (`email_verified` is the JSON boolean `true` — not "1", not 1, not
-     * "true") for a provider whose verification we trust (Google), and a
+     * "true") for a provider whose verification we trust (Google, GitHub), and a
      * well-formed address. Everything else fails closed: an email's mere
      * presence proves nothing, since a provider can return an unverified one.
      *
@@ -960,7 +960,7 @@ final class AuthSupport
      */
     public static function isProviderVerifiedEmail(string $provider, string $email, $emailVerifiedClaim): bool
     {
-        return $provider === 'google'
+        return in_array($provider, ['google', 'github'], true)
             && $emailVerifiedClaim === true
             && $email !== ''
             && is_email($email) !== false;
@@ -1356,27 +1356,5 @@ final class AuthSupport
         }
         set_transient($key, 1, $ttl);
         return true;
-    }
-
-    /**
-     * Find a WP user by OAuth provider ID stored in user meta.
-     * Returns the user ID or null if not found.
-     */
-    public static function findUserByOauthProvider(string $provider, string $providerId): ?int
-    {
-        if ($provider === '' || $providerId === '') {
-            return null;
-        }
-        $users = get_users([
-            'meta_key'   => self::META_OAUTH_PREFIX . $provider,
-            'meta_value' => $providerId,
-            'number'     => 1,
-            'fields'     => 'ID',
-        ]);
-        if (!empty($users)) {
-            $id = (int) reset($users);
-            return $id > 0 ? $id : null;
-        }
-        return null;
     }
 }

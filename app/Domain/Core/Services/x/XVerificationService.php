@@ -15,6 +15,7 @@ use Exception;
 use BCC\Trust\Core\DTO\XConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\XRepository;
+use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
 
@@ -259,12 +260,22 @@ class XVerificationService {
         // Persist connection (void: throws on failure). The refresh token and
         // expiry travel with the access token so a later stored-token API call
         // (the share-X quest check) can refresh once the ~2h access token expires.
-        $this->repository->saveConnection(
+        // The guarded step is the only one that also marks the connection as
+        // a sign-in (see OAuthIdentity::bindLink()). The sign-in name of X is
+        // `twitter`.
+        (new OAuthIdentity())->bindLink(
             $userId,
-            $xData,
-            $parked['access_token'],
-            $parked['refresh_token'],
-            $parked['expires_in']
+            'twitter',
+            (string) $xData['id'],
+            function () use ($userId, $xData, $parked): void {
+                $this->repository->saveConnection(
+                    $userId,
+                    $xData,
+                    $parked['access_token'],
+                    $parked['refresh_token'],
+                    $parked['expires_in']
+                );
+            }
         );
 
         // Calculate and store trust scores
@@ -317,6 +328,7 @@ class XVerificationService {
         $old_fraud_reduction = $connection !== null ? $connection->x_fraud_reduction : 0;
 
         $this->repository->disconnect($userId);
+        (new OAuthIdentity())->unbindLink($userId, 'twitter');
 
         // new_impact = 0, so page scores drop by the previously applied amount
         $this->updatePageScores($userId, 0, 0, $old_trust_boost - $old_fraud_reduction);

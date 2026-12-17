@@ -108,6 +108,11 @@ namespace BCC\Core\DB {
             public static function acquire(string $key, int $timeout = 0): bool
             {
                 $GLOBALS['__bcc_ph']['locks'][] = 'acquire:' . $key;
+                // on_acquire: another request writes while this one waited for the lock.
+                if (empty($GLOBALS['__bcc_ph']['lock_deny']) && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
+                    // The hook removes itself when it has acted.
+                    ($GLOBALS['__bcc_ph']['on_acquire'])($key);
+                }
                 return empty($GLOBALS['__bcc_ph']['lock_deny']);
             }
 
@@ -353,7 +358,7 @@ namespace {
     }
     if (!function_exists('get_users')) {
         /**
-         * Only the shape findUserByOauthProvider uses: meta_key + meta_value.
+         * The shapes OAuthIdentity::holders() and the email lookups use: meta_key + meta_value, `orderby`, `number`.
          *
          * @param array<string, mixed> $args
          * @return list<int>

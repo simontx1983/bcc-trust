@@ -15,6 +15,7 @@ use Exception;
 use BCC\Trust\Core\DTO\GitHubConnectionDTO;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
 use BCC\Trust\Core\Repositories\GitHubRepository;
+use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Services\OAuthLinkState;
 use BCC\Trust\Core\Security\AuditLogger;
 
@@ -111,8 +112,17 @@ class GitHubVerificationService {
             ? $old_conn->github_trust_boost - (float) $old_conn->github_fraud_reduction
             : 0.0;
 
-        // Persist connection (void: throws on failure)
-        $this->repository->saveConnection($userId, $githubData, $accessToken);
+        // Persist connection (void: throws on failure). This guarded step is
+        // the only one that also marks the connection as a sign-in, under the
+        // identity's lock and only when no other member holds it.
+        (new OAuthIdentity())->bindLink(
+            $userId,
+            'github',
+            (string) (int) $githubData['id'],
+            function () use ($userId, $githubData, $accessToken): void {
+                $this->repository->saveConnection($userId, $githubData, $accessToken);
+            }
+        );
 
         // Calculate and store trust scores
         $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
@@ -204,6 +214,7 @@ class GitHubVerificationService {
         $old_fraud_reduction = $connection !== null ? $connection->github_fraud_reduction : 0;
 
         $this->repository->disconnect($userId);
+        (new OAuthIdentity())->unbindLink($userId, 'github');
 
         // new_impact = 0, so page scores drop by the previously applied amount
         $this->updatePageScores($userId, 0, 0, $old_trust_boost - $old_fraud_reduction);
