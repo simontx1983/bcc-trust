@@ -66,6 +66,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Support\FrontendRedirect;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
@@ -121,7 +122,7 @@ final class AccountSecurityMailer
             . "If you made this change, no action is needed — this is the last email you'll receive at this address.\n\n"
             . "If you did NOT make this change, your account may be compromised. Reply to this email immediately or contact support; we can help you recover the account.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $when,
             $ip,
@@ -139,7 +140,7 @@ final class AccountSecurityMailer
             . "IP:   %s\n\n"
             . "If you did not initiate this change, contact support immediately.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $when,
             $ip,
@@ -172,7 +173,7 @@ final class AccountSecurityMailer
             . "Sign in and visit your account settings to rotate the password again, "
             . "or reply to this email and we will help you secure the account.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -201,7 +202,7 @@ final class AccountSecurityMailer
         }
 
         $user        = get_userdata($userId);
-        $displayName  = $user instanceof \WP_User ? $user->display_name : 'there';
+        $displayName  = $user instanceof \WP_User ? PlainTextFields::forMail($user->display_name) : 'there';
 
         $siteName = get_bloginfo('name') ?: 'BCC';
         $subject  = sprintf('[%s] Recovery email added', $siteName);
@@ -240,6 +241,7 @@ final class AccountSecurityMailer
             return;
         }
 
+        $greetingName = PlainTextFields::forMail((string) $displayName);
         $siteName = get_bloginfo('name') ?: 'BCC';
         $subject  = sprintf('[%s] Your account was deleted', $siteName);
         $body     = sprintf(
@@ -253,7 +255,7 @@ final class AccountSecurityMailer
             . "We retain audit records that can help reconstruct the timeline "
             . "even after account deletion.\n\n"
             . "— The %s Team",
-            $displayName !== null && $displayName !== '' ? $displayName : 'there',
+            $greetingName !== '' ? $greetingName : 'there',
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -293,7 +295,7 @@ final class AccountSecurityMailer
             . "and unlink it from the wallet settings. Contact support if you "
             . "need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $chainSlug,
             self::truncateAddress($walletAddress),
@@ -358,7 +360,7 @@ final class AccountSecurityMailer
             . "If you did this, you don't need to do anything.\n\n"
             . "If you did not, %s\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $name,
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
@@ -395,7 +397,7 @@ final class AccountSecurityMailer
             . "If you did NOT unlink this wallet, sign in and re-link it from the "
             . "wallet settings. Contact support if you need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $chainSlug,
             self::truncateAddress($walletAddress),
@@ -438,7 +440,7 @@ final class AccountSecurityMailer
             . "If you hold the owner key, link that wallet and claim the page again.\n\n"
             . "If you did not expect this, contact support.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $title,
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
@@ -490,7 +492,7 @@ final class AccountSecurityMailer
             $origin = FrontendRedirect::firstOrigin();
             $link = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages/' . $pageId . '/team';
             $undo = $eventId > 0 && $actorKind === 'member' && $actorId !== $ownerId && in_array($event, ['invited', 'removed'], true);
-            $body = sprintf("Hello %s,\n\nYour team on %s changed.\n\n%s\n\nWhen: %s UTC\n", $user->display_name, $title, $change, gmdate('Y-m-d H:i:s'));
+            $body = sprintf("Hello %s,\n\nYour team on %s changed.\n\n%s\n\nWhen: %s UTC\n", PlainTextFields::forMail($user->display_name), $title, $change, gmdate('Y-m-d H:i:s'));
             if ($link !== '') {
                 $body .= "\nView the team: " . $link . "\n";
                 if ($undo) {
@@ -563,7 +565,7 @@ final class AccountSecurityMailer
 
             $body = sprintf(
                 "Hello %s,\n\n%s invited you to join the team of %s as %s.\n\nWhen: %s UTC\n",
-                self::teamMailText((string) $user->display_name, 'there'),
+                self::teamMailText(PlainTextFields::decode((string) $user->display_name), 'there'),
                 $actor,
                 $title,
                 $roleLabel === 'administrator' ? 'an administrator' : 'a representative',
@@ -585,7 +587,7 @@ final class AccountSecurityMailer
     {
         $user = $userId > 0 ? get_userdata($userId) : false;
 
-        return $user instanceof \WP_User ? self::teamMailText(PublicIdentity::forUser($user, $viewerId)['display_name'], 'A member') : 'A member';
+        return $user instanceof \WP_User ? self::teamMailText(PlainTextFields::decode(PublicIdentity::forUser($user, $viewerId)['display_name']), 'A member') : 'A member';
     }
 
     /**
@@ -638,7 +640,7 @@ final class AccountSecurityMailer
             . "compromised. Change your password immediately, then sign back "
             . "in. Reply to this email if you need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -682,7 +684,7 @@ final class AccountSecurityMailer
             . "someone is targeting your account; reply if you'd like help "
             . "investigating.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),

@@ -54,6 +54,7 @@ use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -2088,7 +2089,10 @@ final class CardViewService
      */
     private static function truncateBio(string $raw): string
     {
-        $clean = trim((string) preg_replace('/\s+/u', ' ', $raw));
+        // Stored entities read as the characters they stand for BEFORE the
+        // bound is counted, so "&amp;" is one character and a cut can never
+        // land inside one.
+        $clean = trim((string) preg_replace('/\s+/u', ' ', PlainTextFields::decode($raw)));
         if ($clean === '') {
             return '';
         }

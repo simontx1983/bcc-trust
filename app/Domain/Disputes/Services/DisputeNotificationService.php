@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Disputes\Services;
 
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use WP_User;
@@ -184,7 +185,7 @@ class DisputeNotificationService
         $body    = sprintf(
             "Hello %s,\n\nA vote you cast has been disputed by the page owner, and a community review is now open. "
             . "No action is required from you — the community will decide the outcome, and we'll let you know how it resolves.\n\nDispute ID: #%d\n",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $dispute_id
         );
 
@@ -224,7 +225,7 @@ class DisputeNotificationService
             $body    = 'The community reviewed a dispute over a vote you cast and decided the vote was valid. Your vote stands unchanged.';
         }
 
-        $body = sprintf("Hello %s,\n\n%s\n\nDispute ID: #%d\n", $user->display_name, $body, $dispute_id);
+        $body = sprintf("Hello %s,\n\n%s\n\nDispute ID: #%d\n", PlainTextFields::forMail($user->display_name), $body, $dispute_id);
 
         if (!wp_mail($user->user_email, $subject, $body)) {
             \BCC\Core\Log\Logger::error('[bcc-disputes] wp_mail failed', [
@@ -250,7 +251,7 @@ class DisputeNotificationService
         $subject   = sprintf('[%s] Your account has received a report', $site_name);
         $body      = sprintf(
             "Hello %s,\n\nWe wanted to let you know that a report has been submitted regarding your account on %s.\n\nOur moderation team will review the report and take appropriate action if necessary. No action is required from you at this time.\n\nIf you believe this report was made in error, you can contact us by replying to this email.\n\nThe %s Team",
-            $reported_user->display_name,
+            PlainTextFields::forMail($reported_user->display_name),
             $site_name,
             $site_name
         );
@@ -328,11 +329,11 @@ class DisputeNotificationService
             $report_id,
             gmdate('Y-m-d H:i:s'),
             $reported_user->ID,
-            $reported_user->display_name,
+            PlainTextFields::forMail($reported_user->display_name),
             $reported_user->user_email,
             get_author_posts_url($reported_user->ID),
             $reporter_id,
-            $reporter ? $reporter->display_name : 'Unknown',
+            $reporter ? PlainTextFields::forMail($reporter->display_name) : 'Unknown',
             $reporter ? $reporter->user_email   : 'Unknown',
             $reason_labels[$reason_key] ?? $reason_key,
             $reason_detail ?: '(none provided)',
