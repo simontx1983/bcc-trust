@@ -113,6 +113,30 @@ final class OAuthIdentity
         return array_slice($out, 0, self::MAX_HOLDERS);
     }
 
+    /**
+     * Every member a WRITER must consider before it gives the identity to
+     * someone: the holders (sign-in rule) plus any member with an active
+     * connection of it, marked or not. A connection made before the marker
+     * existed does not sign its owner in, but it does mean the account is
+     * theirs: a second member must not take the identity over it.
+     *
+     * @return list<int>
+     * @throws \BCC\Trust\Core\Exceptions\RepositoryException when a store cannot be read: the caller refuses
+     */
+    public function claimants(string $provider, string $providerId): array
+    {
+        $ids = $this->holders($provider, $providerId);
+
+        $type = self::connectionType($provider);
+        if ($type !== null && self::isRealAccountId($providerId)) {
+            $ids = array_merge($ids, $this->repository->activeConnectionHolders($type, $providerId));
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+        return array_slice($ids, 0, self::MAX_HOLDERS);
+    }
+
     /** The lock name for one identity: hashed, so it fits the 64-character limit. */
     public static function lockKey(string $provider, string $providerId): string
     {

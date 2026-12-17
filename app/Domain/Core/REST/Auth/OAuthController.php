@@ -307,7 +307,8 @@ final class OAuthController
                         // Look again inside the lock: another request may have
                         // taken the identity since the check above.
                         try {
-                            $again = $identity->holders($provider, $providerId);
+                            // Writers look at every claim, a connection from before the marker included.
+                            $again = $identity->claimants($provider, $providerId);
                         } catch (RepositoryException $e) {
                             Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
                             return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
@@ -317,8 +318,7 @@ final class OAuthController
                             return self::identityRefused();
                         }
                         if ($again !== [] && $again[0] !== $candidateId) {
-                            OAuthIdentity::auditAmbiguous($provider, $providerId, array_merge($again, [$candidateId]));
-                            return self::identityRefused();
+                            return self::identityClaimed();
                         }
                         $userId = $candidateId;
                         // Store the OAuth link so the next sign-in skips the email lookup.
@@ -374,7 +374,20 @@ final class OAuthController
             return $response;
         }
 
-        // No matching user — issue a provider_token so the frontend can
+        // No matching user. If a member already has this provider account
+        // connected (a connection that does not sign in, e.g. one made before
+        // the marker), do not offer a second account for it: say so now. The
+        // sign-up repeats this check under the identity's lock.
+        try {
+            if ($identity->claimants($provider, $providerId) !== []) {
+                return self::identityClaimed();
+            }
+        } catch (RepositoryException $e) {
+            Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
+            return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
+        }
+
+        // Issue a provider_token so the frontend can
         // collect a handle and create the account via /auth/oauth-complete.
         $providerToken = bin2hex(random_bytes(32));
         AuthSupport::storeOauthProviderToken($providerToken, [
@@ -500,6 +513,19 @@ final class OAuthController
     private static function identityRefused(): WP_REST_Response
     {
         return ApiResponse::error('bcc_invalid_state', 'This sign-in cannot be used right now. Contact support.', 409);
+    }
+
+    /**
+     * The provider account is already connected to a member, but this sign-in
+     * is not that member's (or cannot be shown to be). Names no one.
+     */
+    private static function identityClaimed(): WP_REST_Response
+    {
+        return ApiResponse::error(
+            'bcc_conflict',
+            'That account is already linked to a member. Sign in to that member first.',
+            409
+        );
     }
 
     private static function spentProviderToken(): WP_REST_Response
@@ -628,18 +654,14 @@ final class OAuthController
         try {
             if ($lockedIdentity) {
                 try {
-                    $holders = $identity->holders($provider, $providerId);
+                    $holders = $identity->claimants($provider, $providerId);
                 } catch (RepositoryException $e) {
                     Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
                     return ApiResponse::error('bcc_unavailable', 'Sign-up is unavailable. Please try again.', 503);
                 }
                 if ($holders !== []) {
-                    // The provider token stays valid; the member signs in instead.
-                    return ApiResponse::error(
-                        'bcc_conflict',
-                        'An account for that sign-in already exists. Please sign in again.',
-                        409
-                    );
+                    // The provider token stays valid; nothing was created.
+                    return self::identityClaimed();
                 }
             }
 

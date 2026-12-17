@@ -73,7 +73,8 @@ final class AccountPreHijackTest extends TestCase
             /**
              * The connections store: members holding a connection of the type
              * WITH the bound marker (OAuthIdentityRepository), set per test
-             * in `conn_holders`; `conn_error` makes the read fail.
+             * in `conn_holders`, and members with ANY active connection row
+             * in `conn_rows`; `conn_error` makes the read fail.
              *
              * @return list<string>|null
              */
@@ -84,7 +85,9 @@ final class AccountPreHijackTest extends TestCase
                     $this->last_error = 'simulated read failure';
                     return null;
                 }
-                return array_map('strval', $GLOBALS['__bcc_ph']['conn_holders'] ?? []);
+                // The sign-in query joins the bound marker; the claimant query does not.
+                $key = str_contains($sql, 'JOIN') ? 'conn_holders' : 'conn_rows';
+                return array_map('strval', $GLOBALS['__bcc_ph'][$key] ?? []);
             }
 
             /** @param array<int, mixed> $args */
@@ -496,6 +499,90 @@ final class AccountPreHijackTest extends TestCase
         $data = $res->get_data();
         self::assertIsArray($data);
         self::assertArrayNotHasKey('token', (array) ($data['data'] ?? []));
+    }
+
+    // ── connected GitHub earlier (a row with no marker), then "Continue with GitHub" ──
+
+    /** @return array<string, mixed> */
+    private static function errorOf(\WP_REST_Response $res): array
+    {
+        $body = $res->get_data();
+        self::assertIsArray($body);
+        return (array) ($body['error'] ?? []);
+    }
+
+    public function testAnEarlierConnectionWithNoMarkerAndAProvenEmailSignsInToTheSameAccount(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_rows'] = [self::OWNER]; // connected before the marker; does not sign in alone
+
+        $res = self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertSame(200, $res->get_status());
+        $data = $res->get_data();
+        self::assertIsArray($data);
+        self::assertSame(self::OWNER, $data['data']['user_id'], 'the same account, not a second one');
+        self::assertSame('4242', self::linkOf(self::OWNER, 'github'));
+    }
+
+    /** @return array<string, array{string, mixed, ?string}> */
+    public static function emailsThatDoNotProveTheOwner(): array
+    {
+        return [
+            'email not verified by GitHub' => ['o@example.test', false, '1'],
+            'no email sent'                => ['', null, '1'],
+            'email matches no account'     => ['stranger@example.test', true, '1'],
+            'account email not proven'     => ['o@example.test', true, '0'],
+        ];
+    }
+
+    #[DataProvider('emailsThatDoNotProveTheOwner')]
+    public function testAnEarlierConnectionWithNoMarkerAndNoProofIsRefusedAndOffersNoSecondAccount(string $email, mixed $claim, ?string $flag): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', $flag);
+        $GLOBALS['__bcc_ph']['conn_rows'] = [self::OWNER];
+
+        $res = self::signInRes('github', '4242', $email, $claim);
+
+        self::assertSame(409, $res->get_status());
+        self::assertSame('bcc_conflict', self::errorOf($res)['code'] ?? null);
+        $data = $res->get_data();
+        self::assertIsArray($data);
+        self::assertStringNotContainsString('provider_token', (string) json_encode($data), 'no second account is offered');
+        self::assertStringNotContainsString((string) self::OWNER, (string) json_encode($data), 'the member is not named');
+        self::assertSame('', self::linkOf(self::OWNER, 'github'), 'nothing is linked');
+        self::assertSame([], $GLOBALS['__bcc_ph']['transients'] ? array_filter(array_keys($GLOBALS['__bcc_ph']['transients']), static fn ($k): bool => str_starts_with((string) $k, 'bcc_oauth_pt_')) : []);
+    }
+
+    public function testAnEarlierConnectionOnAnotherMemberBlocksTheEmailLink(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_rows'] = [self::ATTACKER]; // the connection is theirs, the proven email is another's
+
+        $res = self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertSame(409, $res->get_status());
+        self::assertSame('', self::linkOf(self::OWNER, 'github'));
+        self::assertSame('', self::linkOf(self::ATTACKER, 'github'));
+    }
+
+    public function testAnEarlierConnectionAndAnotherClaimantTakenInsideTheLockIsAmbiguous(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_rows'] = [self::OWNER];
+        // While this request waits for the lock, another member takes the identity as well.
+        $GLOBALS['__bcc_ph']['on_acquire'] = static function (string $key): void {
+            unset($GLOBALS['__bcc_ph']['on_acquire']);
+            self::link(self::ATTACKER, 'github', '4242');
+        };
+
+        $res = self::signInRes('github', '4242', 'o@example.test', true);
+
+        self::assertSame(409, $res->get_status());
+        self::assertSame('', self::linkOf(self::OWNER, 'github'));
+        self::assertCount(1, self::audits('oauth_identity_ambiguous'));
     }
 
     public function testTheEmailLinkLooksAgainInsideTheIdentityLock(): void

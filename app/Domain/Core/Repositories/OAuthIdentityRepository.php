@@ -69,6 +69,33 @@ class OAuthIdentityRepository
     }
 
     /**
+     * Members with an ACTIVE connection row of $type for $providerId, marker
+     * or not. Not a sign-in rule (see boundConnectionHolders): the question
+     * "does any member already have this account connected?", which a writer
+     * asks before it gives the identity to someone else.
+     *
+     * @return list<int>
+     * @throws RepositoryException on database failure
+     */
+    public function activeConnectionHolders(string $type, string $providerId): array
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_col($wpdb->prepare(
+            "SELECT user_id FROM " . TableRegistry::userVerifications() . "
+              WHERE type = %s AND provider_id = %s AND status = 'active'
+              LIMIT 2",
+            $type,
+            $providerId
+        ));
+        if ($wpdb->last_error !== '' || !is_array($rows)) {
+            throw new RepositoryException('OAuthIdentityRepository::activeConnectionHolders failed');
+        }
+
+        return array_values(array_map('intval', $rows));
+    }
+
+    /**
      * Mark $userId's connection of $provider as made through the guarded
      * `complete` step, for $providerId. Replaces any earlier marker.
      *

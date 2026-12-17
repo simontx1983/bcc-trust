@@ -60,7 +60,8 @@ final class OAuthCompleteRetryTest extends TestCase
 
             /**
              * The connections store, read only (a sign-up never writes it):
-             * members holding a bound connection, per test in `conn_holders`.
+             * members holding a bound connection, per test in `conn_holders`,
+             * and members with any active connection in `conn_rows`.
              *
              * @return list<string>|null
              */
@@ -70,7 +71,8 @@ final class OAuthCompleteRetryTest extends TestCase
                     $this->last_error = 'simulated read failure';
                     return null;
                 }
-                return array_map('strval', $GLOBALS['__bcc_ph']['conn_holders'] ?? []);
+                $key = str_contains($sql, 'JOIN') ? 'conn_holders' : 'conn_rows';
+                return array_map('strval', $GLOBALS['__bcc_ph'][$key] ?? []);
             }
 
             /** @param array<int, mixed> $args */
@@ -298,6 +300,19 @@ final class OAuthCompleteRetryTest extends TestCase
 
         self::assertSame(409, $res['status']);
         self::assertSame([], $GLOBALS['__bcc_ph']['users']);
+    }
+
+    public function testASignUpForAnIdentityWithAnEarlierUnmarkedConnectionCreatesNothing(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_rows'] = [77]; // connected before the marker existed
+
+        $res = self::complete();
+
+        self::assertSame(409, $res['status']);
+        self::assertSame('bcc_conflict', $res['code']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['users'], 'no second account for that GitHub identity');
+        self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN));
     }
 
     public function testTwoSignUpsForOneIdentityCreateOnlyTheFirst(): void

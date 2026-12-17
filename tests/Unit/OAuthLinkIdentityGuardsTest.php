@@ -355,6 +355,23 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertSame([], self::markerWrites('x'), 'the marker never uses the connection name');
     }
 
+    public function testAnXDisconnectClearsTheMarkerUnderTheSignInName(): void
+    {
+        $svc = $this->xService($saved);
+        try {
+            $svc->disconnect(self::USER);
+        } catch (\Throwable $e) {
+            // Past the repository call the rest needs the page tables.
+        }
+
+        self::assertSame([[self::USER, 'disconnect', null, null]], $saved);
+        $deletes = array_filter(
+            $GLOBALS['wpdb']->prepared,
+            static fn (array $p): bool => str_starts_with(ltrim($p[0]), 'DELETE FROM') && in_array('_bcc_oauth_link_bound_twitter', $p[1], true)
+        );
+        self::assertCount(1, $deletes);
+    }
+
     public function testGitHubBindFailsClosedWithoutARealAccount(): void
     {
         $svc  = (new \ReflectionClass(GitHubVerificationService::class))->newInstanceWithoutConstructor();
@@ -405,6 +422,11 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             public function getConnection(int $userId): ?\BCC\Trust\Core\DTO\XConnectionDTO
             {
                 return null;
+            }
+
+            public function disconnect(int $userId): void
+            {
+                $this->saved[] = [$userId, 'disconnect', null, null];
             }
 
             public function saveConnection(

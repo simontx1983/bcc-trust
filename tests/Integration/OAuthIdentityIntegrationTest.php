@@ -246,6 +246,28 @@ final class OAuthIdentityIntegrationTest extends TestCase
         self::assertSame('4242', $this->bound(self::B, 'github'));
     }
 
+    public function testAnUnmarkedConnectionIsAClaimButNotAHolder(): void
+    {
+        $this->saveGitHub(self::A, 4242); // connected before the marker existed
+
+        self::assertSame([], $this->identity->holders('github', '4242'), 'does not sign anyone in');
+        self::assertSame([self::A], $this->identity->claimants('github', '4242'), 'but a writer must see it');
+        self::assertSame([self::A], $this->repo->activeConnectionHolders('github', '4242'));
+
+        (new GitHubRepository())->disconnect(self::A);
+        self::assertSame([], $this->identity->claimants('github', '4242'), 'a revoked connection claims nothing');
+    }
+
+    public function testClaimantsCoverBothStoresAndPlaceholdersNever(): void
+    {
+        $this->link(self::A, 'github', '4242');
+        $this->saveGitHub(self::B, 4242);
+        self::assertSame([self::A, self::B], $this->identity->claimants('github', '4242'));
+
+        self::assertSame([], $this->identity->claimants('github', 'x_77'), 'a placeholder id matches no connection');
+        self::assertSame([], $this->identity->claimants('google', '4242'), 'another provider, another identity');
+    }
+
     public function testTheSameMemberInBothStoresIsOneHolder(): void
     {
         $this->link(self::A, 'github', '4242');
