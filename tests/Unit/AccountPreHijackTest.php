@@ -871,7 +871,9 @@ final class AccountPreHijackTest extends TestCase
     /** @return array<string, mixed> */
     private static function providerToken(string $token): array
     {
-        $raw = $GLOBALS['__bcc_ph']['transients']['bcc_oauth_pt_' . $token] ?? null;
+        // Stored under a hash of the token, never the token itself.
+        self::assertArrayNotHasKey('bcc_oauth_pt_' . $token, $GLOBALS['__bcc_ph']['transients']);
+        $raw = $GLOBALS['__bcc_ph']['transients']['bcc_oauth_pt_' . AuthSupport::twoFaChallengeKey($token)] ?? null;
         self::assertIsString($raw);
         $decoded = json_decode($raw, true);
         self::assertIsArray($decoded);
@@ -970,14 +972,19 @@ final class AccountPreHijackTest extends TestCase
             $GLOBALS['__bcc_ph']['transients']['bcc_otp_' . self::OWNER] ?? null
         );
 
-        // Token: exactly one stored, mapped to the user, and it is the one in the link.
+        // Token: exactly one stored, mapped to the user, under a HASH of the
+        // token in the link, never the token itself (a copy of the database
+        // or the cache must not hold a working link).
         $tokens = array_values(array_filter(
             array_keys($GLOBALS['__bcc_ph']['transients']),
             static fn(string $k): bool => str_starts_with($k, 'bcc_vt_')
         ));
         self::assertCount(1, $tokens);
         self::assertSame(self::OWNER . ':0:' . $addressMac, $GLOBALS['__bcc_ph']['transients'][$tokens[0]]);
-        $token = substr($tokens[0], strlen('bcc_vt_'));
+        self::assertSame(1, preg_match('#/verify-email\?token=([a-f0-9]{64})#', $mail['html'], $tm), 'the link carries a 256-bit token');
+        $token = $tm[1];
+        self::assertSame('bcc_vt_' . AuthSupport::twoFaChallengeKey($token), $tokens[0], 'stored under the hash of the mailed token');
+        self::assertStringNotContainsString($token, $tokens[0], 'never under the token itself');
         // F-410: the token, and nothing but the token.
         self::assertStringContainsString(
             htmlspecialchars(
@@ -1033,13 +1040,17 @@ final class AccountPreHijackTest extends TestCase
         self::assertStringNotContainsString('@', $url, 'no address in any form');
 
         // Exact shape, so an extra parameter cannot creep back in beside the
-        // token without this failing.
-        $token = self::storedVerifyToken();
-        self::assertSame('https://app.example.test/verify-email?token=' . $token, $url);
+        // token without this failing; and the token is the one stored.
+        self::assertSame(
+            1,
+            preg_match('#^https://app\.example\.test/verify-email\?token=([a-f0-9]{64})$#', $url, $m),
+            'the link is the token and nothing else: ' . $url
+        );
+        self::assertSame(self::storedVerifyKey(), AuthSupport::twoFaChallengeKey($m[1]));
     }
 
-    /** The one stored verify token, without its transient prefix. */
-    private static function storedVerifyToken(): string
+    /** The one stored verify token's key (a hash of the token), without its transient prefix. */
+    private static function storedVerifyKey(): string
     {
         $tokens = array_values(array_filter(
             array_keys($GLOBALS['__bcc_ph']['transients']),
