@@ -88,24 +88,63 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
             return false;
         }
 
-        // Revoke the wallet's claims BEFORE its link goes, as the REST
-        // unlink does (WalletController::revokeClaimsBeforeUnlink). On a
-        // failure nothing is deleted and this answers false, so the
-        // disconnect event does not fire either; the caller may retry.
-        if (trim($walletAddress) !== '') {
-            try {
-                [$actorKind, $actorId] = ClaimService::initiatorFor($userId, get_current_user_id());
-                ClaimService::revokeAllForUser($userId, 'wallet_unlinked', $walletAddress, (int) $chain->id, $actorKind, $actorId);
-            } catch (\Throwable $e) {
-                \BCC\Core\Log\Logger::error('[bcc-onchain] wallet unlink refused: its claims could not be revoked first', [
-                    'user_id'        => $userId,
-                    'wallet_link_id' => $walletLinkId,
-                    'error'          => $e->getMessage(),
-                ]);
-                return false;
-            }
+        // Revoke the wallet's claims BEFORE its link goes. On a failure
+        // nothing is deleted and this answers false, so the disconnect event
+        // does not fire either; the caller may retry.
+        if (!self::revokeClaimsBeforeUnlink($userId, $walletAddress, (int) $chain->id, $walletLinkId)) {
+            return false;
         }
 
         return WalletRepository::delete($walletLinkId, $userId);
+    }
+
+    /**
+     * Revoke every verified claim a wallet proved, BEFORE its link is
+     * deleted. Both unlink paths call this: unlinkWallet() above and the
+     * REST unlink (WalletController::rest_unlink_wallet).
+     *
+     * Each revoke goes through the audited path (ClaimService::
+     * revokeAllForUser, reason `wallet_unlinked`), which frees the page it
+     * granted. It cannot share one transaction with the delete:
+     * revokeAllForUser must not run inside TransactionManager::run().
+     *
+     * Returns true when the unlink may go ahead, false when a revoke failed
+     * (logged). On false the caller keeps the link; claims revoked before
+     * the failure stay revoked. That direction is safe (a member can
+     * re-claim). The opposite, a claim left on a wallet that is gone, is
+     * what this prevents.
+     *
+     * A blank address revokes nothing and may go ahead: a wallet's claims
+     * are the ones stored with that exact address (and proven by a wallet),
+     * no claim proven by a wallet stores a blank one, and the claim read
+     * refuses a blank address (the same guard as BonusService::
+     * handleWalletDisconnect).
+     */
+    public static function revokeClaimsBeforeUnlink(int $userId, string $walletAddress, int $chainId, int $walletLinkId): bool
+    {
+        if (trim($walletAddress) === '') {
+            return true;
+        }
+
+        try {
+            [$actorKind, $actorId] = ClaimService::initiatorFor($userId, get_current_user_id());
+            ClaimService::revokeAllForUser(
+                $userId,
+                'wallet_unlinked',
+                $walletAddress,
+                $chainId > 0 ? $chainId : null,
+                $actorKind,
+                $actorId
+            );
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-onchain] wallet unlink refused: its claims could not be revoked first', [
+                'user_id'        => $userId,
+                'wallet_link_id' => $walletLinkId,
+                'error'          => $e->getMessage(),
+            ]);
+            return false;
+        }
+
+        return true;
     }
 }

@@ -145,6 +145,16 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
         return new WalletLinkWriteService();
     }
 
+    /** A blank address has no claims to revoke (see the REST test): the link still goes. */
+    public function testABlankAddressRevokesNothingAndTheLinkIsStillDeleted(): void
+    {
+        $GLOBALS['__f521']['wallet_link_id'] = 88;
+
+        self::assertTrue(self::linkWrite()->unlinkWallet(5, 'cosmoshub', ''));
+
+        self::assertSame([['delete', 88, 5]], $GLOBALS['__f521']['calls']);
+    }
+
     public function testNoLinkMeansNothingIsRevoked(): void
     {
         $GLOBALS['__f521']['wallet_link_id'] = 0;

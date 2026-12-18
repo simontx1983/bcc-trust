@@ -46,6 +46,9 @@ final class WalletUnlinkSessionTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/wallet-unlink-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        // The unlink's claim revoke lives in WalletLinkWriteService, which
+        // implements this bcc-core interface (the checkout beside this plugin).
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Contracts/WalletLinkWriteInterface.php');
 
         $GLOBALS['__bcc_ph'] = [
             'users'      => [],
@@ -196,6 +199,7 @@ final class WalletUnlinkSessionTest extends TestCase
         $body = $res->get_data();
         self::assertIsArray($body);
         self::assertSame('bcc_unavailable', $body['error']['code'] ?? null, 'retryable');
+        self::assertSame('This wallet was not removed. Please try again.', $body['error']['message'] ?? null, 'true even when some claims were already revoked');
         self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
         self::assertSame(['revoke:wallet_unlinked:' . self::ADDRESS . ':' . self::CHAIN], $GLOBALS['__bcc_wu']['side_effects'], 'no delete, NFT cleanup, audit or mail');
         self::assertNotContains('bcc_wallet_disconnected', $GLOBALS['__bcc_ph']['actions'], 'no disconnect event');
@@ -220,6 +224,24 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertFalse($data['removed']);
         self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
         self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'no revoke, no delete');
+    }
+
+    /**
+     * A wallet's claims are the ones stored with its exact address, and no
+     * claim proven by a wallet is stored with a blank one, so a blank
+     * address has nothing to revoke: the revoke is skipped (the claim read
+     * would refuse it) and the link is still removed.
+     */
+    public function testABlankAddressRevokesNothingAndTheLinkIsStillRemoved(): void
+    {
+        $this->wallet(502, self::OWNER, '');
+
+        $data = self::unlink(502);
+
+        self::assertTrue($data['removed']);
+        $effects = $GLOBALS['__bcc_wu']['side_effects'];
+        self::assertContains('delete:502', $effects);
+        self::assertSame([], array_values(array_filter($effects, static fn (string $e): bool => str_starts_with($e, 'revoke:'))), 'no revoke: ' . json_encode($effects));
     }
 
     public function testAnAbsentWalletRevokesNothingAndDeletesNothing(): void

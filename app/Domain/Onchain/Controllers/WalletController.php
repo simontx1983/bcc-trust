@@ -12,7 +12,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
-use BCC\Trust\Onchain\Services\ClaimService;
+use BCC\Trust\Onchain\Services\WalletLinkWriteService;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -248,11 +248,15 @@ class WalletController
         // Revoke what the wallet granted BEFORE the link goes. A failure
         // refuses the unlink: the wallet stays and the member can retry, so
         // a claim never outlives the wallet that justified it.
-        if ($own) {
-            $refused = self::revokeClaimsBeforeUnlink($userId, $existing);
-            if ($refused !== null) {
-                return $refused;
-            }
+        if ($own && !WalletLinkWriteService::revokeClaimsBeforeUnlink(
+            $userId,
+            (string) ($existing->wallet_address ?? ''),
+            (int) ($existing->chain_id ?? 0),
+            $walletLinkId
+        )) {
+            $refusal = ApiResponse::error('bcc_unavailable', 'This wallet was not removed. Please try again.', 503);
+            $refusal->header('Cache-Control', 'no-store');
+            return $refusal;
         }
 
         $removed    = $own && WalletRepository::delete($walletLinkId, $userId);
@@ -337,59 +341,6 @@ class WalletController
         $resp = ApiResponse::ok($payload);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
-    }
-
-    /**
-     * Revoke every verified claim the wallet holds, before its link is
-     * deleted. Each revoke goes through the audited path
-     * (ClaimService::revokeAllForUser, reason `wallet_unlinked`), which frees
-     * the page it granted.
-     *
-     * Returns null when the unlink may go ahead, or the 503 refusal when a
-     * revoke failed: the link is then kept, and claims revoked before the
-     * failure stay revoked. That direction is safe (a member can re-claim).
-     * The opposite, a claim left on a wallet that is gone, is what this
-     * prevents. It cannot share one transaction with the delete:
-     * revokeAllForUser must not run inside TransactionManager::run().
-     *
-     * @param WalletWithChain $wallet
-     */
-    private static function revokeClaimsBeforeUnlink(int $userId, object $wallet): ?\WP_REST_Response
-    {
-        $walletAddress = (string) ($wallet->wallet_address ?? '');
-        // A blank address is no wallet: matching on it would reach claims
-        // that store no wallet (same guard as BonusService::handleWalletDisconnect).
-        if (trim($walletAddress) === '') {
-            return null;
-        }
-        $chainId = (int) ($wallet->chain_id ?? 0);
-
-        try {
-            [$actorKind, $actorId] = ClaimService::initiatorFor($userId, get_current_user_id());
-            ClaimService::revokeAllForUser(
-                $userId,
-                'wallet_unlinked',
-                $walletAddress,
-                $chainId > 0 ? $chainId : null,
-                $actorKind,
-                $actorId
-            );
-        } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-onchain] wallet unlink refused: its claims could not be revoked first', [
-                'user_id'        => $userId,
-                'wallet_link_id' => (int) $wallet->id,
-                'error'          => $e->getMessage(),
-            ]);
-            $refusal = ApiResponse::error(
-                'bcc_unavailable',
-                'This wallet could not be removed just now. Nothing was changed. Please try again in a moment.',
-                503
-            );
-            $refusal->header('Cache-Control', 'no-store');
-            return $refusal;
-        }
-
-        return null;
     }
 
     /**
