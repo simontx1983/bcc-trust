@@ -7,10 +7,14 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AuditLogRepository;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * AuditLogRepository::archiveBatch(), against a REAL MySQL.
+ * AuditLogRepository::archiveBatch(), against a REAL database: MySQL, and
+ * MariaDB (the production engine, with production's server settings) through
+ * the `mariadb` group. The multi-table DELETE with a JOIN, the `<=>` match and
+ * INSERT IGNORE … SELECT must work on both engines.
  *
  * The guarantee under test: a row leaves the live activity table only when
  * the archive holds its copy. The copy and the delete act on the same rows,
@@ -29,6 +33,8 @@ use PHPUnit\Framework\TestCase;
  * The unit suite can't observe any of this: its `$wpdb` double answers
  * queued fixtures whatever the SQL says.
  */
+#[Group('integration')]
+#[Group('mariadb')]
 final class AuditLogArchiveBatchIntegrationTest extends TestCase
 {
     private const ACTION = 'itest_archive_batch';
