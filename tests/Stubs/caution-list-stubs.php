@@ -18,6 +18,10 @@
  * Reads and writes:
  *   $GLOBALS['__caution_options']        option name => value
  *   $GLOBALS['__caution_option_writes']  list<array{name: string, autoload: mixed}>
+ *   $GLOBALS['__caution_ext_cache']      wp_using_ext_object_cache(); unset = false,
+ *                                        so the list is never cached here. The
+ *                                        cache suite turns it on with its own
+ *                                        store (caution-list-cache-stubs.php).
  */
 
 declare(strict_types=1);
@@ -40,6 +44,8 @@ namespace BCC\Trust\Tests\Stubs {
         public int $queries = 0;
         /** The LIMIT of the last read. */
         public int $lastLimit = 0;
+        /** Runs at the start of each query: a write that lands during the read. */
+        public ?\Closure $onQuery = null;
         /** @var array<int, mixed> */
         private array $args = [];
 
@@ -52,6 +58,9 @@ namespace BCC\Trust\Tests\Stubs {
         public function query(string $sql): int|false
         {
             $this->queries++;
+            if ($this->onQuery !== null) {
+                ($this->onQuery)();
+            }
             if ($this->failSilentNext > 0) {
                 $this->failSilentNext--;
                 return false; // no flush(): last_error stays '', last_result is stale
@@ -95,6 +104,11 @@ namespace BCC\Trust\Core\Repositories {
         $GLOBALS['__caution_options'][$name]  = $value;
         $GLOBALS['__caution_option_writes'][] = ['name' => $name, 'autoload' => $autoload];
         return true;
+    }
+
+    function wp_using_ext_object_cache(): bool
+    {
+        return ($GLOBALS['__caution_ext_cache'] ?? false) === true;
     }
 }
 

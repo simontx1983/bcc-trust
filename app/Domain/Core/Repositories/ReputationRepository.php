@@ -87,6 +87,18 @@ class ReputationRepository {
     private const CAUTION_LAST_GOOD_REFRESH = 3600;
 
     /**
+     * The excluding reader's list cache: one entry per generation, used only
+     * with a persistent object cache. ScoreRepository moves the generation
+     * on every write that can change a member self-page's tier or owner
+     * ({@see bumpCautionListGeneration()}). Same shape and TTL as
+     * HiddenActivityRepository's hidden-id list.
+     */
+    private const CAUTION_CACHE_GROUP    = 'bcc_trust:caution_list';
+    private const CAUTION_CACHE_KEY_LIST = 'exclusion_list';
+    private const CAUTION_CACHE_KEY_GEN  = 'gen';
+    private const CAUTION_CACHE_TTL      = 300; // 5 min
+
+    /**
      * The member self-page score table (Architecture A). All reads resolve a
      * member's tier/score from their self-page row here (page_id =
      * MemberSelfPageService::ID_BASE + user_id, category_id = 0); the retired
@@ -526,17 +538,49 @@ class ReputationRepository {
      *   older than CAUTION_LAST_GOOD_MAX_AGE (logged with its age). With no
      *   list, or one past the bound, it THROWS: the caller answers
      *   "unavailable", never a page without this list.
+     * - With a persistent object cache, a SUCCESSFUL read is also cached for
+     *   CAUTION_CACHE_TTL under the current generation, and served from
+     *   there until ScoreRepository moves the generation or the TTL ends.
+     *   Only a successful read is ever stored; the last-good answer of a
+     *   failed read and the throw are never cached. A list cut at the
+     *   ceiling is a successful read, cached as it is remembered as
+     *   last-good, and every request served from it records
+     *   `ceiling_reached` again, so the alert counts per request as before
+     *   (the error line is logged on fresh reads only).
+     *
+     * ⚠ Commit race, bounded by the TTL. Score writes run inside
+     * TransactionManager::run(), which has no after-commit hook, so the
+     * generation can move before the write commits. A read that starts in
+     * that gap reads the old rows and stores them under the new
+     * generation; they are served until the next tier write or the TTL
+     * (the same bound HiddenActivityRepository's list accepts).
      *
      * @return list<int>
      * @throws \BCC\Trust\Core\Exceptions\RepositoryException when the list could not be read and no usable last-good list exists
      */
     public function getCautionAndRiskyUserIdsForExclusion(): array {
+        // Without a persistent object cache a generation cannot outlive the
+        // request (CacheGeneration), so the list is read as before.
+        $cacheKey = null;
+        if (wp_using_ext_object_cache()) {
+            // The generation is read BEFORE the database: a tier write that
+            // lands during this read moves it past the key stored below.
+            $cacheKey = self::CAUTION_CACHE_KEY_LIST . ':' . self::cautionListGeneration();
+            $cached   = self::cachedCautionList(wp_cache_get($cacheKey, self::CAUTION_CACHE_GROUP));
+            if ($cached !== null) {
+                if ($cached['ceiling']) {
+                    self::recordCautionCeiling($cached['risky_fills']);
+                }
+                return $cached['ids'];
+            }
+        }
+
         $readStartedAt = microtime(true);
         try {
             $rows = $this->readCautionAndRisky(self::CAUTION_LIST_CEILING + 1, __FUNCTION__, true);
         } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
             \BCC\Core\Observability\DegradationMetrics::record('caution_list', 'list_read_failed');
-            return self::serveCautionLastGood();
+            return self::serveCautionLastGood(); // never cached
         }
 
         $tierById = [];
@@ -550,16 +594,15 @@ class ReputationRepository {
 
         // F-546: the ceiling counts ROWS, before the dedupe, so duplicate
         // owner rows cannot hide that more rows were left unread.
-        if (count($rows) > self::CAUTION_LIST_CEILING) {
+        $ceilingReached = count($rows) > self::CAUTION_LIST_CEILING;
+        $riskyFills     = false;
+        if ($ceilingReached) {
             $ids = array_slice($ids, 0, self::CAUTION_LIST_CEILING);
             // The read is risky first, so the last member kept is risky only
             // when the risky members alone fill the ceiling.
             $lastKept   = $ids === [] ? 0 : $ids[count($ids) - 1];
             $riskyFills = ($tierById[$lastKept] ?? '') === 'risky';
-            \BCC\Core\Observability\DegradationMetrics::record('caution_list', 'ceiling_reached');
-            if ($riskyFills) {
-                \BCC\Core\Observability\DegradationMetrics::record(self::RISKY_CEILING_SUBSYSTEM, 'risky_fills_ceiling');
-            }
+            self::recordCautionCeiling($riskyFills);
             \BCC\Core\Log\Logger::error('[ReputationRepository] caution/risky list ceiling reached; the list is cut, most severe kept', [
                 'ceiling'     => self::CAUTION_LIST_CEILING,
                 'risky_fills' => $riskyFills,
@@ -567,7 +610,80 @@ class ReputationRepository {
         }
 
         self::rememberCautionLastGood($ids, $readStartedAt);
+        if ($cacheKey !== null) {
+            wp_cache_set(
+                $cacheKey,
+                ['ids' => $ids, 'ceiling' => $ceilingReached, 'risky_fills' => $riskyFills],
+                self::CAUTION_CACHE_GROUP,
+                self::CAUTION_CACHE_TTL
+            );
+        }
         return $ids;
+    }
+
+    /**
+     * The caution-list cache generation. Public for the generation-counter
+     * tests and for any payload cache that folds this list into its own key
+     * (§5), as HiddenActivityRepository::getGeneration() is used.
+     */
+    public static function cautionListGeneration(): int {
+        return \BCC\Trust\Core\Support\CacheGeneration::get(self::CAUTION_CACHE_KEY_GEN, self::CAUTION_CACHE_GROUP);
+    }
+
+    /**
+     * Move the caution-list generation, so the next excluding read goes to
+     * the database. ScoreRepository calls it after every write that can
+     * change a member self-page's tier or owner. A no-op without a
+     * persistent object cache, where nothing is cached across requests.
+     */
+    public static function bumpCautionListGeneration(): void {
+        if (!wp_using_ext_object_cache()) {
+            return;
+        }
+        \BCC\Trust\Core\Support\CacheGeneration::bump(self::CAUTION_CACHE_KEY_GEN, self::CAUTION_CACHE_GROUP);
+    }
+
+    /**
+     * A cached excluding-list entry, or null when $entry is not one (a miss,
+     * or anything malformed: that is re-read, never trusted).
+     *
+     * @return array{ids: list<int>, ceiling: bool, risky_fills: bool}|null
+     */
+    private static function cachedCautionList(mixed $entry): ?array {
+        if (!is_array($entry)
+            || !isset($entry['ids'], $entry['ceiling'], $entry['risky_fills'])
+            || !is_array($entry['ids'])
+            || !is_bool($entry['ceiling'])
+            || !is_bool($entry['risky_fills'])
+        ) {
+            return null;
+        }
+
+        $ids = [];
+        foreach ($entry['ids'] as $raw) {
+            if (!is_int($raw) && !(is_string($raw) && ctype_digit($raw))) {
+                return null;
+            }
+            $id = (int) $raw;
+            if ($id <= 0) {
+                return null;
+            }
+            $ids[] = $id;
+        }
+
+        return [
+            'ids'         => $ids,
+            'ceiling'     => $entry['ceiling'],
+            'risky_fills' => $entry['risky_fills'],
+        ];
+    }
+
+    /** F-454: the ceiling events, recorded for each request that gets a ceiling-cut list. */
+    private static function recordCautionCeiling(bool $riskyFills): void {
+        \BCC\Core\Observability\DegradationMetrics::record('caution_list', 'ceiling_reached');
+        if ($riskyFills) {
+            \BCC\Core\Observability\DegradationMetrics::record(self::RISKY_CEILING_SUBSYSTEM, 'risky_fills_ceiling');
+        }
     }
 
     /**

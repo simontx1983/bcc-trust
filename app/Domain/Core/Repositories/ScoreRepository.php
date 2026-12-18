@@ -332,7 +332,7 @@ class ScoreRepository {
         }
 
         // Self-page tier change → refresh the user_info denorm (RateLimiter).
-        $this->mirrorSelfPageTierToUserInfo($score->getPageId());
+        $this->afterSelfPageTierWrite($score->getPageId());
     }
 
     /**
@@ -422,7 +422,7 @@ class ScoreRepository {
         }
 
         // Self-page tier change (cron recompute) → refresh user_info denorm.
-        $this->mirrorSelfPageTierToUserInfo((int) $pageId);
+        $this->afterSelfPageTierWrite((int) $pageId);
     }
 
     /**
@@ -597,7 +597,7 @@ class ScoreRepository {
 
         // Keep the user_info.reputation_tier denorm fresh for self-pages
         // (RateLimiter reads it every request); no-op for entity pages.
-        $this->mirrorSelfPageTierToUserInfo($pageId);
+        $this->afterSelfPageTierWrite($pageId);
     }
 
     /**
@@ -668,7 +668,7 @@ class ScoreRepository {
 
         // Keep the user_info.reputation_tier denorm fresh for self-pages
         // (RateLimiter reads it every request); no-op for entity pages.
-        $this->mirrorSelfPageTierToUserInfo($pageId);
+        $this->afterSelfPageTierWrite($pageId);
     }
 
     /**
@@ -925,6 +925,10 @@ class ScoreRepository {
                 'was_upvote'   => $previousWasUpvote,
             ]);
         }
+
+        // The UPDATE above recomputes reputation_tier: keep the user_info
+        // denorm and the caution list in step, as applyVoteDeltaUpsert does.
+        $this->afterSelfPageTierWrite($pageId);
     }
 
     /**
@@ -1074,6 +1078,32 @@ class ScoreRepository {
     }
 
     /**
+     * The END of every method that may change a member self-page's
+     * reputation_tier: mirror the tier onto user_info, and move the
+     * caution/risky list's cache generation, so the feeds' excluding
+     * reader (ReputationRepository::getCautionAndRiskyUserIdsForExclusion)
+     * reads the new tier. Both steps are no-ops for entity pages.
+     *
+     * A new method that writes reputation_tier must end with this call.
+     */
+    private function afterSelfPageTierWrite(int $pageId): void {
+        $this->mirrorSelfPageTierToUserInfo($pageId);
+        self::bumpCautionListIfSelfPage($pageId);
+    }
+
+    /**
+     * Move the caution/risky list's cache generation when $pageId is a
+     * member self-page. Also called on its own by the writes that change
+     * which member a self-page row names (owner moves, deletes), which have
+     * no tier to mirror.
+     */
+    private static function bumpCautionListIfSelfPage(int $pageId): void {
+        if (\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageId)) {
+            ReputationRepository::bumpCautionListGeneration();
+        }
+    }
+
+    /**
      * Mirror a member self-page's reputation_tier onto the denormalised
      * `bcc_trust_user_info.reputation_tier` column (Architecture A).
      *
@@ -1082,8 +1112,9 @@ class ScoreRepository {
      * (RateLimiter) moved to ReputationRepository::getTier in Phase 0.
      * Never read it for authorization, gating, or scoring; every
      * behavioral tier read routes through ReputationRepository against
-     * the self-page score row. Called at the END of each ScoreRepository
-     * method that changes a self-page's reputation_tier.
+     * the self-page score row. Called, through afterSelfPageTierWrite(), at
+     * the END of each ScoreRepository method that changes a self-page's
+     * reputation_tier.
      *
      * No-op for entity pages (only self-page ids map to a member user_id).
      * Bounded by the single page_id → single owner user_id.
@@ -1158,7 +1189,7 @@ class ScoreRepository {
             );
         }
 
-        $this->mirrorSelfPageTierToUserInfo($pageId);
+        $this->afterSelfPageTierWrite($pageId);
 
         // Bump the score-cache generation like every other score writer —
         // without this the bonus served a stale getByPageId() score for up
@@ -1212,7 +1243,7 @@ class ScoreRepository {
             );
         }
 
-        $this->mirrorSelfPageTierToUserInfo($pageId);
+        $this->afterSelfPageTierWrite($pageId);
 
         // Bump the score-cache generation like every other score writer
         // (F-87). The caller used to do it only AFTER its next write, so a
@@ -1306,7 +1337,7 @@ class ScoreRepository {
             );
         }
 
-        $this->mirrorSelfPageTierToUserInfo($pageId);
+        $this->afterSelfPageTierWrite($pageId);
         $updated = (int) $result;
 
         // Bump the score-cache generation like every other score writer —
@@ -1368,7 +1399,7 @@ class ScoreRepository {
         $seeded = is_int($result) && $result > 0;
         if ($seeded) {
             // Only mirror when the pristine-guard actually wrote a new tier.
-            $this->mirrorSelfPageTierToUserInfo($pageId);
+            $this->afterSelfPageTierWrite($pageId);
         }
 
         return $seeded;
@@ -1456,6 +1487,8 @@ class ScoreRepository {
         }
 
         $this->invalidateCache($pageId);
+        // A removed self-page row drops its member off the caution list.
+        self::bumpCautionListIfSelfPage($pageId);
     }
 
     /**
@@ -1487,6 +1520,10 @@ class ScoreRepository {
         }
 
         $this->invalidateCache($pageId);
+        // The member's row is gone: drop them off the caution list now. No
+        // tier was written, so there is nothing to mirror. (The isSelfPage
+        // guard above already ran.)
+        ReputationRepository::bumpCautionListGeneration();
     }
 
     /**
@@ -2051,6 +2088,10 @@ class ScoreRepository {
 
         if ($result !== false && $result > 0) {
             $this->invalidateCache($pageId);
+            // The admin repair passes reputation_tier here. Unconditional:
+            // the mirror copies the stored tier (always correct), and the
+            // caution list's order reads total_score too.
+            $this->afterSelfPageTierWrite($pageId);
         }
     }
 
@@ -2070,6 +2111,9 @@ class ScoreRepository {
         );
 
         $this->invalidateCache($pageId);
+        // The caution list is keyed by page_owner_id: a moved self-page row
+        // changes which member it names. No tier changed, so no mirror.
+        self::bumpCautionListIfSelfPage($pageId);
     }
 
     /**
@@ -2097,6 +2141,10 @@ class ScoreRepository {
         }
 
         $this->invalidateCache($pageId);
+        if ((int) $moved > 0) {
+            // Same reason as updateOwner(): the named member changed.
+            self::bumpCautionListIfSelfPage($pageId);
+        }
 
         return (int) $moved;
     }
@@ -2432,7 +2480,7 @@ class ScoreRepository {
             // applyAttestationBonus / applyPenalty do — otherwise an onchain
             // bonus on a member self-page leaves the user_info tier denorm
             // stale. No-op for non-self-pages. [audit M-B3]
-            $this->mirrorSelfPageTierToUserInfo($pageId);
+            $this->afterSelfPageTierWrite($pageId);
             $this->invalidateCache($pageId);
             return true;
         }
@@ -2553,7 +2601,7 @@ class ScoreRepository {
         }
 
         if ($result > 0) {
-            $this->mirrorSelfPageTierToUserInfo($pageId);
+            $this->afterSelfPageTierWrite($pageId);
             $this->invalidateCache($pageId);
             return true;
         }
