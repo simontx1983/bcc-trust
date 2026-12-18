@@ -41,7 +41,7 @@ final class SuggestionVisibilityTest extends TestCase
         $GLOBALS['__bcc_fv']        = ['visible' => [], 'admin' => false, 'constructed' => []];
         $GLOBALS['__bcc_fv_viewer'] = self::VIEWER;
         $GLOBALS['__bcc_sv']        = ['users' => [], 'avatar_calls' => []];
-        $GLOBALS['__bcc_sp']        = ['followers' => [], 'co_validator' => []];
+        $GLOBALS['__bcc_sp']        = ['followers' => [], 'shared_validators' => []];
         UserSyncRepository::$recent = [];
     }
 
@@ -153,63 +153,49 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_sv']['avatar_calls']);
     }
 
-    // ── the reason shown (W-M2) ─────────────────────────────────────────
+    // ── a shared validator is never used (W-M2, owner 2026-12-18) ─────────
     //
-    // A shared validator ranks a member but is never the reason shown:
-    // "Backs the same validator" told the viewer that this member delegates
-    // to one of the viewer's own validators (a member↔holding join).
-
-    public function testASharedValidatorIsNeverTheReasonEvenWhenItWeighsMost(): void
-    {
-        $reason = self::topReason([
-            'co_validator' => ['contribution' => 7.5, 'label' => ''],
-            'co_hall'      => ['contribution' => 2.0, 'label' => 'In the Cosmos Hall with you'],
-        ]);
-
-        self::assertSame(['code' => 'co_hall', 'label' => 'In the Cosmos Hall with you'], $reason);
-    }
-
-    // ── … and only adds weight (getSuggestions, end to end) ─────────────
-    //
-    // Scored rows always come before the cold-start top-up, so a scored row
-    // must always have a reason to show: a member who shares nothing but a
-    // validator with the viewer is not scored for it.
+    // Not as a source, a weight, a tie-break or a reason: a suggestion must
+    // not tell the viewer what another member holds. These run the REAL
+    // getSuggestions(); the `shared_validators` fixture is what a delegation
+    // read would answer, so each test fails if suggestions read it again.
 
     public function testAMemberWhoSharesOnlyAValidatorIsNotSuggestedForIt(): void
     {
-        $GLOBALS['__bcc_sp']['followers']    = [601];
-        $GLOBALS['__bcc_sp']['co_validator'] = [602 => ['shared_count' => 3]];
+        $GLOBALS['__bcc_sp']['followers']         = [601];
+        $GLOBALS['__bcc_sp']['shared_validators'] = [602 => ['shared_count' => 3]];
         self::visible([601, 602]);
 
         $rows = $this->suggestions();
 
-        self::assertSame([601], array_column($rows, 'id'), 'only the member with a reason that is shown');
+        self::assertSame([601], array_column($rows, 'id'));
         self::assertSame(['code' => 'follows_you', 'label' => 'Watches you'], $rows[0]['suggestion_reason']);
     }
 
-    public function testASharedValidatorStillRanksAMemberSuggestedForAShownReason(): void
+    public function testASharedValidatorChangesNeitherTheOrderNorWhoIsListed(): void
     {
-        // Equal shown signals, so only the validator's weight puts the
-        // higher id first.
-        $GLOBALS['__bcc_sp']['followers']    = [611, 612];
-        $GLOBALS['__bcc_sp']['co_validator'] = [612 => ['shared_count' => 1]];
+        // Two members identical but for a shared validator, which the
+        // HIGHER id has: any weight or tie-break would put it first.
+        $GLOBALS['__bcc_sp']['followers']         = [611, 612];
+        $GLOBALS['__bcc_sp']['shared_validators'] = [612 => ['shared_count' => 4]];
         self::visible([611, 612]);
 
         $rows = $this->suggestions();
 
-        self::assertSame([612, 611], array_column($rows, 'id'));
+        self::assertSame([611, 612], array_column($rows, 'id'), 'the same rank: equal scores go by id');
         foreach ($rows as $row) {
             self::assertSame(['code' => 'follows_you', 'label' => 'Watches you'], $row['suggestion_reason'], "member {$row['id']}");
         }
+        self::assertSame([611], array_column($this->suggestions(1), 'id'), 'and the same place in a shorter list');
     }
 
     public function testAMemberWhoSharesOnlyAValidatorComesOnlyFromTheColdStartTopUpLikeAnyone(): void
     {
-        // Its validator weight (2 × 2.5) would outrank the follower (3.0)
-        // if it were scored: then it would come first, with no reason.
-        $GLOBALS['__bcc_sp']['followers']    = [621];
-        $GLOBALS['__bcc_sp']['co_validator'] = [622 => ['shared_count' => 2]];
-        UserSyncRepository::$recent          = [623, 622, 624];
+        // Scored on its validator (any weight), it would come first or
+        // second, before the cold-start rows.
+        $GLOBALS['__bcc_sp']['followers']         = [621];
+        $GLOBALS['__bcc_sp']['shared_validators'] = [622 => ['shared_count' => 2]];
+        UserSyncRepository::$recent               = [623, 622, 624];
         self::visible([621, 622, 623, 624]);
 
         $rows = $this->suggestions();
@@ -223,7 +209,25 @@ final class SuggestionVisibilityTest extends TestCase
         }
     }
 
-    public function testTheOtherReasonsAreChosenAsBefore(): void
+    public function testNoReasonIsEverASharedValidator(): void
+    {
+        $GLOBALS['__bcc_sp']['followers']         = [631];
+        $GLOBALS['__bcc_sp']['shared_validators'] = [631 => ['shared_count' => 9], 632 => ['shared_count' => 9]];
+        UserSyncRepository::$recent               = [632];
+        self::visible([631, 632]);
+
+        $rows = $this->suggestions();
+
+        self::assertSame([631, 632], array_column($rows, 'id'));
+        foreach ($rows as $row) {
+            $reason = $row['suggestion_reason'];
+            self::assertNotSame('co_validator', $reason['code'] ?? null, "member {$row['id']}");
+            self::assertStringNotContainsStringIgnoringCase('validator', (string) ($reason['label'] ?? ''), "member {$row['id']}");
+            self::assertStringNotContainsStringIgnoringCase('backs', (string) ($reason['label'] ?? ''), "member {$row['id']}");
+        }
+    }
+
+    public function testTheReasonIsTheHighestContributingSignal(): void
     {
         // Highest contribution wins; an equal one goes by the fixed priority.
         self::assertSame('follows_you', self::topReason([
@@ -233,7 +237,6 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame('co_hall', self::topReason([
             'co_nft_community' => ['contribution' => 2.0, 'label' => 'n'],
             'co_hall'          => ['contribution' => 2.0, 'label' => 'h'],
-            'co_validator'     => ['contribution' => 2.0, 'label' => ''],
         ])['code'] ?? null);
     }
 

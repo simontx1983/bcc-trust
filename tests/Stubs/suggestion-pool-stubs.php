@@ -13,9 +13,14 @@
  * class_exists(…, false), so checking never autoloads the real class.
  *
  * Fixture ($GLOBALS['__bcc_sp'], reset by the test's setUp/tearDown):
- *   followers     => list<int>                              members who follow the viewer
- *   co_validator  => array<int, array{shared_count: int}>   members backing a validator the viewer backs
+ *   followers         => list<int>                             members who follow the viewer
+ *   shared_validators => array<int, array{shared_count: int}>  members backing a validator the viewer backs
  * Every other source is empty, nobody is blocked, and nobody is followed.
+ *
+ * Suggestions never read shared validators (owner ruling, 2026-12-18). The
+ * DelegationRepository fake is how a test says "this member shares a
+ * validator with the viewer": if the read ever comes back, it answers from
+ * `shared_validators` and the tests that hold the ruling fail.
  */
 
 declare(strict_types=1);
@@ -80,7 +85,7 @@ namespace BCC\Trust\Onchain\Repositories {
             /** @return array<int, array{shared_count: int}> */
             public static function getSharedValidatorBackers(int $viewerId, int $limit = 200): array
             {
-                return $GLOBALS['__bcc_sp']['co_validator'];
+                return $GLOBALS['__bcc_sp']['shared_validators'];
             }
         }
     }

@@ -18,8 +18,10 @@
  *                          (PeepSoFollowerRepository::getSecondDegreeCandidates)
  *        - co-membership : shared Halls / holder communities
  *                          (PeepSoGroupRepository::getCoMembersOfGroups)
- *        - co-validator  : shared validator backing
- *                          (DelegationRepository::getSharedValidatorBackers)
+ *      Shared validator backing is deliberately NOT used, in any way: not
+ *      as a source, a weight, a tie-break or a reason (owner, 2026-12-18).
+ *      A suggestion must not tell the viewer what another member holds;
+ *      see docs/wallet-privacy-policy.md.
  *   2. Exclusions (security-sensitive — applied to the candidate set):
  *        self, already-following, caution/risky, active-suspended,
  *        mutual blocks (either direction), watching-graph opt-out, and
@@ -57,7 +59,6 @@ use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ReputationTierMap;
-use BCC\Trust\Onchain\Repositories\DelegationRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -72,19 +73,10 @@ final class SuggestionService
     private const W_MUTUAL    = 2.0;
     /** Per shared Hall membership. */
     private const W_HALL      = 2.0;
-    /** Per shared validator backed. */
-    private const W_VALIDATOR = 2.5;
     /** Per shared NFT holder community. */
     private const W_NFT       = 2.0;
     /** Mutual-follow contribution saturates here (anti-celebrity). */
     private const MUTUAL_CAP  = 5;
-
-    /**
-     * Signals that rank but are never the reason shown: naming them would
-     * tell the viewer what another member holds (see the co_validator block
-     * in the pool build, and docs/wallet-privacy-policy.md).
-     */
-    private const RANKING_ONLY_SIGNALS = ['co_validator'];
 
     /** Hard cap on the unioned candidate pool before scoring. */
     private const CANDIDATE_POOL_CAP = 200;
@@ -147,7 +139,6 @@ final class SuggestionService
         $coMembers  = $viewerGrp === []
             ? []
             : PeepSoGroupRepository::getCoMembersOfGroups($viewerGrp, $viewerId, self::CANDIDATE_POOL_CAP);
-        $coValidator = DelegationRepository::getSharedValidatorBackers($viewerId, self::CANDIDATE_POOL_CAP);
 
         $followingSet = array_fill_keys($following, true);
 
@@ -236,43 +227,6 @@ final class SuggestionService
                 'contribution' => $contribution,
                 'label'        => $label,
             ];
-        }
-
-        // Shared validator backing.
-        //
-        // PRIVACY: the label used to name the shared validator ("Backs
-        // Blacksmith Node too"), resolved via getMonikersByAddresses.
-        // Naming the validator asserted "this named member delegates to
-        // this named validator" — and validator delegator sets are public
-        // on-chain, so that narrows the member's wallet to one published
-        // delegator list. That is a member↔holding join reconstructable
-        // from a client-accessible surface, which the policy forbids.
-        //
-        // The moniker lookup is gone entirely (not just the label). And the
-        // signal is now RANKING ONLY: it is never the reason shown. Even
-        // the generic "Backs the same validator" told the viewer that this
-        // member delegates to one of the viewer's own validators. That is
-        // still a member↔holding join, narrowed to a few published
-        // delegator lists. So it only ADDS WEIGHT to a member already in
-        // the pool for a signal that is shown: a member who shares nothing
-        // but a validator with the viewer is not suggested for it (the
-        // cold-start top-up may still offer them, like anyone recently
-        // active). Every scored row therefore has a reason to show, which
-        // topReason() picks from the other signals (RANKING_ONLY_SIGNALS).
-        //
-        // See docs/wallet-privacy-policy.md.
-        if ($coValidator !== []) {
-            foreach ($coValidator as $cid => $info) {
-                if (($pool[$cid]['signals'] ?? []) === []) {
-                    continue; // weight only: never the sole reason a member is scored
-                }
-                $contribution = self::W_VALIDATOR * $info['shared_count'];
-                $pool[$cid]['score'] += $contribution;
-                $pool[$cid]['signals']['co_validator'] = [
-                    'contribution' => $contribution,
-                    'label'        => '', // never shown: see RANKING_ONLY_SIGNALS
-                ];
-            }
         }
 
         // ── 2 (exclusions). Security-sensitive: applied to the pool. ───
@@ -493,9 +447,6 @@ final class SuggestionService
      * Ties broken by a deterministic code priority so the wire output
      * is stable across requests for the same inputs.
      *
-     * A RANKING_ONLY_SIGNALS signal is never picked: the reason is the best
-     * of the others, or null when there is none (shown like a cold-start row).
-     *
      * @param array<string, array{contribution: float, label: string, sample_ids?: list<int>}> $signals
      * @return array{code: string, label: string, sample_user_ids?: list<int>}|null
      */
@@ -517,9 +468,6 @@ final class SuggestionService
         $bestContrib = -INF;
         $bestPrio    = -1;
         foreach ($signals as $code => $signal) {
-            if (in_array($code, self::RANKING_ONLY_SIGNALS, true)) {
-                continue;
-            }
             $contrib = $signal['contribution'];
             $prio    = $priority[$code] ?? 0;
             if ($contrib > $bestContrib || ($contrib === $bestContrib && $prio > $bestPrio)) {
