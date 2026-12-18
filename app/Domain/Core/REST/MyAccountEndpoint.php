@@ -351,13 +351,27 @@ final class MyAccountEndpoint
         if ($confirmedBy instanceof WP_REST_Response) {
             return $confirmedBy;
         }
+        // End every emailed sign-in proof of the account (the verify links and
+        // the pending email code, AuthSupport::voidEmailProofs()): each one
+        // signs the account in, so none may outlive the change. FIRST, before
+        // the revoke and the password write: a void that did not land changes
+        // nothing, so the answer is the same 503 and the member tries again
+        // (a wallet-confirmed change signs a new challenge, as for a failed
+        // revocation below). After the revoke it would already have killed
+        // the caller's own token, with no fresh one to hand back.
+        if (!\BCC\Trust\Core\REST\Auth\AuthSupport::voidEmailProofs($userId)) {
+            return \BCC\Trust\Core\Support\BearerAuth::unavailableResponse(self::PASSWORD_UNAVAILABLE_MESSAGE);
+        }
+
         // Revoke every outstanding bearer JWT (bump the token-version counter)
         // so a token from before this rotation can't outlive the password
         // change — the bearer analogue of wp_set_password clearing WP sessions.
         // Order matters:
         //   - revoke BEFORE the password write (F-508): a revocation that did
-        //     not land changes nothing, so the answer is 503 and the member
-        //     retries with the same current password;
+        //     not land leaves the password and every session unchanged, so
+        //     the answer is 503 and the member retries with the same current
+        //     password (only the emailed proofs above are already gone; a
+        //     new link or code can be asked for);
         //   - revoke before the mint, so the fresh token carries the bumped
         //     version and survives; every OTHER token now fails ERR_REVOKED.
         // The new token is returned below so the caller's own session stays

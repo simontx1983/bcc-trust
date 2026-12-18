@@ -555,6 +555,42 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame(['confirmed_by' => 'wallet'], $GLOBALS['__bcc_ph']['audit_meta']['account_password_changed']);
     }
 
+    /**
+     * The change voids the emailed verify links first (RotationVoidsEmailProofsTest).
+     * When that write does not land, it answers 503 with nothing changed, as
+     * a failed revocation does (contract v1.212 / v1.220): the signed
+     * challenge is already spent, so the retry signs a new one, and works.
+     */
+    public function testAWalletConfirmedChangeWhoseLinkVoidFailsIsRetriedWithANewChallenge(): void
+    {
+        $sig = self::sign(WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE);
+        $GLOBALS['__bcc_ph']['fail_update'][\BCC\Trust\Core\REST\Auth\AuthSupport::META_VERIFY_LINK_GEN] = true;
+
+        [$status, $err] = self::call([new MyAccountEndpoint(), 'patchPassword'], ['password' => 'a brand new passphrase'] + self::walletProof($sig));
+
+        self::assertSame(503, $status);
+        self::assertSame('bcc_unavailable', $err['code'] ?? null);
+        self::assertSame('random-never-shown', $GLOBALS['__bcc_ph']['passwords'][self::USER], 'the password is unchanged');
+        self::assertNotContains('bcc_token_version', $GLOBALS['__bcc_ph']['updates'] ?? [], 'no session was signed out');
+        self::assertSame([WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE], self::consumedPurposes(), 'the challenge was spent');
+        self::assertFalse(self::challengeIsLive());
+
+        unset($GLOBALS['__bcc_ph']['fail_update']);
+
+        // The spent signature cannot be sent again...
+        [$again] = self::call([new MyAccountEndpoint(), 'patchPassword'], ['password' => 'a brand new passphrase'] + self::walletProof($sig));
+        self::assertNotSame(200, $again);
+        self::assertSame('random-never-shown', $GLOBALS['__bcc_ph']['passwords'][self::USER]);
+
+        // ...a new challenge, signed, changes the password.
+        $fresh = self::sign(WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE);
+        [$retry, $data] = self::call([new MyAccountEndpoint(), 'patchPassword'], ['password' => 'a brand new passphrase'] + self::walletProof($fresh));
+
+        self::assertSame(200, $retry);
+        self::assertNotEmpty($data['token']);
+        self::assertSame('a brand new passphrase', $GLOBALS['__bcc_ph']['passwords'][self::USER]);
+    }
+
     public function testATooShortPasswordIsAnsweredBeforeTheChallengeIsSpent(): void
     {
         $sig = self::sign(WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE);

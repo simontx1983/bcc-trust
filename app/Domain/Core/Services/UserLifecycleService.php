@@ -120,6 +120,10 @@ class UserLifecycleService
             ) {
                 JwtToken::revokeAllForUser($userId);
                 AccountRecoveryService::markHasPassword($userId);
+                // A password set by staff (wp-admin user-edit, or wp-cli
+                // through wp_update_user) is a rotation like any other: the
+                // emailed sign-in proofs end with it, as the tokens do.
+                self::voidEmailProofsOrWarn($userId, 'password set outside the app');
             }
 
             // H1: an email change made OUTSIDE PendingEmailService (core REST
@@ -167,16 +171,23 @@ class UserLifecycleService
      * WP `after_password_reset` — fires from core reset_password(), used by
      * WP's own reset flow AND PeepSo's reset-password shortcode. Revoke
      * every bearer JWT so a token stolen before the reset can't outlive it,
-     * and void every verify link mailed before it: a verify link signs its
-     * account in, so it must not outlive a reset either.
+     * then end every emailed sign-in proof mailed before it (the verify links
+     * and the pending email code, AuthSupport::voidEmailProofs()): each one
+     * signs its account in, so none may outlive a reset either.
      * WP passes ($user, $new_pass); only the user is needed.
      *
+     * An account still waiting on its email confirmation loses its pending
+     * link and code here WITHOUT being confirmed (unlike the app's route,
+     * which confirms a pure email sign-up); the member asks for a new link,
+     * which goes to the same inbox.
+     *
      * The app's own POST /auth/reset-password also calls reset_password(),
-     * after it has already revoked and voided both (before its password
-     * write, where a failure can still be refused). This hook covers a reset
-     * finished anywhere else; on the app's path the second bump is harmless.
-     * Here the password is already written, so nothing can be refused: a
-     * void that did not land is logged, and the tokens are revoked either way.
+     * after it has already revoked the tokens and voided the links (before
+     * its password write, where a failure can still be refused). This hook
+     * covers a reset finished anywhere else; on the app's path the second
+     * bump is harmless. Here the password is already written, so nothing can
+     * be refused: a void that did not land is logged, and the tokens are
+     * revoked either way.
      *
      * @param \WP_User|mixed $user
      */
@@ -189,8 +200,18 @@ class UserLifecycleService
 
         JwtToken::revokeAllForUser($userId);
 
-        if (!AuthSupport::voidVerifyLinks($userId)) {
-            \BCC\Core\Log\Logger::warning('[bcc-trust] password reset: verify links not voided; links mailed before the reset still work', [
+        self::voidEmailProofsOrWarn($userId, 'password reset');
+    }
+
+    /**
+     * End $userId's emailed sign-in proofs after a password was already
+     * written (AuthSupport::voidEmailProofs()). Nothing can be refused at that
+     * point, so a void that did not land is logged, with the user id only.
+     */
+    private static function voidEmailProofsOrWarn(int $userId, string $what): void
+    {
+        if (!AuthSupport::voidEmailProofs($userId)) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] ' . $what . ': email proofs not voided; the verify links and the pending code mailed before it still work', [
                 'user_id' => $userId,
             ]);
         }

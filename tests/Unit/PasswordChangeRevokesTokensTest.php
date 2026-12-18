@@ -23,17 +23,19 @@ use WP_User;
  * hash so only a real change bumps the token version), both bumping
  * bcc_token_version via JwtToken::revokeAllForUser().
  *
- * A reset also voids every verify link mailed before it
- * (AuthSupport::voidVerifyLinks(), a bumped link generation), and a void
- * that did not land is logged while the tokens are still revoked. A password
- * CHANGE does not void them: it is not a recovery event. That a bumped
- * generation kills the older links is pinned in OutOfBandEmailChangeTest.
+ * Both hooks also end every emailed sign-in proof mailed before the new
+ * password (AuthSupport::voidEmailProofs(): a bumped verify-link generation,
+ * then the pending email code burned), and a void that did not land is
+ * logged while the tokens are still revoked. A non-password profile edit
+ * does neither. That a bumped generation kills the older links is pinned in
+ * OutOfBandEmailChangeTest; the in-app change and "sign out everywhere" in
+ * RotationVoidsEmailProofsTest.
  *
  * ## Isolation
  * Own subprocess; setUp() pulls in tests/Stubs/password-change-stubs.php
- * (WP_User + get_userdata + user-meta backing stores + a Logger that records
- * warnings), so the real JwtToken::revokeAllForUser() and
- * AuthSupport::voidVerifyLinks() run and their bumps are observable.
+ * (WP_User + get_userdata + one user-meta store + a transient store + a
+ * Logger that records warnings), so the real JwtToken::revokeAllForUser()
+ * and AuthSupport::voidEmailProofs() run and their effects are observable.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -45,9 +47,17 @@ final class PasswordChangeRevokesTokensTest extends TestCase
         require_once __DIR__ . '/../Stubs/password-change-stubs.php';
         $GLOBALS['__bcc_token_versions'] = [];
         $GLOBALS['__bcc_pw_fresh_user']  = null;
-        $GLOBALS['__bcc_auth_meta']      = [];
         $GLOBALS['__bcc_auth_meta_fail'] = false;
         $GLOBALS['__bcc_log_warnings']   = [];
+        // A pending email code for member 7 (and one for member 8, who is
+        // never touched): a rotation must burn 7's.
+        $GLOBALS['__bcc_transients'] = ['bcc_otp_7' => 'pending-7', 'bcc_otp_8' => 'pending-8'];
+    }
+
+    /** Whether member $userId's pending email code is still there. */
+    private static function codeStillPending(int $userId): bool
+    {
+        return isset($GLOBALS['__bcc_transients']['bcc_otp_' . $userId]);
     }
 
     /** UserLifecycleService with a no-op sync service injected. */
@@ -93,14 +103,15 @@ final class PasswordChangeRevokesTokensTest extends TestCase
     {
         $this->service()->onPasswordReset(null);
         self::assertSame(0, $this->tokenVersion(7), 'a non-WP_User arg must be a no-op');
-        self::assertSame([], $GLOBALS['__bcc_auth_meta'], 'a non-WP_User arg must void no links');
+        self::assertNull($this->verifyLinkGeneration(7), 'a non-WP_User arg must void no links');
+        self::assertTrue(self::codeStillPending(7), 'a non-WP_User arg must burn no code');
         self::assertSame([], $GLOBALS['__bcc_log_warnings']);
     }
 
     /** The account's verify-link generation; a link mailed under an older one no longer works. */
     private function verifyLinkGeneration(int $userId): ?string
     {
-        $gen = $GLOBALS['__bcc_auth_meta'][$userId][AuthSupport::META_VERIFY_LINK_GEN] ?? null;
+        $gen = $GLOBALS['__bcc_token_versions'][$userId][AuthSupport::META_VERIFY_LINK_GEN] ?? null;
         return $gen === null ? null : (string) $gen;
     }
 
@@ -111,13 +122,21 @@ final class PasswordChangeRevokesTokensTest extends TestCase
         self::assertSame('1', $this->verifyLinkGeneration(7), 'a reset must void every verify link mailed before it');
 
         // A later reset moves it on again, from wherever it stands.
-        $GLOBALS['__bcc_auth_meta'][7][AuthSupport::META_VERIFY_LINK_GEN] = '4';
+        $GLOBALS['__bcc_token_versions'][7][AuthSupport::META_VERIFY_LINK_GEN] = '4';
         $this->service()->onPasswordReset($this->user(7, 'newer-hash'));
         self::assertSame('5', $this->verifyLinkGeneration(7));
 
         self::assertSame(2, $this->tokenVersion(7), 'each reset still revokes the bearer tokens');
         self::assertNull($this->verifyLinkGeneration(8), 'another account is untouched');
         self::assertSame([], $GLOBALS['__bcc_log_warnings'], 'a void that landed logs nothing');
+    }
+
+    public function testPasswordResetBurnsThePendingEmailCode(): void
+    {
+        $this->service()->onPasswordReset($this->user(7, 'new-hash'));
+
+        self::assertFalse(self::codeStillPending(7), 'a reset must burn the email code mailed before it');
+        self::assertTrue(self::codeStillPending(8), "another account's code is untouched");
     }
 
     public function testAVoidThatDidNotLandIsLoggedAndTheTokensAreStillRevoked(): void
@@ -130,9 +149,10 @@ final class PasswordChangeRevokesTokensTest extends TestCase
 
         self::assertSame(1, $this->tokenVersion(7), 'a failed void must not stop the token revoke');
         self::assertNull($this->verifyLinkGeneration(7), 'the generation write did not land');
+        self::assertTrue(self::codeStillPending(7), 'the code is burned only once the links are void');
         self::assertCount(1, $GLOBALS['__bcc_log_warnings']);
         [$message, $context] = $GLOBALS['__bcc_log_warnings'][0];
-        self::assertStringContainsString('verify links not voided', $message);
+        self::assertStringContainsString('password reset: email proofs not voided', $message);
         self::assertSame(['user_id' => 7], $context);
     }
 
@@ -144,12 +164,42 @@ final class PasswordChangeRevokesTokensTest extends TestCase
         self::assertSame(1, $this->tokenVersion(7), 'a real password change must bump the token version');
     }
 
+    public function testAPasswordSetByStaffEndsTheEmailedProofs(): void
+    {
+        // wp-admin user-edit / wp-cli: wp_update_user() writes the hash, and
+        // profile_update sees it change.
+        $GLOBALS['__bcc_pw_fresh_user'] = $this->user(7, 'hash-AFTER');
+        $this->service()->onProfileUpdate(7, $this->user(7, 'hash-BEFORE'));
+
+        self::assertSame('1', $this->verifyLinkGeneration(7), 'a staff-set password must void the verify links');
+        self::assertFalse(self::codeStillPending(7), 'a staff-set password must burn the email code');
+        self::assertTrue(self::codeStillPending(8));
+        self::assertSame([], $GLOBALS['__bcc_log_warnings']);
+    }
+
+    public function testAStaffSetPasswordWhoseVoidDidNotLandIsLoggedAndStillRevokes(): void
+    {
+        $GLOBALS['__bcc_auth_meta_fail'] = true;
+        $GLOBALS['__bcc_pw_fresh_user']  = $this->user(7, 'hash-AFTER');
+
+        $this->service()->onProfileUpdate(7, $this->user(7, 'hash-BEFORE'));
+
+        self::assertSame(1, $this->tokenVersion(7), 'a failed void must not stop the token revoke');
+        self::assertTrue(self::codeStillPending(7));
+        self::assertCount(1, $GLOBALS['__bcc_log_warnings']);
+        [$message, $context] = $GLOBALS['__bcc_log_warnings'][0];
+        self::assertStringContainsString('password set outside the app: email proofs not voided', $message);
+        self::assertSame(['user_id' => 7], $context);
+    }
+
     public function testProfileUpdateDoesNotRevokeWhenPasswordUnchanged(): void
     {
         // Same hash before and after → a non-password profile edit → no bump.
         $GLOBALS['__bcc_pw_fresh_user'] = $this->user(7, 'same-hash');
         $this->service()->onProfileUpdate(7, $this->user(7, 'same-hash'));
         self::assertSame(0, $this->tokenVersion(7), 'a non-password profile edit must NOT log the user out');
+        self::assertNull($this->verifyLinkGeneration(7), 'a non-password edit must void no links');
+        self::assertTrue(self::codeStillPending(7), 'a non-password edit must burn no code');
     }
 
     private static function hasPasswordFlag(int $userId): ?string
