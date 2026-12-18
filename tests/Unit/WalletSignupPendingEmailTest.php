@@ -163,15 +163,25 @@ final class WalletSignupPendingEmailTest extends TestCase
         return $m[1];
     }
 
-    /** The verify-link token stored for $userId (the one the mail links to). */
+    /**
+     * The verify-link token mailed for $userId: read from the mailed link
+     * (the store keeps only a hash of it), the first one still stored for
+     * that user.
+     */
     private static function tokenFor(int $userId): string
     {
-        foreach ($GLOBALS['__bcc_ph']['transients'] as $key => $value) {
-            if (str_starts_with((string) $key, 'bcc_vt_') && explode(':', (string) $value)[0] === (string) $userId) {
-                return substr((string) $key, strlen('bcc_vt_'));
+        foreach ($GLOBALS['__bcc_ph']['mail'] as $mail) {
+            if (preg_match_all('#/verify-email\?token=([a-f0-9]{64})#', $mail['html'], $m) < 1) {
+                continue;
+            }
+            foreach ($m[1] as $token) {
+                $stored = $GLOBALS['__bcc_ph']['transients']['bcc_vt_' . \BCC\Trust\Core\REST\Auth\AuthSupport::twoFaChallengeKey($token)] ?? null;
+                if (is_string($stored) && explode(':', $stored)[0] === (string) $userId) {
+                    return $token;
+                }
             }
         }
-        self::fail('no verify token stored for user ' . $userId);
+        self::fail('no verify link mailed and stored for user ' . $userId);
     }
 
     /** @param array<string, string> $params */

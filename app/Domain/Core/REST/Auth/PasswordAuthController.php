@@ -909,6 +909,15 @@ final class PasswordAuthController
             return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
         }
 
+        // And every verify link mailed before the reset: a link signs its
+        // account in (finalizeVerification), so like the bearer tokens above
+        // it must not outlive the reset. An unverified account asks for a new
+        // one, which goes to the same inbox. Before the password write too:
+        // a void that did not land answers the same 503 with nothing changed.
+        if (!AuthSupport::voidVerifyLinks($userId)) {
+            return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
+        }
+
         // reset_password() hashes + stores the new password, clears the
         // user_activation_key (single-use), and fires the `password_reset`
         // action hook. Returns void.

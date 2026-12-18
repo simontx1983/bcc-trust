@@ -29,6 +29,7 @@ use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Trust\Core\Announcements\AnnouncementModerationPolicy;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
+use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -67,7 +68,8 @@ final class ModerationQueueService
      *   correctness mechanism.
      *
      * The transient stores everything the inverse action needs and
-     * NOTHING ELSE. It is single-use; it self-consumes (immediately
+     * NOTHING ELSE. Its name holds a hash of the token, never the token
+     * (AuthSupport::twoFaChallengeKey). It is single-use; it self-consumes (immediately
      * deleted on read regardless of whether the inverse succeeds —
      * see `consumeUndoToken()`). It is short-lived (UNDO_TTL_SECONDS).
      * It validates current-state-matches-expected-post-action-state
@@ -1174,8 +1176,10 @@ final class ModerationQueueService
         }
 
         $now = time();
+        // The token itself is NOT stored, neither in the name (a hash) nor
+        // here: a copy of the database or the cache must not hold a working
+        // token. The lookup by its hash is the binding.
         $payload = [
-            'token'                     => $token,
             'report_id'                 => $reportId,
             'admin_user_id'             => $adminUserId,
             'action'                    => $action,
@@ -1193,7 +1197,7 @@ final class ModerationQueueService
             'issued_at'                 => $now,
         ];
 
-        $stored = set_transient(self::UNDO_TRANSIENT_PREFIX . $token, $payload, self::UNDO_TTL_SECONDS);
+        $stored = set_transient(self::UNDO_TRANSIENT_PREFIX . AuthSupport::twoFaChallengeKey($token), $payload, self::UNDO_TTL_SECONDS);
         if (!$stored) {
             // Forward action already committed; just no undo affordance.
             // NEVER attempt to roll back the forward action on token-write
@@ -1230,7 +1234,7 @@ final class ModerationQueueService
             return null;
         }
 
-        $key = self::UNDO_TRANSIENT_PREFIX . $token;
+        $key = self::UNDO_TRANSIENT_PREFIX . AuthSupport::twoFaChallengeKey($token);
         $payload = get_transient($key);
         delete_transient($key);
 

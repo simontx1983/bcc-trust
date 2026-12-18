@@ -12,6 +12,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\WalletLinkWriteService;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -237,13 +238,34 @@ class WalletController
             }
         }
 
-        $removed    = WalletRepository::delete($walletLinkId, $userId);
+        // Only the caller's own wallet is removed. A foreign or absent id, or
+        // a row that could not be read, deletes nothing: the delete would
+        // match no row for the first two, and for the last there is no
+        // wallet to revoke claims for, so removing the link would leave its
+        // claims behind. Each answers removed=false.
+        $own = $existing !== null && (int) $existing->user_id === $userId;
+
+        // Revoke what the wallet granted BEFORE the link goes. A failure
+        // refuses the unlink: the wallet stays and the member can retry, so
+        // a claim never outlives the wallet that justified it.
+        if ($own && !WalletLinkWriteService::revokeClaimsBeforeUnlink(
+            $userId,
+            (string) ($existing->wallet_address ?? ''),
+            (int) ($existing->chain_id ?? 0),
+            $walletLinkId
+        )) {
+            $refusal = ApiResponse::error('bcc_unavailable', 'This wallet was not removed. Please try again.', 503);
+            $refusal->header('Cache-Control', 'no-store');
+            return $refusal;
+        }
+
+        $removed    = $own && WalletRepository::delete($walletLinkId, $userId);
         $freshToken = null;
 
         // Audit only on a true state transition (own-wallet deletion) — a
         // double-tap unlink against an already-gone row yields removed=false
         // and gets no log line, mirroring the unblock pattern.
-        if ($removed && $existing !== null && (int) $existing->user_id === $userId) {
+        if ($removed && $existing !== null) {
             $chainSlug     = (string) ($existing->chain_slug ?? '');
             $walletAddress = (string) ($existing->wallet_address ?? '');
 
@@ -276,7 +298,9 @@ class WalletController
             // and the user keeps stale trust/claims from a wallet they no
             // longer control. Listeners key on (userId, chainSlug,
             // walletAddress); the wallet_links row being already gone is
-            // the expected, documented state for them.
+            // the expected, documented state for them. The claims were
+            // already revoked above, so the claim listener's own revoke
+            // finds none; it still purges the rows and recomputes.
             do_action('bcc_wallet_disconnected', $userId, $chainSlug, $walletAddress);
 
             // Sessions: with the switch ON, revoke every Bearer token minted

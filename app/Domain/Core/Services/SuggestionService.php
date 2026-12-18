@@ -18,8 +18,10 @@
  *                          (PeepSoFollowerRepository::getSecondDegreeCandidates)
  *        - co-membership : shared Halls / holder communities
  *                          (PeepSoGroupRepository::getCoMembersOfGroups)
- *        - co-validator  : shared validator backing
- *                          (DelegationRepository::getSharedValidatorBackers)
+ *      Shared validator backing is deliberately NOT used, in any way: not
+ *      as a source, a weight, a tie-break or a reason (owner, 2026-12-18).
+ *      A suggestion must not tell the viewer what another member holds;
+ *      see docs/wallet-privacy-policy.md.
  *   2. Exclusions (security-sensitive — applied to the candidate set):
  *        self, already-following, caution/risky, active-suspended,
  *        mutual blocks (either direction), watching-graph opt-out, and
@@ -57,7 +59,6 @@ use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ReputationTierMap;
-use BCC\Trust\Onchain\Repositories\DelegationRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -72,8 +73,6 @@ final class SuggestionService
     private const W_MUTUAL    = 2.0;
     /** Per shared Hall membership. */
     private const W_HALL      = 2.0;
-    /** Per shared validator backed. */
-    private const W_VALIDATOR = 2.5;
     /** Per shared NFT holder community. */
     private const W_NFT       = 2.0;
     /** Mutual-follow contribution saturates here (anti-celebrity). */
@@ -140,7 +139,6 @@ final class SuggestionService
         $coMembers  = $viewerGrp === []
             ? []
             : PeepSoGroupRepository::getCoMembersOfGroups($viewerGrp, $viewerId, self::CANDIDATE_POOL_CAP);
-        $coValidator = DelegationRepository::getSharedValidatorBackers($viewerId, self::CANDIDATE_POOL_CAP);
 
         $followingSet = array_fill_keys($following, true);
 
@@ -229,34 +227,6 @@ final class SuggestionService
                 'contribution' => $contribution,
                 'label'        => $label,
             ];
-        }
-
-        // Shared validator backing.
-        //
-        // PRIVACY: the label used to name the shared validator ("Backs
-        // Blacksmith Node too"), resolved via getMonikersByAddresses.
-        // Naming the validator asserted "this named member delegates to
-        // this named validator" — and validator delegator sets are public
-        // on-chain, so that narrows the member's wallet to one published
-        // delegator list. That is a member↔holding join reconstructable
-        // from a client-accessible surface, which the policy forbids.
-        //
-        // The moniker lookup is gone entirely (not just the label): the
-        // signal now degrades to the non-identifying form the empty-
-        // moniker branch already produced. Ranking is unchanged — the
-        // score contribution never depended on the name.
-        //
-        // See docs/wallet-privacy-policy.md.
-        if ($coValidator !== []) {
-            foreach ($coValidator as $cid => $info) {
-                $touch($cid);
-                $contribution = self::W_VALIDATOR * $info['shared_count'];
-                $pool[$cid]['score'] += $contribution;
-                $pool[$cid]['signals']['co_validator'] = [
-                    'contribution' => $contribution,
-                    'label'        => 'Backs the same validator',
-                ];
-            }
         }
 
         // ── 2 (exclusions). Security-sensitive: applied to the pool. ───
@@ -490,7 +460,6 @@ final class SuggestionService
         $priority = [
             'follows_you'      => 5,
             'mutual_follows'   => 4,
-            'co_validator'     => 3,
             'co_hall'          => 2,
             'co_nft_community' => 1,
         ];

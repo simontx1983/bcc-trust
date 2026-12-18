@@ -433,8 +433,10 @@ final class AuthSupport
 
     /**
      * H1: user meta holding the generation of the user's emailed
-     * verification links (see storeVerifyToken). Absent = 0. Only
-     * revokeEmailVerification() bumps it.
+     * verification links (see storeVerifyToken). Absent = 0. Bumped by
+     * revokeEmailVerification(), by finalizeVerification() so that the
+     * other links still out stop working once the address is proven, and by
+     * every completed password reset (see voidVerifyLinks()).
      */
     public const META_VERIFY_LINK_GEN = 'bcc_verify_link_gen';
 
@@ -625,6 +627,11 @@ final class AuthSupport
 
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '1');
 
+        // The address is proven: every other verify link still out for this
+        // account stops working (each one records the generation it was
+        // mailed under; see consumeVerifyToken). A resend mails a fresh one.
+        self::voidVerifyLinks($userId);
+
         // Clean up the OTP transient regardless of which path was used.
         // Token-path verification bypasses consumeOtpForUser but the OTP
         // transient should not linger past a successful verification.
@@ -731,8 +738,9 @@ final class AuthSupport
 
     /**
      * Generate a single-use verify token (64 hex chars = 256 bits).
-     * Stored in a transient keyed by the token string itself; the value is
-     * the userId with its link generation and address (storeVerifyToken).
+     * Stored in a transient keyed by a hash of the token (twoFaChallengeKey),
+     * never the token itself; the value is the userId with its link
+     * generation and address (storeVerifyToken).
      * Consuming deletes the transient (single-use).
      */
     public static function generateVerifyToken(): string
@@ -760,17 +768,17 @@ final class AuthSupport
      * Store a verify token mapped to $userId, bound to $email, the address
      * the link is mailed to.
      *
-     * Key: `bcc_vt_{token}`, value: `{userId}:{gen}:{address mac}`, TTL:
-     * TOKEN_TTL (24 h). Multiple tokens can be live at once (one per resend
-     * call). They are keyed by token, so they cannot be deleted by user;
-     * instead each one records the user's link generation
-     * (META_VERIFY_LINK_GEN), and revokeEmailVerification() bumps it to void
-     * them all.
+     * Key: `bcc_vt_{hash of token}`, value: `{userId}:{gen}:{address mac}`,
+     * TTL: TOKEN_TTL (24 h). Multiple tokens can be live at once (one per
+     * resend call). They are keyed by token, so they cannot be deleted by
+     * user; instead each one records the user's link generation
+     * (META_VERIFY_LINK_GEN), and voidVerifyLinks() bumps it to void them
+     * all.
      */
     public static function storeVerifyToken(string $token, int $userId, string $email): void
     {
         set_transient(
-            'bcc_vt_' . $token,
+            'bcc_vt_' . self::twoFaChallengeKey($token),
             $userId . ':' . self::verifyLinkGeneration($userId) . ':' . self::addressMac($email),
             self::TOKEN_TTL
         );
@@ -780,6 +788,21 @@ final class AuthSupport
     {
         $gen = get_user_meta($userId, self::META_VERIFY_LINK_GEN, true);
         return is_numeric($gen) ? max(0, (int) $gen) : 0;
+    }
+
+    /**
+     * Void every verify link mailed to $userId so far (see storeVerifyToken).
+     *
+     * Called when the address is proven (finalizeVerification), when it is
+     * no longer proven (revokeEmailVerification), and by every completed
+     * password reset: a verify link signs its account in, so like the bearer
+     * tokens a reset revokes it must not outlive one.
+     *
+     * @return bool false when the write did not land: the links still work.
+     */
+    public static function voidVerifyLinks(int $userId): bool
+    {
+        return update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1)) !== false;
     }
 
     /**
@@ -874,7 +897,7 @@ final class AuthSupport
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
         delete_user_meta($userId, self::META_WELCOME_DUE); // an address change is not a sign-up
         self::burnEmailOtp($userId);
-        update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1));
+        self::voidVerifyLinks($userId);
         delete_user_meta($userId, PendingEmailService::META_PENDING_SIGNUP_EMAIL);
     }
 
@@ -1067,7 +1090,8 @@ final class AuthSupport
             return null;
         }
 
-        $stored = get_transient('bcc_vt_' . $token);
+        $key    = 'bcc_vt_' . self::twoFaChallengeKey($token);
+        $stored = get_transient($key);
         if ($stored === false || !is_string($stored) || $stored === '') {
             return null;
         }
@@ -1078,7 +1102,7 @@ final class AuthSupport
             return null;
         }
 
-        delete_transient('bcc_vt_' . $token);
+        delete_transient($key);
         if ((int) $genPart !== self::verifyLinkGeneration($userId)) {
             return null;
         }
@@ -1186,8 +1210,15 @@ final class AuthSupport
     // ── 2FA OTP / challenge-token helpers ─────────────────────────────
 
     /**
-     * Transient-key fragment for a challenge token: a hash, so the raw token
-     * (a bearer secret for the 2FA step) never appears in an option name.
+     * Transient-key fragment for a one-time token: a hash, so the raw token
+     * (a bearer secret) never appears in an option or cache key name. Used
+     * for the 2FA challenge, the email verify link, the OAuth hand-off and
+     * the moderation undo token.
+     *
+     * A plain SHA-256 (truncated to 160 bits), not a keyed one: every token
+     * hashed here is at least 128 random bits from random_bytes(), so the
+     * name cannot be turned back into the token by guessing. A key would
+     * add nothing, and a key rotation would void every live token.
      */
     public static function twoFaChallengeKey(string $challengeToken): string
     {
@@ -1245,12 +1276,13 @@ final class AuthSupport
         if (is_string($previous) && $previous !== '') {
             delete_transient('bcc_2fa_otp_' . $previous);
         }
-        set_transient('bcc_2fa_ct_' . $token, (string) $userId, self::TWO_FA_CHALLENGE_TTL);
-        set_transient($pointerKey, self::twoFaChallengeKey($token), self::TWO_FA_CHALLENGE_TTL);
+        $key = self::twoFaChallengeKey($token);
+        set_transient('bcc_2fa_ct_' . $key, (string) $userId, self::TWO_FA_CHALLENGE_TTL);
+        set_transient($pointerKey, $key, self::TWO_FA_CHALLENGE_TTL);
         // F-292: when this challenge was issued, for the absolute lifetime
         // a resend checks (rearm2faChallenge). Outlives any re-armed life.
         set_transient(
-            'bcc_2fa_iat_' . self::twoFaChallengeKey($token),
+            'bcc_2fa_iat_' . $key,
             (string) time(),
             self::TWO_FA_CHALLENGE_MAX_AGE + self::TWO_FA_OTP_TTL
         );
@@ -1266,7 +1298,7 @@ final class AuthSupport
         if ($token === '') {
             return null;
         }
-        $stored = get_transient('bcc_2fa_ct_' . $token);
+        $stored = get_transient('bcc_2fa_ct_' . self::twoFaChallengeKey($token));
         if ($stored === false || !is_string($stored) || $stored === '') {
             return null;
         }
@@ -1313,7 +1345,7 @@ final class AuthSupport
         if (time() - (int) $issued >= self::TWO_FA_CHALLENGE_MAX_AGE) {
             return false;
         }
-        set_transient('bcc_2fa_ct_' . $token, (string) $userId, self::TWO_FA_OTP_TTL);
+        set_transient('bcc_2fa_ct_' . $key, (string) $userId, self::TWO_FA_OTP_TTL);
         set_transient('bcc_2fa_current_' . (string) $userId, $key, self::TWO_FA_OTP_TTL);
         return true;
     }
@@ -1322,7 +1354,7 @@ final class AuthSupport
     public static function consume2faChallenge(string $token): void
     {
         if ($token !== '') {
-            delete_transient('bcc_2fa_ct_' . $token);
+            delete_transient('bcc_2fa_ct_' . self::twoFaChallengeKey($token));
         }
     }
 
@@ -1333,7 +1365,7 @@ final class AuthSupport
      */
     public static function storeOauthProviderToken(string $token, array $data): void
     {
-        set_transient('bcc_oauth_pt_' . $token, wp_json_encode($data), self::OAUTH_PROVIDER_TOKEN_TTL);
+        set_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token), wp_json_encode($data), self::OAUTH_PROVIDER_TOKEN_TTL);
     }
 
     /**
@@ -1346,7 +1378,7 @@ final class AuthSupport
         if ($token === '') {
             return null;
         }
-        $raw = get_transient('bcc_oauth_pt_' . $token);
+        $raw = get_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token));
         if ($raw === false || !is_string($raw) || $raw === '') {
             return null;
         }
@@ -1358,7 +1390,7 @@ final class AuthSupport
     public static function consumeOauthProviderToken(string $token): void
     {
         if ($token !== '') {
-            delete_transient('bcc_oauth_pt_' . $token);
+            delete_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token));
         }
     }
 
