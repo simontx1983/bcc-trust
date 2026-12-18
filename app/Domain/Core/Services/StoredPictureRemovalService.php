@@ -107,7 +107,7 @@ final class StoredPictureRemovalService
             $coverId = (int) get_post_thumbnail_id($postId);
             if ($coverId > 0) {
                 delete_post_thumbnail($postId);
-                $this->releaseAttachment($coverId, $authorId, $postId);
+                $this->releaseAttachment($coverId, $authorId);
             }
         });
     }
@@ -132,7 +132,7 @@ final class StoredPictureRemovalService
 
             $attachmentId = is_array($media) && isset($media['attachment_id']) ? (int) $media['attachment_id'] : 0;
             if ($attachmentId > 0) {
-                $this->releaseAttachment($attachmentId, (int) $post->post_author, $commentPostId);
+                $this->releaseAttachment($attachmentId, (int) $post->post_author);
             }
         });
     }
@@ -148,7 +148,7 @@ final class StoredPictureRemovalService
             if ($postId <= 0 || $previousAttachmentId <= 0 || $previousAttachmentId === (int) get_post_thumbnail_id($postId)) {
                 return;
             }
-            $this->releaseAttachment($previousAttachmentId, $ownerId, $postId);
+            $this->releaseAttachment($previousAttachmentId, $ownerId);
         });
     }
 
@@ -169,9 +169,9 @@ final class StoredPictureRemovalService
      *
      * @return self::RELEASED|self::KEPT
      */
-    public function releaseAttachment(int $attachmentId, int $ownerId, int $exceptPostId = 0): string
+    public function releaseAttachment(int $attachmentId, int $ownerId): string
     {
-        $reason = $this->keepReason($attachmentId, $ownerId, $exceptPostId);
+        $reason = $this->keepReason($attachmentId, $ownerId);
         if ($reason !== null) {
             if ($reason !== 'in_use') {
                 // "In use" is the normal answer for a shared picture; anything else is worth a trace.
@@ -193,7 +193,7 @@ final class StoredPictureRemovalService
     }
 
     /** Why an attachment must stay, or null when it is proven removable. */
-    private function keepReason(int $attachmentId, int $ownerId, int $exceptPostId): ?string
+    private function keepReason(int $attachmentId, int $ownerId): ?string
     {
         if ($attachmentId <= 0 || $ownerId <= 0) {
             return 'invalid';
@@ -219,7 +219,7 @@ final class StoredPictureRemovalService
         }
 
         // Null (unreadable) is "in use": a file kept by mistake can be removed later, the other way round cannot.
-        if ($this->usage->isUsed($attachmentId, $stem, $exceptPostId) !== false) {
+        if ($this->usage->isUsed($attachmentId, $stem) !== false) {
             return 'in_use';
         }
 

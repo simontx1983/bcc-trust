@@ -12,8 +12,8 @@
  *   - the text of any post or comment that spells the file's name (a picture
  *     pasted into a body by its address).
  *
- * `$exceptPostId` leaves out the post that is being released, whose own pointer
- * is about to go.
+ * Callers remove the pointer of the item being deleted BEFORE asking, so a pointer
+ * that is still there belongs to something that stays.
  *
  * FAIL CLOSED: a read that failed answers null, and the caller treats null as
  * "in use": a file kept by mistake is recoverable, a file deleted by mistake is
@@ -37,7 +37,7 @@ final class AttachmentUsageRepository
      *
      * @param string $fileStem the stored file's name without its extension; empty = skip the text check (never: the caller refuses an empty stem)
      */
-    public function isUsed(int $attachmentId, string $fileStem, int $exceptPostId = 0): ?bool
+    public function isUsed(int $attachmentId, string $fileStem): ?bool
     {
         if ($attachmentId <= 0 || $fileStem === '') {
             return null;
@@ -51,25 +51,22 @@ final class AttachmentUsageRepository
 
         // A featured image on some other post.
         $queries[] = $wpdb->prepare(
-            "SELECT post_id FROM {$meta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s AND post_id <> %d LIMIT 1",
-            (string) $attachmentId,
-            $exceptPostId
+            "SELECT post_id FROM {$meta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s LIMIT 1",
+            (string) $attachmentId
         );
 
         // A comment's picture: the JSON blob holds `"attachment_id":<id>` followed by a comma or the closing brace.
         $queries[] = $wpdb->prepare(
-            "SELECT post_id FROM {$meta} WHERE meta_key = %s AND (meta_value LIKE %s OR meta_value LIKE %s) AND post_id <> %d LIMIT 1",
+            "SELECT post_id FROM {$meta} WHERE meta_key = %s AND (meta_value LIKE %s OR meta_value LIKE %s) LIMIT 1",
             CommentRepository::MEDIA_META_KEY,
             '%' . $wpdb->esc_like('"attachment_id":' . $attachmentId . ',') . '%',
-            '%' . $wpdb->esc_like('"attachment_id":' . $attachmentId . '}') . '%',
-            $exceptPostId
+            '%' . $wpdb->esc_like('"attachment_id":' . $attachmentId . '}') . '%'
         );
 
         // The text of a post or comment that spells the file's name.
         $queries[] = $wpdb->prepare(
-            "SELECT ID FROM {$posts} WHERE post_type NOT IN ('attachment', 'revision') AND post_content LIKE %s AND ID <> %d LIMIT 1",
-            '%' . $wpdb->esc_like($fileStem) . '%',
-            $exceptPostId
+            "SELECT ID FROM {$posts} WHERE post_type NOT IN ('attachment', 'revision') AND post_content LIKE %s LIMIT 1",
+            '%' . $wpdb->esc_like($fileStem) . '%'
         );
 
         // An operator profile's logo. (No table-exists probe: a missing table makes the read fail, and a failed read keeps the picture.)

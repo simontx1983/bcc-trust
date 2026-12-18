@@ -394,20 +394,30 @@ final class StoredPictureRemovalTest extends TestCase
         $this->post(41, 'peepso-page', 3);
         $GLOBALS['__bcc_spr']['meta'][41]['_thumbnail_id'] = '52';
 
-        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7, 40));
+        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7));
         self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);
     }
 
-    public function testAPictureAnotherCommentStillShowsIsKept(): void
+    /** @return array<string, array{array<string, mixed>}> */
+    public static function commentBlobs(): array
+    {
+        return [
+            'the id followed by more fields' => [['type' => 'photo', 'attachment_id' => 52, 'width' => 1]],
+            'the id as the last field' => [['type' => 'photo', 'width' => 1, 'attachment_id' => 52]],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $blob
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('commentBlobs')]
+    public function testAPictureAnotherCommentStillShowsIsKept(array $blob): void
     {
         $this->upload(52, 7, 'cover-old111.jpg');
         $this->post(31, StoredPictureRemovalService::COMMENT_TYPE, 7);
-        $this->post(32, StoredPictureRemovalService::COMMENT_TYPE, 7);
-        $GLOBALS['__bcc_spr']['meta'][31]['_bcc_comment_media'] = json_encode(['type' => 'photo', 'attachment_id' => 52, 'width' => 1]);
-        $GLOBALS['__bcc_spr']['meta'][32]['_bcc_comment_media'] = json_encode(['type' => 'photo', 'attachment_id' => 52]);
+        $GLOBALS['__bcc_spr']['meta'][31]['_bcc_comment_media'] = json_encode($blob);
 
-        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7, 31), 'the other comment keeps it (the closing-brace form)');
-        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7, 32), 'the other comment keeps it (the comma form)');
+        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7));
         self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);
     }
 

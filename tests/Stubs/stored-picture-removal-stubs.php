@@ -121,28 +121,28 @@ namespace {
             $s    = $GLOBALS['__bcc_spr'];
             $unlike = static fn (string $v): string => str_replace(['\\_', '\\%', '\\\\'], ['_', '%', '\\'], $v);
 
-            if (preg_match("/meta_key = '_thumbnail_id' AND meta_value = '(\d+)' AND post_id <> (\d+)/", $sql, $m)) {
+            if (preg_match("/meta_key = '_thumbnail_id' AND meta_value = '(\d+)'/", $sql, $m)) {
                 foreach ($s['meta'] as $postId => $meta) {
-                    if ((int) $postId !== (int) $m[2] && (string) ($meta['_thumbnail_id'] ?? '') === $m[1]) {
+                    if ((string) ($meta['_thumbnail_id'] ?? '') === $m[1]) {
                         return (string) $postId;
                     }
                 }
 
                 return null;
             }
-            if (preg_match("/meta_key = '_bcc_comment_media' AND \(meta_value LIKE '%(.+?)%' OR meta_value LIKE '%(.+?)%'\) AND post_id <> (\d+)/", $sql, $m)) {
+            if (preg_match("/meta_key = '_bcc_comment_media' AND \(meta_value LIKE '%(.+?)%' OR meta_value LIKE '%(.+?)%'\)/", $sql, $m)) {
                 foreach ($s['meta'] as $postId => $meta) {
                     $blob = (string) ($meta['_bcc_comment_media'] ?? '');
-                    if ((int) $postId !== (int) $m[3] && $blob !== '' && (str_contains($blob, $unlike($m[1])) || str_contains($blob, $unlike($m[2])))) {
+                    if ($blob !== '' && (str_contains($blob, $unlike($m[1])) || str_contains($blob, $unlike($m[2])))) {
                         return (string) $postId;
                     }
                 }
 
                 return null;
             }
-            if (preg_match("/post_content LIKE '%(.+?)%' AND ID <> (\d+)/", $sql, $m)) {
+            if (preg_match("/post_content LIKE '%(.+?)%'/", $sql, $m)) {
                 foreach ($s['posts'] as $id => $post) {
-                    if ($post->post_type !== 'attachment' && (int) $id !== (int) $m[2] && str_contains($post->post_content, $unlike($m[1]))) {
+                    if ($post->post_type !== 'attachment' && str_contains($post->post_content, $unlike($m[1]))) {
                         return (string) $id;
                     }
                 }
