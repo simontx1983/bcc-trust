@@ -434,8 +434,9 @@ final class AuthSupport
     /**
      * H1: user meta holding the generation of the user's emailed
      * verification links (see storeVerifyToken). Absent = 0. Bumped by
-     * revokeEmailVerification(), and by finalizeVerification() so that the
-     * other links still out stop working once the address is proven.
+     * revokeEmailVerification(), by finalizeVerification() so that the
+     * other links still out stop working once the address is proven, and by
+     * every completed password reset (see voidVerifyLinks()).
      */
     public const META_VERIFY_LINK_GEN = 'bcc_verify_link_gen';
 
@@ -629,7 +630,7 @@ final class AuthSupport
         // The address is proven: every other verify link still out for this
         // account stops working (each one records the generation it was
         // mailed under; see consumeVerifyToken). A resend mails a fresh one.
-        self::bumpVerifyLinkGeneration($userId);
+        self::voidVerifyLinks($userId);
 
         // Clean up the OTP transient regardless of which path was used.
         // Token-path verification bypasses consumeOtpForUser but the OTP
@@ -771,8 +772,8 @@ final class AuthSupport
      * TTL: TOKEN_TTL (24 h). Multiple tokens can be live at once (one per
      * resend call). They are keyed by token, so they cannot be deleted by
      * user; instead each one records the user's link generation
-     * (META_VERIFY_LINK_GEN), and revokeEmailVerification() and
-     * finalizeVerification() bump it to void them all.
+     * (META_VERIFY_LINK_GEN), and voidVerifyLinks() bumps it to void them
+     * all.
      */
     public static function storeVerifyToken(string $token, int $userId, string $email): void
     {
@@ -789,10 +790,19 @@ final class AuthSupport
         return is_numeric($gen) ? max(0, (int) $gen) : 0;
     }
 
-    /** Void every verify link mailed to $userId so far (see storeVerifyToken). */
-    private static function bumpVerifyLinkGeneration(int $userId): void
+    /**
+     * Void every verify link mailed to $userId so far (see storeVerifyToken).
+     *
+     * Called when the address is proven (finalizeVerification), when it is
+     * no longer proven (revokeEmailVerification), and by every completed
+     * password reset: a verify link signs its account in, so like the bearer
+     * tokens a reset revokes it must not outlive one.
+     *
+     * @return bool false when the write did not land: the links still work.
+     */
+    public static function voidVerifyLinks(int $userId): bool
     {
-        update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1));
+        return update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1)) !== false;
     }
 
     /**
@@ -887,7 +897,7 @@ final class AuthSupport
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
         delete_user_meta($userId, self::META_WELCOME_DUE); // an address change is not a sign-up
         self::burnEmailOtp($userId);
-        self::bumpVerifyLinkGeneration($userId);
+        self::voidVerifyLinks($userId);
         delete_user_meta($userId, PendingEmailService::META_PENDING_SIGNUP_EMAIL);
     }
 

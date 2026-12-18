@@ -296,6 +296,69 @@ final class PendingEmailSignupTest extends TestCase
         self::assertSame('1', (string) ($GLOBALS['__bcc_ph']['meta'][self::STALE]['bcc_token_version'] ?? ''), 'revoked on the retry');
     }
 
+    /** @return iterable<string, array{bool}> */
+    public static function resetAccounts(): iterable
+    {
+        yield 'a pending email sign-up (the reset confirms it)' => [false];
+        yield 'a wallet account (the reset does not confirm it)' => [true];
+    }
+
+    /**
+     * A verify link signs its account in, so every completed reset voids the
+     * links mailed before it, like the bearer tokens it revokes, whether or
+     * not the reset confirms the address. A link mailed after it works.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('resetAccounts')]
+    public function testAResetVoidsEveryVerifyLinkMailedBeforeIt(bool $walletLinked): void
+    {
+        self::pending(self::STALE, 'alice', 'alice@example.test', self::DAY);
+        if ($walletLinked) {
+            $GLOBALS['__bcc_ph']['wallets'][self::STALE] = [(object) ['id' => 1]];
+        }
+        $before = self::mailLink(self::STALE);
+
+        self::assertSame(200, self::reset(self::STALE));
+        self::assertSame($walletLinked ? '0' : '1', self::verified(self::STALE), 'the confirmation rule is unchanged');
+
+        self::assertNull(AuthSupport::consumeVerifyToken($before), 'a link mailed before the reset no longer works');
+        self::assertSame(self::STALE, AuthSupport::consumeVerifyToken(self::mailLink(self::STALE)), 'a link mailed after it does');
+    }
+
+    /**
+     * The void is written before the password, like the revocation: when it
+     * does not land, nothing changes (503, the old password stands, the key
+     * is unspent) and the links still work until a retry succeeds.
+     */
+    public function testAResetWhoseLinkVoidFailsChangesNothingAndTheLinkStillWorks(): void
+    {
+        self::pending(self::STALE, 'alice', 'alice@example.test', self::DAY);
+        $GLOBALS['__bcc_ph']['passwords'][self::STALE] = 'the old password';
+        $first  = self::mailLink(self::STALE);
+        $second = self::mailLink(self::STALE);
+        $GLOBALS['__bcc_ph']['fail_update'][AuthSupport::META_VERIFY_LINK_GEN] = true;
+
+        self::assertSame(503, self::reset(self::STALE));
+        self::assertContains(AuthSupport::META_VERIFY_LINK_GEN, $GLOBALS['__bcc_ph']['failed_updates'] ?? [], 'the fault must actually have fired');
+        self::assertSame('the old password', $GLOBALS['__bcc_ph']['passwords'][self::STALE], 'unchanged');
+        self::assertSame('k-' . self::STALE, $GLOBALS['__bcc_ph']['reset_keys'][self::STALE] ?? null, 'the key is not spent');
+        self::assertSame('0', self::verified(self::STALE), 'not confirmed');
+        self::assertNotContains('password_reset_completed', $GLOBALS['__bcc_ph']['audit'] ?? []);
+        self::assertSame(self::STALE, AuthSupport::consumeVerifyToken($first), 'the links still work');
+
+        unset($GLOBALS['__bcc_ph']['fail_update']);
+        self::assertSame(200, self::reset(self::STALE));
+        self::assertSame('a brand new password', $GLOBALS['__bcc_ph']['passwords'][self::STALE]);
+        self::assertNull(AuthSupport::consumeVerifyToken($second), 'voided on the retry');
+    }
+
+    /** A verify link mailed to the account's address now; returns its token. */
+    private static function mailLink(int $userId): string
+    {
+        $token = bin2hex(random_bytes(32));
+        AuthSupport::storeVerifyToken($token, $userId, $GLOBALS['__bcc_ph']['users'][$userId]['email']);
+        return $token;
+    }
+
     public function testAnInvalidResetKeyCostsNoBreachLookup(): void
     {
         self::pending(self::STALE, 'alice', 'alice@example.test', self::DAY);
