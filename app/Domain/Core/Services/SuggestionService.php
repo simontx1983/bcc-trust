@@ -153,7 +153,7 @@ final class SuggestionService
             }
         }
 
-        // Classify shared groups (Hall vs holder community) once.
+        // Classify shared groups (Hall vs any other group) once.
         $sharedGroupIds = [];
         foreach ($coMembers as $info) {
             $sharedGroupIds[$info['shared_group_id']] = true;
@@ -211,7 +211,7 @@ final class SuggestionService
             ];
         }
 
-        // Shared Halls / holder communities.
+        // Shared groups: Halls, and holder, delegator or member-made groups.
         foreach ($coMembers as $cid => $info) {
             $touch($cid);
             $sharedGroup = $groupInfo[$info['shared_group_id']] ?? null;
