@@ -295,6 +295,18 @@ final class StoredPictureRemovalTest extends TestCase
         self::assertArrayNotHasKey('_bcc_comment_media', $GLOBALS['__bcc_spr']['meta'][30], 'the pointer still goes');
     }
 
+    public function testAnItemThatIsNotACommentIsNeverTreatedAsOne(): void
+    {
+        $this->post(32, StoredPictureRemovalService::POST_TYPE, 7);
+        $this->upload(54, 7, 'cover-ghi789.jpg');
+        $GLOBALS['__bcc_spr']['meta'][32]['_bcc_comment_media'] = json_encode(['type' => 'photo', 'attachment_id' => 54]);
+
+        $this->service()->onCommentRemoved(32);
+
+        self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);
+        self::assertArrayHasKey('_bcc_comment_media', $GLOBALS['__bcc_spr']['meta'][32]);
+    }
+
     public function testACommentWithoutAPictureIsANoOp(): void
     {
         $this->post(30, StoredPictureRemovalService::COMMENT_TYPE, 7);
@@ -317,7 +329,7 @@ final class StoredPictureRemovalTest extends TestCase
         $this->service()->onImageChanged(40, 52, 7);
         $this->service()->onImageChanged(40, 53, 7);
 
-        self::assertSame([52], $GLOBALS['__bcc_spr']['deleted'], 'the image still pointed at is never deleted');
+        self::assertSame([52], $GLOBALS['__bcc_spr']['deleted'], 'the image still pointed at is never deleted (the usage check sees the pointer)');
     }
 
     public function testARemovedImageIsDeleted(): void

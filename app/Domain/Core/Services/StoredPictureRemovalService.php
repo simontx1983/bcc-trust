@@ -145,7 +145,7 @@ final class StoredPictureRemovalService
     public function onImageChanged(int $postId, int $previousAttachmentId, int $ownerId): void
     {
         $this->safely('image', $postId, function () use ($postId, $previousAttachmentId, $ownerId): void {
-            if ($postId <= 0 || $previousAttachmentId <= 0 || $previousAttachmentId === (int) get_post_thumbnail_id($postId)) {
+            if ($postId <= 0 || $previousAttachmentId <= 0) {
                 return;
             }
             $this->releaseAttachment($previousAttachmentId, $ownerId);
