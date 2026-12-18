@@ -88,6 +88,24 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
             return false;
         }
 
+        // Revoke the wallet's claims BEFORE its link goes, as the REST
+        // unlink does (WalletController::revokeClaimsBeforeUnlink). On a
+        // failure nothing is deleted and this answers false, so the
+        // disconnect event does not fire either; the caller may retry.
+        if (trim($walletAddress) !== '') {
+            try {
+                [$actorKind, $actorId] = ClaimService::initiatorFor($userId, get_current_user_id());
+                ClaimService::revokeAllForUser($userId, 'wallet_unlinked', $walletAddress, (int) $chain->id, $actorKind, $actorId);
+            } catch (\Throwable $e) {
+                \BCC\Core\Log\Logger::error('[bcc-onchain] wallet unlink refused: its claims could not be revoked first', [
+                    'user_id'        => $userId,
+                    'wallet_link_id' => $walletLinkId,
+                    'error'          => $e->getMessage(),
+                ]);
+                return false;
+            }
+        }
+
         return WalletRepository::delete($walletLinkId, $userId);
     }
 }
