@@ -274,11 +274,13 @@ final class StoredPictureRemovalService
                 continue;
             }
 
+            // The root is the users folder and the path runs through the member's folder, so a link AT the
+            // member's folder is refused like a link at any other level (the shape core's removeFor uses).
             $memberFolder = $usersRoot . '/' . $ownerId;
             $clean        = true;
             if (file_exists($memberFolder) || is_link($memberFolder)) {
                 foreach ($names as $relative) {
-                    $status = MemberFileRemover::removeFile($memberFolder, $memberFolder . '/' . $relative);
+                    $status = MemberFileRemover::removeFile($usersRoot, $memberFolder . '/' . $relative);
                     if ($status === MemberFileRemover::REMOVED) {
                         $files++;
                     } elseif ($status !== MemberFileRemover::MISSING) {
@@ -308,7 +310,8 @@ final class StoredPictureRemovalService
     }
 
     /**
-     * The files of one photo row, as paths under the owner's folder. Null when a name is not a plain file name.
+     * The files of one photo row, as paths under the owner's folder. Null when a name is not a plain file name,
+     * or when the row's thumbnail list is there but unreadable.
      *
      * @param object $row
      * @phpstan-param PhotoFilesRow $row
@@ -326,8 +329,14 @@ final class StoredPictureRemovalService
             $paths[] = 'photos/' . substr($main, 0, -4) . '.gif';
         }
 
-        $thumbs = json_decode((string) ($row->pho_thumbs ?? ''), true);
-        if (is_array($thumbs)) {
+        // Nothing recorded (empty text, `[]`) means no thumbnails. Text that is there but does not decode to a
+        // list means we cannot tell which files belong to the row: keep the row.
+        $rawThumbs = trim((string) ($row->pho_thumbs ?? ''));
+        if ($rawThumbs !== '') {
+            $thumbs = json_decode($rawThumbs, true);
+            if (!is_array($thumbs)) {
+                return null;
+            }
             foreach ($thumbs as $thumb) {
                 if (!is_string($thumb) || $thumb === '' || stripos($thumb, 'amazonaws.com') !== false) {
                     continue;

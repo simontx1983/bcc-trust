@@ -106,6 +106,20 @@ final class StoredPictureRemovalTest extends TestCase
         self::assertSame('', $bodies[10]['photo_url'] ?? 'MISSING', 'no row: the body is caption-only with an empty address');
     }
 
+    public function testARestoredPhotoOnlyPostComesBackAsAnEmptyCardNotAnError(): void
+    {
+        $this->photoPost(10, 7);
+        $GLOBALS['__bcc_spr']['posts'][10]->post_content = ' '; // the writer pads an empty caption with one space
+        $this->photo(1, 10, 7, 'abc.jpg', []);
+        $this->file('7/photos/abc.jpg', 'main');
+
+        $this->service()->onPostRemoved(10);
+
+        $bodies = (new PhotoBodyHydrator(new PhotoRepository(), new PhotoAltRepository()))->loadPhotoBodies([10]);
+        self::assertNull($bodies[10]['caption'], 'no caption and no picture: an empty card, which is what a restore shows');
+        self::assertSame('', $bodies[10]['photo_url']);
+    }
+
     public function testRemovingTwiceChangesNothing(): void
     {
         $this->photoPost(10, 7);
@@ -202,6 +216,98 @@ final class StoredPictureRemovalTest extends TestCase
 
         self::assertSame('precious', file_get_contents($outside . '/thumbs/abc-s.jpg'));
         self::assertCount(1, $GLOBALS['__bcc_spr']['photos'], 'the row stays, so the work is not forgotten');
+    }
+
+    public function testALinkAtTheMemberFolderIsRefusedAndTheOtherMembersFilesStay(): void
+    {
+        $this->photoPost(10, 5);
+        $this->photo(1, 10, 5, 'abc.jpg', ['s_s' => 'abc-s.jpg']);
+        $this->file('6/photos/abc.jpg', 'six');
+        $this->file('6/photos/thumbs/abc-s.jpg', 'six-thumb');
+        $this->linkDir($this->users . '/5', $this->users . '/6');
+
+        $this->service()->onPostRemoved(10);
+
+        self::assertSame('six', file_get_contents($this->users . '/6/photos/abc.jpg'));
+        self::assertSame('six-thumb', file_get_contents($this->users . '/6/photos/thumbs/abc-s.jpg'));
+        self::assertCount(1, $GLOBALS['__bcc_spr']['photos'], 'the row stays: nothing was removed');
+    }
+
+    public function testWithoutCoresRemoverNothingIsRemovedAndTheRowStaysWithOneWarning(): void
+    {
+        $this->photoPost(10, 7);
+        $this->photo(1, 10, 7, 'abc.jpg', []);
+        $this->file('7/photos/abc.jpg', 'main');
+        $service = $this->service();
+        (new PhotoRepository())->findFilesByPostId(10); // load what the service needs before the autoloaders go
+        $loaders = spl_autoload_functions();
+        foreach ($loaders as $loader) {
+            spl_autoload_unregister($loader);
+        }
+        try {
+            $present = class_exists('BCC\\Core\\Media\\MemberFileRemover');
+            $service->onPostRemoved(10);
+        } finally {
+            foreach ($loaders as $loader) {
+                spl_autoload_register($loader);
+            }
+        }
+        self::assertFalse($present, 'this process has no core remover');
+
+        self::assertFileExists($this->users . '/7/photos/abc.jpg');
+        self::assertCount(1, $GLOBALS['__bcc_spr']['photos']);
+        $warnings = array_filter($GLOBALS['__bcc_spr']['logs'], static fn ($l) => str_contains((string) $l, 'file remover is not loaded'));
+        self::assertCount(1, $warnings);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unreadableThumbLists(): array
+    {
+        return ['truncated' => ['{"s_s":"abc-s.jp'], 'not a list' => ['"abc-s.jpg"'], 'a number' => ['123'], 'null' => ['null']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreadableThumbLists')]
+    public function testAThumbnailListThatCannotBeReadKeepsTheRowAndRemovesNothing(string $raw): void
+    {
+        $this->photoPost(10, 7);
+        $this->photo(1, 10, 7, 'abc.jpg', []);
+        $GLOBALS['__bcc_spr']['photos'][0]['pho_thumbs'] = $raw;
+        $this->file('7/photos/abc.jpg', 'main');
+        $this->file('7/photos/thumbs/abc-s.jpg', 'thumb');
+
+        $this->service()->onPostRemoved(10);
+
+        self::assertFileExists($this->users . '/7/photos/abc.jpg', 'the main file stays too: the row is judged whole');
+        self::assertFileExists($this->users . '/7/photos/thumbs/abc-s.jpg');
+        self::assertCount(1, $GLOBALS['__bcc_spr']['photos']);
+        self::assertStringNotContainsString('abc', implode("\n", $GLOBALS['__bcc_spr']['logs']), 'the log carries the id, never the name');
+    }
+
+    public function testAnEmptyThumbnailListMeansNoThumbnails(): void
+    {
+        $this->photoPost(10, 7);
+        $this->photo(1, 10, 7, 'abc.jpg', []);
+        $GLOBALS['__bcc_spr']['photos'][0]['pho_thumbs'] = '';
+        $this->file('7/photos/abc.jpg', 'main');
+
+        $this->service()->onPostRemoved(10);
+
+        self::assertFileDoesNotExist($this->users . '/7/photos/abc.jpg');
+        self::assertSame([], $GLOBALS['__bcc_spr']['photos']);
+    }
+
+    public function testAThumbnailWithAnOddNameKeepsTheRowAndRemovesNothing(): void
+    {
+        $this->photoPost(10, 7);
+        $this->photo(1, 10, 7, 'abc.jpg', ['s_s' => 'abc-s.jpg', 's_m' => 'odd name;.jpg']);
+        $this->file('7/photos/abc.jpg', 'main');
+        $this->file('7/photos/thumbs/abc-s.jpg', 'thumb');
+
+        $this->service()->onPostRemoved(10);
+
+        self::assertFileExists($this->users . '/7/photos/abc.jpg');
+        self::assertFileExists($this->users . '/7/photos/thumbs/abc-s.jpg');
+        self::assertCount(1, $GLOBALS['__bcc_spr']['photos']);
     }
 
     public function testAMemberFolderThatIsGoneMeansTheFilesAreGone(): void
