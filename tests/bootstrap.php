@@ -47,7 +47,7 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // reaching a guarded start drives it through its $wpdb double
 // (tests/Support/TxProbeAnswers.php). Resolved through CoreSibling, so a
 // missing sibling FAILS the test in CI and SKIPS it locally, exactly like a
-// per-test require. Narrow on purpose: only these six (stubbed by no suite);
+// per-test require. Narrow on purpose: only these eight (stubbed by no suite);
 // every other bcc-core file is still required explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
@@ -57,6 +57,8 @@ spl_autoload_register(static function (string $class): void {
         'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
         'BCC\\Core\\DB\\TransactionState'        => 'src/DB/TransactionState.php',
         'BCC\\Core\\Media\\ImageNormaliser'      => 'src/Media/ImageNormaliser.php',
+        'BCC\\Core\\Media\\MemberFileRemover'    => 'src/Media/MemberFileRemover.php',
+        'BCC\\Core\\Media\\MemberFolders'        => 'src/Media/MemberFolders.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);

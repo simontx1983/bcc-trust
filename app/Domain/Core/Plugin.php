@@ -794,6 +794,15 @@ final class Plugin
         return $this->photoRepository ??= new Repositories\PhotoRepository();
     }
 
+    private ?Services\StoredPictureRemovalService $storedPictureRemovalService = null;
+    public function storedPictureRemovalService(): Services\StoredPictureRemovalService
+    {
+        return $this->storedPictureRemovalService ??= new Services\StoredPictureRemovalService(
+            $this->photoRepository(),
+            $this->photoAltRepository()
+        );
+    }
+
     private ?Repositories\PhotoAltRepository $photoAltRepository = null;
     public function photoAltRepository(): Repositories\PhotoAltRepository
     {
@@ -2556,6 +2565,31 @@ final class Plugin
             $rankIngest(fn (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) =>
                 $i->reverse('comment', (int) $commentPostId, 'author_self_delete'));
         }, 20, 4);
+
+        // A picture stops existing, so do its files: the member's own delete of a
+        // photo or blog post or a comment (the two events above), and a permanent
+        // delete by any path (the trash emptied, an operator's real delete, an
+        // account delete, which removes the member's posts one by one). The
+        // removal never fails the delete that already happened: the service logs and goes on.
+        // See StoredPictureRemovalService for what is removed and what is never.
+        $removeStoredPictures = function (string $what, int $id): void {
+            $service = $this->storedPictureRemovalService();
+            $what === 'comment' ? $service->onCommentRemoved($id) : $service->onPostRemoved($id);
+        };
+        add_action('bcc_post_deleted', function ($viewerId, $actId, $mode, $postId) use ($removeStoredPictures): void {
+            $removeStoredPictures('post', (int) $postId);
+        }, 40, 4);
+        add_action('bcc_comment_deleted', function ($viewerId, $parentActId, $commentActId, $commentPostId) use ($removeStoredPictures): void {
+            $removeStoredPictures('comment', (int) $commentPostId);
+        }, 40, 4);
+        add_action('before_delete_post', function ($postId, $post = null) use ($removeStoredPictures): void {
+            $type = $post instanceof \WP_Post ? $post->post_type : '';
+            if ($type === \BCC\Trust\Core\Services\StoredPictureRemovalService::POST_TYPE) {
+                $removeStoredPictures('post', (int) $postId);
+            } elseif ($type === \BCC\Trust\Core\Services\StoredPictureRemovalService::COMMENT_TYPE) {
+                $removeStoredPictures('comment', (int) $postId);
+            }
+        }, 10, 2);
 
         // ── §O1.2 first-action celebrations (retention pass 2026-05-13) ──
         //

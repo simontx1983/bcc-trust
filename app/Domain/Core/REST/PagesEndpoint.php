@@ -290,7 +290,10 @@ final class PagesEndpoint
         }
 
         $attachmentId = (int) $result['attachment_id'];
+        $previousId   = (int) get_post_thumbnail_id($pageId);
         set_post_thumbnail($pageId, $attachmentId);
+        // The image it replaced is deleted when it was this member's own upload and nothing else uses it.
+        Plugin::instance()->storedPictureRemovalService()->onImageChanged($pageId, $previousId, $userId);
 
         Logger::audit('page_avatar_set', [
             'user_id'       => $userId,
@@ -326,7 +329,10 @@ final class PagesEndpoint
             return $gate;
         }
 
+        $previousId = (int) get_post_thumbnail_id($pageId);
         delete_post_thumbnail($pageId);
+        // "Remove" removes the file too, when it was this member's own upload and nothing else uses it.
+        Plugin::instance()->storedPictureRemovalService()->onImageChanged($pageId, $previousId, $userId);
 
         Logger::audit('page_avatar_cleared', [
             'user_id' => $userId,

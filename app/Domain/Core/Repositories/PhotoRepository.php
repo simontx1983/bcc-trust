@@ -5,7 +5,10 @@
  *
  * BCC writes route through bcc-core's PeepSoPhotoWriter (single-graph
  * rule, mirrors PeepSoReactionRepository's read-only pattern). This
- * repo strictly reads.
+ * repo reads, with ONE exception: {@see self::deleteByIds()} removes the
+ * rows of a photo post that has been deleted, after its files are gone
+ * (PeepSo's own photos plugin removes the same rows when it deletes a post;
+ * BCC trashes instead, so nothing else would).
  *
  * Backing table: {prefix}peepso_photos
  *   pho_id, pho_post_id, pho_owner_id, pho_album_id, pho_module_id,
@@ -46,12 +49,27 @@ if (!defined('ABSPATH')) {
  *   pho_token: string|null,
  *   pho_stored: int|numeric-string|null
  * }
+ * @phpstan-type PhotoFilesRow object{
+ *   pho_id: int|numeric-string,
+ *   pho_post_id: int|numeric-string,
+ *   pho_owner_id: int|numeric-string,
+ *   pho_filesystem_name: string,
+ *   pho_thumbs: string|null,
+ *   pho_token: string|null,
+ *   pho_stored: int|numeric-string|null
+ * }
  */
 final class PhotoRepository
 {
     private const TABLE_SUFFIX = 'peepso_photos';
 
     private const COLUMNS = 'pho_id, pho_post_id, pho_owner_id, pho_filesystem_name, pho_ext, pho_token, pho_stored';
+
+    /** What removing a photo's files needs: the names it was stored under, never more. */
+    private const COLUMNS_FILES = 'pho_id, pho_post_id, pho_owner_id, pho_filesystem_name, pho_thumbs, pho_token, pho_stored';
+
+    /** The most photos one post can hold in a removal (a post holds a handful; this is a ceiling, not a page). */
+    private const FILES_ROW_CAP = 100;
 
     private static function table(): string
     {
@@ -185,6 +203,62 @@ final class PhotoRepository
             return null;
         }
         return (int) $owner;
+    }
+
+    /**
+     * The photo rows of one post, with the names their files were stored under. Null when the
+     * read failed: an unreadable list must never be taken for "no photos".
+     *
+     * @return list<object>|null
+     * @phpstan-return list<PhotoFilesRow>|null
+     */
+    public function findFilesByPostId(int $postId): ?array
+    {
+        if ($postId <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $sql = 'SELECT ' . self::COLUMNS_FILES . '
+                  FROM ' . self::table() . '
+                 WHERE pho_post_id = %d
+                 ORDER BY pho_id ASC
+                 LIMIT ' . self::FILES_ROW_CAP;
+
+        /** @phpstan-var list<PhotoFilesRow>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare($sql, $postId));
+        if (!is_array($rows) || (string) $wpdb->last_error !== '') {
+            return null;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Remove photo rows by id, after their files are gone.
+     *
+     * @param list<int> $phoIds
+     */
+    public function deleteByIds(array $phoIds): bool
+    {
+        $ids = [];
+        foreach ($phoIds as $id) {
+            if ((int) $id > 0) {
+                $ids[(int) $id] = true;
+            }
+        }
+        if ($ids === []) {
+            return true;
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $result       = $wpdb->query($wpdb->prepare(
+            'DELETE FROM ' . self::table() . ' WHERE pho_id IN (' . $placeholders . ')',
+            ...array_keys($ids)
+        ));
+
+        return $result !== false;
     }
 
     /**
