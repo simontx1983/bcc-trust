@@ -21,6 +21,11 @@
  *   $GLOBALS['__bcc_a0_resolve_calls']   int, incremented per resolve
  *   $GLOBALS['__bcc_a0_posts']           array<int, object|null> page posts
  *   $GLOBALS['__bcc_a0_validator_rows']  array<int, object|null> validator legs
+ *   $GLOBALS['__bcc_a0_validator_lookups'] int, incremented per validator lookup
+ *   $GLOBALS['__bcc_a0_batch']           array<int, array{state: string, user_id: int|null}>
+ *                                        the batch resolver's map (unclaimed pages absent)
+ *   $GLOBALS['__bcc_a0_batch_methods']   array<int, list<string>> the batch's methods
+ *   $GLOBALS['__bcc_a0_batch_calls']     list<list<int>> the ids of each batch call
  */
 
 declare(strict_types=1);
@@ -45,12 +50,38 @@ namespace BCC\Trust\Onchain\Repositories {
                 ?? ['state' => self::OPERATOR_UNCLAIMED, 'user_id' => null];
             return $r;
         }
+
+        /**
+         * The batch form, as the real one answers: a page absent from the
+         * map is unclaimed, and only the first 100 ids are read.
+         *
+         * @param array<int|string> $pageIds
+         * @return array{operators: array<int, array{state: string, user_id: int|null}>, methods: array<int, list<string>>}
+         */
+        public static function resolveVerifiedOperatorsWithMethodsForPages(array $pageIds): array
+        {
+            $ids = array_slice(array_map('intval', array_values($pageIds)), 0, 100);
+            $GLOBALS['__bcc_a0_batch_calls'][] = $ids;
+
+            $operators = [];
+            $methods   = [];
+            foreach ($ids as $id) {
+                if (isset($GLOBALS['__bcc_a0_batch'][$id])) {
+                    $operators[$id] = $GLOBALS['__bcc_a0_batch'][$id];
+                }
+                if (isset($GLOBALS['__bcc_a0_batch_methods'][$id])) {
+                    $methods[$id] = $GLOBALS['__bcc_a0_batch_methods'][$id];
+                }
+            }
+            return ['operators' => $operators, 'methods' => $methods];
+        }
     }
 
     class ValidatorRepository
     {
         public static function findFirstByPageId(int $pageId): ?object
         {
+            $GLOBALS['__bcc_a0_validator_lookups'] = ($GLOBALS['__bcc_a0_validator_lookups'] ?? 0) + 1;
             $rows = $GLOBALS['__bcc_a0_validator_rows'] ?? [];
             return $rows[$pageId] ?? null;
         }

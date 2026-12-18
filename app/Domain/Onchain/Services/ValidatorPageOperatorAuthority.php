@@ -80,9 +80,17 @@ if (!defined('ABSPATH')) {
  * refuses anything else rather than silently widening to the collection
  * leg the way (2) does.
  *
- * NOT wired to any route. This is the A0 foundation; the announcement
- * surfaces that consume it are A2/A3/A5 and the feature switch is off.
+ * ## Two entry points, one ladder
  *
+ * Every operator-gated WRITE (announcements, page posts, review replies,
+ * the operator profile, the delegator group) calls {@see decide()}, which
+ * reads the page and the claim live. A list of cards calls
+ * {@see decideFromPrefetch()} for each card's DISPLAY flags, fed by the
+ * batch the list already read in the same request. Both run the same
+ * private {@see ladder()}, so the two can only differ in where their
+ * inputs come from, never in what they conclude from them.
+ *
+ * @package BCC\Trust\Onchain\Services
  * @package BCC\Trust\Onchain\Services
  */
 final class ValidatorPageOperatorAuthority
@@ -131,14 +139,80 @@ final class ValidatorPageOperatorAuthority
      */
     public static function decide(int $pageId, int $viewerId): array
     {
+        return self::ladder(
+            $pageId,
+            $viewerId,
+            self::isValidatorPage(...),
+            static fn (): array => ClaimRepository::resolveVerifiedOperatorForPage($pageId)
+        );
+    }
+
+    /**
+     * {@see decide()} for ONE CARD OF A LIST, fed by what the list's
+     * `PageCardPrefetcher::primeFor()` bundle already read in this request,
+     * so a grid of validator cards costs no claim or validator query per
+     * card (it cost two to four before).
+     *
+     * ⚠⚠ DISPLAY FLAGS ONLY: `page_stream.can_post`, the announcement
+     * block's capabilities and the delegator-group controls on a card.
+     * Never a write gate. Every write re-decides live through
+     * {@see decide()}, so a card that shows a control the viewer no longer
+     * holds is refused when they use it.
+     *
+     * The inputs are the ones {@see decide()} would read, from the same
+     * code, in the same request:
+     *   - `$validatorBacked`: whether the bundle's validator rows
+     *     (`ValidatorRepository::findCardRowsByPageIds()`) hold a row for
+     *     this page. Same two bindings as `findFirstByPageId()`, both joined
+     *     to the chain record, so a removed network's page is out of scope
+     *     on both paths. A failed read answers no rows: out of scope, deny.
+     *   - `$resolution`: this page's entry from
+     *     `ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages()`,
+     *     the batch form of the resolver `decide()` calls, UNCLAIMED where
+     *     the batch had none.
+     * The published-page check is read live here too: the bundle primed the
+     * post, so it costs nothing.
+     *
+     * @param array{state: string, user_id: int|null} $resolution
+     * @return array{
+     *     decision: self::DECISION_OPERATOR|self::DECISION_DENIED,
+     *     reason: string|null,
+     *     operator_user_id: int|null
+     * }
+     */
+    public static function decideFromPrefetch(int $pageId, int $viewerId, bool $validatorBacked, array $resolution): array
+    {
+        return self::ladder(
+            $pageId,
+            $viewerId,
+            static fn (int $id): bool => $validatorBacked && self::isPublishedPage($id),
+            static fn (): array => $resolution
+        );
+    }
+
+    /**
+     * The fail-closed ladder, in ONE copy for both entry points. Its inputs
+     * are closures so neither is read before its rung: an anonymous viewer
+     * costs nothing, and an out-of-scope page resolves no claim.
+     *
+     * @param \Closure(int): bool $isValidatorPage
+     * @param \Closure(): array{state: string, user_id: int|null} $resolve
+     * @return array{
+     *     decision: self::DECISION_OPERATOR|self::DECISION_DENIED,
+     *     reason: string|null,
+     *     operator_user_id: int|null
+     * }
+     */
+    private static function ladder(int $pageId, int $viewerId, \Closure $isValidatorPage, \Closure $resolve): array
+    {
         if ($viewerId <= 0) {
             return self::denied(self::REASON_AUTH_REQUIRED);
         }
-        if ($pageId <= 0 || !self::isValidatorPage($pageId)) {
+        if ($pageId <= 0 || !$isValidatorPage($pageId)) {
             return self::denied(self::REASON_NOT_A_VALIDATOR);
         }
 
-        $resolution = ClaimRepository::resolveVerifiedOperatorForPage($pageId);
+        $resolution = $resolve();
         $state      = $resolution['state'] ?? ClaimRepository::OPERATOR_UNCLAIMED;
 
         // AMBIGUOUS first: it carries user_id === null, so a mis-ordered

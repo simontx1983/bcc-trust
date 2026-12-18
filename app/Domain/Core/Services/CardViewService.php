@@ -102,6 +102,7 @@ if (!defined('ABSPATH')) {
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
+ *   page_operators?: array<int, array{state: string, user_id: int|null}>,
  *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
  * }
  *
@@ -657,31 +658,35 @@ final class CardViewService
         // `decide()` answers `not_a_validator_page` for anything else, so
         // calling it for a builder or nft card would do work to reach null.
         if ($kind === 'validator') {
-            $operatorDecision = ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
+            $operatorDecision = self::operatorDecision($pageId, $viewerId, $prefetched);
 
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
                 AnnouncementFeature::isEnabled()
             );
             if ($announcements !== null) {
-                // `has_any` exists so the page can reserve the bar's height
-                // before the client fetch resolves. Without it the bar sits
-                // at the very top with nothing rendered, then inserts itself
-                // and displaces the heading and everything below.
+                // `has_any` has two supported uses (contract §3.2
+                // `announcements.has_any`, v1.308):
+                //   1. the page reserves the section's height before the
+                //      client's rotator read resolves, so the section does not
+                //      insert itself late and displace everything below it;
+                //   2. a client may skip the rotator read when it is false or
+                //      absent. The frontend does that for visitors.
                 //
                 // ⚠ DETAIL PATH ONLY. `getPageCardForList()` loops this
                 // method once per card, so computing it there would add a
                 // query per validator card in the directory grid — and the
-                // grid never renders the bar, so it would buy nothing. The
-                // key is therefore ABSENT on the list path, which is the same
-                // additive-optional convention as the block that holds it;
-                // the client reserves nothing when it is absent.
+                // grid never renders the section, so it would buy nothing.
+                // The key is therefore ABSENT on the list path, which is the
+                // same additive-optional convention as the block that holds
+                // it; a client reads absent as false.
                 //
-                // ⚠ Fails to FALSE, deliberately. A read failure must not
-                // reserve a blank strip at the top of every page — false
-                // degrades to the pre-existing behaviour (a shift only where
-                // announcements exist), while true would introduce a gap on
-                // the pages that have none, which is most of them.
+                // ⚠ Fails to FALSE, deliberately. A wrong true reserves a
+                // blank strip on most validator pages, which have no
+                // announcements. But since use 2 a wrong false costs more
+                // than a layout shift: it HIDES a visitor's announcements for
+                // that render. The page's operator is unaffected, because the
+                // frontend always reads the rotator for them.
                 if ($prefetched === null) {
                     try {
                         $announcements['has_any'] = (new AnnouncementRepository())
@@ -711,6 +716,40 @@ final class CardViewService
         }
 
         return $card;
+    }
+
+    /**
+     * The operator decision behind a validator card's display flags
+     * (`page_stream.can_post`, the announcement block, the delegator-group
+     * controls). Never a write gate: every write decides live.
+     *
+     * A list card decides from its PageCardPrefetcher bundle, which already
+     * resolved every validator page's operator and read its validator rows,
+     * so a grid pays no claim or validator query per card. That path is
+     * taken only when the bundle carries BOTH for this page. Anything else
+     * decides live through decide(): the single card (no bundle),
+     * CardReviewsService's empty bundle, and any page the bundle did not
+     * resolve. Reading a missing entry as "unclaimed" instead would deny the
+     * page's own operator on their own card.
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @phpstan-param PageCardPrefetch|null $prefetched
+     * @return array{decision: string, reason: string|null, operator_user_id: int|null}
+     */
+    private static function operatorDecision(int $pageId, int $viewerId, ?array $prefetched): array
+    {
+        if ($prefetched !== null
+            && isset($prefetched['page_operators'][$pageId], $prefetched['validator_rows'])
+        ) {
+            return ValidatorPageOperatorAuthority::decideFromPrefetch(
+                $pageId,
+                $viewerId,
+                ($prefetched['validator_rows'][$pageId] ?? []) !== [],
+                $prefetched['page_operators'][$pageId]
+            );
+        }
+
+        return ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
     }
 
     /**
