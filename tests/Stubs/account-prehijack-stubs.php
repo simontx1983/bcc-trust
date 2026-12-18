@@ -143,6 +143,7 @@ namespace BCC\Core\Log {
             /** @param array<string, mixed> $context */
             public static function warning(string $message, array $context = []): void
             {
+                $GLOBALS['__bcc_ph']['log_warnings'][] = [$message, $context];
             }
 
             /** @param array<string, mixed> $context */
@@ -432,8 +433,16 @@ namespace {
         /** @param mixed $value */
         function delete_user_meta(int $userId, string $key, $value = ''): bool
         {
+            // As WordPress answers: true only to the call whose delete removed a row. A test can
+            // make the row vanish under the caller ('delete_lost') to stand for a concurrent request.
+            if (!empty($GLOBALS['__bcc_ph']['delete_lost'][$key])) {
+                unset($GLOBALS['__bcc_ph']['meta'][$userId][$key]);
+                return false;
+            }
+            $existed = array_key_exists($key, $GLOBALS['__bcc_ph']['meta'][$userId] ?? []);
             unset($GLOBALS['__bcc_ph']['meta'][$userId][$key]);
-            return true;
+
+            return $existed;
         }
     }
 

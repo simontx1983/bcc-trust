@@ -319,6 +319,16 @@ final class PendingEmailSignupTest extends TestCase
         self::assertCount($mails, $GLOBALS['__bcc_ph']['mail'], 'no second mail');
     }
 
+    /** A password sign-up starts unproven with the welcome owed, and the code that finishes it sends it once. */
+    public function testPasswordSignupStartsUnprovenWithTheWelcomeOwed(): void
+    {
+        self::assertSame(201, self::signup('erin', 'erin@example.test')['status']);
+        $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
+
+        self::assertSame('0', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_EMAIL_VERIFIED] ?? null);
+        self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_WELCOME_DUE] ?? null);
+    }
+
     public function testADifferentPasswordIsADifferentSignup(): void
     {
         self::signup('dana', 'dana@example.test');

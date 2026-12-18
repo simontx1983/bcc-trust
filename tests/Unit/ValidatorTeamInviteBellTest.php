@@ -51,6 +51,12 @@ final class ValidatorTeamInviteBellTest extends TestCase
         }
     }
 
+    protected function tearDown(): void
+    {
+        unset($GLOBALS['__bcc_names']);
+        parent::tearDown();
+    }
+
     private static function dispatcher(): NotificationDispatcher
     {
         $bare = static fn (string $class): object => (new \ReflectionClass($class))->newInstanceWithoutConstructor();

@@ -281,6 +281,53 @@ final class AccountPreHijackTest extends TestCase
         self::assertCount(1, self::welcomeMails());
     }
 
+    /** The wallet sign-up's own start: '0' and the welcome owed, for a typed address and for a placeholder alike. */
+    public function testAWalletSignUpStartsUnprovenWithTheWelcomeOwed(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null);
+        AuthSupport::startWalletSignupEmailVerification(self::OWNER, self::VICTIM);
+        self::assertSame('0', self::flag(self::OWNER));
+        self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][self::OWNER][AuthSupport::META_WELCOME_DUE] ?? null);
+
+        $placeholder = 'wallet-abc@' . \BCC\Trust\Core\Services\AccountRecoveryService::PLACEHOLDER_EMAIL_DOMAIN;
+        self::addUser(self::ATTACKER, $placeholder, null);
+        AuthSupport::startWalletSignupEmailVerification(self::ATTACKER, $placeholder);
+        self::assertSame('0', self::flag(self::ATTACKER));
+        self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][self::ATTACKER][AuthSupport::META_WELCOME_DUE] ?? null, 'owed even though no code was mailed');
+        self::assertCount(1, self::mail(), 'only the typed address got a code');
+    }
+
+    /**
+     * ⭐ Two codes finishing the same sign-up at once: the key is claimed by the delete's own answer,
+     * so the request whose delete removed nothing (the other one got there first) sends no welcome.
+     */
+    public function testARequestThatLostTheClaimOnTheWelcomeKeySendsNothing(): void
+    {
+        self::addUser(self::OWNER, self::VICTIM, null);
+        AuthSupport::startWalletSignupEmailVerification(self::OWNER, self::VICTIM);
+        $GLOBALS['__bcc_ph']['delete_lost'][AuthSupport::META_WELCOME_DUE] = true;
+
+        self::assertSame(200, self::verifyWithTheLatestCode()->get_status(), 'the verification itself still succeeds');
+
+        self::assertSame('1', self::flag(self::OWNER));
+        self::assertSame([], self::welcomeMails());
+    }
+
+    /** The wallet controller's two calls, in order: the sign-up is marked before the wallet link, the code is mailed after it. */
+    public function testTheWalletSignUpControllerMarksTheSignUpBeforeTheLinkAndMailsAfterIt(): void
+    {
+        $wallet = self::src('WalletAuthController.php');
+        $mark   = strpos($wallet, 'AuthSupport::markSignupAwaitingEmail($userIdInt)');
+        $link   = strpos($wallet, '->linkWallet(');
+        $mail   = strpos($wallet, 'AuthSupport::startWalletSignupEmailVerification(');
+
+        self::assertNotFalse($mark);
+        self::assertNotFalse($link);
+        self::assertNotFalse($mail);
+        self::assertLessThan($link, $mark, 'marked before the link is written');
+        self::assertLessThan($mail, $link, 'mailed only after the link committed');
+    }
+
     public function testAStaleWelcomeKeyOnAnAlreadyProvenAccountSendsNothing(): void
     {
         self::addUser(self::OWNER, self::VICTIM, '1');

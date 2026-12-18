@@ -44,6 +44,25 @@ final class SignInMethodAddedMailTest extends TestCase
         return $GLOBALS['__bcc_ph']['security_mail'] ?? [];
     }
 
+    /**
+     * ⭐ A recipient that cannot receive mail is logged (the event and the member's id, never the
+     * address) and is not counted as a mail-system failure.
+     */
+    public function testAnUnusableRecipientIsLoggedAndNotCountedAsAMailFailure(): void
+    {
+        $send = new \ReflectionMethod(\BCC\Trust\Core\Services\AccountSecurityMailer::class, 'send');
+
+        $sent = $send->invoke(null, 'not-an-address', 'Subject', 'Body', 'password_changed_send_failed', self::USER);
+
+        self::assertFalse($sent);
+        self::assertSame(
+            [['[bcc-trust] AccountSecurityMailer recipient is not a usable address', ['event' => 'password_changed_send_failed', 'user_id' => self::USER]]],
+            $GLOBALS['__bcc_ph']['log_warnings'] ?? []
+        );
+        self::assertSame([], self::sent(), 'nothing was handed to the mail function');
+        self::assertSame([], $GLOBALS['__bcc_ph']['metrics'] ?? [], 'not a mail-system fault');
+    }
+
     /** @return list<array<string, mixed>> the sign-in notice log lines, oldest first */
     private static function noticeLog(): array
     {

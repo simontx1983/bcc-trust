@@ -333,6 +333,26 @@ final class PendingEmailChangeTest extends TestCase
         self::assertSame('r@example.com', self::email(self::USER));
     }
 
+    /** A wallet sign-up that adds its first address here never gets the sign-up welcome: its key does not stay behind. */
+    public function testConfirmingAnAddressRemovesTheSignUpWelcomeKey(): void
+    {
+        $GLOBALS['__bcc_ph']['meta'][self::USER][AuthSupport::META_WELCOME_DUE] = '1';
+        $otp = PendingEmailService::stage(self::USER, 'first@example.com', PendingEmailService::PURPOSE_RECOVERY);
+
+        self::assertTrue(PendingEmailService::confirm(self::USER, $otp, PendingEmailService::PURPOSE_RECOVERY)['ok']);
+
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][self::USER]);
+        self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][self::USER][AuthSupport::META_EMAIL_VERIFIED]);
+    }
+
+    /** The service keeps its own copy of the key name (it does not reach into AuthSupport); the copies must agree. */
+    public function testTheServicesCopyOfTheWelcomeKeyNameIsTheSameKey(): void
+    {
+        $copy = (new \ReflectionClassConstant(PendingEmailService::class, 'META_WELCOME_DUE'))->getValue();
+
+        self::assertSame(AuthSupport::META_WELCOME_DUE, $copy);
+    }
+
     public function testAPreExistingRecoveryEntryWithoutPurposeStillConfirms(): void
     {
         // Shape written by RecoveryEmailEndpoint before this change (in flight at deploy).

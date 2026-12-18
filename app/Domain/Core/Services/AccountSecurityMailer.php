@@ -742,6 +742,15 @@ final class AccountSecurityMailer
     private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): bool
     {
         if ($to === '' || !is_email($to)) {
+            // Nothing was handed to the mail function, and an address that cannot receive
+            // mail is not a mail-system fault: one line for triage (no address), no counter.
+            if (class_exists('\\BCC\\Core\\Log\\Logger')) {
+                \BCC\Core\Log\Logger::warning('[bcc-trust] AccountSecurityMailer recipient is not a usable address', [
+                    'event'   => $failureEvent,
+                    'user_id' => $userId,
+                ]);
+            }
+
             return false;
         }
 

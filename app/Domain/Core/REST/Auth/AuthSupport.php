@@ -615,11 +615,13 @@ final class AuthSupport
 
         // Only the code that finishes a SIGN-UP gets the welcome mail. A member
         // confirming an older address (no marker), after an address change, or a
-        // second time never does; the key is removed before anything is sent, so
-        // it goes once.
-        $welcomeDue = (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
+        // second time never does. The key is CLAIMED before anything is sent: the
+        // delete answers true only to the request whose delete removed the row, so
+        // two codes finishing at once cannot both send it.
+        $dueByKeys  = (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
             && (string) get_user_meta($userId, self::META_EMAIL_VERIFIED, true) === '0';
-        delete_user_meta($userId, self::META_WELCOME_DUE);
+        $claimed    = delete_user_meta($userId, self::META_WELCOME_DUE);
+        $welcomeDue = $dueByKeys && $claimed;
 
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '1');
 
