@@ -16,12 +16,15 @@
  *                          followed back (PeepSoFollowerRepository)
  *        - 2nd-degree    : friends-of-friends + mutual-follow counts
  *                          (PeepSoFollowerRepository::getSecondDegreeCandidates)
- *        - co-membership : shared Halls / holder communities
- *                          (PeepSoGroupRepository::getCoMembersOfGroups)
- *      Shared validator backing is deliberately NOT used, in any way: not
- *      as a source, a weight, a tie-break or a reason (owner, 2026-12-18).
- *      A suggestion must not tell the viewer what another member holds;
- *      see docs/wallet-privacy-policy.md.
+ *        - co-membership : every group both joined: Halls, holder,
+ *                          delegator and member-made groups
+ *                          (PeepSoGroupRepository::getCoMembersOfGroups).
+ *                          A Hall gives `co_hall`; any other group gives
+ *                          `co_nft_community`, named "In <group> with you".
+ *      On-chain delegations (bcc_onchain_delegations) are deliberately NOT
+ *      read: not as a source, a weight, a tie-break or a reason. Groups are
+ *      kept, a validator's delegator group included, as the owner chose to
+ *      keep all groups (2026-12-18). See docs/wallet-privacy-policy.md row 8.
  *   2. Exclusions (security-sensitive — applied to the candidate set):
  *        self, already-following, caution/risky, active-suspended,
  *        mutual blocks (either direction), watching-graph opt-out, and
@@ -73,7 +76,7 @@ final class SuggestionService
     private const W_MUTUAL    = 2.0;
     /** Per shared Hall membership. */
     private const W_HALL      = 2.0;
-    /** Per shared NFT holder community. */
+    /** Per shared group that is not a Hall: holder, delegator or member-made. */
     private const W_NFT       = 2.0;
     /** Mutual-follow contribution saturates here (anti-celebrity). */
     private const MUTUAL_CAP  = 5;
@@ -150,7 +153,7 @@ final class SuggestionService
             }
         }
 
-        // Classify shared groups (Hall vs holder community) once.
+        // Classify shared groups (Hall vs any other group) once.
         $sharedGroupIds = [];
         foreach ($coMembers as $info) {
             $sharedGroupIds[$info['shared_group_id']] = true;
@@ -208,7 +211,7 @@ final class SuggestionService
             ];
         }
 
-        // Shared Halls / holder communities.
+        // Shared groups: Halls, and holder, delegator or member-made groups.
         foreach ($coMembers as $cid => $info) {
             $touch($cid);
             $sharedGroup = $groupInfo[$info['shared_group_id']] ?? null;
@@ -659,8 +662,8 @@ final class SuggestionService
      * post-meta marker (the canonical discriminator PeepSoGroupRepository
      * filters on) rather than parsing the title. Callers warm the
      * post-meta cache for the shared-group set first so this stays off
-     * the N+1 path. A non-Hall shared group is treated as a holder
-     * community.
+     * the N+1 path. Any other shared group (holder, delegator or
+     * member-made) counts as `co_nft_community`.
      */
     private static function looksLikeHall(int $groupId): bool
     {
