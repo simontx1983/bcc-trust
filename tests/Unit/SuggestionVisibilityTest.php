@@ -142,7 +142,54 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_sv']['avatar_calls']);
     }
 
+    // ── the reason shown (W-M2) ─────────────────────────────────────────
+    //
+    // A shared validator ranks a member but is never the reason shown:
+    // "Backs the same validator" told the viewer that this member delegates
+    // to one of the viewer's own validators (a member↔holding join).
+
+    public function testASharedValidatorIsNeverTheReasonEvenWhenItWeighsMost(): void
+    {
+        $reason = self::topReason([
+            'co_validator' => ['contribution' => 7.5, 'label' => ''],
+            'co_hall'      => ['contribution' => 2.0, 'label' => 'In the Cosmos Hall with you'],
+        ]);
+
+        self::assertSame(['code' => 'co_hall', 'label' => 'In the Cosmos Hall with you'], $reason);
+    }
+
+    public function testAMemberSuggestedOnlyForASharedValidatorShowsNoReason(): void
+    {
+        self::assertNull(self::topReason(['co_validator' => ['contribution' => 2.5, 'label' => '']]));
+    }
+
+    public function testTheOtherReasonsAreChosenAsBefore(): void
+    {
+        // Highest contribution wins; an equal one goes by the fixed priority.
+        self::assertSame('follows_you', self::topReason([
+            'co_hall'     => ['contribution' => 2.0, 'label' => 'h'],
+            'follows_you' => ['contribution' => 3.0, 'label' => 'Watches you'],
+        ])['code'] ?? null);
+        self::assertSame('co_hall', self::topReason([
+            'co_nft_community' => ['contribution' => 2.0, 'label' => 'n'],
+            'co_hall'          => ['contribution' => 2.0, 'label' => 'h'],
+            'co_validator'     => ['contribution' => 2.0, 'label' => ''],
+        ])['code'] ?? null);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
+
+    /**
+     * @param array<string, array{contribution: float, label: string, sample_ids?: list<int>}> $signals
+     * @return array{code: string, label: string, sample_user_ids?: list<int>}|null
+     */
+    private static function topReason(array $signals): ?array
+    {
+        /** @var array{code: string, label: string, sample_user_ids?: list<int>}|null $out */
+        $out = (new \ReflectionMethod(SuggestionService::class, 'topReason'))->invoke(null, $signals);
+
+        return $out;
+    }
 
     /** @param list<int> $ids */
     private static function visible(array $ids): void

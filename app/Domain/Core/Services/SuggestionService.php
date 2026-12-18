@@ -79,6 +79,13 @@ final class SuggestionService
     /** Mutual-follow contribution saturates here (anti-celebrity). */
     private const MUTUAL_CAP  = 5;
 
+    /**
+     * Signals that rank but are never the reason shown: naming them would
+     * tell the viewer what another member holds (see the co_validator block
+     * in the pool build, and docs/wallet-privacy-policy.md).
+     */
+    private const RANKING_ONLY_SIGNALS = ['co_validator'];
+
     /** Hard cap on the unioned candidate pool before scoring. */
     private const CANDIDATE_POOL_CAP = 200;
 
@@ -241,10 +248,14 @@ final class SuggestionService
         // delegator list. That is a member↔holding join reconstructable
         // from a client-accessible surface, which the policy forbids.
         //
-        // The moniker lookup is gone entirely (not just the label): the
-        // signal now degrades to the non-identifying form the empty-
-        // moniker branch already produced. Ranking is unchanged — the
-        // score contribution never depended on the name.
+        // The moniker lookup is gone entirely (not just the label). And the
+        // signal is now RANKING ONLY: it is never the reason shown. Even
+        // the generic "Backs the same validator" told the viewer that this
+        // member delegates to one of the viewer's own validators. That is
+        // still a member↔holding join, narrowed to a few published
+        // delegator lists. topReason() skips it (RANKING_ONLY_SIGNALS), so
+        // the reason shown is the next signal, or none, like a cold-start
+        // row. Ranking is unchanged.
         //
         // See docs/wallet-privacy-policy.md.
         if ($coValidator !== []) {
@@ -254,7 +265,7 @@ final class SuggestionService
                 $pool[$cid]['score'] += $contribution;
                 $pool[$cid]['signals']['co_validator'] = [
                     'contribution' => $contribution,
-                    'label'        => 'Backs the same validator',
+                    'label'        => '', // never shown: see RANKING_ONLY_SIGNALS
                 ];
             }
         }
@@ -477,6 +488,9 @@ final class SuggestionService
      * Ties broken by a deterministic code priority so the wire output
      * is stable across requests for the same inputs.
      *
+     * A RANKING_ONLY_SIGNALS signal is never picked: the reason is the best
+     * of the others, or null when there is none (shown like a cold-start row).
+     *
      * @param array<string, array{contribution: float, label: string, sample_ids?: list<int>}> $signals
      * @return array{code: string, label: string, sample_user_ids?: list<int>}|null
      */
@@ -490,7 +504,6 @@ final class SuggestionService
         $priority = [
             'follows_you'      => 5,
             'mutual_follows'   => 4,
-            'co_validator'     => 3,
             'co_hall'          => 2,
             'co_nft_community' => 1,
         ];
@@ -499,6 +512,9 @@ final class SuggestionService
         $bestContrib = -INF;
         $bestPrio    = -1;
         foreach ($signals as $code => $signal) {
+            if (in_array($code, self::RANKING_ONLY_SIGNALS, true)) {
+                continue;
+            }
             $contrib = $signal['contribution'];
             $prio    = $priority[$code] ?? 0;
             if ($contrib > $bestContrib || ($contrib === $bestContrib && $prio > $bestPrio)) {
