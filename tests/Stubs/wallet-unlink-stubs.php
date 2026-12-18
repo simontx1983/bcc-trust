@@ -8,6 +8,7 @@
  *   wallets      array<int, object{id, user_id, chain_id, chain_slug, wallet_address, verified_at}>
  *   current_user int    get_current_user_id()
  *   read_fails   bool   getForUserOrThrow() throws
+ *   get_fails    bool   getById() answers null, as a failed read does
  *   revoke_throws bool  ClaimService::revokeAllForUser() throws
  *   side_effects list<string>  claim revoke / delete / NFT cleanup / audit / mail, in order
  *
@@ -23,6 +24,10 @@ namespace BCC\Trust\Onchain\Repositories {
         {
             public static function getById(int $id): ?object
             {
+                // The real read is a plain get_row(): a failed query answers null.
+                if (!empty($GLOBALS['__bcc_wu']['get_fails'])) {
+                    return null;
+                }
                 return $GLOBALS['__bcc_wu']['wallets'][$id] ?? null;
             }
 

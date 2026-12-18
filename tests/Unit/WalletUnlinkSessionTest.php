@@ -207,6 +207,21 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertTrue(self::unlink(501)['removed']);
     }
 
+    /**
+     * The row could not be read, so there is no wallet to revoke claims for.
+     * Deleting the link anyway would leave its claims behind: nothing goes.
+     */
+    public function testAnUnreadableWalletRowIsNotDeleted(): void
+    {
+        $GLOBALS['__bcc_wu']['get_fails'] = true;
+
+        $data = self::unlink(501);
+
+        self::assertFalse($data['removed']);
+        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'no revoke, no delete');
+    }
+
     public function testAnAbsentWalletRevokesNothingAndDeletesNothing(): void
     {
         $data = self::unlink(999);
