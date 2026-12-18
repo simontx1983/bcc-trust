@@ -662,8 +662,8 @@ final class SuggestionService
      * post-meta marker (the canonical discriminator PeepSoGroupRepository
      * filters on) rather than parsing the title. Callers warm the
      * post-meta cache for the shared-group set first so this stays off
-     * the N+1 path. A non-Hall shared group is treated as a holder
-     * community.
+     * the N+1 path. Any other shared group (holder, delegator or
+     * member-made) counts as `co_nft_community`.
      */
     private static function looksLikeHall(int $groupId): bool
     {

@@ -227,6 +227,35 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
         self::assertSame(array_slice($ids, 0, 10), $warning['kept_ids'] ?? null, 'ten ids, the lowest first');
     }
 
+    public function testAFailedSampleReadStillWritesTheWarningAndThrowsNothing(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        [$id] = $this->agedRows(1);
+        $this->copyToArchive([$id]);
+        $changed = $wpdb->query('UPDATE `' . self::$archive . '` SET target_id = target_id + 1 WHERE id = ' . $id);
+        self::assertSame(1, $changed, 'precondition: the archive copy does not match its live row');
+
+        // Only the sample read has `WHERE id IN (` one space after the table
+        // name: the batch's own read selects by age on a new line, and this
+        // test's helpers run after the fault is cleared.
+        $wpdb->failQueriesMatching  = '/SELECT id FROM \S+ WHERE id IN \(/';
+        $wpdb->injectedErrorMessage = 'itest: the sample read failed';
+        try {
+            $copied = $this->repo->archiveBatch(10);
+        } finally {
+            $hits = $wpdb->injectedFailures;
+            $wpdb->clearFaultInjection();
+        }
+
+        self::assertSame(1, $hits, 'precondition: the sample read was the statement that failed');
+        self::assertSame(0, $copied, 'the run returns normally, nothing thrown');
+        self::assertSame([$id], $this->idsIn(self::$activity, [$id]), 'the live row stays');
+        self::assertSame([], $this->keptWarning()['kept_ids'] ?? null, 'the warning still goes out, with no ids');
+        $readError = $this->context('error', '[' . AuditLogRepository::class . '] read failed — empty result is NOT "no rows"');
+        self::assertSame('archiveBatch', $readError['method'] ?? null, 'the failed read is logged');
+        self::assertStringContainsString('itest: the sample read failed', (string) ($readError['db_error'] ?? ''));
+    }
+
     public function testAFailedCopyLogsTheDatabaseErrorAndMovesNothing(): void
     {
         $wpdb = $GLOBALS['wpdb'];
