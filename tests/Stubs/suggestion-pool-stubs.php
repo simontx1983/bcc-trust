@@ -1,0 +1,145 @@
+<?php
+/**
+ * Doubles for the getSuggestions()-level tests in SuggestionVisibilityTest:
+ * the candidate sources, the block lists, the exact follow check and the
+ * row hydration, so the REAL pool build, ranking, reason choice and
+ * cold-start top-up run end to end. Loaded on top of
+ * suggestion-visibility-stubs.php and filter-visible-stubs.php (the real
+ * ProfileAccess::filterVisible and PrivacySettings run over those).
+ *
+ * ⚠⚠ SUBPROCESS-ONLY, and required only from inside the tests that drive
+ * getSuggestions(), never from setUp(): it declares fakes for real classes,
+ * which cannot be undone in a process. Each is guarded with
+ * class_exists(…, false), so checking never autoloads the real class.
+ *
+ * Fixture ($GLOBALS['__bcc_sp'], reset by the test's setUp/tearDown):
+ *   followers     => list<int>                              members who follow the viewer
+ *   co_validator  => array<int, array{shared_count: int}>   members backing a validator the viewer backs
+ * Every other source is empty, nobody is blocked, and nobody is followed.
+ */
+
+declare(strict_types=1);
+
+namespace BCC\Core\Repositories {
+    if (!class_exists(PeepSoFollowerRepository::class, false)) {
+        final class PeepSoFollowerRepository
+        {
+            /** @return list<int> */
+            public static function getFollowing(int $userId, int $limit = 200): array
+            {
+                return [];
+            }
+
+            /** @return list<int> */
+            public static function getFollowers(int $userId, int $limit = 200): array
+            {
+                return $GLOBALS['__bcc_sp']['followers'];
+            }
+
+            /** @return array<int, array{count: int, sample_ids: list<int>}> */
+            public static function getSecondDegreeCandidatesWithSamples(int $userId, int $limit = 200): array
+            {
+                return [];
+            }
+        }
+    }
+
+    if (!class_exists(PeepSoGroupRepository::class, false)) {
+        final class PeepSoGroupRepository
+        {
+            /** @return list<int> */
+            public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
+            {
+                return [];
+            }
+        }
+    }
+
+    if (!class_exists(PeepSoBlockRepository::class, false)) {
+        final class PeepSoBlockRepository
+        {
+            /** @return list<int> */
+            public static function getBlockedIdsOrUnknown(int $blockerId, int $limit = 500): ?array
+            {
+                return [];
+            }
+
+            /** @return list<int> */
+            public static function getBlockerIdsOrUnknown(int $blockedId, int $limit = 500): ?array
+            {
+                return [];
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(DelegationRepository::class, false)) {
+        final class DelegationRepository
+        {
+            /** @return array<int, array{shared_count: int}> */
+            public static function getSharedValidatorBackers(int $viewerId, int $limit = 200): array
+            {
+                return $GLOBALS['__bcc_sp']['co_validator'];
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Repositories {
+    if (!class_exists(WatchingRepository::class, false)) {
+        final class WatchingRepository
+        {
+            /**
+             * @param list<int> $followeeIds
+             * @return array<int, int>
+             */
+            public function findActiveFollowIdsForFollowees(int $viewerId, array $followeeIds): array
+            {
+                return [];
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Support {
+    if (!class_exists(MemberSummaryPrefetcher::class, false)) {
+        final class MemberSummaryPrefetcher
+        {
+            /**
+             * @param list<int> $userIds
+             * @return array<string, mixed>
+             */
+            public static function primeFor(array $userIds, int $viewerId): array
+            {
+                return [];
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Services {
+    if (!class_exists(UserViewService::class, false)) {
+        /** Every member hydrates to a plain row keyed by its id. */
+        final class UserViewService
+        {
+            /**
+             * @param array<string, mixed>|null $prefetched
+             * @return array<string, mixed>
+             */
+            public function getSummary(int $userId, int $viewerId, ?array $prefetched = null): array
+            {
+                return [
+                    'id'                    => $userId,
+                    'handle'                => 'h' . $userId,
+                    'display_name'          => 'Member ' . $userId,
+                    'avatar_url'            => '',
+                    'reputation_tier'       => 'neutral',
+                    'reputation_tier_label' => 'Neutral',
+                    'rank_label'            => null,
+                    'is_in_good_standing'   => true,
+                ];
+            }
+        }
+    }
+}

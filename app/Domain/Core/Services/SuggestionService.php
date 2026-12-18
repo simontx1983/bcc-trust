@@ -253,14 +253,19 @@ final class SuggestionService
         // the generic "Backs the same validator" told the viewer that this
         // member delegates to one of the viewer's own validators. That is
         // still a member↔holding join, narrowed to a few published
-        // delegator lists. topReason() skips it (RANKING_ONLY_SIGNALS), so
-        // the reason shown is the next signal, or none, like a cold-start
-        // row. Ranking is unchanged.
+        // delegator lists. So it only ADDS WEIGHT to a member already in
+        // the pool for a signal that is shown: a member who shares nothing
+        // but a validator with the viewer is not suggested for it (the
+        // cold-start top-up may still offer them, like anyone recently
+        // active). Every scored row therefore has a reason to show, which
+        // topReason() picks from the other signals (RANKING_ONLY_SIGNALS).
         //
         // See docs/wallet-privacy-policy.md.
         if ($coValidator !== []) {
             foreach ($coValidator as $cid => $info) {
-                $touch($cid);
+                if (($pool[$cid]['signals'] ?? []) === []) {
+                    continue; // weight only: never the sole reason a member is scored
+                }
                 $contribution = self::W_VALIDATOR * $info['shared_count'];
                 $pool[$cid]['score'] += $contribution;
                 $pool[$cid]['signals']['co_validator'] = [

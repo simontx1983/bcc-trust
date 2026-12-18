@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\Repositories\SuspensionRepository;
 use BCC\Trust\Core\Repositories\UserSyncRepository;
+use BCC\Trust\Core\Repositories\WatchingRepository;
 use BCC\Trust\Core\Services\SuggestionService;
+use BCC\Trust\Core\Services\UserViewService;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -37,7 +41,14 @@ final class SuggestionVisibilityTest extends TestCase
         $GLOBALS['__bcc_fv']        = ['visible' => [], 'admin' => false, 'constructed' => []];
         $GLOBALS['__bcc_fv_viewer'] = self::VIEWER;
         $GLOBALS['__bcc_sv']        = ['users' => [], 'avatar_calls' => []];
+        $GLOBALS['__bcc_sp']        = ['followers' => [], 'co_validator' => []];
         UserSyncRepository::$recent = [];
+    }
+
+    protected function tearDown(): void
+    {
+        unset($GLOBALS['__bcc_sp']);
+        parent::tearDown();
     }
 
     // ── the ranked pool ─────────────────────────────────────────────────
@@ -158,9 +169,58 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame(['code' => 'co_hall', 'label' => 'In the Cosmos Hall with you'], $reason);
     }
 
-    public function testAMemberSuggestedOnlyForASharedValidatorShowsNoReason(): void
+    // ── … and only adds weight (getSuggestions, end to end) ─────────────
+    //
+    // Scored rows always come before the cold-start top-up, so a scored row
+    // must always have a reason to show: a member who shares nothing but a
+    // validator with the viewer is not scored for it.
+
+    public function testAMemberWhoSharesOnlyAValidatorIsNotSuggestedForIt(): void
     {
-        self::assertNull(self::topReason(['co_validator' => ['contribution' => 2.5, 'label' => '']]));
+        $GLOBALS['__bcc_sp']['followers']    = [601];
+        $GLOBALS['__bcc_sp']['co_validator'] = [602 => ['shared_count' => 3]];
+        self::visible([601, 602]);
+
+        $rows = $this->suggestions();
+
+        self::assertSame([601], array_column($rows, 'id'), 'only the member with a reason that is shown');
+        self::assertSame(['code' => 'follows_you', 'label' => 'Watches you'], $rows[0]['suggestion_reason']);
+    }
+
+    public function testASharedValidatorStillRanksAMemberSuggestedForAShownReason(): void
+    {
+        // Equal shown signals, so only the validator's weight puts the
+        // higher id first.
+        $GLOBALS['__bcc_sp']['followers']    = [611, 612];
+        $GLOBALS['__bcc_sp']['co_validator'] = [612 => ['shared_count' => 1]];
+        self::visible([611, 612]);
+
+        $rows = $this->suggestions();
+
+        self::assertSame([612, 611], array_column($rows, 'id'));
+        foreach ($rows as $row) {
+            self::assertSame(['code' => 'follows_you', 'label' => 'Watches you'], $row['suggestion_reason'], "member {$row['id']}");
+        }
+    }
+
+    public function testAMemberWhoSharesOnlyAValidatorComesOnlyFromTheColdStartTopUpLikeAnyone(): void
+    {
+        // Its validator weight (2 × 2.5) would outrank the follower (3.0)
+        // if it were scored: then it would come first, with no reason.
+        $GLOBALS['__bcc_sp']['followers']    = [621];
+        $GLOBALS['__bcc_sp']['co_validator'] = [622 => ['shared_count' => 2]];
+        UserSyncRepository::$recent          = [623, 622, 624];
+        self::visible([621, 622, 623, 624]);
+
+        $rows = $this->suggestions();
+
+        self::assertSame(621, $rows[0]['id'] ?? null, 'the scored row comes first');
+        self::assertSame('follows_you', $rows[0]['suggestion_reason']['code'] ?? null);
+        $tail = array_slice($rows, 1);
+        self::assertEqualsCanonicalizing([622, 623, 624], array_column($tail, 'id'), 'then the cold-start rows');
+        foreach ($tail as $row) {
+            self::assertNull($row['suggestion_reason'], "member {$row['id']}: no reason, like every cold-start row");
+        }
     }
 
     public function testTheOtherReasonsAreChosenAsBefore(): void
@@ -178,6 +238,46 @@ final class SuggestionVisibilityTest extends TestCase
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
+
+    /**
+     * The REAL getSuggestions() over the $GLOBALS['__bcc_sp'] sources
+     * (suggestion-pool-stubs.php): nobody cautioned, suspended or blocked.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function suggestions(int $limit = 10): array
+    {
+        require_once dirname(__DIR__) . '/Stubs/suggestion-pool-stubs.php';
+
+        $reputation = new class extends ReputationRepository {
+            public function __construct()
+            {
+            }
+
+            /** @return list<int> */
+            public function getCautionAndRiskyUserIdsForExclusion(): array
+            {
+                return [];
+            }
+        };
+        $suspensions = new class extends SuspensionRepository {
+            public function __construct()
+            {
+            }
+
+            /** @return list<int> */
+            public function getActiveSuspendedUserIds(int $limit = 1000): array
+            {
+                unset($limit);
+
+                return [];
+            }
+        };
+
+        $service = new SuggestionService(new UserViewService(), $reputation, $suspensions, new WatchingRepository());
+
+        return $service->getSuggestions(self::VIEWER, $limit);
+    }
 
     /**
      * @param array<string, array{contribution: float, label: string, sample_ids?: list<int>}> $signals
