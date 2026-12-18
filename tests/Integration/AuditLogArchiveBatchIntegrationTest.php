@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AuditLogRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -28,7 +29,14 @@ use PHPUnit\Framework\TestCase;
  *   - a delete that fails after the copy ran (nothing may be lost, and the
  *     copy is rolled back);
  *   - an archive row with the same id but different content (the live row
- *     must stay).
+ *     must stay), one column at a time, and the warning naming the rows
+ *     that stayed;
+ *   - a copy or delete that fails (the log carries the database's error,
+ *     read before the rollback), and a deadlock (retried, every row moved
+ *     once).
+ *
+ * The fixture rows carry a real binary IP (IPv4 and IPv6 in VARBINARY(16)),
+ * meta, and some NULLs in both, and their dates run opposite to their ids.
  *
  * The unit suite can't observe any of this: its `$wpdb` double answers
  * queued fixtures whatever the SQL says.
@@ -119,7 +127,8 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         $ids  = $this->agedRows(2);
 
-        $wpdb->failQueriesMatching = '/^\s*DELETE l FROM/i';
+        $wpdb->failQueriesMatching  = '/^\s*DELETE l FROM/i';
+        $wpdb->injectedErrorMessage = 'itest: the delete failed';
         try {
             $copied = $this->repo->archiveBatch(10);
         } finally {
@@ -131,7 +140,11 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
         self::assertSame(0, $copied, 'a failed run reports nothing archived');
         self::assertSame($ids, $this->idsIn(self::$activity, $ids), 'no live row is lost');
         self::assertSame([], $this->idsIn(self::$archive, $ids), 'the copy was rolled back with the delete');
-        self::assertTrue($this->logged('error', '[bcc-trust] audit archive batch failed; rolled back, nothing deleted'));
+        self::assertStringContainsString(
+            'itest: the delete failed',
+            (string) ($this->failureError()['error'] ?? ''),
+            'the log carries the database error, read before the rollback cleared it'
+        );
 
         self::assertSame(2, $this->repo->archiveBatch(10), 'the next run starts again from the same rows');
         self::assertSame([], $this->idsIn(self::$activity, $ids));
@@ -159,7 +172,106 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
             (string) $wpdb->get_var($wpdb->prepare('SELECT action FROM `' . self::$archive . '` WHERE id = %d', $id)),
             'the archive row is left as it was'
         );
-        self::assertTrue($this->logged('warning', '[bcc-trust] audit archive: some rows of the batch stay in the live table (no matching archive copy)'));
+        self::assertSame([$id], $this->keptWarning()['kept_ids'] ?? null, 'the warning names the row that stayed');
+    }
+
+    /**
+     * One column at a time: the archive holds the live row's exact copy
+     * except for that one column. Each SET clause changes the ARCHIVE row.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function oneColumnDiffers(): array
+    {
+        return [
+            'user_id'              => ['user_id = user_id + 1'],
+            'action'               => ["action = '" . self::ACTION . "_other'"],
+            'target_type'          => ["target_type = 'itest_other'"],
+            'target_id'            => ['target_id = target_id + 1'],
+            'created_at'           => ['created_at = created_at - INTERVAL 1 SECOND'],
+            'ip_address, other IP' => ["ip_address = UNHEX('" . self::hexIp('2001:db8::ff') . "')"],
+            'ip_address, NULL'     => ['ip_address = NULL'],
+            'meta, other text'     => ["meta = CONCAT(meta, '!')"],
+            'meta, NULL'           => ['meta = NULL'],
+        ];
+    }
+
+    #[DataProvider('oneColumnDiffers')]
+    public function testALiveRowStaysWhenItsArchiveCopyDiffersInOneColumn(string $change): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        [$id] = $this->agedRows(1); // a binary IPv4 address and meta, both set
+        $this->copyToArchive([$id]);
+        $changed = $wpdb->query('UPDATE `' . self::$archive . '` SET ' . $change . ' WHERE id = ' . $id);
+        self::assertSame(1, $changed, 'precondition: the archive copy now differs in that one column');
+
+        self::assertSame(0, $this->repo->archiveBatch(10), 'nothing new to copy');
+        self::assertSame([$id], $this->idsIn(self::$activity, [$id]), 'the live row stays');
+        self::assertSame([$id], $this->idsIn(self::$archive, [$id]), 'the archive row is left in place');
+        self::assertSame([$id], $this->keptWarning()['kept_ids'] ?? null, 'the warning names the row that stayed');
+    }
+
+    public function testTheWarningNamesAtMostTenRowsThatStayedLowestFirst(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $ids  = $this->agedRows(12);
+        $this->copyToArchive($ids);
+        $changed = $wpdb->query('UPDATE `' . self::$archive . '` SET target_id = target_id + 100 WHERE id IN (' . implode(',', $ids) . ')');
+        self::assertSame(12, $changed, 'precondition: no archive copy matches its live row');
+
+        self::assertSame(0, $this->repo->archiveBatch(20));
+        self::assertSame($ids, $this->idsIn(self::$activity, $ids), 'all twelve stay');
+        $warning = $this->keptWarning();
+        self::assertSame(12, $warning['batch'] ?? null);
+        self::assertSame(0, $warning['deleted'] ?? null);
+        self::assertSame(array_slice($ids, 0, 10), $warning['kept_ids'] ?? null, 'ten ids, the lowest first');
+    }
+
+    public function testAFailedCopyLogsTheDatabaseErrorAndMovesNothing(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $ids  = $this->agedRows(2);
+
+        $wpdb->failQueriesMatching  = '/^\s*INSERT IGNORE INTO/i';
+        $wpdb->injectedErrorMessage = 'itest: the copy failed';
+        try {
+            $copied = $this->repo->archiveBatch(10);
+        } finally {
+            $hits = $wpdb->injectedFailures;
+            $wpdb->clearFaultInjection();
+        }
+
+        self::assertSame(1, $hits, 'precondition: the archive copy was the statement that failed');
+        self::assertSame(0, $copied);
+        self::assertSame($ids, $this->idsIn(self::$activity, $ids), 'no live row is lost');
+        self::assertSame([], $this->idsIn(self::$archive, $ids));
+        self::assertStringContainsString(
+            'itest: the copy failed',
+            (string) ($this->failureError()['error'] ?? ''),
+            'the log carries the database error, read before the rollback cleared it'
+        );
+    }
+
+    public function testADeadlockIsRetriedAndEveryRowMovesOnce(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $ids  = $this->agedRows(3);
+
+        $wpdb->failQueriesMatching  = '/^\s*DELETE l FROM/i';
+        $wpdb->injectedErrorMessage = 'Deadlock found when trying to get lock; try restarting transaction';
+        $wpdb->failQueriesLimit     = 1;
+        try {
+            $copied = $this->repo->archiveBatch(10);
+        } finally {
+            $hits = $wpdb->injectedFailures;
+            $wpdb->clearFaultInjection();
+        }
+
+        self::assertSame(1, $hits, 'precondition: the first delete hit the deadlock');
+        self::assertSame(3, $copied, 'the retry copied the batch again, after the rollback undid the first copy');
+        self::assertSame([], $this->idsIn(self::$activity, $ids), 'every row left the live table');
+        self::assertSame($ids, $this->idsIn(self::$archive, $ids), 'and is in the archive');
+        self::assertNull($this->failureError(), 'a retried deadlock is not a failed run');
     }
 
     public function testRowsYoungerThanNinetyDaysAreNotTouched(): void
@@ -182,7 +294,15 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
     // ---------------------------------------------------------------
 
     /**
-     * Insert $n live rows aged 200 days, in id order.
+     * Insert $n live rows past the 90-day boundary, in id order.
+     *
+     * - The dates run the OTHER way: the higher the id, the older the row
+     *   (200 days, 201, …). A batch picked by date instead of by id would
+     *   take different rows than the tests expect.
+     * - Each row has a real binary IP in the VARBINARY(16) column, IPv4 for
+     *   even rows and IPv6 for odd ones (documentation ranges), and meta.
+     *   Every third row has NULL in both instead, so a match without `<=>`
+     *   would keep it.
      *
      * @return list<int>
      */
@@ -191,13 +311,27 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         $ids  = [];
         for ($i = 0; $i < $n; $i++) {
-            $wpdb->query($wpdb->prepare(
-                'INSERT INTO `' . self::$activity . '` (user_id, action, target_type, target_id, ip_address, created_at, meta)
-                 VALUES (1, %s, %s, %d, NULL, DATE_SUB(NOW(), INTERVAL 200 DAY), NULL)',
-                self::ACTION,
-                'itest',
-                $i + 1
-            ));
+            if ($i % 3 === 2) {
+                $wpdb->query($wpdb->prepare(
+                    'INSERT INTO `' . self::$activity . '` (user_id, action, target_type, target_id, ip_address, created_at, meta)
+                     VALUES (1, %s, %s, %d, NULL, DATE_SUB(NOW(), INTERVAL %d DAY), NULL)',
+                    self::ACTION,
+                    'itest',
+                    $i + 1,
+                    200 + $i
+                ));
+            } else {
+                $wpdb->query($wpdb->prepare(
+                    'INSERT INTO `' . self::$activity . '` (user_id, action, target_type, target_id, ip_address, created_at, meta)
+                     VALUES (1, %s, %s, %d, UNHEX(%s), DATE_SUB(NOW(), INTERVAL %d DAY), %s)',
+                    self::ACTION,
+                    'itest',
+                    $i + 1,
+                    self::hexIp($i % 2 === 0 ? '192.0.2.' . ($i + 1) : '2001:db8::' . dechex($i + 1)),
+                    200 + $i,
+                    '{"n":' . ($i + 1) . '}'
+                ));
+            }
             $id = (int) $wpdb->insert_id;
             self::assertGreaterThan(0, $id, 'precondition: the fixture row was inserted');
             $ids[] = $id;
@@ -238,13 +372,40 @@ final class AuditLogArchiveBatchIntegrationTest extends TestCase
         return array_values(array_map('intval', (array) $col));
     }
 
-    private function logged(string $level, string $message): bool
+    /**
+     * The context of the last line logged at $level with $message, or null.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function context(string $level, string $message): ?array
     {
+        $found = null;
         foreach (Logger::$lines as $line) {
             if ($line['level'] === $level && $line['message'] === $message) {
-                return true;
+                $found = $line['context'];
             }
         }
-        return false;
+        return $found;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function keptWarning(): ?array
+    {
+        return $this->context('warning', '[bcc-trust] audit archive: some rows of the batch stay in the live table (no matching archive copy)');
+    }
+
+    /** @return array<string, mixed>|null */
+    private function failureError(): ?array
+    {
+        return $this->context('error', '[bcc-trust] audit archive batch failed; rolled back, nothing deleted');
+    }
+
+    /** An IP address as the hex of its binary form, for UNHEX(). */
+    private static function hexIp(string $ip): string
+    {
+        $binary = inet_pton($ip);
+        self::assertIsString($binary, 'precondition: a valid IP');
+
+        return bin2hex($binary);
     }
 }
