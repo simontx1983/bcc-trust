@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Onchain\Services\BonusService;
+use BCC\Trust\Onchain\Services\WalletLinkWriteService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -20,6 +21,7 @@ use PHPUnit\Framework\TestCase;
  * process before the real classes can load.
  */
 #[CoversClass(BonusService::class)]
+#[CoversClass(WalletLinkWriteService::class)]
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 final class WalletDisconnectRevokesClaimsTest extends TestCase
@@ -102,5 +104,53 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
         }
 
         self::assertSame([['revokeAllForUser', 5, 'wallet_unlinked', 'cosmos1abc', 7]], $GLOBALS['__f521']['calls'], 'no purge after a failed revoke');
+    }
+
+    // ── W-M1: the generic unlink (WalletLinkWriteService) ───────────────
+    //
+    // The claims go BEFORE the link: a claim must never outlive the wallet
+    // behind it. A failed revoke deletes nothing and answers false, so the
+    // disconnect event (fired by the caller only on true) does not fire.
+
+    public function testTheGenericUnlinkRevokesTheClaimsBeforeItDeletesTheLink(): void
+    {
+        $GLOBALS['__f521']['wallet_link_id'] = 88;
+
+        self::assertTrue(self::linkWrite()->unlinkWallet(5, 'cosmoshub', 'cosmos1abc'));
+
+        self::assertSame(
+            [
+                ['revokeAllForUser', 5, 'wallet_unlinked', 'cosmos1abc', 7],
+                ['delete', 88, 5],
+            ],
+            $GLOBALS['__f521']['calls']
+        );
+    }
+
+    public function testAFailedRevokeKeepsTheLinkAndAnswersFalse(): void
+    {
+        $GLOBALS['__f521']['wallet_link_id'] = 88;
+        $GLOBALS['__f521']['revoke_throws']  = true;
+
+        self::assertFalse(self::linkWrite()->unlinkWallet(5, 'cosmoshub', 'cosmos1abc'));
+
+        self::assertSame([['revokeAllForUser', 5, 'wallet_unlinked', 'cosmos1abc', 7]], $GLOBALS['__f521']['calls'], 'no delete after a failed revoke');
+    }
+
+    /** The real service; its interface comes from the bcc-core checkout beside this plugin. */
+    private static function linkWrite(): WalletLinkWriteService
+    {
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Contracts/WalletLinkWriteInterface.php');
+
+        return new WalletLinkWriteService();
+    }
+
+    public function testNoLinkMeansNothingIsRevoked(): void
+    {
+        $GLOBALS['__f521']['wallet_link_id'] = 0;
+
+        self::assertFalse(self::linkWrite()->unlinkWallet(5, 'cosmoshub', 'cosmos1abc'));
+
+        self::assertSame([], $GLOBALS['__f521']['calls']);
     }
 }

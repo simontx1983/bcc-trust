@@ -8,7 +8,8 @@
  *   wallets      array<int, object{id, user_id, chain_id, chain_slug, wallet_address, verified_at}>
  *   current_user int    get_current_user_id()
  *   read_fails   bool   getForUserOrThrow() throws
- *   side_effects list<string>  NFT cleanup / audit / mail / calls
+ *   revoke_throws bool  ClaimService::revokeAllForUser() throws
+ *   side_effects list<string>  claim revoke / delete / NFT cleanup / audit / mail, in order
  *
  * The real WalletRepository against a real table is covered by
  * tests/Integration/WalletUnlinkLoginLookupIntegrationTest.php.
@@ -32,6 +33,7 @@ namespace BCC\Trust\Onchain\Repositories {
                     return false;
                 }
                 unset($GLOBALS['__bcc_wu']['wallets'][$id]);
+                $GLOBALS['__bcc_wu']['side_effects'][] = 'delete:' . $id;
                 return true;
             }
 
@@ -90,6 +92,29 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function deleteForWalletLink(int $id, int $userId): void
             {
                 $GLOBALS['__bcc_wu']['side_effects'][] = 'selection:' . $id;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Services {
+    // W-M1: the unlink revokes the wallet's claims before the delete.
+    if (!class_exists(ClaimService::class, false)) {
+        final class ClaimService
+        {
+            /** @return array{0: string, 1: int|null} */
+            public static function initiatorFor(int $subjectUserId, int $currentUserId): array
+            {
+                return ['member', $subjectUserId];
+            }
+
+            public static function revokeAllForUser(int $userId, string $reason, ?string $walletAddress = null, ?int $chainId = null, string $actorKind = 'system', ?int $actorId = null): int
+            {
+                $GLOBALS['__bcc_wu']['side_effects'][] = 'revoke:' . $reason . ':' . $walletAddress . ':' . $chainId;
+                if (!empty($GLOBALS['__bcc_wu']['revoke_throws'])) {
+                    throw new \RuntimeException('revoke failed');
+                }
+                return 1;
             }
         }
     }

@@ -11,7 +11,8 @@ declare(strict_types=1);
  * whole unit run.
  *
  * State lives in $GLOBALS['__f521']: `calls` (the recorded calls in order),
- * `revoke_throws` and `chain_id`; C1b-2: `current_user` (what
+ * `revoke_throws` and `chain_id`; W-M1: `wallet_link_id` (what
+ * WalletRepository::findIdByUserChainAddress() answers); C1b-2: `current_user` (what
  * get_current_user_id() answers), `initiator` (what initiatorFor() answers),
  * `initiator_reads` and `actors` (the actor each revoke was given).
  */
@@ -61,6 +62,30 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function resolveIdAnyState(string $slug): ?int
             {
                 return $GLOBALS['__f521']['chain_id_any'] ?? null;
+            }
+
+            /** W-M1: WalletLinkWriteService::unlinkWallet() resolves the chain by slug. */
+            public static function getBySlug(string $slug): ?object
+            {
+                $id = $GLOBALS['__f521']['chain_id'];
+                return $id === null ? null : (object) ['id' => $id, 'slug' => $slug];
+            }
+        }
+    }
+    // W-M1: only what WalletLinkWriteService::unlinkWallet() calls.
+    if (!class_exists(__NAMESPACE__ . '\\WalletRepository', false)) {
+        final class WalletRepository
+        {
+            public static function findIdByUserChainAddress(int $userId, int $chainId, string $walletAddress): int
+            {
+                return (int) ($GLOBALS['__f521']['wallet_link_id'] ?? 0);
+            }
+
+            public static function delete(int $walletLinkId, int $userId): bool
+            {
+                $GLOBALS['__f521']['calls'][] = ['delete', $walletLinkId, $userId];
+
+                return true;
             }
         }
     }
