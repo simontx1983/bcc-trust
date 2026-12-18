@@ -81,7 +81,7 @@ final class CautionListGenerationIntegrationTest extends TestCase
     #[DataProvider('selfPageWriters')]
     public function testAWriteToAMemberSelfPageMovesTheGeneration(string $writer): void
     {
-        $this->seedRow($this->self, self::MEMBER);
+        $this->seedRow($this->self, self::MEMBER, self::rowFor($writer));
         $before = ReputationRepository::cautionListGeneration();
 
         $this->write($writer, $this->self);
@@ -146,7 +146,7 @@ final class CautionListGenerationIntegrationTest extends TestCase
     public function testTheWrittenTierIsCopiedOntoUserInfo(string $writer): void
     {
         // A score low enough that recomputing it makes the member risky.
-        $this->seedRow($this->self, self::MEMBER, ['negative_score' => 200.0]);
+        $this->seedRow($this->self, self::MEMBER, ['negative_score' => 200.0] + self::rowFor($writer));
         $this->seedUserInfo('neutral');
 
         $this->write($writer, $this->self);
@@ -191,6 +191,21 @@ final class CautionListGenerationIntegrationTest extends TestCase
         return $score;
     }
 
+    /**
+     * The row as $writer meets it in use: a vote is only reversed after one
+     * was counted. (vote_count and unique_voters are UNSIGNED, so reversing
+     * a vote on a row that counted none is out of range under any SQL mode;
+     * seedSelfPageFromReputation needs the row it guards for, with no votes.)
+     *
+     * @return array<string, float|int>
+     */
+    private static function rowFor(string $writer): array
+    {
+        return $writer === 'reverseVoteDelta'
+            ? ['vote_count' => 1, 'unique_voters' => 1, 'positive_score' => 1.0]
+            : [];
+    }
+
     /** @param array<string, float|int|string> $extra */
     private function seedRow(int $pageId, int $owner, array $extra = []): void
     {
@@ -201,6 +216,9 @@ final class CautionListGenerationIntegrationTest extends TestCase
             'page_owner_id'      => $owner,
             // In the past, so a writer that only re-stamps it still changes the row.
             'last_calculated_at' => '2020-01-01 00:00:00',
+            // Set, so save() (which writes every field through prepare()) never
+            // writes '' into a DATETIME: the CI MySQL job runs strict SQL mode.
+            'last_vote_at'       => '2020-01-01 00:00:00',
         ]), $wpdb->last_error);
     }
 
