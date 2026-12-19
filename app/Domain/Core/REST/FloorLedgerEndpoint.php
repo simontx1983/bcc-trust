@@ -112,9 +112,15 @@ final class FloorLedgerEndpoint
         // Identical for every reader by construction, so it is safe for a
         // shared cache. `s-maxage` is spelled out as well as `max-age`
         // because the CDN in front of the frontend is the cache that
-        // matters here, and the service's own object-cache TTL is the
-        // same 300s so the three go stale together.
-        $response->header('Cache-Control', 'public, max-age=300, s-maxage=300');
+        // matters here. Both are BUILT from the service's object-cache TTL
+        // (60s today, so `public, max-age=60, s-maxage=60`), so the three
+        // go stale together and cannot drift apart; see
+        // FloorLedgerService::CACHE_TTL for why 60.
+        $response->header('Cache-Control', sprintf(
+            'public, max-age=%d, s-maxage=%d',
+            FloorLedgerService::CACHE_TTL,
+            FloorLedgerService::CACHE_TTL
+        ));
 
         return $response;
     }

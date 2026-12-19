@@ -44,8 +44,8 @@
  * A genuinely empty week IS cached: the reads ran and the answer is true.
  *
  * ⚠⚠ "NOT CACHED" HERE MEANS THE SERVER'S OBJECT CACHE, AND ONLY THAT.
- * The endpoint's `Cache-Control: public, max-age=300, s-maxage=300` is
- * sent either way, so a CDN may still share a degraded response for its
+ * The endpoint's `Cache-Control: public, max-age=60, s-maxage=60` (built
+ * from {@see self::CACHE_TTL}) is sent either way, so a CDN may still share a degraded response for its
  * TTL. That is safe because every degradation above DROPS the row or
  * masks the name before the response is built — what a shared cache can
  * hold is the conservative answer, never an unjudged one. Stated because
@@ -144,11 +144,22 @@ final class FloorLedgerService
     private const CACHE_GROUP = 'bcc_floor_ledger';
 
     /**
-     * 300s, matching the `Cache-Control: max-age=300` the endpoint
-     * declares, so the object cache and the shared caches downstream go
-     * stale together rather than one holding rows the other has dropped.
+     * 60s, for the object cache AND the endpoint's `Cache-Control`
+     * `max-age` / `s-maxage`: FloorLedgerEndpoint builds its header from
+     * this constant, so the object cache and the shared caches downstream
+     * go stale together rather than one holding rows the other has dropped.
+     * Public for that reason only.
+     *
+     * Why 60 and not 300: the ledger names members, so a change that
+     * removes a row or masks a name (a member opting out of listings or
+     * hiding their real name, a review taken down) must reach every cache
+     * soon. The layers stack:
+     * this object cache, the shared cache's `s-maxage` and the landing
+     * page's own 60s refetch can each hold the old row for their full
+     * TTL, so 60 each bounds the worst case at about three minutes, where
+     * 300 allowed over ten (contract §4.36).
      */
-    private const CACHE_TTL = 300;
+    public const CACHE_TTL = 60;
 
     /** Attestation target_kind whose `target_id` is a USER id, not a page. */
     private const TARGET_KIND_MEMBER = 'user_profile';
