@@ -255,11 +255,12 @@ final class JwtToken
      * raiseCutOff()). Takes no time argument on purpose: a cut-off in the
      * future could not be lowered by running it again.
      *
-     * Only `wp bcc-trust sessions revoke-all` calls this; the runbook says
-     * who may run it.
+     * Only `wp bcc-trust sessions revoke-all` calls this (twice: first, and
+     * again once its deletes are done); the runbook says who may run it.
      *
      * @return int|null the cut-off now in force, or null when it could not be
-     *                  confirmed (logged): then no token was cut off
+     *                  confirmed (logged): then nothing new was cut off, and
+     *                  any cut-off already in force stands
      */
     public static function cutOffAllSessions(): ?int
     {
@@ -271,7 +272,7 @@ final class JwtToken
             ? \BCC\Trust\Core\Repositories\TokenStateRepository::readCutOff()
             : null;
         if ($inForce === null || $inForce < $at) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] session cut-off not recorded; no token was cut off');
+            \BCC\Core\Log\Logger::error('[bcc-trust] session cut-off not raised to now; any cut-off already in force stands');
             return null;
         }
         return $inForce;

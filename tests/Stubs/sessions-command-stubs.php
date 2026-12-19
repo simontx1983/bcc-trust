@@ -22,14 +22,17 @@
  *   - app_password_survive: user ids whose delete answers a count but
  *                          leaves the list (a write that did not land);
  *   - app_password_error_after_write: user ids whose list is emptied but
- *                          whose delete still answers a WP_Error.
+ *                          whose delete still answers a WP_Error;
+ *   - app_password_throws: user ids whose delete throws S2StepFailure (a
+ *                          hook on the deletion failing).
  *
  * SessionsWpdb wraps the token-state double (tests/Stubs/
  * token-state-wpdb-stubs.php: usermeta, the cut-off option) and adds the
  * push-subscriptions table as a row count, with its own switches
  * ($pushCountFails, $pushDeleteFailsAt = the 1-based batch that fails,
- * $pushArrivesAfterDelete = rows a device registers once a delete has run)
- * and an $afterQuery hook.
+ * $pushArrivesAfterDelete = rows a device registers once a delete has run),
+ * $cutOffWriteFails (the 1-based cut-off write that fails, as a statement
+ * error) and an $afterQuery hook.
  */
 
 declare(strict_types=1);
@@ -40,6 +43,16 @@ namespace {
     if (!class_exists('S2CliHalt', false)) {
         /** WP_CLI::halt(): stops the command, as exit() would. */
         final class S2CliHalt extends \RuntimeException
+        {
+        }
+    }
+
+    if (!class_exists('S2StepFailure', false)) {
+        /**
+         * What a step throws (app_password_throws). Not a \RuntimeException,
+         * so a test catching it can never swallow a PHPUnit failure.
+         */
+        final class S2StepFailure extends \Exception
         {
         }
     }
@@ -98,6 +111,9 @@ namespace {
             public static function delete_all_application_passwords(int $userId)
             {
                 $GLOBALS['__bcc_s2']['steps'][] = 'application-passwords:' . $userId;
+                if (in_array($userId, $GLOBALS['__bcc_s2']['app_password_throws'] ?? [], true)) {
+                    throw new \S2StepFailure('a hook on the deletion failed');
+                }
                 if (in_array($userId, $GLOBALS['__bcc_s2']['app_password_fails'] ?? [], true)) {
                     return new \WP_Error('db_error', 'Could not delete application passwords.');
                 }
@@ -153,6 +169,9 @@ namespace {
             public int $pushDeleteFailsAt = 0;
             public int $pushArrivesAfterDelete = 0;
             private int $pushBatches = 0;
+            /** The 1-based cut-off write that fails as a statement error; 0 = none. */
+            public int $cutOffWriteFails = 0;
+            private int $cutOffWrites = 0;
             /**
              * Runs after each usermeta / options statement with its SQL:
              * another writer changing a row between this statement and the
@@ -182,6 +201,11 @@ namespace {
                 }
                 if (preg_match('/^\s*INSERT INTO wp_options/', $sql) === 1) {
                     $GLOBALS['__bcc_s2']['steps'][] = 'cut-off';
+                    $this->cutOffWrites++;
+                    if ($this->cutOffWrites === $this->cutOffWriteFails) {
+                        // The inner double reads its mode by position: this statement's.
+                        $this->inner->modes[count($this->inner->queries)] = 'error';
+                    }
                 }
                 $result            = $this->inner->query($sql);
                 $this->last_error  = $this->inner->last_error;

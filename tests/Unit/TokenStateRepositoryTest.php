@@ -169,9 +169,24 @@ final class TokenStateRepositoryTest extends TestCase
         $sql = trim((string) preg_replace('/\s+/', ' ', $this->db->queries[0]));
         self::assertSame(
             "INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('bcc_session_cut_off', 1900000000, 'off') "
-            . "ON DUPLICATE KEY UPDATE option_value = GREATEST(IF(CHAR_LENGTH(option_value) BETWEEN 1 AND 18 AND option_value NOT REGEXP '[^0-9]', CAST(option_value AS SIGNED), 0), 1900000000)",
+            . "ON DUPLICATE KEY UPDATE option_value = GREATEST(IF(CHAR_LENGTH(option_value) BETWEEN 1 AND 18 AND option_value NOT REGEXP '[^0-9]', CAST(option_value AS SIGNED), 0), 1900000000), autoload = 'off'",
             $sql
         );
+    }
+
+    /**
+     * S2: a row that exists with another autoload (re-created by hand, as in
+     * runbook §9d) is set back to off by the next raise, even when the value
+     * does not move.
+     */
+    public function testARaiseSetsAutoloadBackToOff(): void
+    {
+        $this->db->putOption('bcc_session_cut_off', '1900000000', 'on');
+
+        self::assertTrue(TokenStateRepository::raiseCutOff(1800000000));
+
+        self::assertSame('1900000000', $this->db->optionValues['bcc_session_cut_off'] ?? null);
+        self::assertSame('off', $this->db->optionAutoload['bcc_session_cut_off'] ?? null);
     }
 
     public function testRaiseCutOffNeverLowersIt(): void
@@ -219,25 +234,43 @@ final class TokenStateRepositoryTest extends TestCase
      */
     public function testOnlyThisRepositoryNamesTheCutOffOption(): void
     {
-        $root  = dirname(__DIR__, 2);
-        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root . '/app', \FilesystemIterator::SKIP_DOTS));
-        $found = [];
-        foreach ($files as $file) {
-            if ($file->getExtension() === 'php' && str_contains((string) file_get_contents($file->getPathname()), 'bcc_session_cut_off')) {
-                $found[] = str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1));
+        $root = dirname(__DIR__, 2);
+        // app/ and includes/ (the admin tabs, migrations and config live
+        // there), plus the two top-level files.
+        $paths = [];
+        foreach (['app', 'includes'] as $dir) {
+            self::assertDirectoryExists($root . '/' . $dir);
+            $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root . '/' . $dir, \FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                if ($file->getExtension() === 'php') {
+                    $paths[] = $file->getPathname();
+                }
             }
         }
         foreach (['bcc-trust.php', 'uninstall.php'] as $top) {
-            if (is_file($root . '/' . $top) && str_contains((string) file_get_contents($root . '/' . $top), 'bcc_session_cut_off')) {
-                $found[] = $top;
+            if (is_file($root . '/' . $top)) {
+                $paths[] = $root . '/' . $top;
             }
         }
-        self::assertSame(['app/Domain/Core/Repositories/TokenStateRepository.php'], $found);
+        self::assertGreaterThan(100, count($paths), 'the scan reached the plugin');
 
-        // No options-API call at all in the repository's code (comments aside),
-        // and none on the option anywhere JwtToken reaches it.
+        $naming  = [];
+        $calling = [];
+        foreach ($paths as $path) {
+            $relative = str_replace('\\', '/', substr($path, strlen($root) + 1));
+            if (str_contains((string) file_get_contents($path), 'bcc_session_cut_off')) {
+                $naming[] = $relative;
+            }
+            // An options-API call on the option, by its name or its constant.
+            if (preg_match('/\b(get|update|add|delete)_option\s*\([^)]*(CUT_OFF_OPTION|bcc_session_cut_off)/', self::code($path)) === 1) {
+                $calling[] = $relative;
+            }
+        }
+        self::assertSame(['app/Domain/Core/Repositories/TokenStateRepository.php'], $naming);
+        self::assertSame([], $calling);
+
+        // No options-API call at all in the repository's code (comments aside).
         self::assertDoesNotMatchRegularExpression('/\b(get|update|add|delete)_option\s*\(/', self::code($root . '/app/Domain/Core/Repositories/TokenStateRepository.php'));
-        self::assertDoesNotMatchRegularExpression('/\b(get|update|add|delete)_option\s*\([^)]*CUT_OFF_OPTION/', self::code($root . '/app/Domain/Core/Support/JwtToken.php'));
     }
 
     /** A PHP file's code with its comments removed. */

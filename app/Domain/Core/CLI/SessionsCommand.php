@@ -16,11 +16,17 @@
  *   3. every application password is deleted, member by member, in batches;
  *   4. every push subscription is deleted, so a device cut off stops
  *      receiving pushes (as after sign-out-everywhere);
- *   5. an audit row records the run and its operator.
+ *   5. the cut-off is raised AGAIN, to the clock's now, so a request that
+ *      had passed its token check before step 1 and re-minted (refresh, or
+ *      a continuation) during the run is cut off too;
+ *   6. an audit row records the run and its operator. It is written in a
+ *      `finally`: a step that throws after step 1 still leaves the row, with
+ *      the steps reached and the class of what threw (never its message).
  * Each step is then checked by counting what is left (guarded reads), and
- * any step that left something is reported and fails the run (exit 3): run
- * the dry run again, then apply again. A second run is safe: the cut-off
- * only ever rises.
+ * any step that left something, or a second raise that did not land (the
+ * first stands: the cut-off never moves back), is reported and fails the
+ * run (exit 3): run the dry run again, then apply again. A second run is
+ * safe: the cut-off only ever rises.
  *
  * NOT covered (the runbook lists them with what to do): emailed sign-in
  * links and codes, password-reset links, OAuth hand-offs in flight, and
@@ -126,29 +132,20 @@ final class SessionsCommand
         }
         $operatorId = ApplyGuard::requireOperator($parsed['user_id']);
 
-        $result = self::apply();
+        $result = self::apply($env, $plan, $operatorId);
         if ($result['cut_off'] === null) {
             ApplyGuard::fail('The session cut-off could not be recorded (logged). Nothing else was done. Try again.', ApplyGuard::EXIT_FAILED);
         }
 
-        $audit = AuditLogger::logChecked('sessions_cut_off_all', null, [
-            'environment'            => $env,
-            'cut_off'                => $result['cut_off'],
-            'wp_session_members'     => $plan['wp_session_members'],
-            'app_password_members'   => $plan['app_password_members'],
-            'app_passwords_deleted'  => $result['app_passwords_deleted'],
-            'push_deleted'           => $result['push_deleted'],
-            'failed_steps'           => $result['failed_steps'],
-        ], 'system', $operatorId);
-
-        \WP_CLI::log(sprintf('Session cut-off in force: %s (every token issued at or before it is refused).', gmdate('Y-m-d H:i:s', $result['cut_off']) . ' UTC'));
+        $inForce = max($result['cut_off'], $result['cut_off_again'] ?? 0);
+        \WP_CLI::log(sprintf('Session cut-off in force: %s (every token issued at or before it is refused).', gmdate('Y-m-d H:i:s', $inForce) . ' UTC'));
         \WP_CLI::log(sprintf('Application passwords deleted: %d · push subscriptions deleted: %d', $result['app_passwords_deleted'], $result['push_deleted'] ?? 0));
-        if ($audit === null) {
+        if ($result['audit'] === null) {
             \WP_CLI::warning('The audit row could not be written (logged); the run itself stands.');
         }
         if ($result['failed_steps'] !== []) {
             ApplyGuard::fail(
-                'The cut-off is in force, but these steps left something behind: ' . implode(', ', $result['failed_steps'])
+                'The cut-off is in force, but these steps left something behind or did not land: ' . implode(', ', $result['failed_steps'])
                 . '. Run the dry run again, then apply again.',
                 ApplyGuard::EXIT_FAILED
             );
@@ -203,44 +200,91 @@ final class SessionsCommand
     }
 
     /**
-     * The five steps. The cut-off first: when it does not land, nothing else
-     * runs (cut_off null). After it, each step runs whatever the others did,
-     * and is checked by counting what it left.
+     * The steps. The cut-off first: when it does not land, nothing else runs
+     * and nothing is audited (cut_off null). After it, each step runs whatever
+     * the others did and is checked by counting what it left; then the
+     * cut-off is raised again (a failed second raise fails the run, and the
+     * first stands); then the audit row, in a `finally`, so a step that throws
+     * still leaves it, and the throw goes on to WP-CLI.
      *
-     * @return array{cut_off: int|null, app_passwords_deleted: int, push_deleted: int|null, failed_steps: list<string>}
+     * @param array{cut_off: int, wp_session_members: int, app_password_members: int, push_subscriptions: int} $plan
+     * @return array{cut_off: int|null, cut_off_again: int|null, app_passwords_deleted: int, push_deleted: int|null, failed_steps: list<string>, audit: int|null}
      */
-    public static function apply(): array
+    public static function apply(string $env, array $plan, int $operatorId): array
     {
         $cutOff = JwtToken::cutOffAllSessions();
         if ($cutOff === null) {
-            return ['cut_off' => null, 'app_passwords_deleted' => 0, 'push_deleted' => null, 'failed_steps' => ['cut-off']];
+            return [
+                'cut_off'               => null,
+                'cut_off_again'         => null,
+                'app_passwords_deleted' => 0,
+                'push_deleted'          => null,
+                'failed_steps'          => ['cut-off'],
+                'audit'                 => null,
+            ];
         }
 
-        $failed = [];
+        $failed      = [];
+        $deleted     = 0;
+        $pushDeleted = null;
+        $again       = null;
+        $thrown      = null;
+        $audit       = null;
+        $step        = 'wordpress-sessions';
+        try {
+            \WP_Session_Tokens::destroy_all_for_all_users();
+            if (TokenStateRepository::countMembersHolding(TokenStateRepository::WP_SESSIONS_KEY) !== 0) {
+                $failed[] = 'wordpress-sessions';
+            }
 
-        \WP_Session_Tokens::destroy_all_for_all_users();
-        if (TokenStateRepository::countMembersHolding(TokenStateRepository::WP_SESSIONS_KEY) !== 0) {
-            $failed[] = 'wordpress-sessions';
-        }
+            $step = 'application-passwords';
+            if (!self::deleteEveryApplicationPassword($deleted)
+                || TokenStateRepository::countMembersHolding(TokenStateRepository::APP_PASSWORDS_KEY) !== 0
+            ) {
+                $failed[] = 'application-passwords';
+            }
 
-        $appPasswords = self::deleteEveryApplicationPassword();
-        if (!$appPasswords['complete']
-            || TokenStateRepository::countMembersHolding(TokenStateRepository::APP_PASSWORDS_KEY) !== 0
-        ) {
-            $failed[] = 'application-passwords';
-        }
+            $step        = 'push-subscriptions';
+            $push        = new PushSubscriptionRepository();
+            $pushDeleted = $push->deleteAll();
+            if ($pushDeleted === null || $push->countAll() !== 0) {
+                $failed[] = 'push-subscriptions';
+            }
 
-        $push        = new PushSubscriptionRepository();
-        $pushDeleted = $push->deleteAll();
-        if ($pushDeleted === null || $push->countAll() !== 0) {
-            $failed[] = 'push-subscriptions';
+            // A request that passed its token check before the first raise
+            // can re-mint (refresh, or a continuation) in a later second;
+            // raising again to now cuts that token off too. The same guarded
+            // raise and read-back; if it does not land, the first stands.
+            $step  = 'cut-off-again';
+            $again = JwtToken::cutOffAllSessions();
+            if ($again === null) {
+                $failed[] = 'cut-off-again';
+            }
+        } catch (\Throwable $e) {
+            $failed[] = $step;
+            $thrown   = ['step' => $step, 'class' => get_class($e)];
+            throw $e;
+        } finally {
+            $audit = AuditLogger::logChecked('sessions_cut_off_all', null, [
+                'environment'           => $env,
+                'cut_off'               => $cutOff,
+                'cut_off_again'         => $again,
+                'wp_session_members'    => $plan['wp_session_members'],
+                'app_password_members'  => $plan['app_password_members'],
+                'app_passwords_deleted' => $deleted,
+                'push_deleted'          => $pushDeleted,
+                'failed_steps'          => $failed,
+                'thrown'                => $thrown,
+            ], 'system', $operatorId);
         }
 
         return [
             'cut_off'               => $cutOff,
-            'app_passwords_deleted' => $appPasswords['deleted'],
+            'cut_off_again'         => $again,
+            'app_passwords_deleted' => $deleted,
             'push_deleted'          => $pushDeleted,
             'failed_steps'          => $failed,
+            'audit'                 => $audit,
         ];
     }
 
@@ -248,19 +292,17 @@ final class SessionsCommand
      * Every member's application passwords, a batch of members at a time
      * (keyset by user id, so each holder is visited once). Bounded at
      * APP_PASSWORD_MAX_BATCHES batches; past it, or on a failed read or
-     * delete, it is incomplete and the run says so.
-     *
-     * @return array{deleted: int, complete: bool}
+     * delete, it is incomplete (false) and the run says so. $deleted counts
+     * as it goes, so a throw part-way still leaves the count for the audit.
      */
-    private static function deleteEveryApplicationPassword(): array
+    private static function deleteEveryApplicationPassword(int &$deleted): bool
     {
-        $deleted  = 0;
         $complete = true;
         $after    = 0;
         for ($batch = 0; $batch < self::APP_PASSWORD_MAX_BATCHES; $batch++) {
             $ids = TokenStateRepository::membersHolding(TokenStateRepository::APP_PASSWORDS_KEY, $after, self::APP_PASSWORD_BATCH);
             if ($ids === null) {
-                return ['deleted' => $deleted, 'complete' => false];
+                return false;
             }
             foreach ($ids as $userId) {
                 $result = \WP_Application_Passwords::delete_all_application_passwords($userId);
@@ -272,9 +314,9 @@ final class SessionsCommand
                 $after = max($after, $userId);
             }
             if (count($ids) < self::APP_PASSWORD_BATCH) {
-                return ['deleted' => $deleted, 'complete' => $complete];
+                return $complete;
             }
         }
-        return ['deleted' => $deleted, 'complete' => false];
+        return false;
     }
 }

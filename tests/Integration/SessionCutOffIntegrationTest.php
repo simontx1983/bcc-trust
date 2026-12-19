@@ -209,6 +209,22 @@ final class SessionCutOffIntegrationTest extends TestCase
         self::assertSame('1900000000', self::storedText());
     }
 
+    /**
+     * A row that exists with another autoload (re-created by hand, as in
+     * runbook §9d) is set back to off by every raise, also when the value
+     * does not move.
+     */
+    public function testEveryRaiseSetsAutoloadBackToOff(): void
+    {
+        self::store('1900000000', 'on');
+
+        self::assertTrue(TokenStateRepository::raiseCutOff(1800000000));
+
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertSame('off', $wpdb->get_var($wpdb->prepare("SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", TokenStateRepository::CUT_OFF_OPTION)));
+        self::assertSame('1900000000', self::storedText());
+    }
+
     /** @return array<string, array{string}> */
     public static function sqlModes(): array
     {

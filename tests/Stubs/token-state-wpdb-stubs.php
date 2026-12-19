@@ -298,8 +298,9 @@ namespace {
 
             /**
              * S2: raiseCutOff()'s statement. Creates the row (with its
-             * autoload) or raises it to GREATEST(stored as a number, new),
-             * with MySQL's affected rows: 1 inserted, 2 changed, 0 unchanged.
+             * autoload) or raises it to GREATEST(stored as a number, new)
+             * and sets autoload back to off, with MySQL's affected rows:
+             * 1 inserted, 2 changed, 0 unchanged.
              */
             private function upsertOption(string $sql): int
             {
@@ -309,7 +310,7 @@ namespace {
                 }
                 $flat    = (string) preg_replace('/\s+/', ' ', $sql);
                 $pattern = "~^INSERT INTO {$this->options} \(option_name, option_value, autoload\) VALUES \('([^']*)', (-?\d+), '([a-z]+)'\) "
-                    . 'ON DUPLICATE KEY UPDATE option_value = GREATEST\(' . preg_quote(self::STORED_VALUE_SQL, '~') . ', (-?\d+)\)$~';
+                    . 'ON DUPLICATE KEY UPDATE option_value = GREATEST\(' . preg_quote(self::STORED_VALUE_SQL, '~') . ', (-?\d+)\), autoload = \'off\'$~';
                 if (preg_match($pattern, trim($flat), $m) !== 1) {
                     throw new \LogicException('TokenStateWpdb: unrecognised options write: ' . $sql);
                 }
@@ -318,8 +319,10 @@ namespace {
                     $this->putOption($name, (string) $value, $autoload);
                     return 1;
                 }
-                $next = (string) max(self::castSigned($this->optionValues[$name]), $greatest);
-                if ($next === $this->optionValues[$name]) {
+                $next     = (string) max(self::castSigned($this->optionValues[$name]), $greatest);
+                $autoOff  = ($this->optionAutoload[$name] ?? 'off') === 'off';
+                $this->optionAutoload[$name] = 'off';
+                if ($next === $this->optionValues[$name] && $autoOff) {
                     return 0;
                 }
                 $this->optionValues[$name] = $next;

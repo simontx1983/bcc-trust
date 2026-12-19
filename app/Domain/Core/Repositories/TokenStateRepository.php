@@ -215,7 +215,8 @@ final class TokenStateRepository
      * (STORED_CUT_OFF_SQL), so a 9-digit value cannot beat a 10-digit one as
      * text would, and a stored value that is not 1 to 18 digits counts as 0
      * and is replaced, in any sql_mode. The row is created with autoload
-     * `off` (WordPress 6.6+'s "never autoload").
+     * `off` (WordPress 6.6+'s "never autoload"), and every raise sets it back
+     * to `off`, so a row re-created by hand (runbook §9d) is never autoloaded.
      *
      * Answers whether the statement ran. It does NOT prove the value: the
      * caller reads it back (readCutOff()) and checks it reached $at.
@@ -227,7 +228,7 @@ final class TokenStateRepository
         $sql = $wpdb->prepare(
             "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
              VALUES (%s, %d, 'off')
-             ON DUPLICATE KEY UPDATE option_value = GREATEST(" . self::STORED_CUT_OFF_SQL . ", %d)",
+             ON DUPLICATE KEY UPDATE option_value = GREATEST(" . self::STORED_CUT_OFF_SQL . ", %d), autoload = 'off'",
             self::CUT_OFF_OPTION,
             $at,
             $at

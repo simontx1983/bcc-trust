@@ -28,7 +28,10 @@ use PHPUnit\Framework\TestCase;
  * not land; after it every step runs whatever the others did, is checked by
  * counting what it left, and a step that left something fails the run;
  * every bearer token issued up to the run is refused afterwards, refresh
- * included; application passwords and push rows go in bounded batches.
+ * included, and the cut-off is raised again after the deletes, so a token
+ * re-minted during the run is refused too; application passwords and push
+ * rows go in bounded batches; the audit row is written even when a step
+ * throws.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -227,27 +230,125 @@ final class SessionsRevokeAllCommandTest extends TestCase
         self::assertSame(0, self::holders(TokenStateRepository::APP_PASSWORDS_KEY));
         self::assertSame(0, $this->db->push);
 
-        // The cut-off first; the member whose list was empty is not visited.
+        // The cut-off first and again last; the member whose list was empty
+        // is not visited.
         self::assertSame(
-            ['cut-off', 'wordpress-sessions', 'application-passwords:' . self::HOLDER, 'application-passwords:' . self::ADMIN, 'push-delete'],
+            ['cut-off', 'wordpress-sessions', 'application-passwords:' . self::HOLDER, 'application-passwords:' . self::ADMIN, 'push-delete', 'cut-off'],
             self::steps()
         );
+        $first = self::auditMeta()['cut_off'];
+        self::assertIsInt($first);
+        self::assertGreaterThanOrEqual($start, $first);
+        self::assertLessThanOrEqual($cutOff, $first);
         self::assertSame([[
             'sessions_cut_off_all',
             null,
             [
                 'environment'           => ApplyGuard::environment(),
-                'cut_off'               => $cutOff,
+                'cut_off'               => $first,
+                'cut_off_again'         => $cutOff,
                 'wp_session_members'    => 2,
                 'app_password_members'  => 2,
                 'app_passwords_deleted' => 3,
                 'push_deleted'          => 3,
                 'failed_steps'          => [],
+                'thrown'                => null,
             ],
             'system',
             self::ADMIN,
         ]], $GLOBALS['__bcc_s2']['audit']);
         self::assertStringContainsString('success: Every member is signed out.', self::cliText());
+    }
+
+    /**
+     * A request that had passed its token check before the first raise can
+     * re-mint (refresh, a continuation) in a later second. The second raise,
+     * after the deletes, refuses that token too.
+     */
+    public function testATokenMintedDuringTheRunIsCutOffByTheSecondRaise(): void
+    {
+        $now   = time();
+        $inner = $this->db->inner;
+        $moved = false;
+        // As if the first raise had landed 10 seconds ago and the deletes had
+        // taken that long: once the WordPress sessions are gone, the stored
+        // cut-off reads 10 seconds back.
+        $this->db->afterQuery = static function (string $sql) use ($inner, &$moved, $now): void {
+            unset($sql);
+            if (!$moved && in_array('wordpress-sessions', $GLOBALS['__bcc_s2']['steps'], true)) {
+                $moved = true;
+                $inner->optionValues[TokenStateRepository::CUT_OFF_OPTION] = (string) ($now - 10);
+            }
+        };
+        // Minted during the run: after that first cut-off, before the end.
+        $duringTheRun = JwtToken::encode(self::MEMBER, 'member', ['iat' => $now - 5]);
+        self::assertTrue(JwtToken::decode($duringTheRun)['ok']);
+
+        self::assertSame(0, $this->apply(), self::cliText());
+
+        self::assertTrue($moved, 'the stored cut-off was moved back during the run');
+        self::assertGreaterThanOrEqual($now, (int) JwtToken::sessionCutOff());
+        self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decode($duringTheRun)['error'] ?? null);
+        self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decodeForRefresh($duringTheRun)['error'] ?? null);
+    }
+
+    /**
+     * A second raise that does not land fails the run (exit 3, named); the
+     * first cut-off stands, every other step ran, and the run is audited.
+     */
+    public function testASecondRaiseThatDoesNotLandFailsTheRunAndTheFirstStands(): void
+    {
+        $this->db->cutOffWriteFails = 2;
+
+        self::assertSame(ApplyGuard::EXIT_FAILED, $this->apply());
+
+        self::assertSame(
+            ['cut-off', 'wordpress-sessions', 'application-passwords:' . self::HOLDER, 'application-passwords:' . self::ADMIN, 'push-delete', 'cut-off'],
+            self::steps()
+        );
+        $meta = self::auditMeta();
+        self::assertSame(['cut-off-again'], $meta['failed_steps']);
+        self::assertNull($meta['cut_off_again']);
+        self::assertIsInt($meta['cut_off']);
+        self::assertSame($meta['cut_off'], JwtToken::sessionCutOff(), 'the first cut-off stands');
+        self::assertSame(0, self::holders(TokenStateRepository::WP_SESSIONS_KEY));
+        self::assertSame(0, self::holders(TokenStateRepository::APP_PASSWORDS_KEY));
+        self::assertSame(0, $this->db->push);
+        self::assertStringContainsString('these steps left something behind or did not land: cut-off-again', self::cliText());
+    }
+
+    /**
+     * A step that throws after the cut-off still leaves the audit row, with
+     * the steps reached, the count so far and the class of what threw (never
+     * its message); the throw goes on, and nothing after it ran.
+     */
+    public function testAStepThatThrowsStillWritesTheAuditRow(): void
+    {
+        $GLOBALS['__bcc_s2']['app_password_throws'] = [self::ADMIN];
+
+        $thrown = null;
+        try {
+            $this->apply();
+        } catch (\S2StepFailure $e) {
+            $thrown = $e;
+        }
+
+        self::assertInstanceOf(\S2StepFailure::class, $thrown);
+        // Keyset order: the holder first, then the admin, whose delete threw.
+        self::assertSame(
+            ['cut-off', 'wordpress-sessions', 'application-passwords:' . self::HOLDER, 'application-passwords:' . self::ADMIN],
+            self::steps()
+        );
+        $meta = self::auditMeta();
+        self::assertSame(['application-passwords'], $meta['failed_steps']);
+        self::assertSame(['step' => 'application-passwords', 'class' => \S2StepFailure::class], $meta['thrown']);
+        self::assertSame(1, $meta['app_passwords_deleted'], "the holder's one, before the throw");
+        self::assertNull($meta['push_deleted']);
+        self::assertNull($meta['cut_off_again']);
+        self::assertIsInt($meta['cut_off']);
+        self::assertSame($meta['cut_off'], JwtToken::sessionCutOff(), 'the cut-off is in force');
+        self::assertStringNotContainsString('a hook on the deletion failed', (string) json_encode($meta));
+        self::assertSame(3, $this->db->push, 'nothing after the throw ran');
     }
 
     /** A second run is safe, and the cut-off only moves forward. */
@@ -281,7 +382,7 @@ final class SessionsRevokeAllCommandTest extends TestCase
 
         self::assertStringStartsWith('INSERT INTO wp_options', trim($this->db->inner->queries[3]));
         $this->assertNothingElseRan();
-        self::assertSame('[bcc-trust] session cut-off not recorded; no token was cut off', $GLOBALS['__bcc_s2']['log'][0][1] ?? null);
+        self::assertSame('[bcc-trust] session cut-off not raised to now; any cut-off already in force stands', $GLOBALS['__bcc_s2']['log'][0][1] ?? null);
     }
 
     /** A cut-off that cannot be read back is not a cut-off either. */
@@ -322,7 +423,7 @@ final class SessionsRevokeAllCommandTest extends TestCase
         self::assertSame(['push-subscriptions'], $meta['failed_steps']);
         self::assertArrayHasKey('push_deleted', $meta);
         self::assertNull($meta['push_deleted']);
-        self::assertStringContainsString('these steps left something behind: push-subscriptions', self::cliText());
+        self::assertStringContainsString('these steps left something behind or did not land: push-subscriptions', self::cliText());
         self::assertGreaterThan(0, (int) JwtToken::sessionCutOff());
     }
 
