@@ -314,6 +314,19 @@ final class SessionController
         // subscriptions below are still cut: each is its own write.
         $revoked = JwtToken::revokeAllForUser($userId) !== null;
 
+        // ...and every emailed sign-in proof of the account (the verify links
+        // and the pending email code, each attempted whatever the other's
+        // result): each one signs the account in, so none may outlive "sign
+        // out everywhere". A void that did not land is only logged (a code
+        // that could not be burned too, by AuthSupport::burnEmailOtp()): the
+        // tokens, the WordPress credentials and the push subscriptions are
+        // this route's answer, and they are handled as before.
+        if (!AuthSupport::voidEmailProofsAfterRotation($userId)) {
+            Logger::warning('[bcc-trust] sign out everywhere: verify links not voided; links mailed before it still work', [
+                'user_id' => $userId,
+            ]);
+        }
+
         if ($revoked) {
             // F-508: the audit row and the "sessions revoked" email come
             // AFTER the revocation landed, so neither claims one that did

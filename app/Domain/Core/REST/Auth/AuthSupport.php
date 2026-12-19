@@ -22,6 +22,7 @@
 namespace BCC\Trust\Core\REST\Auth;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\AuthMailer;
@@ -436,7 +437,10 @@ final class AuthSupport
      * verification links (see storeVerifyToken). Absent = 0. Bumped by
      * revokeEmailVerification(), by finalizeVerification() so that the
      * other links still out stop working once the address is proven, and by
-     * every completed password reset (see voidVerifyLinks()).
+     * every credential rotation: a completed password reset, the signed-in
+     * password change, "sign out everywhere" and a password set by staff
+     * (see voidVerifyLinks(), voidEmailProofs() and
+     * voidEmailProofsAfterRotation()).
      */
     public const META_VERIFY_LINK_GEN = 'bcc_verify_link_gen';
 
@@ -784,6 +788,11 @@ final class AuthSupport
         );
     }
 
+    /**
+     * The generation a link mailed NOW records. Left unguarded on purpose: a
+     * failed read records 0, and a link that records a stale generation is
+     * refused when it is used, so the failure is closed in effect.
+     */
     private static function verifyLinkGeneration(int $userId): int
     {
         $gen = get_user_meta($userId, self::META_VERIFY_LINK_GEN, true);
@@ -791,18 +800,114 @@ final class AuthSupport
     }
 
     /**
+     * The account's link generation from a guarded read (bcc-core
+     * UserMetaRepository, never the meta cache), or null when it cannot be
+     * read. Every row counts and the highest wins: update_metadata() falls
+     * through to an INSERT when its own lookup fails, and a void only ever
+     * raises the value.
+     */
+    private static function verifyLinkGenerationOrUnknown(int $userId): ?int
+    {
+        $values = UserMetaRepository::valuesOrUnknown([$userId], [self::META_VERIFY_LINK_GEN], true);
+        if ($values === null) {
+            return null;
+        }
+        $gen = 0;
+        foreach ($values[$userId][self::META_VERIFY_LINK_GEN] ?? [] as $value) {
+            if (is_numeric($value)) {
+                $gen = max($gen, (int) $value);
+            }
+        }
+        return $gen;
+    }
+
+    /**
      * Void every verify link mailed to $userId so far (see storeVerifyToken).
      *
      * Called when the address is proven (finalizeVerification), when it is
-     * no longer proven (revokeEmailVerification), and by every completed
-     * password reset: a verify link signs its account in, so like the bearer
-     * tokens a reset revokes it must not outlive one.
+     * no longer proven (revokeEmailVerification), and through
+     * voidEmailProofs() / voidEmailProofsAfterRotation() by every credential
+     * rotation: a verify link signs its account in, so like the bearer
+     * tokens it must not outlive one.
+     *
+     * The current generation comes from a guarded read. When it cannot be
+     * read, the generation jumps to a value no link can have recorded (the
+     * current time in milliseconds, as JwtToken::revokeAllForUser() does for
+     * the token version): links record small counters, or an earlier value
+     * of this, and are compared for equality.
      *
      * @return bool false when the write did not land: the links still work.
      */
     public static function voidVerifyLinks(int $userId): bool
     {
-        return update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1)) !== false;
+        $known = self::verifyLinkGenerationOrUnknown($userId);
+        $next  = $known !== null ? $known + 1 : (int) floor(microtime(true) * 1000);
+        if (update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) $next) !== false) {
+            return true;
+        }
+
+        // update_user_meta() also answers false when the stored value already
+        // equals $next: another void that ran at the same moment wrote it.
+        // The links are void then too. Only a generation still below $next
+        // (or one that cannot be read) means this write did not land.
+        $after = self::verifyLinkGenerationOrUnknown($userId);
+        return $after !== null && $after >= $next;
+    }
+
+    /**
+     * A credential rotation ends every emailed sign-in proof of the account:
+     * every verify link mailed so far is voided, and the pending email code
+     * is burned. Each one completes a verification, which signs the account
+     * in, so neither may outlive a rotation (the caller revokes the bearer
+     * tokens). Two forms:
+     *
+     *   - this one, for a rotation that can still be REFUSED (the signed-in
+     *     password change, and the app's reset route, before their password
+     *     writes): the code is burned only once the links are void, so a
+     *     void that did not land changes nothing and the caller answers "try
+     *     again". A refused request rotates nothing, so the code has nothing
+     *     to outlive; the retry burns it.
+     *   - voidEmailProofsAfterRotation(), for a rotation that already
+     *     happened.
+     *
+     * An account still waiting on its email confirmation loses its pending
+     * link and code WITHOUT being confirmed; the member asks for a new one,
+     * which goes to the same inbox.
+     *
+     * @return bool false when the link void did not land: the links and the
+     *              code still work. A code that could not be burned after
+     *              the links were voided is logged (burnEmailOtp()) and does
+     *              not make this false: the links are void, so the caller
+     *              goes on.
+     */
+    public static function voidEmailProofs(int $userId): bool
+    {
+        if (!self::voidVerifyLinks($userId)) {
+            return false;
+        }
+        self::burnEmailOtp($userId);
+        return true;
+    }
+
+    /**
+     * voidEmailProofs() for a rotation that already happened and can no
+     * longer be refused: every completed password reset
+     * (UserLifecycleService::onPasswordReset: core's reset form, PeepSo's
+     * reset page, and the app's route, whose reset_password() call reaches
+     * it), a password set by staff (UserLifecycleService::onProfileUpdate),
+     * and "sign out everywhere". The link void and the code burn are each
+     * attempted whatever the other's result: neither may outlive the
+     * rotation, so a failed void still burns the code.
+     *
+     * @return bool false when the link void did not land: the links still
+     *              work (the caller logs it). A code that could not be
+     *              burned is logged by burnEmailOtp().
+     */
+    public static function voidEmailProofsAfterRotation(int $userId): bool
+    {
+        $voided = self::voidVerifyLinks($userId);
+        self::burnEmailOtp($userId);
+        return $voided;
     }
 
     /**
@@ -1035,10 +1140,26 @@ final class AuthSupport
         return substr(hash('sha256', $stored), 0, 32);
     }
 
-    /** Burn the user's pending email-verification code (the emailed link stays valid). */
-    public static function burnEmailOtp(int $userId): void
+    /**
+     * Burn the user's pending email-verification code (the emailed link stays
+     * valid).
+     *
+     * delete_transient() also answers false when there was nothing to delete,
+     * so a false answer is checked by reading the code back: only a code
+     * still there is a failed burn. That is logged with the user id only.
+     *
+     * @return bool false when the code is still there after the delete.
+     */
+    public static function burnEmailOtp(int $userId): bool
     {
-        delete_transient('bcc_otp_' . (string) $userId);
+        $key = 'bcc_otp_' . (string) $userId;
+        if (delete_transient($key) || get_transient($key) === false) {
+            return true;
+        }
+        Logger::warning('[bcc-trust] pending email code not burned; it still works until it expires', [
+            'user_id' => $userId,
+        ]);
+        return false;
     }
 
     /**
@@ -1103,7 +1224,12 @@ final class AuthSupport
         }
 
         delete_transient($key);
-        if ((int) $genPart !== self::verifyLinkGeneration($userId)) {
+        // A guarded read: a generation that cannot be read refuses the link
+        // (it is already spent; the member asks for a new one). An unguarded
+        // read answers 0 on a failure, which a link mailed before any void
+        // records, so a voided link would pass.
+        $current = self::verifyLinkGenerationOrUnknown($userId);
+        if ($current === null || (int) $genPart !== $current) {
             return null;
         }
         if (!self::isBoundToVerificationTarget($userId, $addressMac)) {
