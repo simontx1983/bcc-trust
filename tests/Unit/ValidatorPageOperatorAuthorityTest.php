@@ -72,6 +72,7 @@ final class ValidatorPageOperatorAuthorityTest extends TestCase
         require_once __DIR__ . '/../Stubs/operator-authority-stubs.php';
 
         $GLOBALS['__bcc_a0_resolve_calls']  = 0;
+        $GLOBALS['__bcc_a0_validator_lookups'] = 0;
         $GLOBALS['__bcc_a0_resolution']     = null;
         $GLOBALS['__bcc_a0_posts']          = [self::PAGE => self::publishedPage(self::PAGE)];
         $GLOBALS['__bcc_a0_validator_rows'] = [self::PAGE => (object) ['validator_id' => '12', 'chain_slug' => 'cosmoshub']];
@@ -416,5 +417,202 @@ final class ValidatorPageOperatorAuthorityTest extends TestCase
                 "executable code must not reach for {$forbidden}"
             );
         }
+    }
+
+    // ── 10. The list card's entry point: decideFromPrefetch() ─────────────
+    //
+    // A grid of validator cards decides each card's display flags from the
+    // batch its PageCardPrefetcher bundle already read, instead of two to
+    // four live queries per card. Handed the inputs decide() would read, it
+    // must reach decide()'s answer, and it must read nothing itself.
+
+    /**
+     * Every resolver state, every page shape, every kind of viewer: the two
+     * entry points are compared WHOLE (decision, private reason, id).
+     */
+    public function testThePrefetchedDecisionAgreesWithTheLiveOneInEveryState(): void
+    {
+        $resolutions = [
+            'resolved to the owner' => ['state' => 'RESOLVED', 'user_id' => self::OWNER],
+            'ambiguous'             => ['state' => 'AMBIGUOUS', 'user_id' => null],
+            'unclaimed'             => ['state' => 'UNCLAIMED', 'user_id' => null],
+            'an unknown state'      => ['state' => 'SOMETHING_NEW', 'user_id' => self::OWNER],
+            'resolved, null id'     => ['state' => 'RESOLVED', 'user_id' => null],
+            'resolved, zero id'     => ['state' => 'RESOLVED', 'user_id' => 0],
+            'resolved, negative id' => ['state' => 'RESOLVED', 'user_id' => -self::OWNER],
+        ];
+        $pages = [
+            'published, validator-backed'  => [self::publishedPage(self::PAGE), true],
+            'published, no validator row'  => [self::publishedPage(self::PAGE), false],
+            'a draft'                      => [self::publishedPage(self::PAGE, 'peepso-page', 'draft'), true],
+            'the wrong post type'          => [self::publishedPage(self::PAGE, 'post'), true],
+            'no post at all'               => [null, true],
+        ];
+        $viewers = [self::OWNER, self::OTHER, 0, -1];
+
+        $reasons = [];
+        foreach ($resolutions as $rLabel => $resolution) {
+            foreach ($pages as $pLabel => [$post, $backed]) {
+                $GLOBALS['__bcc_a0_posts']          = [self::PAGE => $post];
+                $GLOBALS['__bcc_a0_validator_rows'] = $backed
+                    ? [self::PAGE => (object) ['validator_id' => '12', 'chain_slug' => 'cosmoshub']]
+                    : [];
+                $GLOBALS['__bcc_a0_resolution']     = $resolution;
+
+                foreach ($viewers as $viewer) {
+                    $live = (self::AUTH)::decide(self::PAGE, $viewer);
+                    $card = (self::AUTH)::decideFromPrefetch(self::PAGE, $viewer, $backed, $resolution);
+
+                    self::assertSame($live, $card, "{$rLabel} / {$pLabel} / viewer {$viewer}");
+                    $reasons[(string) ($card['reason'] ?? 'GRANT')] = true;
+                }
+            }
+        }
+
+        foreach ([0, -1] as $badPage) {
+            self::assertSame(
+                (self::AUTH)::decide($badPage, self::OWNER),
+                (self::AUTH)::decideFromPrefetch($badPage, self::OWNER, true, ['state' => 'RESOLVED', 'user_id' => self::OWNER]),
+                "pageId {$badPage}"
+            );
+        }
+
+        // Agreement that never reached a rung proves nothing about it.
+        ksort($reasons);
+        self::assertSame(
+            ['GRANT', 'auth_required', 'claim_absent', 'claim_ambiguous', 'not_a_validator_page', 'not_claimer'],
+            array_keys($reasons),
+            'the fixture must reach every rung of the ladder, the grant included'
+        );
+    }
+
+    /**
+     * The point of the entry point: it reads no claim and no validator row.
+     * The live path is the positive control, so a counter that never moves
+     * cannot pass this by accident.
+     */
+    public function testThePrefetchedDecisionReadsNoClaimAndNoValidatorRow(): void
+    {
+        self::resolution('RESOLVED', self::OWNER);
+        $resolved = ['state' => 'RESOLVED', 'user_id' => self::OWNER];
+
+        self::assertSame('operator', (self::AUTH)::decideFromPrefetch(self::PAGE, self::OWNER, true, $resolved)['decision']);
+        self::assertSame('not_claimer', (self::AUTH)::decideFromPrefetch(self::PAGE, self::OTHER, true, $resolved)['reason']);
+        self::assertSame('auth_required', (self::AUTH)::decideFromPrefetch(self::PAGE, 0, true, $resolved)['reason']);
+        self::assertSame(0, $GLOBALS['__bcc_a0_resolve_calls'], 'no claim read on the card path');
+        self::assertSame(0, $GLOBALS['__bcc_a0_validator_lookups'], 'no validator read on the card path');
+
+        (self::AUTH)::decide(self::PAGE, self::OWNER);
+        self::assertSame(1, $GLOBALS['__bcc_a0_resolve_calls'], 'control: the live path reads the claim');
+        self::assertSame(1, $GLOBALS['__bcc_a0_validator_lookups'], 'control: and the validator row');
+    }
+
+    /**
+     * The resolver joins claims to validators but NOT to the chain record;
+     * the validator rows do. So a page whose network was removed can still
+     * RESOLVE an operator, and only the validator-row input keeps it out of
+     * scope. The card path must not let a resolved claim stand in for it.
+     */
+    public function testAResolvedClaimWithoutAValidatorRowIsOutOfScopeOnTheCardPath(): void
+    {
+        $d = (self::AUTH)::decideFromPrefetch(
+            self::PAGE,
+            self::OWNER,
+            false,
+            ['state' => 'RESOLVED', 'user_id' => self::OWNER]
+        );
+
+        self::assertSame('denied', $d['decision']);
+        self::assertSame('not_a_validator_page', $d['reason']);
+    }
+
+    /**
+     * ONE copy of the fail-closed ladder. A second entry point that grew its
+     * own ladder is how the four divergent answers in the class docblock
+     * came about; each terminal rung must appear exactly once in the code.
+     */
+    public function testTheLadderExistsInOneCopy(): void
+    {
+        $code = self::executableCode('app/Domain/Onchain/Services/ValidatorPageOperatorAuthority.php');
+
+        foreach ([
+            'self::denied(self::REASON_AUTH_REQUIRED)'   => 1,
+            'self::denied(self::REASON_NOT_A_VALIDATOR)' => 1,
+            'self::denied(self::REASON_CLAIM_AMBIGUOUS)' => 1,
+            'self::denied(self::REASON_NOT_CLAIMER)'     => 1,
+            'self::denied(self::REASON_CLAIM_ABSENT)'    => 2, // unclaimed/unknown, and RESOLVED without an id
+            "'decision'         => self::DECISION_OPERATOR" => 1,
+        ] as $needle => $times) {
+            self::assertSame($times, substr_count($code, $needle), $needle);
+        }
+    }
+
+    /**
+     * ⚠⚠ THE WRITE GATES STAY LIVE. The prefetch-fed entry point exists for
+     * a card's display flags; a write that used it would authorize from a
+     * batch read earlier in the request. So the card builder is its only
+     * caller, and every operator-gated write and owner read still calls
+     * decide() (or isOperator(), which delegates to it).
+     */
+    public function testOnlyTheCardBuilderUsesThePrefetchedDecisionAndTheWriteGatesStayLive(): void
+    {
+        $root    = dirname(__DIR__, 2);
+        $callers = [];
+        $files   = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root . '/app', \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if (!$file instanceof \SplFileInfo || $file->getExtension() !== 'php') {
+                continue;
+            }
+            $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1));
+            if (preg_match('/\bdecideFromPrefetch\s*\(/', self::executableCode($relative)) === 1) {
+                $callers[] = $relative;
+            }
+        }
+        sort($callers);
+        self::assertSame(
+            [
+                'app/Domain/Core/Services/CardViewService.php',
+                'app/Domain/Onchain/Services/ValidatorPageOperatorAuthority.php',
+            ],
+            $callers,
+            'only the card builder may decide from a prefetch bundle'
+        );
+
+        foreach ([
+            'app/Domain/Core/Announcements/AnnouncementPublicationGuard.php',
+            'app/Domain/Core/REST/AnnouncementsEndpoint.php',
+            'app/Domain/Core/REST/AnnouncementWriteEndpoint.php',
+            'app/Domain/Core/Services/AnnouncementCommentService.php',
+            'app/Domain/Core/Services/PostsService.php',
+            'app/Domain/Core/Services/ReviewReplyService.php',
+            'app/Domain/Onchain/REST/OperatorProfileEndpoint.php',
+            'app/Domain/Onchain/REST/PageDelegatorGroupEndpoint.php',
+        ] as $gate) {
+            self::assertMatchesRegularExpression(
+                '/Authority::(?:decide|isOperator)\s*\(/',
+                self::executableCode($gate),
+                "{$gate} must still decide live"
+            );
+        }
+    }
+
+    /** A file's PHP with its comments removed, so docblocks that discuss a call are not read as one. */
+    private static function executableCode(string $relativePath): string
+    {
+        $src = (string) file_get_contents(dirname(__DIR__, 2) . '/' . $relativePath);
+        self::assertNotSame('', $src, "{$relativePath} must be readable for this guard to mean anything");
+
+        $code = '';
+        foreach (token_get_all($src) as $token) {
+            if (is_array($token)) {
+                if ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) {
+                    continue;
+                }
+                $code .= $token[1];
+            } else {
+                $code .= $token;
+            }
+        }
+        return $code;
     }
 }

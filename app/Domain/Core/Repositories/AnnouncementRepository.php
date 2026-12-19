@@ -244,10 +244,13 @@ final class AnnouncementRepository
     /**
      * Does the rotator have anything to show on this page?
      *
-     * Backs `Card.announcements.has_any`, whose only job is to let the page
-     * reserve the bar's height BEFORE the client fetch resolves — without
-     * that, an announcement-bearing page paints with nothing at the top and
-     * then inserts the bar, displacing the heading and everything under it.
+     * Backs `Card.announcements.has_any`, which has two jobs (contract §3.2
+     * `announcements.has_any`, v1.308):
+     *   1. reserve the announcements section's height before the client's
+     *      rotator read resolves, so the section does not insert itself late
+     *      and displace everything under it;
+     *   2. let a client skip the rotator read when it is false. The frontend
+     *      skips it for visitors.
      *
      * ⚠ It goes through `publicPage()` rather than composing its own
      * predicate, and it must stay that way. This builder's own docblock says
@@ -255,7 +258,9 @@ final class AnnouncementRepository
      * of them ends up missing a predicate." Because this is the SAME path
      * `rotator()` takes, differing only in `limit`, it cannot answer true
      * where the rotator would return nothing — agreement is structural, not
-     * something a test has to keep chasing.
+     * something a test has to keep chasing. That matters more since job 2:
+     * this answer now decides whether a visitor fetches the announcements at
+     * all, so a wrong false hides them rather than shifting the layout.
      *
      * Bounded (§4): `limit = 1`, so `publicPage()` fetches 2 rows at most.
      *
