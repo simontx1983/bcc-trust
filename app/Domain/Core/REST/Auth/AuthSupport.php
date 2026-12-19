@@ -439,7 +439,8 @@ final class AuthSupport
      * other links still out stop working once the address is proven, and by
      * every credential rotation: a completed password reset, the signed-in
      * password change, "sign out everywhere" and a password set by staff
-     * (see voidVerifyLinks() and voidEmailProofs()).
+     * (see voidVerifyLinks(), voidEmailProofs() and
+     * voidEmailProofsAfterRotation()).
      */
     public const META_VERIFY_LINK_GEN = 'bcc_verify_link_gen';
 
@@ -824,10 +825,10 @@ final class AuthSupport
      * Void every verify link mailed to $userId so far (see storeVerifyToken).
      *
      * Called when the address is proven (finalizeVerification), when it is
-     * no longer proven (revokeEmailVerification), by the app's reset route
-     * before its password write, and through voidEmailProofs() by every
-     * credential rotation: a verify link signs its account in, so like the
-     * bearer tokens it must not outlive one.
+     * no longer proven (revokeEmailVerification), and through
+     * voidEmailProofs() / voidEmailProofsAfterRotation() by every credential
+     * rotation: a verify link signs its account in, so like the bearer
+     * tokens it must not outlive one.
      *
      * The current generation comes from a guarded read. When it cannot be
      * read, the generation jumps to a value no link can have recorded (the
@@ -855,26 +856,29 @@ final class AuthSupport
 
     /**
      * A credential rotation ends every emailed sign-in proof of the account:
-     * every verify link mailed so far is voided, then the pending email code
+     * every verify link mailed so far is voided, and the pending email code
      * is burned. Each one completes a verification, which signs the account
      * in, so neither may outlive a rotation (the caller revokes the bearer
-     * tokens).
+     * tokens). Two forms:
      *
-     * Called by every completed password reset
-     * (UserLifecycleService::onPasswordReset: core's reset form, PeepSo's
-     * reset page, and the app's route, whose reset_password() call reaches
-     * it), the signed-in password change, "sign out everywhere", and a
-     * password set by staff (UserLifecycleService::onProfileUpdate).
+     *   - this one, for a rotation that can still be REFUSED (the signed-in
+     *     password change, and the app's reset route, before their password
+     *     writes): the code is burned only once the links are void, so a
+     *     void that did not land changes nothing and the caller answers "try
+     *     again". A refused request rotates nothing, so the code has nothing
+     *     to outlive; the retry burns it.
+     *   - voidEmailProofsAfterRotation(), for a rotation that already
+     *     happened.
      *
      * An account still waiting on its email confirmation loses its pending
      * link and code WITHOUT being confirmed; the member asks for a new one,
      * which goes to the same inbox.
      *
-     * The code is burned only once the links are void, so a void that did
-     * not land changes nothing: the caller can answer "try again".
-     *
      * @return bool false when the link void did not land: the links and the
-     *              code still work.
+     *              code still work. A code that could not be burned after
+     *              the links were voided is logged (burnEmailOtp()) and does
+     *              not make this false: the links are void, so the caller
+     *              goes on.
      */
     public static function voidEmailProofs(int $userId): bool
     {
@@ -883,6 +887,27 @@ final class AuthSupport
         }
         self::burnEmailOtp($userId);
         return true;
+    }
+
+    /**
+     * voidEmailProofs() for a rotation that already happened and can no
+     * longer be refused: every completed password reset
+     * (UserLifecycleService::onPasswordReset: core's reset form, PeepSo's
+     * reset page, and the app's route, whose reset_password() call reaches
+     * it), a password set by staff (UserLifecycleService::onProfileUpdate),
+     * and "sign out everywhere". The link void and the code burn are each
+     * attempted whatever the other's result: neither may outlive the
+     * rotation, so a failed void still burns the code.
+     *
+     * @return bool false when the link void did not land: the links still
+     *              work (the caller logs it). A code that could not be
+     *              burned is logged by burnEmailOtp().
+     */
+    public static function voidEmailProofsAfterRotation(int $userId): bool
+    {
+        $voided = self::voidVerifyLinks($userId);
+        self::burnEmailOtp($userId);
+        return $voided;
     }
 
     /**
@@ -1115,10 +1140,26 @@ final class AuthSupport
         return substr(hash('sha256', $stored), 0, 32);
     }
 
-    /** Burn the user's pending email-verification code (the emailed link stays valid). */
-    public static function burnEmailOtp(int $userId): void
+    /**
+     * Burn the user's pending email-verification code (the emailed link stays
+     * valid).
+     *
+     * delete_transient() also answers false when there was nothing to delete,
+     * so a false answer is checked by reading the code back: only a code
+     * still there is a failed burn. That is logged with the user id only.
+     *
+     * @return bool false when the code is still there after the delete.
+     */
+    public static function burnEmailOtp(int $userId): bool
     {
-        delete_transient('bcc_otp_' . (string) $userId);
+        $key = 'bcc_otp_' . (string) $userId;
+        if (delete_transient($key) || get_transient($key) === false) {
+            return true;
+        }
+        Logger::warning('[bcc-trust] pending email code not burned; it still works until it expires', [
+            'user_id' => $userId,
+        ]);
+        return false;
     }
 
     /**

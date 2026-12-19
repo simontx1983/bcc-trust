@@ -21,10 +21,14 @@ use PHPUnit\Framework\TestCase;
  * Pinned here against the REAL routes:
  *   - PATCH /me/account/password voids FIRST, before the revoke and the
  *     password write, so a void that did not land answers the existing 503
- *     with nothing changed, and the retry works;
+ *     with nothing changed (the code kept), and the retry works;
+ *   - POST /auth/reset-password does the same before its password write;
  *   - POST /auth/logout-everywhere voids beside its revoke; a void that did
- *     not land is logged, and the route answers as before;
- *   - a refused request (throttled, wrong password) voids and burns nothing.
+ *     not land is logged, the code is burned anyway, and the route answers
+ *     as before;
+ *   - a refused request (throttled, wrong password) voids and burns nothing;
+ *   - a code still there after its delete is logged (user id only), and
+ *     "nothing to delete" is no failure.
  * And the guarded generation read behind it (bcc-core UserMetaRepository,
  * here its unit double):
  *   - a generation that cannot be read is not taken as 0: the void jumps to
@@ -37,7 +41,9 @@ use PHPUnit\Framework\TestCase;
  * AccountWalletConfirmTest.
  *
  * ## Isolation
- * Subprocess-only; setUp() loads tests/Stubs/pending-email-stubs.php, then
+ * Subprocess-only; setUp() loads tests/Stubs/pending-email-stubs.php (for a
+ * `testTheResetRoute…` test, handle-rename-identity-stubs.php instead, as
+ * PendingEmailSignupTest does), then
  * tests/Stubs/account-prehijack-stubs.php and breached-password-stubs.php,
  * as PushSubscriptionsOnRevokeAllTest does.
  */
@@ -53,12 +59,22 @@ final class RotationVoidsEmailProofsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        require_once __DIR__ . '/../Stubs/pending-email-stubs.php';
+        if (str_starts_with($this->name(), 'testTheResetRoute')) {
+            // POST /auth/reset-password runs over the world PendingEmailSignupTest
+            // builds for it (check_password_reset_key, reset_password, …).
+            require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
+        } else {
+            require_once __DIR__ . '/../Stubs/pending-email-stubs.php';
+        }
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
         require_once __DIR__ . '/../Stubs/breached-password-stubs.php';
+        $GLOBALS['__bcc_hibp'] = ['calls' => [], 'metrics' => [], 'logs' => []];
         $GLOBALS['__bcc_ph'] = [
             'users'        => [self::USER => ['email' => self::EMAIL, 'login' => 'u81', 'display' => 'U81']],
-            'meta'         => [self::USER => ['bcc_handle' => 'handle81']],
+            // A confirmed account: the reset route's own confirmation of a
+            // pending sign-up (which burns the code too) stays out of the way.
+            'meta'         => [self::USER => ['bcc_handle' => 'handle81', AuthSupport::META_EMAIL_VERIFIED => '1']],
+            'reset_keys'   => [],
             // A pending email code for the member, and one for another
             // account that no rotation here may touch.
             'transients'   => ['bcc_otp_' . self::USER => 'pending', 'bcc_otp_82' => 'pending'],
@@ -230,11 +246,114 @@ final class RotationVoidsEmailProofsTest extends TestCase
         self::assertSame(200, $res->get_status(), 'the revoke landed: the route answers as before');
         self::assertContains('bcc_token_version', self::updates(), 'the tokens are revoked');
         self::assertContains('sessionsRevokedAll:' . self::USER, $GLOBALS['__bcc_ph']['canary']);
-        self::assertTrue(self::codeStillPending(), 'the code is burned only once the links are void');
+        self::assertFalse(self::codeStillPending(), 'the sign-out already happened: the code is burned even when the link void did not land');
+        self::assertTrue(self::codeStillPending(82));
         self::assertCount(1, $GLOBALS['__bcc_ph']['log_warnings'] ?? []);
         [$message, $context] = $GLOBALS['__bcc_ph']['log_warnings'][0];
-        self::assertStringContainsString('sign out everywhere: email proofs not voided', $message);
+        self::assertStringContainsString('sign out everywhere: verify links not voided', $message);
         self::assertSame(['user_id' => self::USER], $context);
+    }
+
+    public function testSignOutEverywhereLogsACodeThatCouldNotBeBurnedAndStillAnswers(): void
+    {
+        $GLOBALS['__bcc_ph']['delete_transient_fails'] = true;
+
+        $res = self::logoutEverywhere();
+
+        self::assertSame(200, $res->get_status());
+        self::assertSame('1', self::generation(), 'the links are void');
+        self::assertTrue(self::codeStillPending(), 'control: the delete did not land');
+        self::assertSame(
+            [['[bcc-trust] pending email code not burned; it still works until it expires', ['user_id' => self::USER]]],
+            $GLOBALS['__bcc_ph']['log_warnings'] ?? []
+        );
+    }
+
+    // ── burning the code ────────────────────────────────────────────────
+
+    public function testACodeThatCouldNotBeBurnedIsLoggedWithTheUserIdOnly(): void
+    {
+        $GLOBALS['__bcc_ph']['delete_transient_fails'] = true;
+
+        self::assertFalse(AuthSupport::burnEmailOtp(self::USER));
+
+        self::assertTrue(self::codeStillPending());
+        self::assertSame(
+            [['[bcc-trust] pending email code not burned; it still works until it expires', ['user_id' => self::USER]]],
+            $GLOBALS['__bcc_ph']['log_warnings'] ?? []
+        );
+    }
+
+    /** WordPress also answers false when there was nothing to delete: that is no failure. */
+    public function testNoPendingCodeIsNotAFailedBurn(): void
+    {
+        unset($GLOBALS['__bcc_ph']['transients']['bcc_otp_' . self::USER]);
+        $GLOBALS['__bcc_ph']['delete_transient_fails'] = true;
+
+        self::assertTrue(AuthSupport::burnEmailOtp(self::USER));
+        self::assertSame([], $GLOBALS['__bcc_ph']['log_warnings'] ?? []);
+    }
+
+    public function testAPasswordChangeGoesOnWhenOnlyTheCodeCouldNotBeBurned(): void
+    {
+        // The links are void, so the change goes on; the code that is still
+        // there is logged.
+        $GLOBALS['__bcc_ph']['delete_transient_fails'] = true;
+
+        $res = self::changePassword();
+
+        self::assertSame(200, $res->get_status());
+        self::assertSame('a brand new long password', $GLOBALS['__bcc_ph']['passwords'][self::USER] ?? null);
+        self::assertSame('1', self::generation());
+        self::assertSame(
+            [['[bcc-trust] pending email code not burned; it still works until it expires', ['user_id' => self::USER]]],
+            $GLOBALS['__bcc_ph']['log_warnings'] ?? []
+        );
+    }
+
+    // ── POST /auth/reset-password ───────────────────────────────────────
+
+    private static function resetAtTheApp(): \WP_REST_Response
+    {
+        $GLOBALS['__bcc_ph']['reset_keys'][self::USER] = 'k-' . self::USER;
+        return (new \BCC\Trust\Core\REST\Auth\PasswordAuthController())->resetPassword(new \WP_REST_Request([
+            'key'      => 'k-' . self::USER,
+            'login'    => 'u81',
+            'password' => 'a brand new long password',
+        ]));
+    }
+
+    /**
+     * The route itself ends the emailed proofs before its password write
+     * (reset_password() here fires no hook, so nothing else burns the code).
+     */
+    public function testTheResetRouteItselfVoidsTheLinksAndBurnsTheCode(): void
+    {
+        $link = self::mailVerifyLink();
+
+        $res = self::resetAtTheApp();
+
+        self::assertSame(200, $res->get_status());
+        self::assertSame('a brand new long password', $GLOBALS['__bcc_ph']['passwords'][self::USER] ?? null);
+        self::assertSame('1', self::generation());
+        self::assertFalse(self::codeStillPending(), 'the route burns the code, not only the hook after it');
+        self::assertTrue(self::codeStillPending(82));
+        self::assertNull(AuthSupport::consumeVerifyToken($link));
+    }
+
+    public function testTheResetRouteWhoseVoidDidNotLandKeepsTheCodeAndThePassword(): void
+    {
+        $GLOBALS['__bcc_ph']['passwords'][self::USER]  = 'the old password';
+        $GLOBALS['__bcc_ph']['fail_update'][self::GEN] = true;
+
+        $res  = self::resetAtTheApp();
+        $data = $res->get_data();
+
+        self::assertSame(503, $res->get_status());
+        self::assertSame('bcc_unavailable', $data['error']['code'] ?? null);
+        self::assertSame('the old password', $GLOBALS['__bcc_ph']['passwords'][self::USER], 'the password is unchanged');
+        self::assertSame('k-' . self::USER, $GLOBALS['__bcc_ph']['reset_keys'][self::USER] ?? null, 'the key is not spent');
+        self::assertTrue(self::codeStillPending(), 'a refused reset keeps the code: the code is burned only once the links are void');
     }
 
     public function testAThrottledSignOutEverywhereVoidsAndBurnsNothing(): void
@@ -327,6 +446,10 @@ final class RotationVoidsEmailProofsTest extends TestCase
 
         self::assertFalse(AuthSupport::voidVerifyLinks(self::USER));
         self::assertFalse(AuthSupport::voidEmailProofs(self::USER));
-        self::assertTrue(self::codeStillPending(), 'no code burned behind a void that did not land');
+        self::assertTrue(self::codeStillPending(), 'the refusable form burns no code behind a void that did not land');
+
+        // The form for a rotation that already happened burns it anyway.
+        self::assertFalse(AuthSupport::voidEmailProofsAfterRotation(self::USER));
+        self::assertFalse(self::codeStillPending());
     }
 }

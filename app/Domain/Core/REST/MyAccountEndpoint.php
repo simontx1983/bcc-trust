@@ -357,7 +357,9 @@ final class MyAccountEndpoint
         // the revoke and the password write: a void that did not land changes
         // nothing, so the answer is the same 503 and the member tries again
         // (a wallet-confirmed change signs a new challenge, as for a failed
-        // revocation below). After the revoke it would already have killed
+        // revocation below). The code is kept then too: a refused change
+        // rotates nothing, so it has nothing to outlive, and the retry
+        // burns it. After the revoke it would already have killed
         // the caller's own token, with no fresh one to hand back.
         if (!\BCC\Trust\Core\REST\Auth\AuthSupport::voidEmailProofs($userId)) {
             return \BCC\Trust\Core\Support\BearerAuth::unavailableResponse(self::PASSWORD_UNAVAILABLE_MESSAGE);

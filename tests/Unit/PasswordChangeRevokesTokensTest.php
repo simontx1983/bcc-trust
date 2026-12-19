@@ -24,10 +24,11 @@ use WP_User;
  * bcc_token_version via JwtToken::revokeAllForUser().
  *
  * Both hooks also end every emailed sign-in proof mailed before the new
- * password (AuthSupport::voidEmailProofs(): a bumped verify-link generation,
- * then the pending email code burned), and a void that did not land is
- * logged while the tokens are still revoked. A non-password profile edit
- * does neither. That a bumped generation kills the older links is pinned in
+ * password (AuthSupport::voidEmailProofsAfterRotation(): a bumped
+ * verify-link generation, and the pending email code burned even when that
+ * bump did not land), and a void that did not land is logged while the
+ * tokens are still revoked. A non-password profile edit does neither.
+ * That a bumped generation kills the older links is pinned in
  * OutOfBandEmailChangeTest; the in-app change and "sign out everywhere" in
  * RotationVoidsEmailProofsTest.
  *
@@ -149,10 +150,11 @@ final class PasswordChangeRevokesTokensTest extends TestCase
 
         self::assertSame(1, $this->tokenVersion(7), 'a failed void must not stop the token revoke');
         self::assertNull($this->verifyLinkGeneration(7), 'the generation write did not land');
-        self::assertTrue(self::codeStillPending(7), 'the code is burned only once the links are void');
+        self::assertFalse(self::codeStillPending(7), 'the reset already happened: the code is burned even when the link void did not land');
+        self::assertTrue(self::codeStillPending(8));
         self::assertCount(1, $GLOBALS['__bcc_log_warnings']);
         [$message, $context] = $GLOBALS['__bcc_log_warnings'][0];
-        self::assertStringContainsString('password reset: email proofs not voided', $message);
+        self::assertStringContainsString('password reset: verify links not voided', $message);
         self::assertSame(['user_id' => 7], $context);
     }
 
@@ -185,10 +187,10 @@ final class PasswordChangeRevokesTokensTest extends TestCase
         $this->service()->onProfileUpdate(7, $this->user(7, 'hash-BEFORE'));
 
         self::assertSame(1, $this->tokenVersion(7), 'a failed void must not stop the token revoke');
-        self::assertTrue(self::codeStillPending(7));
+        self::assertFalse(self::codeStillPending(7), 'the password is already set: the code is burned even when the link void did not land');
         self::assertCount(1, $GLOBALS['__bcc_log_warnings']);
         [$message, $context] = $GLOBALS['__bcc_log_warnings'][0];
-        self::assertStringContainsString('password set outside the app: email proofs not voided', $message);
+        self::assertStringContainsString('password set outside the app: verify links not voided', $message);
         self::assertSame(['user_id' => 7], $context);
     }
 

@@ -57,9 +57,12 @@ class UserLifecycleService
         // JWT revocation on credential change outside the BCC REST
         // endpoints (audit H-2 residual). WP core reset_password() fires
         // after_password_reset — this also covers PeepSo's own
-        // reset-password shortcode, which calls reset_password(). The
-        // wp-admin / PeepSo-profile password-CHANGE path is handled by the
-        // hash diff in onProfileUpdate below.
+        // reset-password shortcode, which calls reset_password(). A password
+        // set through wp_update_user() (wp-admin user edit, wp-cli) is caught
+        // by the hash diff in onProfileUpdate below. PeepSo's own profile
+        // page is NOT: it calls wp_set_password() before wp_update_user(),
+        // so the diff sees no change there. A planned follow-up (PR-B2)
+        // acts on the wp_set_password action instead.
         add_action('after_password_reset', [$this, 'onPasswordReset'], 10, 1);
         // F-253: wp_set_password() — the in-app change and core
         // reset_password() both go through it — means the member now knows
@@ -110,8 +113,11 @@ class UserLifecycleService
         // hash — bumping the token version unconditionally would log the
         // user out of the frontend on any profile edit. This closes the
         // path where a password changes OUTSIDE the BCC REST endpoints
-        // (wp-admin user edit, PeepSo profile shortcode), which those
-        // endpoints' point-wise revokes don't cover.
+        // through wp_update_user() (wp-admin user edit, wp-cli), which those
+        // endpoints' point-wise revokes don't cover. It does NOT catch
+        // PeepSo's profile page, which writes the password with
+        // wp_set_password() first, so the stored hash already matches here
+        // (planned follow-up PR-B2: the wp_set_password action).
         if ($oldUserData instanceof \WP_User) {
             $fresh = get_userdata($userId);
             if ($fresh instanceof \WP_User
@@ -172,8 +178,8 @@ class UserLifecycleService
      * WP's own reset flow AND PeepSo's reset-password shortcode. Revoke
      * every bearer JWT so a token stolen before the reset can't outlive it,
      * then end every emailed sign-in proof mailed before it (the verify links
-     * and the pending email code, AuthSupport::voidEmailProofs()): each one
-     * signs its account in, so none may outlive a reset either.
+     * and the pending email code, AuthSupport::voidEmailProofsAfterRotation()):
+     * each one signs its account in, so none may outlive a reset either.
      * WP passes ($user, $new_pass); only the user is needed.
      *
      * An account still waiting on its email confirmation loses its pending
@@ -182,12 +188,13 @@ class UserLifecycleService
      * which goes to the same inbox.
      *
      * The app's own POST /auth/reset-password also calls reset_password(),
-     * after it has already revoked the tokens and voided the links (before
-     * its password write, where a failure can still be refused). This hook
-     * covers a reset finished anywhere else; on the app's path the second
-     * bump is harmless. Here the password is already written, so nothing can
-     * be refused: a void that did not land is logged, and the tokens are
-     * revoked either way.
+     * after it has already revoked the tokens and ended the emailed proofs
+     * (before its password write, where a failure can still be refused).
+     * This hook covers a reset finished anywhere else; on the app's path the
+     * second bump and burn are harmless. Here the password is already
+     * written, so nothing can be refused: the code is burned even when the
+     * link void did not land, a void that did not land is logged, and the
+     * tokens are revoked either way.
      *
      * @param \WP_User|mixed $user
      */
@@ -205,13 +212,15 @@ class UserLifecycleService
 
     /**
      * End $userId's emailed sign-in proofs after a password was already
-     * written (AuthSupport::voidEmailProofs()). Nothing can be refused at that
-     * point, so a void that did not land is logged, with the user id only.
+     * written (AuthSupport::voidEmailProofsAfterRotation(): the code is burned
+     * whatever the link void's result). Nothing can be refused at that point,
+     * so a void that did not land is logged, with the user id only; a code
+     * that could not be burned is logged by AuthSupport::burnEmailOtp().
      */
     private static function voidEmailProofsOrWarn(int $userId, string $what): void
     {
-        if (!AuthSupport::voidEmailProofs($userId)) {
-            \BCC\Core\Log\Logger::warning('[bcc-trust] ' . $what . ': email proofs not voided; the verify links and the pending code mailed before it still work', [
+        if (!AuthSupport::voidEmailProofsAfterRotation($userId)) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] ' . $what . ': verify links not voided; links mailed before it still work', [
                 'user_id' => $userId,
             ]);
         }

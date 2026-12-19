@@ -909,12 +909,15 @@ final class PasswordAuthController
             return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
         }
 
-        // And every verify link mailed before the reset: a link signs its
-        // account in (finalizeVerification), so like the bearer tokens above
-        // it must not outlive the reset. An unverified account asks for a new
-        // one, which goes to the same inbox. Before the password write too:
-        // a void that did not land answers the same 503 with nothing changed.
-        if (!AuthSupport::voidVerifyLinks($userId)) {
+        // And every emailed sign-in proof mailed before the reset (the verify
+        // links, then the pending email code: AuthSupport::voidEmailProofs()):
+        // each one signs its account in (finalizeVerification), so like the
+        // bearer tokens above it must not outlive the reset. An unverified
+        // account asks for a new link, which goes to the same inbox. Before
+        // the password write too: a void that did not land answers the same
+        // 503, and the code is burned only once the links are void, so
+        // nothing else changed.
+        if (!AuthSupport::voidEmailProofs($userId)) {
             return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
         }
 
