@@ -73,6 +73,30 @@ namespace BCC\Trust\Core\Support\Tests {
         protected function setUp(): void
         {
             MetaStore::$tv = [];
+            self::clearCutOff();
+        }
+
+        protected function tearDown(): void
+        {
+            self::clearCutOff();
+        }
+
+        /** S2: the stand-in's site-wide cut-off and its switches (shared process). */
+        private static function clearCutOff(): void
+        {
+            unset(
+                $GLOBALS['__bcc_token_state']['cut_off'],
+                $GLOBALS['__bcc_token_state']['cut_off_write_fails'],
+                $GLOBALS['__bcc_token_state']['cut_off_write_lost']
+            );
+        }
+
+        /** @return array<string, mixed> */
+        private static function payloadOf(string $token): array
+        {
+            $result = JwtToken::decode($token);
+            self::assertTrue($result['ok'], 'the token decodes before the cut-off');
+            return $result['payload'];
         }
 
         // ── base64url + forging helpers ─────────────────────────────────────
@@ -258,6 +282,90 @@ namespace BCC\Trust\Core\Support\Tests {
 
             // A token minted AFTER the bump carries tv=1 and verifies again.
             self::assertTrue(JwtToken::decode(JwtToken::encode(self::UID, 'tester'))['ok']);
+        }
+
+        // ── S2: the site-wide session cut-off ───────────────────────────────
+
+        public function testATokenIssuedBeforeTheCutOffIsRefused(): void
+        {
+            $token = JwtToken::encode(self::UID, 'tester');
+            $iat   = (int) self::payloadOf($token)['iat'];
+
+            $GLOBALS['__bcc_token_state']['cut_off'] = $iat + 10;
+
+            self::assertSame(['ok' => false, 'error' => JwtToken::ERR_CUT_OFF], JwtToken::decode($token));
+        }
+
+        /** The boundary: a token minted in the very second of the cut-off is refused too. */
+        public function testATokenIssuedInTheCutOffSecondIsRefusedAndOneAfterIsNot(): void
+        {
+            $token = JwtToken::encode(self::UID, 'tester');
+            $iat   = (int) self::payloadOf($token)['iat'];
+
+            $GLOBALS['__bcc_token_state']['cut_off'] = $iat;
+            self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decode($token)['error'] ?? null);
+
+            $GLOBALS['__bcc_token_state']['cut_off'] = $iat - 1;
+            self::assertTrue(JwtToken::decode($token)['ok']);
+        }
+
+        /** 0 is "no cut-off": even a token without an issue time is not refused by it. */
+        public function testNoCutOffRefusesNothing(): void
+        {
+            $token = JwtToken::encode(self::UID, 'tester', ['iat' => 0]);
+
+            self::assertTrue(JwtToken::decode($token)['ok']);
+
+            $GLOBALS['__bcc_token_state']['cut_off'] = 5;
+            self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decode($token)['error'] ?? null);
+        }
+
+        /** The refresh path shares the check: a cut-off token can't be re-minted. */
+        public function testACutOffTokenCannotBeRefreshed(): void
+        {
+            $token = JwtToken::encode(self::UID, 'tester');
+            $GLOBALS['__bcc_token_state']['cut_off'] = (int) self::payloadOf($token)['iat'];
+
+            self::assertSame(['ok' => false, 'error' => JwtToken::ERR_CUT_OFF], JwtToken::decodeForRefresh($token));
+        }
+
+        /**
+         * A revoked token still says REVOKED (with its user id) when it is also
+         * before the cut-off: /auth/refresh's suspension notice (F-305) keys
+         * on it.
+         */
+        public function testARevokedTokenStillAnswersRevokedUnderACutOff(): void
+        {
+            $token = JwtToken::encode(self::UID, 'tester');
+            $GLOBALS['__bcc_token_state']['cut_off'] = (int) self::payloadOf($token)['iat'];
+            JwtToken::revokeAllForUser(self::UID);
+
+            self::assertSame(['ok' => false, 'error' => JwtToken::ERR_REVOKED, 'user_id' => self::UID], JwtToken::decode($token));
+        }
+
+        public function testCutOffAllSessionsRefusesEveryTokenIssuedUpToNow(): void
+        {
+            $before = JwtToken::encode(self::UID, 'tester');
+            $other  = JwtToken::encode(self::UID + 1, 'other');
+
+            $inForce = JwtToken::cutOffAllSessions();
+
+            self::assertIsInt($inForce);
+            self::assertGreaterThanOrEqual(time() - 1, $inForce);
+            self::assertSame($inForce, JwtToken::sessionCutOff());
+            self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decode($before)['error'] ?? null);
+            self::assertSame(JwtToken::ERR_CUT_OFF, JwtToken::decode($other)['error'] ?? null);
+            // A sign-in after it is not touched.
+            self::assertTrue(JwtToken::decode(JwtToken::encode(self::UID, 'tester', ['iat' => $inForce + 1]))['ok']);
+        }
+
+        /** It writes the server's now, and a later cut-off already in force stays. */
+        public function testCutOffAllSessionsNeverLowersTheCutOff(): void
+        {
+            $later = time() + 3600;
+            $GLOBALS['__bcc_token_state']['cut_off'] = $later;
+
+            self::assertSame($later, JwtToken::cutOffAllSessions());
         }
     }
 }

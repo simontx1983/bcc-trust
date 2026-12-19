@@ -20,6 +20,16 @@ if (!defined('ABSPATH')) {
     define('ABSPATH', __DIR__ . '/');
 }
 
+// S2: JwtToken mints and trusts tokens only while AUTH_KEY and AUTH_SALT are
+// proper wp-config constants (SessionKeys). Throwaway test values, distinct
+// from each other and from WordPress's placeholder; guarded, so a suite that
+// defines its own first keeps them. SessionKeysTest covers the rule itself.
+foreach (['AUTH_KEY' => 'bcc-unit-test-auth-key-throwaway', 'AUTH_SALT' => 'bcc-unit-test-auth-salt-throwaway'] as $name => $value) {
+    if (!defined($name)) {
+        define($name, $value);
+    }
+}
+
 // The real configuration modules (trust-weights, scoring, tiers, ranks,
 // limits, stoke, attestation, ...) — pure defines, WP-free, the same file
 // production requires from bcc-trust.php. Loaded before any test file so a
