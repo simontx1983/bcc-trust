@@ -18,13 +18,16 @@
  *   - admins:              user ids holding manage_options;
  *   - audit_fails:         logChecked() answers null;
  *   - sessions_survive:    destroy_all_for_all_users() deletes nothing;
- *   - app_password_fails:  user ids whose delete answers a WP_Error.
+ *   - app_password_fails:  user ids whose delete answers a WP_Error;
+ *   - app_password_survive: user ids whose delete answers a count but
+ *                          leaves the list (a write that did not land).
  *
  * SessionsWpdb wraps the token-state double (tests/Stubs/
  * token-state-wpdb-stubs.php: usermeta, the cut-off option) and adds the
  * push-subscriptions table as a row count, with its own switches
- * ($pushCountFails, $pushDeleteFailsAt = the 1-based batch that fails) and
- * an $afterQuery hook.
+ * ($pushCountFails, $pushDeleteFailsAt = the 1-based batch that fails,
+ * $pushArrivesAfterDelete = rows a device registers once a delete has run)
+ * and an $afterQuery hook.
  */
 
 declare(strict_types=1);
@@ -96,13 +99,16 @@ namespace {
                 if (in_array($userId, $GLOBALS['__bcc_s2']['app_password_fails'] ?? [], true)) {
                     return new \WP_Error('db_error', 'Could not delete application passwords.');
                 }
-                $db    = $GLOBALS['wpdb']->inner;
-                $count = 0;
+                $db      = $GLOBALS['wpdb']->inner;
+                $count   = 0;
+                $survive = in_array($userId, $GLOBALS['__bcc_s2']['app_password_survive'] ?? [], true);
                 foreach ($db->rows as $i => $row) {
                     if ($row['user_id'] === $userId && $row['meta_key'] === '_application_passwords') {
                         $list  = maybe_unserialize((string) $row['meta_value']);
                         $count = is_array($list) ? count($list) : 0;
-                        $db->rows[$i]['meta_value'] = serialize([]);
+                        if (!$survive) {
+                            $db->rows[$i]['meta_value'] = serialize([]);
+                        }
                     }
                 }
                 return $count;
@@ -142,6 +148,7 @@ namespace {
             public int $push = 0;
             public bool $pushCountFails = false;
             public int $pushDeleteFailsAt = 0;
+            public int $pushArrivesAfterDelete = 0;
             private int $pushBatches = 0;
             /**
              * Runs after each usermeta / options statement with its SQL:
@@ -204,6 +211,11 @@ namespace {
                     }
                     $deleted     = min($this->push, (int) $m[1]);
                     $this->push -= $deleted;
+                    if ($deleted < (int) $m[1]) {
+                        // The last batch: a device registers just after it.
+                        $this->push += $this->pushArrivesAfterDelete;
+                        $this->pushArrivesAfterDelete = 0;
+                    }
                     return $deleted;
                 }
                 throw new \LogicException('SessionsWpdb: unrecognised push statement: ' . $sql);

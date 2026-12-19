@@ -346,6 +346,28 @@ final class SessionsRevokeAllCommandTest extends TestCase
         self::assertSame(0, $this->db->push, 'the later steps still ran');
     }
 
+    /** A delete that answered but left the list is caught by the count after it. */
+    public function testPasswordsThatSurviveAreReported(): void
+    {
+        $GLOBALS['__bcc_s2']['app_password_survive'] = [self::HOLDER];
+
+        self::assertSame(ApplyGuard::EXIT_FAILED, $this->apply());
+        self::assertSame(['application-passwords'], self::auditMeta()['failed_steps']);
+        self::assertSame(0, $this->db->push, 'the later steps still ran');
+    }
+
+    /** A device registering during the run is caught by the count after the delete. */
+    public function testADeviceRegisteringDuringTheRunIsReported(): void
+    {
+        $this->db->pushArrivesAfterDelete = 1;
+
+        self::assertSame(ApplyGuard::EXIT_FAILED, $this->apply());
+        $meta = self::auditMeta();
+        self::assertSame(['push-subscriptions'], $meta['failed_steps']);
+        self::assertSame(3, $meta['push_deleted']);
+        self::assertSame(1, $this->db->push);
+    }
+
     /** Application passwords go a batch of members at a time, each member once. */
     public function testApplicationPasswordsAreDeletedInBatches(): void
     {
