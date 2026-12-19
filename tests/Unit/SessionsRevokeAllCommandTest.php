@@ -363,6 +363,26 @@ final class SessionsRevokeAllCommandTest extends TestCase
         self::assertSame(SessionsCommand::APP_PASSWORD_BATCH + 23, self::auditMeta()['app_passwords_deleted']);
     }
 
+    /**
+     * A member whose delete fails keeps a list, so the next batch's read
+     * would return them again: the keyset (user id above the last one seen)
+     * visits each member once.
+     */
+    public function testAMemberWhoseDeleteFailsIsVisitedOnce(): void
+    {
+        for ($id = 100; $id < 100 + SessionsCommand::APP_PASSWORD_BATCH + 20; $id++) {
+            $this->db->inner->put($id, '_application_passwords', [['uuid' => 'x' . $id]]);
+        }
+        $GLOBALS['__bcc_s2']['app_password_fails'] = [100];
+
+        self::assertSame(ApplyGuard::EXIT_FAILED, $this->apply());
+
+        $visited = array_values(preg_grep('/^application-passwords:/', self::steps()) ?: []);
+        self::assertSame(array_values(array_unique($visited)), $visited);
+        self::assertCount(SessionsCommand::APP_PASSWORD_BATCH + 22, $visited);
+        self::assertSame(['application-passwords'], self::auditMeta()['failed_steps']);
+    }
+
     /** The push delete is batched (1 000 rows a statement) until a short batch. */
     public function testPushSubscriptionsAreDeletedInBatches(): void
     {
