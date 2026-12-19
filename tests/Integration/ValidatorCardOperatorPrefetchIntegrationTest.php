@@ -38,6 +38,7 @@ use PHPUnit\Framework\TestCase;
  *     resolver does not join the chain record, is in scope on the list.
  *  4. A FAILED CLAIM READ grants anything on either path.
  *  5. A PAGE PAST THE RESOLVER'S 100-ID LIMIT reads as unclaimed.
+ *  6. A FAILED VALIDATOR-ROW READ leaves a page validator-backed on the list.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -282,6 +283,44 @@ final class ValidatorCardOperatorPrefetchIntegrationTest extends TestCase
         self::assertGreaterThan($before, $wpdb->injectedFailures, 'control: the fault fired');
         self::assertSame(ClaimRepository::OPERATOR_UNCLAIMED, $live['state']);
         self::assertSame($live, $list, 'the list card denies exactly as the live path does');
+    }
+
+    /**
+     * MUST-NOT-HAPPEN #6: a failed validator-row read can only take operator
+     * flags away. The list card takes "validator-backed" from the batch rows,
+     * so when that read fails the page has no rows and
+     * `decideFromPrefetch()` answers `not_a_validator_page` (pinned in
+     * ValidatorPageOperatorAuthorityTest and by mutation control M9), even
+     * though the claim still resolves to this operator. Nothing is granted.
+     */
+    public function testAFailedValidatorRowReadLeavesThePageNotValidatorBacked(): void
+    {
+        global $wpdb;
+        $this->walletBoundValidator(self::P_WALLET, self::USER_A, self::USER_A);
+        self::assertNotSame(
+            [],
+            ValidatorRepository::findCardRowsByPageIds([self::P_WALLET])[self::P_WALLET] ?? [],
+            'control: the page has rows while the read works'
+        );
+
+        // Both card-row legs (the wallet link, then post_meta for pages the
+        // first leg missed) and nothing else: the admin binding query opens
+        // the same way but selects no chain slug.
+        $wpdb->failQueriesMatching = '/SELECT\s+(?:w|pm)\.post_id AS page_id,\s+v\.id AS validator_id,\s+c\.slug AS chain_slug/';
+        $before = $wpdb->injectedFailures;
+
+        $rows = ValidatorRepository::findCardRowsByPageIds([self::P_WALLET]);
+        self::assertSame(2, $wpdb->injectedFailures - $before, 'control: the fault fired on both legs');
+
+        $operators = self::bundleOperators([self::P_WALLET]);
+        self::assertSame(2, $wpdb->injectedFailures - $before, 'control: the claim read is not faulted');
+
+        self::assertSame([], $rows[self::P_WALLET] ?? [], 'the list reads the page as not validator-backed');
+        self::assertSame(
+            ['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::USER_A],
+            $operators[self::P_WALLET],
+            'the claim still resolves, so the denial comes from the failed row read alone'
+        );
     }
 
     /**

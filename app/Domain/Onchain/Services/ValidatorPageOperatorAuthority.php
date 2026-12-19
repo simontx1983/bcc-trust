@@ -91,7 +91,6 @@ if (!defined('ABSPATH')) {
  * inputs come from, never in what they conclude from them.
  *
  * @package BCC\Trust\Onchain\Services
- * @package BCC\Trust\Onchain\Services
  */
 final class ValidatorPageOperatorAuthority
 {
@@ -165,7 +164,17 @@ final class ValidatorPageOperatorAuthority
      *     (`ValidatorRepository::findCardRowsByPageIds()`) hold a row for
      *     this page. Same two bindings as `findFirstByPageId()`, both joined
      *     to the chain record, so a removed network's page is out of scope
-     *     on both paths. A failed read answers no rows: out of scope, deny.
+     *     on both paths.
+     *     ⚠ A FAILED ROW READ. The live path reads through `runRead()`;
+     *     this batch reads through plain `get_results()`. A failure wpdb
+     *     REPORTS gives no rows here too: out of scope, deny. A SILENT wpdb
+     *     bail (it returns before `flush()`) is the known gap on this path:
+     *     the batch can be handed the previous query's rows. Moving the
+     *     batch to `runRead()` is a planned follow-up ("card rows through
+     *     runRead"); the batch has other callers, so it is its own change.
+     *     Either way the claim rung below still needs THIS viewer to be the
+     *     RESOLVED operator, read through `runRead()`, and the result is
+     *     display-only.
      *   - `$resolution`: this page's entry from
      *     `ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages()`,
      *     the batch form of the resolver `decide()` calls, UNCLAIMED where
