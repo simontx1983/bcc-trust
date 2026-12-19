@@ -346,6 +346,22 @@ final class SessionsRevokeAllCommandTest extends TestCase
         self::assertSame(0, $this->db->push, 'the later steps still ran');
     }
 
+    /**
+     * WordPress said it could not delete, though the count afterwards finds
+     * nothing: the run still reports it (what WordPress answered is not
+     * overruled by a later read).
+     */
+    public function testAnErrorWordPressReportedFailsTheRunEvenWhenTheListIsGone(): void
+    {
+        $GLOBALS['__bcc_s2']['app_password_error_after_write'] = [self::HOLDER];
+
+        self::assertSame(ApplyGuard::EXIT_FAILED, $this->apply());
+        self::assertSame(0, self::holders(TokenStateRepository::APP_PASSWORDS_KEY));
+        $meta = self::auditMeta();
+        self::assertSame(['application-passwords'], $meta['failed_steps']);
+        self::assertSame(2, $meta['app_passwords_deleted'], "only the administrator's two are counted");
+    }
+
     /** A delete that answered but left the list is caught by the count after it. */
     public function testPasswordsThatSurviveAreReported(): void
     {

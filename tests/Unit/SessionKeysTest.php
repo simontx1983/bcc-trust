@@ -136,12 +136,17 @@ final class SessionKeysTest extends TestCase
 
         self::assertSame(['ok' => false, 'error' => JwtToken::ERR_KEYS_UNSAFE], JwtToken::decode($token));
         self::assertSame(['ok' => false, 'error' => JwtToken::ERR_KEYS_UNSAFE], JwtToken::decodeForRefresh($token));
+        // Caught into a variable: PHPUnit's own failure is a RuntimeException
+        // too, so a fail() inside the try would be swallowed.
+        $thrown = null;
         try {
             JwtToken::encode(7, 'member');
-            self::fail('A token was minted with shared signing keys.');
         } catch (\RuntimeException $e) {
-            self::assertStringNotContainsString((string) constant('AUTH_KEY'), $e->getMessage());
+            $thrown = $e;
         }
+        self::assertInstanceOf(\RuntimeException::class, $thrown, 'A token was minted with shared signing keys.');
+        self::assertStringContainsString('No session token issued', $thrown->getMessage());
+        self::assertStringNotContainsString((string) constant('AUTH_KEY'), $thrown->getMessage());
 
         $logged = $GLOBALS['__bcc_s2']['log'];
         self::assertCount(1, $logged, 'once per request');

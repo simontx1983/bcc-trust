@@ -20,7 +20,9 @@
  *   - sessions_survive:    destroy_all_for_all_users() deletes nothing;
  *   - app_password_fails:  user ids whose delete answers a WP_Error;
  *   - app_password_survive: user ids whose delete answers a count but
- *                          leaves the list (a write that did not land).
+ *                          leaves the list (a write that did not land);
+ *   - app_password_error_after_write: user ids whose list is emptied but
+ *                          whose delete still answers a WP_Error.
  *
  * SessionsWpdb wraps the token-state double (tests/Stubs/
  * token-state-wpdb-stubs.php: usermeta, the cut-off option) and adds the
@@ -99,6 +101,7 @@ namespace {
                 if (in_array($userId, $GLOBALS['__bcc_s2']['app_password_fails'] ?? [], true)) {
                     return new \WP_Error('db_error', 'Could not delete application passwords.');
                 }
+                $errorAfterWrite = in_array($userId, $GLOBALS['__bcc_s2']['app_password_error_after_write'] ?? [], true);
                 $db      = $GLOBALS['wpdb']->inner;
                 $count   = 0;
                 $survive = in_array($userId, $GLOBALS['__bcc_s2']['app_password_survive'] ?? [], true);
@@ -111,7 +114,7 @@ namespace {
                         }
                     }
                 }
-                return $count;
+                return $errorAfterWrite ? new \WP_Error('db_error', 'Could not delete application passwords.') : $count;
             }
         }
     }
