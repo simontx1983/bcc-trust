@@ -62,6 +62,12 @@ final class LoginCaptchaStepUpTest extends TestCase
         // Before the stubs: account-prehijack-stubs.php defines its own
         // frontend origin when none is set.
         define('BCC_FRONTEND_ORIGIN', self::ORIGINS);
+        // S2: the Turnstile secret comes from the wp-config constant only.
+        // Each test runs in its own process, so it is defined per test; the
+        // two cases below test it missing.
+        if (!in_array($this->name(), ['testOffWithoutBothKeys', 'testASecretStoredOnlyAsAnOptionIsIgnored'], true)) {
+            define('BCC_TURNSTILE_SECRET_KEY', 'secret-test');
+        }
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
         require_once __DIR__ . '/../Stubs/login-captcha-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
@@ -73,7 +79,7 @@ final class LoginCaptchaStepUpTest extends TestCase
             'transients'        => [],
             'mail'              => [],
             'actions'           => [],
-            'options'           => ['bcc_turnstile_site_key' => 'site-key-test', 'bcc_turnstile_secret_key' => 'secret-test'],
+            'options'           => ['bcc_turnstile_site_key' => 'site-key-test'],
             'current_user'      => 0,
             'throttle_counting' => true,
             'client_ip'         => self::IP,
@@ -144,13 +150,28 @@ final class LoginCaptchaStepUpTest extends TestCase
 
     public function testOffWithoutBothKeys(): void
     {
-        unset($GLOBALS['__bcc_ph']['options']['bcc_turnstile_secret_key']);
         self::failTimes('alice', 15);
 
         self::assertSame(401, self::login('alice', 'still-wrong')[0], 'never a captcha');
         self::assertSame([], $GLOBALS['__bcc_cap']['posts']);
         self::assertSame([], preg_grep('/^bcc_login_stepup_/', array_keys($GLOBALS['__bcc_ph']['transients'])), 'no step-up state written');
         self::assertSame([], preg_grep('/^bcc_login_fail_/', array_keys($GLOBALS['__bcc_ph']['throttle_hits'] ?? [])), 'no failure counters either');
+    }
+
+    /**
+     * S2: a secret stored as an option (in the database, where any copy of
+     * it carries it) is never used: without the constant the step-up stays
+     * off, and nothing is sent to Turnstile.
+     */
+    public function testASecretStoredOnlyAsAnOptionIsIgnored(): void
+    {
+        $GLOBALS['__bcc_ph']['options']['bcc_turnstile_secret_key'] = 'secret-in-the-database';
+        self::reply(true);
+        self::failTimes('alice', 15);
+
+        self::assertSame(401, self::login('alice', 'still-wrong', 'tok')[0], 'never a captcha');
+        self::assertSame([], $GLOBALS['__bcc_cap']['posts'], 'no secret was sent anywhere');
+        self::assertFalse(\BCC\Trust\Core\Security\TurnstileVerifier::isConfigured());
     }
 
     public function testANormalSignInNeverSeesACaptcha(): void

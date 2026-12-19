@@ -36,6 +36,15 @@
  * MySQL's affected-row counts, and throws on any other write. putNull()
  * stores a SQL-NULL value; $beforeWrite runs before each write (another
  * request writing in between); writeVerbs() lists the writes run.
+ *
+ * S2: it also holds wp_options rows ($optionValues, $optionAutoload) and
+ * answers TokenStateRepository's site-wide cut-off: the token-state SELECT's
+ * UNION ALL half, readCutOff()'s SELECT and raiseCutOff()'s INSERT … ON
+ * DUPLICATE KEY UPDATE GREATEST(…). A stored option value is read the way
+ * the repository's SQL reads it (castSigned(): 1 to 18 digits and nothing
+ * else, else 0); the integration test pins the real SQL. And the two
+ * sign-in-holder reads: COUNT(DISTINCT user_id) and the keyset-paged
+ * DISTINCT user_id list.
  */
 
 declare(strict_types=1);
@@ -101,6 +110,12 @@ namespace {
         final class TokenStateWpdb
         {
             public string $usermeta = 'wp_usermeta';
+            public string $options = 'wp_options';
+            public string $prefix = 'wp_';
+            /** @var array<string, string> S2: wp_options rows, option_name => stored text */
+            public array $optionValues = [];
+            /** @var array<string, string> S2: option_name => autoload */
+            public array $optionAutoload = [];
             public string $last_error = '';
             /** @var mixed */
             public $last_result = [];
@@ -181,8 +196,43 @@ namespace {
                 // flush(), as core's query() does before running a query.
                 $this->last_error = '';
 
+                if (preg_match('/^\s*INSERT INTO ' . preg_quote($this->options, '/') . '\b/', $sql) === 1) {
+                    return $this->upsertOption($sql);
+                }
                 if (preg_match('/^\s*(INSERT|UPDATE|DELETE)\b/', $sql, $verb) === 1) {
                     return $this->write(strtoupper($verb[1]), $sql);
+                }
+
+                $flat = (string) preg_replace('/\s+/', ' ', $sql);
+
+                // S2: readCutOff()'s own SELECT.
+                if (str_contains($flat, ' AS cut_off FROM ' . $this->options)) {
+                    $name = preg_match("/option_name = '([^']*)'/", $flat, $o) === 1 ? $o[1] : '';
+                    $this->last_result = isset($this->optionValues[$name])
+                        ? [(object) ['cut_off' => (string) self::castSigned($this->optionValues[$name])]]
+                        : [];
+                    return $this->answered($mode);
+                }
+
+                // S2: the sign-in-holder reads (COUNT and keyset list).
+                if (preg_match("/FROM {$this->usermeta} WHERE meta_key = '([^']*)' AND meta_value NOT IN \(([^)]*)\)/", $flat, $h) === 1) {
+                    $empty = array_map(static fn(string $x): string => trim($x, " '"), explode(',', $h[2]));
+                    $after = preg_match('/AND user_id > (\d+)/', $flat, $a) === 1 ? (int) $a[1] : 0;
+                    $ids   = [];
+                    foreach ($this->rows as $row) {
+                        if ($row['meta_key'] === $h[1] && !in_array((string) $row['meta_value'], $empty, true) && $row['user_id'] > $after) {
+                            $ids[$row['user_id']] = true;
+                        }
+                    }
+                    $ids = array_keys($ids);
+                    sort($ids);
+                    if (str_contains($flat, 'COUNT(DISTINCT user_id) AS n')) {
+                        $this->last_result = [(object) ['n' => (string) count($ids)]];
+                    } else {
+                        $limit = preg_match('/LIMIT (\d+)/', $flat, $l) === 1 ? (int) $l[1] : PHP_INT_MAX;
+                        $this->last_result = array_map(static fn(int $id): object => (object) ['user_id' => (string) $id], array_slice($ids, 0, $limit));
+                    }
+                    return $this->answered($mode);
                 }
 
                 $userIds = preg_match('/user_id = (\d+)/', $sql, $u) === 1
@@ -209,11 +259,71 @@ namespace {
                     'meta_key'   => $r['meta_key'],
                     'meta_value' => $r['meta_value'],
                 ], $out);
+
+                // S2: the token-state SELECT's second half, its one wp_options
+                // row as (literal key, CAST(value AS SIGNED)).
+                if (str_contains($flat, 'UNION ALL') && preg_match("/FROM {$this->options} WHERE option_name = '([^']*)'/", $flat, $o) === 1
+                    && isset($this->optionValues[$o[1]])
+                ) {
+                    $this->last_result[] = (object) ['meta_key' => $o[1], 'meta_value' => (string) self::castSigned($this->optionValues[$o[1]])];
+                }
+
+                return $this->answered($mode);
+            }
+
+            /** The row count of last_result, with 'error_rows' adding its error. */
+            private function answered(string $mode): int
+            {
                 if ($mode === 'error_rows') {
                     $this->last_error = 'Warning promoted to error';
                 }
+                return is_array($this->last_result) ? count($this->last_result) : 0;
+            }
 
-                return count($out);
+            /** S2: store an option row as WordPress would. */
+            public function putOption(string $name, string $value, string $autoload = 'off'): void
+            {
+                $this->optionValues[$name]   = $value;
+                $this->optionAutoload[$name] = $autoload;
+            }
+
+            /** TokenStateRepository's SQL for a stored cut-off, which the write must use. */
+            private const STORED_VALUE_SQL = "IF(CHAR_LENGTH(option_value) BETWEEN 1 AND 18 AND option_value NOT REGEXP '[^0-9]', CAST(option_value AS SIGNED), 0)";
+
+            /** As TokenStateRepository's STORED_CUT_OFF_SQL: 1 to 18 digits and nothing else, else 0. */
+            public static function castSigned(?string $value): int
+            {
+                return preg_match('/^[0-9]{1,18}$/D', (string) $value) === 1 ? (int) $value : 0;
+            }
+
+            /**
+             * S2: raiseCutOff()'s statement. Creates the row (with its
+             * autoload) or raises it to GREATEST(stored as a number, new),
+             * with MySQL's affected rows: 1 inserted, 2 changed, 0 unchanged.
+             */
+            private function upsertOption(string $sql): int
+            {
+                $this->writes++;
+                if (is_callable($this->beforeWrite)) {
+                    ($this->beforeWrite)($this->writes);
+                }
+                $flat    = (string) preg_replace('/\s+/', ' ', $sql);
+                $pattern = "~^INSERT INTO {$this->options} \(option_name, option_value, autoload\) VALUES \('([^']*)', (-?\d+), '([a-z]+)'\) "
+                    . 'ON DUPLICATE KEY UPDATE option_value = GREATEST\(' . preg_quote(self::STORED_VALUE_SQL, '~') . ', (-?\d+)\)$~';
+                if (preg_match($pattern, trim($flat), $m) !== 1) {
+                    throw new \LogicException('TokenStateWpdb: unrecognised options write: ' . $sql);
+                }
+                [$name, $value, $autoload, $greatest] = [$m[1], (int) $m[2], $m[3], (int) $m[4]];
+                if (!isset($this->optionValues[$name])) {
+                    $this->putOption($name, (string) $value, $autoload);
+                    return 1;
+                }
+                $next = (string) max(self::castSigned($this->optionValues[$name]), $greatest);
+                if ($next === $this->optionValues[$name]) {
+                    return 0;
+                }
+                $this->optionValues[$name] = $next;
+                return 2;
             }
 
             /**
