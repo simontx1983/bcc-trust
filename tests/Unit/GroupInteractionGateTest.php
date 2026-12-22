@@ -490,7 +490,6 @@ final class GroupInteractionGateTest extends TestCase
     {
         $rest = dirname(__DIR__, 2) . '/app/Domain/Core/REST/';
         $expected = [
-            'ReactionsEndpoint.php'   => 2, // set + remove
             'StokeEndpoint.php'       => 2, // add + remove
             'HelpfulMarkEndpoint.php' => 1, // the shared post branch
             // F-346. ONE call site, reached TWICE per request: the repost

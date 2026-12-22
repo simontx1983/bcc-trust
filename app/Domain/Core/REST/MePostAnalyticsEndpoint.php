@@ -65,7 +65,7 @@ final class MePostAnalyticsEndpoint
         register_rest_route(self::ROUTE_NAMESPACE, self::ROUTE_PATH, [
             'methods'  => WP_REST_Server::READABLE,
             'callback' => [new self(), 'handle'],
-            // Auth in-handler (MeProgressionEndpoint / MeFindingAppealEndpoint
+            // Auth in-handler (MeFindingAppealEndpoint
             // pattern) so an anonymous caller gets a clean 401 envelope
             // rather than WordPress's own.
             'permission_callback' => '__return_true',
