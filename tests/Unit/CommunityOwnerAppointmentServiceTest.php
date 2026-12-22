@@ -494,7 +494,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
     }
 
     /**
-     * ⭐ Recorded with the rows that went, and the administrator is told to look again.
+     * ⭐ Recorded with the rows that went, and the administrator is told to look, then try again.
      *
      * @param list<int> $removed
      */
@@ -507,7 +507,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         $result = self::appoint();
 
         self::assertSame([$code, 'unconfirmed'], [$result['error'], $result['data']['reason']]);
-        self::assertStringContainsString('Reload the list and look again', $result['message']);
+        self::assertStringContainsString('Reload the list. If the community is still there, try again.', $result['message']);
         self::assertSame([['admin_community_owner_unconfirmed', 40, ['group_id' => 40, 'owner_id' => 7, 'removed_owner_ids' => $removed], 'group', self::ADMIN]], World::$audits);
         self::assertSame([], self::did('ledger'));
     }
@@ -535,6 +535,24 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame(self::MEMBER, self::appoint()['owner']['user_id']);
         self::assertSame(['ledger:7:40:receive:nobody'], self::did('ledger'));
         self::assertSame('admin_community_owner_appointed', World::$audits[0][0]);
+    }
+
+    /** ⭐ Written, but no read could confirm it: the attempt is recorded, and the next call says it is done. */
+    public function testAfterAnAnswerThatWasNotCertainTheNextCallSaysItIsDone(): void
+    {
+        World::$outcomeLost = true;
+        World::$fails       = ['ownersOrUnknown#3']; // before the password, under the locks, after the write
+
+        $first = self::appoint();
+        self::assertSame(['bcc_unavailable', 'unconfirmed'], [$first['error'], $first['data']['reason']]);
+        self::assertStringContainsString('try again', $first['message']);
+        self::assertSame(['admin_community_owner_unconfirmed'], array_column(World::$audits, 0));
+
+        World::$log = [];
+        self::assertSame([50], array_column((new Service())->withoutOwner(0, 20)['items'], 'id'), 'no longer in the list');
+        self::assertSame(['group_id' => 40, 'owner' => self::person(self::MEMBER), 'audit_degraded' => false], self::appoint());
+        self::assertSame([], self::did('appoint'), 'nothing is written again');
+        self::assertCount(1, World::$audits);
     }
 
     public function testAMemberTheWriterRefusesIsIneligible(): void

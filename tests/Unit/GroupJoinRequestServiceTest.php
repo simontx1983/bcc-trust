@@ -264,23 +264,28 @@ final class GroupJoinRequestServiceTest extends TestCase
         return $told;
     }
 
-    /** @return array<string, array{bool}> */
+    /** @return array<string, array{bool, bool}> is the owner row left, is there a block with that account */
     public static function ownerless(): array
     {
-        return ['the owner row is gone' => [false], 'the row names an account that is gone' => [true]];
+        return [
+            'the owner row is gone'                   => [false, false],
+            'the row names an account that is gone'   => [true, false],
+            'and a block with it holds nobody up'     => [true, true],
+        ];
     }
 
     /** ⭐ The request is written, and the remaining managers and the administrators are told. */
     #[DataProvider('ownerless')]
-    public function testWithoutAnOwnerTheManagersAndTheAdministratorsAreTold(bool $rowLeft): void
+    public function testWithoutAnOwnerTheManagersAndTheAdministratorsAreTold(bool $rowLeft, bool $blocked): void
     {
         if ($rowLeft) {
             $GLOBALS['__bcc_gjr']['gone'] = [self::OWNER];
         } else {
             unset($GLOBALS['__bcc_gjr']['memberships'][self::OWNER][self::CLOSED]);
         }
-        // A block with the account that is gone holds nobody up.
-        $GLOBALS['__bcc_gjr']['blocks'] = [[self::OWNER, self::REQUESTER]];
+        if ($blocked) {
+            $GLOBALS['__bcc_gjr']['blocks'] = [[self::OWNER, self::REQUESTER]];
+        }
 
         [$status] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
 

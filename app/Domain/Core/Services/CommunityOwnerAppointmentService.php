@@ -237,8 +237,8 @@ final class CommunityOwnerAppointmentService
         self::audit(self::AUDIT_UNCONFIRMED, $groupId, $userId, $removed, $adminId);
 
         return $outcome === PeepSoGroupWriter::OUTCOME_CONFLICT
-            ? self::error('bcc_conflict', 'This community changed at the same moment. Reload the list and look again before you go on.', 'unconfirmed')
-            : ['error' => 'bcc_unavailable', 'message' => "We couldn't confirm the new owner. Reload the list and look again before you go on.", 'data' => ['reason' => 'unconfirmed']];
+            ? self::error('bcc_conflict', 'This community changed at the same moment. Reload the list. If the community is still there, try again.', 'unconfirmed')
+            : ['error' => 'bcc_unavailable', 'message' => "We couldn't confirm the new owner. Reload the list. If the community is still there, try again.", 'data' => ['reason' => 'unconfirmed']];
     }
 
     /**
