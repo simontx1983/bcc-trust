@@ -9,6 +9,10 @@
  * the list endpoint can't be replayed by a viewer who later loses
  * access (friend-state flip, etc).
  *
+ * Each photo then follows the audience of the post it came from
+ * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner sees every
+ * photo in their own album.
+ *
  * Each photo carries:
  *   - id           → pho_id
  *   - photo_url    → resolved via PhotoRepository::resolvePhotoUrl
@@ -104,7 +108,29 @@ final class UserAlbumPhotosEndpoint
         }
 
         $photoRepo = new PhotoRepository();
-        $rows      = $photoRepo->findByAlbumId($albumId, $targetId);
+        if ($isSelf) {
+            $rows = $photoRepo->findByAlbumId($albumId, $targetId);
+        } else {
+            // A photo follows its post's audience. ⚠ null = a read did not
+            // run: the photos are left out, never shown on a guess.
+            $sources = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
+            $rows    = $sources === null
+                ? null
+                : $photoRepo->findVisibleByAlbumId($albumId, $targetId, $sources);
+        }
+        $unreadable = $rows === null;
+        $rows     ??= [];
+
+        // One read for every source post, so composeItem()'s permalinks do not
+        // load them one at a time.
+        $postIds = [];
+        foreach ($rows as $row) {
+            $postIds[(int) $row->pho_post_id] = true;
+        }
+        unset($postIds[PeepSoAlbumAccess::NO_SOURCE_POST]);
+        if ($postIds !== []) {
+            _prime_post_caches(array_keys($postIds), false, false);
+        }
 
         $items = [];
         foreach ($rows as $row) {
@@ -116,6 +142,10 @@ final class UserAlbumPhotosEndpoint
         // on the credential too (same as UserAlbumsEndpoint).
         $response->header('Cache-Control', 'private, max-age=30');
         $response->header('Vary', 'Authorization, Cookie');
+        if ($unreadable) {
+            // Photos were left out by an outage: the next request asks again.
+            $response->header('Cache-Control', 'private, no-store');
+        }
         return $response;
     }
 

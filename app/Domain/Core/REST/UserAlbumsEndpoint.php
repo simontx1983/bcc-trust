@@ -18,6 +18,11 @@
  * so S3-only deployments degrade the same way the feed photo body
  * does (empty string, frontend gracefully omits the cover).
  *
+ * `photo_count` and `cover_url` cover the photos this viewer may see: a
+ * photo follows the audience of the post it came from
+ * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner's own list
+ * counts every photo.
+ *
  * Per §1: no raw $wpdb here. All DB reads route through
  * {@see PeepSoAlbumRepository::getAlbumsByOwner()}.
  *
@@ -96,16 +101,55 @@ final class UserAlbumsEndpoint
             return $this->respond([]);
         }
 
-        $items = [];
+        $albums = [];
         foreach ($rows as $row) {
             $acc = (int) ($row->pho_album_acc ?? 0);
-            if (!PeepSoAlbumAccess::canView($acc, $viewerId, $isSelf, $isFriend)) {
-                continue;
+            if (PeepSoAlbumAccess::canView($acc, $viewerId, $isSelf, $isFriend)) {
+                $albums[] = $row;
             }
-            $items[] = $this->composeItem($row, $targetId);
+        }
+        if ($albums === []) {
+            return $this->respond([]);
         }
 
-        return $this->respond($items);
+        $items = [];
+        if ($isSelf) {
+            foreach ($albums as $row) {
+                $items[] = $this->composeItem($row, (int) ($row->photo_count ?? 0), $this->resolveCoverUrl($row, $targetId));
+            }
+
+            return $this->respond($items);
+        }
+
+        // ⚠ The row's own `photo_count` and cover columns count every photo,
+        // so they are the owner's. Anyone else's come from the photos their
+        // posts let this viewer see. null = a read did not run: those photos
+        // are left out of the count and the cover, never counted on a guess.
+        $sources   = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
+        $photoRepo = new PhotoRepository();
+        $counts    = $sources === null ? null : $photoRepo->countVisibleByAlbum($targetId, $sources);
+        $covers    = $sources === null ? null : $photoRepo->findVisibleByIds(
+            array_map(static fn (object $row): int => (int) ($row->pho_cover ?? 0), $albums),
+            $targetId,
+            $sources
+        );
+
+        foreach ($albums as $row) {
+            $cover   = $covers[(int) ($row->pho_cover ?? 0)] ?? null;
+            $items[] = $this->composeItem(
+                $row,
+                $counts[(int) ($row->pho_album_id ?? 0)] ?? 0,
+                $cover === null ? '' : PhotoRepository::resolvePhotoUrl($cover)
+            );
+        }
+
+        $response = $this->respond($items);
+        if ($counts === null || $covers === null) {
+            // Photos were left out by an outage: the next request asks again.
+            $response->header('Cache-Control', 'private, no-store');
+        }
+
+        return $response;
     }
 
     /**
@@ -127,9 +171,11 @@ final class UserAlbumsEndpoint
      * mirrors the rest of /bcc/v1 — IDs first, display strings next,
      * counts/derived fields last.
      *
+     * @param int    $photoCount the photos this viewer may see
+     * @param string $coverUrl   '' when there is no cover they may see
      * @return array<string, mixed>
      */
-    private function composeItem(object $row, int $ownerId): array
+    private function composeItem(object $row, int $photoCount, string $coverUrl): array
     {
         $albumId  = (int) ($row->pho_album_id ?? 0);
         $isSystem = ((int) ($row->pho_system_album ?? 0)) === 1;
@@ -139,8 +185,8 @@ final class UserAlbumsEndpoint
             'id'              => $albumId,
             'title'           => $title,
             'description'     => $this->nullableString($row->pho_album_desc ?? null),
-            'photo_count'     => (int) ($row->photo_count ?? 0),
-            'cover_url'       => $this->resolveCoverUrl($row, $ownerId),
+            'photo_count'     => $photoCount,
+            'cover_url'       => $coverUrl,
             'privacy'         => $this->privacySlug((int) ($row->pho_album_acc ?? 0)),
             'privacy_label'   => $this->privacyLabel((int) ($row->pho_album_acc ?? 0)),
             'is_system_album' => $isSystem,
