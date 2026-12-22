@@ -44,7 +44,9 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Repositories\PeepSoFollowerRepository;
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\ScoreEventRepository;
+use BCC\Trust\Core\Support\PageAccess;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -421,6 +423,9 @@ final class HighlightsService
      * before the events query. Those movements go to POSITIVE slot
      * ("your work got endorsed", "your dispute resolved"), not here.
      *
+     * Visibility: only pages the viewer can open go on to the events query
+     * ({@see pagesViewerCanOpen()}), so a highlight never names another one.
+     *
      * Priority ladder (highest first) — civic + accountability bias:
      *   1. Tier change (any direction)   — rarest, most consequential.
      *      Detected via `tier_before != tier_after`. Direction (up/down)
@@ -442,8 +447,9 @@ final class HighlightsService
      * fresh event row to appear.
      *
      * Returns null when (a) the viewer follows nobody, (b) followed
-     * users own no pages, (c) no civic-significant event landed in the
-     * 24h window, or (d) the repo dep is missing (legacy bare-construct).
+     * users own no pages the viewer can open, (c) no civic-significant
+     * event landed in the 24h window, or (d) the repo dep is missing
+     * (legacy bare-construct).
      *
      * @return array<string, mixed>|null
      */
@@ -494,6 +500,11 @@ final class HighlightsService
             if ($pageIds === []) {
                 return null;
             }
+        }
+
+        $pageIds = self::pagesViewerCanOpen($pageIds, $viewerId);
+        if ($pageIds === []) {
+            return null;
         }
 
         // (3) Civic-significant events in the 24h window. Whitelist
@@ -557,6 +568,39 @@ final class HighlightsService
         }
 
         return self::buildExternalHighlight($viewerId, $top);
+    }
+
+    /**
+     * Of $pageIds, the ones the viewer can open: published, and visible to
+     * them. PageAccess::visibleAmong() decides the second; this only bounds
+     * what it may cost on a list this long.
+     *
+     * One read each finds the published pages (none when it fails) and the
+     * restricted ones among them (all when it fails). Each restricted page
+     * may need its own check, so more than PageAccess::HIDDEN_LIST_CAP are
+     * left out unchecked, for admins too: a missing highlight does no harm,
+     * a wrongly named page does.
+     *
+     * @param list<int> $pageIds
+     * @return list<int>
+     */
+    private static function pagesViewerCanOpen(array $pageIds, int $viewerId): array
+    {
+        $pageIds    = array_keys(PageDiscoveryRepository::findPublishedByIds($pageIds));
+        $restricted = PageDiscoveryRepository::findSecretOrUnknownIds($pageIds);
+        if ($restricted === []) {
+            return $pageIds;
+        }
+
+        $visible = count($restricted) <= PageAccess::HIDDEN_LIST_CAP
+            ? PageAccess::visibleAmong($restricted, $viewerId)
+            : [];
+        $hidden = array_flip(array_diff($restricted, $visible));
+
+        return array_values(array_filter(
+            $pageIds,
+            static fn (int $id): bool => !isset($hidden[$id])
+        ));
     }
 
     /**

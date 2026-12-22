@@ -223,6 +223,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\REST\\AnnouncementCommentsEndpoint' => __DIR__ . '/../..' . '/app/Domain/Core/REST/AnnouncementCommentsEndpoint.php',
         'BCC\\Trust\\Core\\REST\\AnnouncementWriteEndpoint' => __DIR__ . '/../..' . '/app/Domain/Core/REST/AnnouncementWriteEndpoint.php',
         'BCC\\Trust\\Core\\REST\\AnnouncementsEndpoint' => __DIR__ . '/../..' . '/app/Domain/Core/REST/AnnouncementsEndpoint.php',
+        'BCC\\Trust\\Core\\REST\\ArticlesEndpoint' => __DIR__ . '/../..' . '/app/Domain/Core/REST/ArticlesEndpoint.php',
         'BCC\\Trust\\Core\\REST\\AuthEndpoint' => __DIR__ . '/../..' . '/app/Domain/Core/REST/AuthEndpoint.php',
         'BCC\\Trust\\Core\\REST\\Auth\\AuthSupport' => __DIR__ . '/../..' . '/app/Domain/Core/REST/Auth/AuthSupport.php',
         'BCC\\Trust\\Core\\REST\\Auth\\EmailVerificationController' => __DIR__ . '/../..' . '/app/Domain/Core/REST/Auth/EmailVerificationController.php',
