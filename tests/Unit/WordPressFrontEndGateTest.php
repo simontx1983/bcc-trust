@@ -503,35 +503,75 @@ final class WordPressFrontEndGateTest extends TestCase
         self::assertArrayNotHasKey('status', $GLOBALS['__bcc_sig']);
     }
 
-    // ── cms has no public front end: non-admins go to the app ────────────
+    // ── The app is the only front end, for every caller ──────────────────
 
     /** One front-end request at this host by this user (0 = signed out). */
-    private static function frontEndRequest(string $host = 'cms.bcc-origin.test', int $user = 0, bool $robots = false): void
+    private static function frontEndRequest(string $host = 'cms.bcc-origin.test', int $user = 0, bool $robots = false, string $path = '/'): void
     {
         $GLOBALS['__bcc_sig']['current'] = $user;
         $GLOBALS['__bcc_sig']['robots']  = $robots;
         $_SERVER['HTTP_HOST']            = $host;
+        $_SERVER['REQUEST_URI']          = $path;
+    }
+
+    /** Fires `wp` at the gate's own registration: its recorded callbacks, in order. */
+    private static function fireWp(): void
+    {
+        WordPressFrontEndGate::register();
+        foreach ($GLOBALS['__bcc_sig']['hooks'] as [$hook, $callback]) {
+            if ($hook === 'wp') {
+                $callback();
+            }
+        }
+    }
+
+    private static function assertNothingAnswered(): void
+    {
+        self::assertArrayNotHasKey('redirect', $GLOBALS['__bcc_sig']);
+        self::assertArrayNotHasKey('status', $GLOBALS['__bcc_sig']);
+        self::assertArrayNotHasKey('nocache', $GLOBALS['__bcc_sig']);
     }
 
     /** @return iterable<string, array{0: int}> */
-    public static function nonAdmins(): iterable
+    public static function callers(): iterable
     {
-        yield 'signed out'       => [0];
+        yield 'signed out'         => [0];
         yield 'a signed-in member' => [7];
+        yield 'an administrator'   => [1]; // 'admins' => [1]
     }
 
-    /**
-     * Whatever the request is (a page, a post, an archive, a feed, a 404: the
-     * rule never asks), a non-admin gets no-cache headers and a 302 to the
-     * app's front page.
-     */
-    #[DataProvider('nonAdmins')]
-    public function testANonAdminsFrontEndRequestGoesToTheApp(int $user): void
+    /** @return iterable<string, array{0: int, 1: string, 2: bool}> */
+    public static function frontEndRequests(): iterable
     {
-        self::frontEndRequest('cms.bcc-origin.test', $user);
+        $paths = [
+            'the front page'                  => ['/', false],
+            'a page'                          => ['/about/', false],
+            'a preview'                       => ['/?p=5&preview=true', false],
+            'a group page'                    => ['/groups/some-group/', false],
+            'a profile'                       => ['/profile/someone/', false],
+            'a feed'                          => ['/feed/', true],
+            'the ajax word as the last part'  => ['/groups/peepsoajax/', false],
+            'the ajax word further up'        => ['/groups/peepsoajax/some-group/about/', false],
+            'the ajax word in the query'      => ['/groups/some-group/?to=/peepsoajax/x.y', false],
+            'the ajax word in another case'   => ['/PeepSoAjax/adminAddons.check_license', false],
+        ];
+        foreach (self::callers() as $who => [$user]) {
+            foreach ($paths as $what => [$path, $feed]) {
+                yield $who . ', ' . $what => [$user, $path, $feed];
+            }
+        }
+    }
+
+    /** Every caller gets no-cache headers and a 302 to the app's front page, whatever the request is. */
+    #[DataProvider('frontEndRequests')]
+    public function testEveryFrontEndRequestGoesToTheApp(int $user, string $path, bool $feed): void
+    {
+        self::frontEndRequest('cms.bcc-origin.test', $user, false, $path);
+        $GLOBALS['__bcc_sig']['feed']      = $feed;
+        $GLOBALS['__bcc_sig']['logged_in'] = $user > 0;
 
         try {
-            WordPressFrontEndGate::sendFrontEndToTheApp();
+            self::fireWp();
             self::fail('redirected');
         } catch (\SignInGateHalt) {
         }
@@ -541,24 +581,92 @@ final class WordPressFrontEndGateTest extends TestCase
         self::assertTrue($GLOBALS['__bcc_sig']['nocache'] ?? false, 'no-cache headers on the redirect');
     }
 
-    public function testAnAdminKeepsTheFrontEnd(): void
+    #[DataProvider('callers')]
+    public function testRobotsTxtIsStillServed(int $user): void
     {
-        self::frontEndRequest('cms.bcc-origin.test', 1); // 'admins' => [1]
+        self::frontEndRequest('cms.bcc-origin.test', $user, true, '/robots.txt');
 
-        WordPressFrontEndGate::sendFrontEndToTheApp();
+        self::fireWp();
 
-        self::assertArrayNotHasKey('redirect', $GLOBALS['__bcc_sig']);
-        self::assertArrayNotHasKey('status', $GLOBALS['__bcc_sig']);
+        self::assertNothingAnswered();
     }
 
-    public function testRobotsTxtIsStillServed(): void
+    /** @return iterable<string, array{0: string}> */
+    public static function wpAdminRequests(): iterable
     {
-        self::frontEndRequest('cms.bcc-origin.test', 0, true);
+        // The list screens run their query through wp(), so `wp` fires there.
+        yield 'the posts list'  => ['/wp-admin/edit.php'];
+        yield 'the pages list'  => ['/wp-admin/edit.php?post_type=page'];
+        yield 'the media list'  => ['/wp-admin/upload.php?mode=list'];
+        yield 'admin-ajax.php'  => ['/wp-admin/admin-ajax.php'];
+    }
 
-        WordPressFrontEndGate::sendFrontEndToTheApp();
+    #[DataProvider('wpAdminRequests')]
+    public function testWpAdminIsLeftAlone(string $path): void
+    {
+        self::frontEndRequest('cms.bcc-origin.test', 1, false, $path);
+        $GLOBALS['__bcc_sig']['is_admin'] = true;
 
-        self::assertArrayNotHasKey('redirect', $GLOBALS['__bcc_sig']);
-        self::assertArrayNotHasKey('status', $GLOBALS['__bcc_sig']);
+        self::fireWp();
+
+        self::assertNothingAnswered();
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function peepSoAjaxCalls(): iterable
+    {
+        yield 'a call'                => ['/peepsoajax/adminAddons.check_license'];
+        yield 'with a query'          => ['/peepsoajax/groupcategoryajax.create?x=1'];
+        yield 'with a trailing slash' => ['/peepsoajax/profilefieldsajax.set_prop/'];
+        yield 'WordPress in a folder' => ['/wp/peepsoajax/adminAddons.check_license'];
+    }
+
+    /** wp-admin's PeepSo screens call PeepSo's own ajax route, which PeepSo answers on `wp` at -1. */
+    #[DataProvider('peepSoAjaxCalls')]
+    public function testAnAdministratorsPeepSoAjaxCallReachesPeepSo(string $path): void
+    {
+        self::frontEndRequest('cms.bcc-origin.test', 1, false, $path);
+
+        self::fireWp();
+
+        self::assertNothingAnswered();
+    }
+
+    /** Anyone else is refused at `init` already (WordPressSignInGate); nothing passes here either. */
+    #[DataProvider('peepSoAjaxCalls')]
+    public function testNoOneElsesPeepSoAjaxCallPasses(string $path): void
+    {
+        foreach ([0, 7] as $user) {
+            $GLOBALS['__bcc_sig'] = ['admins' => [1], 'current' => 0, 'ajax' => false, 'hooks' => [], 'removed' => [], 'feed' => false];
+            self::frontEndRequest('cms.bcc-origin.test', $user, false, $path);
+
+            try {
+                self::fireWp();
+                self::fail('redirected');
+            } catch (\SignInGateHalt) {
+            }
+            self::assertSame(302, $GLOBALS['__bcc_sig']['redirect'][1] ?? null);
+        }
+    }
+
+    /**
+     * REST is served at `parse_request`, before `wp`. The gate hooks nothing
+     * a REST, sign-in or cron request runs: `wp`, `template_redirect` and
+     * three filters on front-end output are the whole list.
+     */
+    public function testTheGateHooksNothingRestSignInOrCronRuns(): void
+    {
+        WordPressFrontEndGate::register();
+
+        self::assertSame(
+            ['404_template', 'template_redirect', 'the_generator', 'wp', 'wp_sitemaps_enabled'],
+            (static function (): array {
+                $names = array_values(array_unique(array_column($GLOBALS['__bcc_sig']['hooks'], 0)));
+                sort($names, SORT_STRING);
+
+                return $names;
+            })()
+        );
     }
 
     /** @return iterable<string, array{0: array<string, string>}> */
@@ -621,21 +729,24 @@ final class WordPressFrontEndGateTest extends TestCase
         yield 'with a port, any case'      => ['CMS.EXAMPLE.TEST:80'];
     }
 
-    /** Home on this same host (ports aside) would loop: a bare 403 instead. */
+    /** Home on this same host (ports aside) would loop: a bare 403 instead, for every caller. */
     #[DataProvider('thisSameHost')]
     public function testHomeOnThisHostAnswersABare403(string $host): void
     {
-        self::frontEndRequest($host);
+        foreach (self::callers() as $who => [$user]) {
+            $GLOBALS['__bcc_sig'] = ['admins' => [1], 'current' => 0, 'ajax' => false, 'hooks' => [], 'removed' => [], 'feed' => false];
+            self::frontEndRequest($host, $user);
 
-        try {
-            WordPressFrontEndGate::sendFrontEndToTheApp();
-            self::fail('refused');
-        } catch (\SignInGateHalt) {
+            try {
+                WordPressFrontEndGate::sendFrontEndToTheApp();
+                self::fail('refused');
+            } catch (\SignInGateHalt) {
+            }
+
+            self::assertSame(403, $GLOBALS['__bcc_sig']['status'] ?? null, $who);
+            self::assertTrue($GLOBALS['__bcc_sig']['nocache'] ?? false, $who);
+            self::assertArrayNotHasKey('redirect', $GLOBALS['__bcc_sig'], $who);
         }
-
-        self::assertSame(403, $GLOBALS['__bcc_sig']['status'] ?? null);
-        self::assertTrue($GLOBALS['__bcc_sig']['nocache'] ?? false);
-        self::assertArrayNotHasKey('redirect', $GLOBALS['__bcc_sig']);
     }
 
     /** @return iterable<string, array{0: string, 1: string}> */
