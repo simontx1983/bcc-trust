@@ -9,6 +9,11 @@
  * the list endpoint can't be replayed by a viewer who later loses
  * access (friend-state flip, etc).
  *
+ * Each photo then follows the audience of the post it came from
+ * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner sees every
+ * photo in their own album. When that audience cannot be read the answer is
+ * 503 `bcc_unavailable`, never an empty or shorter album.
+ *
  * Each photo carries:
  *   - id           → pho_id
  *   - photo_url    → resolved via PhotoRepository::resolvePhotoUrl
@@ -27,9 +32,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoAlbumRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -104,7 +111,34 @@ final class UserAlbumPhotosEndpoint
         }
 
         $photoRepo = new PhotoRepository();
-        $rows      = $photoRepo->findByAlbumId($albumId, $targetId);
+        if ($isSelf) {
+            $rows = $photoRepo->findByAlbumId($albumId, $targetId);
+        } else {
+            // A photo follows its post's audience. ⚠ null = a read did not
+            // run: "try again", never a short album that looks complete.
+            $sources = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
+            $rows    = $sources === null
+                ? null
+                : $photoRepo->findVisibleByAlbumId($albumId, $targetId, $sources);
+            if ($rows === null) {
+                if ($sources !== null) {
+                    // An unreadable audience is logged where it is read.
+                    Logger::warning('[UserAlbumPhotosEndpoint] photo rows unreadable; answering 503', ['owner_id' => $targetId]);
+                }
+                return FeedUnavailable::response('Photos are temporarily unavailable. Please try again.');
+            }
+        }
+
+        // One read for every source post, so composeItem()'s permalinks do not
+        // load them one at a time.
+        $postIds = [];
+        foreach ($rows as $row) {
+            $postIds[(int) $row->pho_post_id] = true;
+        }
+        unset($postIds[PeepSoAlbumAccess::NO_SOURCE_POST]);
+        if ($postIds !== []) {
+            _prime_post_caches(array_keys($postIds), false, false);
+        }
 
         $items = [];
         foreach ($rows as $row) {

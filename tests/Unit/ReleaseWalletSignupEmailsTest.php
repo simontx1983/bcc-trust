@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\PendingEmailService;
@@ -104,6 +105,18 @@ final class ReleaseWalletSignupEmailsTest extends TestCase
         self::assertNull(self::pending(41));
         self::assertNull(self::pending(42));
         self::assertSame(['moved' => 1, 'skipped' => 2], self::lastLog());
+    }
+
+    public function testAConnectedProviderIsNotASignInLinkSoAWalletSignupStillMoves(): void
+    {
+        // A GitHub or X connection bound as a way to sign in is added to an
+        // existing account; it does not change how that account was made.
+        self::walletSignup(44, 'connected@example.com');
+        $GLOBALS['__bcc_rel']['meta'][44][OAuthIdentityRepository::BOUND_PREFIX . 'github'] = '4242';
+
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_release_wallet_signup_unverified_emails());
+
+        self::assertSame([['id' => 44, 'email' => self::placeholderFor(44)]], $GLOBALS['__bcc_rel']['updates']);
     }
 
     public function testATakenPlaceholderIsSkipped(): void

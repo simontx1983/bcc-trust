@@ -463,6 +463,45 @@ class SettingsPage
     }
 
     /**
+     * What the last run did on each chain, and what is still waiting there. A
+     * wait that grows from run to run means the chain's rows are not reached.
+     *
+     * @param array<int|string, mixed> $chains EnrichmentScheduler::run()'s `chains`
+     */
+    private static function render_enrichment_chains(array $chains): void
+    {
+        if ($chains === []) {
+            return;
+        }
+        $names = [];
+        foreach (\BCC\Trust\Onchain\Repositories\ChainRepository::getActive() as $chain) {
+            $names[(int) $chain->id] = (string) $chain->name;
+        }
+        ?>
+        <table class="widefat striped" style="max-width:600px;margin-top:12px">
+            <thead>
+                <tr><th>Chain</th><th>Processed</th><th>Failed</th><th>Still waiting</th><th>Longest wait</th></tr>
+            </thead>
+            <tbody>
+                <?php foreach ($chains as $chainId => $row):
+                    if (!is_array($row)) {
+                        continue;
+                    }
+                    ?>
+                    <tr>
+                        <td><?php echo esc_html($names[(int) $chainId] ?? '#' . (int) $chainId); ?></td>
+                        <td><?php echo (int) ($row['processed'] ?? 0); ?></td>
+                        <td><?php echo (int) ($row['failed'] ?? 0); ?></td>
+                        <td><?php echo isset($row['waiting']) ? (int) $row['waiting'] : '—'; ?></td>
+                        <td><?php echo isset($row['longest_wait']) ? esc_html(round((int) $row['longest_wait'] / HOUR_IN_SECONDS, 1) . ' h') : '—'; ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        <?php
+    }
+
+    /**
      * Render the enrichment scheduler metrics panel.
      */
     private static function render_enrichment_stats(): void
@@ -482,9 +521,11 @@ class SettingsPage
                     <tr><th>Skipped</th><td><?php echo (int) ($stats['skipped'] ?? 0); ?></td></tr>
                     <tr><th>API Calls Used</th><td><?php echo (int) ($stats['api_calls'] ?? 0); ?> / 200</td></tr>
                     <tr><th>Stop Reason</th><td><code><?php echo esc_html($stats['stopped_reason'] ?? '—'); ?></code></td></tr>
+                    <tr><th>Run Time</th><td><?php echo (int) ($stats['seconds'] ?? 0); ?> s</td></tr>
                     <tr><th>Last Run</th><td><?php echo esc_html($stats['timestamp'] ?? '—'); ?></td></tr>
                 </tbody>
             </table>
+            <?php self::render_enrichment_chains(is_array($stats['chains'] ?? null) ? $stats['chains'] : []); ?>
             <?php
             $failed = (int) ($stats['failed'] ?? 0);
             $processed = (int) ($stats['processed'] ?? 0);

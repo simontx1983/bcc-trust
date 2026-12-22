@@ -222,6 +222,44 @@ final class FailedReadNotCachedIntegrationTest extends TestCase
         self::assertArrayHasKey(self::PAGE, $repo->getByPageIds([self::PAGE]));
     }
 
+    /**
+     * ⭐ S-045: the enriched score batch used to turn a failed read into [] and
+     * cache that for 60 seconds, so every card in a search result read as
+     * having no score. It now throws, caches nothing, and the next call
+     * returns the real rows.
+     */
+    public function testAFailedEnrichedScoreBatchReadThrowsAndIsNotCached(): void
+    {
+        $this->insert(TableRegistry::pageReadModel(), ['page_id' => self::PAGE, 'trust_score' => 71.5]);
+        $service = new \BCC\Trust\Core\Application\ScoreReadService();
+        self::assertTrue((new PageReadModelRepository())->hasData(), 'the data probe is cached before the table breaks');
+
+        $this->break(TableRegistry::pageReadModel());
+        try {
+            $service->getEnrichedScoresForPageIds([self::PAGE]);
+            self::fail('a failed batch read must not answer an empty map');
+        } catch (RepositoryReadFailure) {
+            // expected
+        }
+        $this->restore(TableRegistry::pageReadModel());
+
+        // No cache clear in between: a cached failure would still answer [].
+        $second = $service->getEnrichedScoresForPageIds([self::PAGE]);
+        self::assertArrayHasKey(self::PAGE, $second, 'the failed read was not cached');
+        self::assertSame(71.5, $second[self::PAGE]['total_score']);
+    }
+
+    /** A page the read ran for but that is not projected is a normal empty answer, not a failure. */
+    public function testAnUnprojectedPageInAnEnrichedBatchIsNotAFailure(): void
+    {
+        $this->insert(TableRegistry::pageReadModel(), ['page_id' => self::PAGE, 'trust_score' => 40.0]);
+        $service = new \BCC\Trust\Core\Application\ScoreReadService();
+
+        $result = $service->getEnrichedScoresForPageIds([self::PAGE, self::PAGE + 1]);
+
+        self::assertSame([self::PAGE], array_keys($result));
+    }
+
     public function testAFailedBatchReadModelReadDoesNotNegativeCacheThePages(): void
     {
         $this->insert(TableRegistry::pageReadModel(), ['page_id' => self::PAGE]);

@@ -222,6 +222,38 @@ final class PageClaimBindingIntegrationTest extends TestCase
     }
 
     /**
+     * A validator on a stopped network is refused as the card refuses it (no
+     * `claim_target` is offered there), even for the wallet that is its
+     * operator: the same fixture, with the stopped network's address prefix and
+     * nothing else changed, is claimed in testValidClaimWritesBothRowsAndFiresEachEventOnce.
+     */
+    public function testAValidatorOnAStoppedNetworkIsRefusedEvenForItsOperatorWallet(): void
+    {
+        global $wpdb;
+        $validator = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        self::assertNotFalse($wpdb->update(
+            $wpdb->prefix . 'bcc_onchain_validators',
+            ['operator_address' => $this->bech32('starsvaloper', self::BYTES_A)],
+            ['id' => $validator]
+        ), $wpdb->last_error);
+        $this->bindPlaceholder(self::PAGE_A, $validator);
+        $this->insertWallet(self::USER_ID, self::BYTES_A, $this->chainOne);
+
+        $before   = $this->snapshot();
+        $response = $this->claim(self::PAGE_A, 'validator', $validator);
+
+        self::assertSame(403, $response->get_status());
+        $error = $this->errorOf($response);
+        self::assertSame('bcc_forbidden', $error['code']);
+        self::assertSame(
+            ['reason' => 'not_claimable', 'unclaimable_reason_code' => 'network_stopped'],
+            $error['data'] ?? null
+        );
+        self::assertStringContainsString('has stopped', (string) $error['message']);
+        $this->assertNoSideEffects($before);
+    }
+
+    /**
      * F-549 (private tracker): a SECRET page the viewer may not see answers
      * exactly as a missing page does, as the read routes do, and nothing
      * about it is read or written for this viewer. Everything else about the

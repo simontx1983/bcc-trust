@@ -273,6 +273,7 @@ namespace {
         {
             public int $ID = 0;
             public string $post_type = 'peepso-page';
+            public string $post_status = 'publish';
             public string $post_name = '';
         }
     }
@@ -547,6 +548,19 @@ namespace BCC\Trust\Core\Support {
                     ['error' => ['code' => $code, 'message' => $message], '_meta' => ['version' => 'test']],
                     $status
                 );
+            }
+        }
+    }
+
+    if (!class_exists(PageAccess::class, false)) {
+        /** Every page in this world is public; the rule has its own tests. */
+        final class PageAccess
+        {
+            public static function viewerMaySeeId(int $pageId, int $viewerId, ?bool $viewerIsExempt = null): bool
+            {
+                unset($viewerId, $viewerIsExempt);
+
+                return $pageId > 0;
             }
         }
     }

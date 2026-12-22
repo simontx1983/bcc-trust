@@ -24,12 +24,16 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Repositories\ProbesReads;
+
 if (!defined('ABSPATH')) {
     exit;
 }
 
 final class PeepSoActivityWriter
 {
+    use ProbesReads;
+
     /**
      * BCC-owned module name → numeric `act_module_id`.
      *
@@ -113,6 +117,9 @@ final class PeepSoActivityWriter
      *   - module not in BCC_OWNED_MODULES (refused)
      *   - invalid owner / external IDs
      *   - underlying DB error
+     *   - a blog whose existing row could not be ruled out
+     *
+     * A blog that already has a row gets that row's act_id back.
      *
      * `$externalId` MUST be a wp_posts.ID — the read path INNER-JOINs
      * wp_posts on `act_external_id` to derive the actor (post_author),
@@ -168,9 +175,66 @@ final class PeepSoActivityWriter
     }
 
     /**
-     * Delete a BCC-owned activity row by act_id. Used by the §D6
-     * crypto-blog composer's publish→draft transition to stop
-     * surfacing an un-published post in feeds.
+     * Is there a row for this pair? The trusted form of
+     * {@see findActIdForExternal()}, whose 0 also means "the read failed".
+     *
+     * @return int|null the act_id, 0 when there is no row, null when the
+     *                  read could not be trusted
+     */
+    private static function actIdOrUnknown(int $numericModuleId, int $externalId): ?int
+    {
+        global $wpdb;
+        $table = $wpdb->prefix . 'peepso_activities';
+
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            "SELECT act_id FROM {$table}
+              WHERE act_external_id = %d
+                AND act_module_id   = %d
+              LIMIT 1",
+            $externalId,
+            $numericModuleId
+        ));
+
+        return $rows === null ? null : (int) ($rows[0]->act_id ?? 0);
+    }
+
+    /**
+     * Delete the activity row(s) of ONE BCC-owned module that point at a
+     * post. For the permanent deletion of that post, never for an
+     * un-publish: the act_id carries the post's reactions, reports and
+     * moderation state.
+     *
+     * The module is part of the WHERE, so a PeepSo-native row or another
+     * BCC module's row on the same external id is never touched.
+     *
+     * @return int|null rows deleted (0 when there was none), null when the
+     *                  delete failed or the arguments were refused
+     */
+    public function deleteForExternal(string $moduleId, int $externalId): ?int
+    {
+        if ($externalId <= 0 || !isset(self::MODULE_ID_BY_NAME[$moduleId])) {
+            return null;
+        }
+
+        global $wpdb;
+
+        $rows = $wpdb->delete(
+            $wpdb->prefix . 'peepso_activities',
+            [
+                'act_external_id' => $externalId,
+                'act_module_id'   => self::MODULE_ID_BY_NAME[$moduleId],
+            ],
+            ['%d', '%d']
+        );
+
+        return is_int($rows) ? $rows : null;
+    }
+
+    /**
+     * Delete a BCC-owned activity row by act_id. Used to withdraw an
+     * archived announcement's card and to remove a review reply.
+     * ⚠ Not for blogs: an article keeps its row until the post itself is
+     * permanently deleted ({@see deleteForExternal()}).
      *
      * Bounded: act_id is the PK. Returns true when a row was deleted,
      * false when none existed (idempotent no-op for the caller).
@@ -178,11 +242,11 @@ final class PeepSoActivityWriter
      * SECURITY: Caller MUST ensure the row is BCC-owned before
      * invoking — there's no WHERE clause filtering on module here, so
      * a wrong caller could (theoretically) delete a PeepSo-native row.
-     * In practice BlogStatusTransitionHandler resolves the act_id via
+     * In practice ActivityStreamWriter resolves the act_id via
      * findActIdForExternal($moduleId, $externalId), which gates on the
-     * module whitelist. Adding a defensive subquery here would be
-     * cheap insurance — keeping it as-is because the only call site
-     * is BCC-owned and the gate is in findActIdForExternal.
+     * module whitelist, or passes the act_id of a reply it has just
+     * loaded. Adding a defensive subquery here would be cheap insurance —
+     * keeping it as-is because every call site is BCC-owned.
      */
     public function deleteByActId(int $actId): bool
     {
@@ -300,6 +364,18 @@ final class PeepSoActivityWriter
         }
 
         $numericModuleId = self::MODULE_ID_BY_NAME[$moduleId];
+
+        // ⚠ A blog's row outlives an un-publish, so on a republish there IS
+        // one. The caller's lookup answers 0 for "no row" and for "the read
+        // failed" alike, and inserting on the second would give the article
+        // a second act_id, without its reactions, reports or moderation
+        // state. So a blog is inserted only when the absence is PROVEN.
+        if ($moduleId === 'blog') {
+            $existing = self::actIdOrUnknown($numericModuleId, $externalId);
+            if ($existing !== 0) {
+                return $existing ?? 0;
+            }
+        }
 
         global $wpdb;
         $table = $wpdb->prefix . 'peepso_activities';

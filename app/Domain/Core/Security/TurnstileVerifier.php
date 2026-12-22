@@ -12,11 +12,14 @@ use BCC\Trust\Core\Support\FrontendOrigin;
  * Cloudflare Turnstile, checked server-side — the captcha behind the
  * /auth/login step-up (LoginStepUp).
  *
- * OFF unless BOTH keys are configured: the wp-config constants
- * BCC_TURNSTILE_SITE_KEY / BCC_TURNSTILE_SECRET_KEY, or else the options
- * bcc_turnstile_site_key / bcc_turnstile_secret_key (a constant wins over its
- * option). With either missing, isConfigured() is false and the login route
- * behaves exactly as it did before the step-up existed.
+ * OFF unless BOTH keys are configured: the public site key from the
+ * wp-config constant BCC_TURNSTILE_SITE_KEY, or else the option
+ * bcc_turnstile_site_key (the constant wins); the SECRET from the wp-config
+ * constant BCC_TURNSTILE_SECRET_KEY only (S2). A secret is never read from
+ * the database, where any copy of it would carry it: a
+ * bcc_turnstile_secret_key option is ignored. With either missing,
+ * isConfigured() is false and the login route behaves exactly as it did
+ * before the step-up existed.
  *
  * verify() never throws and answers one of three verdicts:
  *   - PASS        — Turnstile accepted the token, and it was solved on our
@@ -67,12 +70,23 @@ final class TurnstileVerifier
         return self::config('BCC_TURNSTILE_SITE_KEY', 'bcc_turnstile_site_key');
     }
 
+    /** S2: the wp-config constant only, never an option ('' when not set). */
     private static function secret(): string
     {
-        return self::config('BCC_TURNSTILE_SECRET_KEY', 'bcc_turnstile_secret_key');
+        return self::constant('BCC_TURNSTILE_SECRET_KEY');
     }
 
     private static function config(string $constant, string $option): string
+    {
+        $value = self::constant($constant);
+        if ($value !== '') {
+            return $value;
+        }
+        $value = get_option($option, '');
+        return is_string($value) ? trim($value) : '';
+    }
+
+    private static function constant(string $constant): string
     {
         if (defined($constant)) {
             $value = constant($constant);
@@ -80,8 +94,7 @@ final class TurnstileVerifier
                 return trim($value);
             }
         }
-        $value = get_option($option, '');
-        return is_string($value) ? trim($value) : '';
+        return '';
     }
 
     /**

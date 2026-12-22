@@ -52,6 +52,12 @@ class PageDiscoveryService {
      *     @type int      $limit          Results per page.
      *     @type int      $page           Page number (1-based).
      *     @type string   $search         Search term.
+     *     @type bool     $quiet_last     Internal, never a REST parameter. Under the default
+     *                                    (trust) sort and no `status`, list validators that show
+     *                                    `active` on their network first, and inside each half
+     *                                    pages with a score, a claim or a follower before pages
+     *                                    with none. Set only by the Explore validator list. Part
+     *                                    of the cache key.
      * }
      * @return array<string, mixed>
      */
@@ -70,6 +76,7 @@ class PageDiscoveryService {
         $chain_slug         = sanitize_key($args['chain_slug'] ?? '');
         $status             = sanitize_key($args['status'] ?? '');
         $min_self_stake     = isset($args['min_self_stake']) ? max(0.0, (float) $args['min_self_stake']) : null;
+        $quiet_last         = (bool) ($args['quiet_last'] ?? false);
 
         // Validate tier against allowlist.
         if ($tier !== '' && !in_array($tier, self::ALLOWED_TIERS, true)) {
@@ -77,7 +84,7 @@ class PageDiscoveryService {
         }
 
         // Build cache key from all parameters.
-        $cache_key = $this->buildCacheKey($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake);
+        $cache_key = $this->buildCacheKey($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake, $quiet_last);
         $cached    = wp_cache_get($cache_key, self::CACHE_GROUP);
 
         if (false !== $cached) {
@@ -89,7 +96,7 @@ class PageDiscoveryService {
         // filter, which the legacy fallback does not implement either.
         $usesReadModel = $this->canUseReadModel();
         $result = $usesReadModel
-            ? $this->executeReadModelQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake)
+            ? $this->executeReadModelQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake, $quiet_last)
             : $this->executeQuery($types, $sort, $verified_only, $tier, $min_confidence, $new_only, $max_votes, $limit, $page, $search, $good_standing_only);
 
         // Whether these results actually reflect `chain_slug` (F-439). The
@@ -152,26 +159,33 @@ class PageDiscoveryService {
         bool $good_standing_only = false,
         string $chain_slug = '',
         string $status = '',
-        ?float $min_self_stake = null
+        ?float $min_self_stake = null,
+        bool $quiet_last = false
     ): array {
         // F-584: the `status` filter matches only validators on a chain that
         // is still answering (any other reads `unknown`). Active chains only:
         // a deactivated chain is not indexed, so its statuses are frozen.
         // F-635: the self-stake axes read the same set, see below.
-        $stakeAxis = $min_self_stake !== null || $sort === 'self_stake';
-        $currentChainIds = ($status !== '' || $stakeAxis)
+        // The active-first list (`quiet_last`, no `status`) reads the same set:
+        // a page leads when its validator shows `active` on a current chain.
+        $stakeAxis    = $min_self_stake !== null || $sort === 'self_stake';
+        $networkFirst = $quiet_last && $status === '';
+        $currentChainIds = ($status !== '' || $stakeAxis || $networkFirst)
             ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::currentAmong(array_map(
                 static fn (object $chain): int => (int) $chain->id,
                 \BCC\Trust\Onchain\Repositories\ChainRepository::getActive()
             ))
             : [];
-        $statusChainIds = $status !== '' ? $currentChainIds : [];
+        $statusChainIds = ($status !== '' || $networkFirst) ? $currentChainIds : [];
 
         // …and, for `status=active` only, only validators the chain's clean
         // index runs still list (an unlisted `active` row reads `unknown`).
         // No other stored status is judged, so jailed/inactive get no cutoff.
         $statusCutoffs = $statusChainIds !== []
-            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs($status, $statusChainIds)
+            ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::unseenCutoffs(
+                $networkFirst ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::UNSEEN_JUDGES : $status,
+                $statusChainIds
+            )
             : [];
 
         // F-635: `min_self_stake` and `sort=self_stake` read the self-stake a
@@ -190,7 +204,7 @@ class PageDiscoveryService {
         $result = \BCC\Trust\Core\Repositories\PageDiscoveryRepository::queryFromReadModel(
             $types, $sort, $verified_only, $tier, $min_confidence,
             $new_only, $max_votes, $limit, $page, $search, $good_standing_only, $chain_slug, $status, $min_self_stake,
-            $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs
+            $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs, $quiet_last
         );
 
         $rows = $result['rows'];
@@ -558,7 +572,8 @@ class PageDiscoveryService {
         bool $good_standing_only = false,
         string $chain_slug = '',
         string $status = '',
-        ?float $min_self_stake = null
+        ?float $min_self_stake = null,
+        bool $quiet_last = false
     ): string {
         sort($types);
         $type_str    = $types ? implode('-', $types) : 'all';
@@ -572,7 +587,11 @@ class PageDiscoveryService {
         $chain_str   = $chain_slug !== '' ? $chain_slug : '0';
         $status_str  = $status !== '' ? $status : '0';
         $stake_str   = $min_self_stake !== null ? (string) $min_self_stake : '0';
+        // `ql2`: the list's order gained the network-active key. A cached page
+        // of the old order (`ql1`) is never read again, so no one sees it for
+        // up to the TTL after a deploy.
+        $quiet_str   = $quiet_last ? '2' : '0';
 
-        return "bcc_discovery_{$type_str}_{$sort}_{$verified}_{$tier_str}_{$conf_str}_{$new_str}_{$mv_str}_{$limit}_{$page}_{$search_hash}_gs{$gs_str}_ch{$chain_str}_st{$status_str}_ss{$stake_str}";
+        return "bcc_discovery_{$type_str}_{$sort}_{$verified}_{$tier_str}_{$conf_str}_{$new_str}_{$mv_str}_{$limit}_{$page}_{$search_hash}_gs{$gs_str}_ch{$chain_str}_st{$status_str}_ss{$stake_str}_ql{$quiet_str}";
     }
 }

@@ -385,7 +385,7 @@ class RankPromotionEngine
             }
         }
 
-        $this->rankState->persistEvaluation(
+        $persisted = $this->rankState->persistEvaluation(
             $userId,
             $newRank,
             $assessment['total'],
@@ -393,6 +393,12 @@ class RankPromotionEngine
             $newStatus,
             $newDeadline
         );
+        if (!$persisted) {
+            // The write failed, so the member does not hold the new rank or
+            // status: announce nothing. The daily sweep re-evaluates them.
+            self::logPersistFailure($userId, 'evaluate');
+            return;
+        }
 
         if ($promoted) {
             \BCC\Core\Log\Logger::audit('rank_promoted', [
@@ -457,7 +463,7 @@ class RankPromotionEngine
             return;
         }
 
-        $this->rankState->persistEvaluation(
+        $persisted = $this->rankState->persistEvaluation(
             $userId,
             $target,
             $assessment['total'],
@@ -465,6 +471,13 @@ class RankPromotionEngine
             '',
             null
         );
+        if (!$persisted) {
+            // Not demoted in the table: no audit line, no hook, no bell. The
+            // daily sweep still sees the lower target and demotes through the
+            // ordinary path.
+            self::logPersistFailure($userId, 'evaluate_immediate');
+            return;
+        }
 
         \BCC\Core\Log\Logger::audit('rank_demoted', [
             'user_id' => $userId,
@@ -473,6 +486,14 @@ class RankPromotionEngine
             'via'     => 'finding',
         ]);
         do_action('bcc_rank_demoted', $userId, $target, $current);
+    }
+
+    private static function logPersistFailure(int $userId, string $path): void
+    {
+        \BCC\Core\Log\Logger::error('[RankPromotionEngine] persistEvaluation failed; no rank event fired', [
+            'user_id' => $userId,
+            'path'    => $path,
+        ]);
     }
 
     /** One decay-warning bell per 30 days, gated by a usermeta stamp. */

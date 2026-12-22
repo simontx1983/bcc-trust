@@ -22,6 +22,7 @@ namespace BCC\Trust\Core\REST\Auth;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Security\TurnstileVerifier;
@@ -238,7 +239,7 @@ final class PasswordAuthController
         // TOCTOU traps that lie to the client when they pass and the DB
         // serializer subsequently rejects.
         $login  = AuthSupport::deriveLogin($handle);
-        $userId = wp_insert_user([
+        $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
             'user_login'   => $login,
             'user_email'   => $email,
             'user_pass'    => $password,
@@ -249,10 +250,8 @@ final class PasswordAuthController
             // and leaves it alone.
             'meta_input'   => [
                 HandleService::META_HANDLE => $handle,
-                // F-253: the member chose this password.
-                \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD => '1',
             ],
-        ]);
+        ], true); // the member chose this password
 
         if (is_wp_error($userId)) {
             $code = $userId->get_error_code();
@@ -284,7 +283,7 @@ final class PasswordAuthController
         // in login() checks this meta and blocks '0' values, so the user
         // cannot sign in until /auth/verify-email succeeds.
         // (Wallet signup also starts at '0' — see WalletAuthController.)
-        update_user_meta($userIdInt, AuthSupport::META_EMAIL_VERIFIED, '0');
+        AuthSupport::markSignupAwaitingEmail($userIdInt);
 
         // OTP (code path) + single-use token (link path), stored, then the
         // verification email. Best-effort: a mail failure records a
@@ -360,7 +359,7 @@ final class PasswordAuthController
      * A PURE email-signup account still waiting on email confirmation:
      * created by password signup (bcc_has_password '1'), email never proven
      * (_bcc_email_verified exactly '0'), and NO other way in — no OAuth
-     * link and no linked wallet. Such an account can never have signed in:
+     * link, no connection bound as a sign-in method, and no linked wallet. Such an account can never have signed in:
      * the password sign-in gate refuses '0' and there is no other
      * credential. Shared by F-285 (reclaim) and F-287 (a reset confirms it).
      *
@@ -370,12 +369,16 @@ final class PasswordAuthController
     {
         if ($userId <= 0
             || (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) !== '0'
-            || (string) get_user_meta($userId, \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD, true) !== '1'
+            || \BCC\Trust\Core\Services\AccountRecoveryService::hasPassword($userId) !== true
         ) {
             return false;
         }
         foreach (array_keys((array) get_user_meta($userId)) as $metaKey) {
-            if (str_starts_with((string) $metaKey, AuthSupport::META_OAUTH_PREFIX)) {
+            // A sign-in link, or a connection bound as a way to sign in
+            // (its marker is outside the sign-in link prefix on purpose).
+            if (str_starts_with((string) $metaKey, AuthSupport::META_OAUTH_PREFIX)
+                || str_starts_with((string) $metaKey, OAuthIdentityRepository::BOUND_PREFIX)
+            ) {
                 return false;
             }
         }
@@ -906,6 +909,18 @@ final class PasswordAuthController
             return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
         }
 
+        // And every emailed sign-in proof mailed before the reset (the verify
+        // links, then the pending email code: AuthSupport::voidEmailProofs()):
+        // each one signs its account in (finalizeVerification), so like the
+        // bearer tokens above it must not outlive the reset. An unverified
+        // account asks for a new link, which goes to the same inbox. Before
+        // the password write too: a void that did not land answers the same
+        // 503, and the code is burned only once the links are void, so
+        // nothing else changed.
+        if (!AuthSupport::voidEmailProofs($userId)) {
+            return BearerAuth::unavailableResponse(self::RESET_UNAVAILABLE_MESSAGE);
+        }
+
         // reset_password() hashes + stores the new password, clears the
         // user_activation_key (single-use), and fires the `password_reset`
         // action hook. Returns void.
@@ -921,6 +936,7 @@ final class PasswordAuthController
         // person still controls. Sessions are revoked just below anyway.
         if (self::isPendingEmailSignup($userId)) {
             update_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, '1');
+            delete_user_meta($userId, AuthSupport::META_WELCOME_DUE); // this path never sent a welcome
             AuthSupport::burnEmailOtp($userId);
             Logger::audit('email_verified', [
                 'user_id' => $userId,

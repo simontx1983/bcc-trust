@@ -8,9 +8,22 @@
  *
  *   - $GLOBALS['__bcc_pw_fresh_user']  = the WP_User get_userdata() returns
  *     (its user_pass is the "current" hash after a profile save).
- *   - $GLOBALS['__bcc_token_versions'] = [userId => ['bcc_token_version' => int]]
- *     backs get_user_meta / update_user_meta in JwtToken's namespace, so a
- *     JwtToken::revokeAllForUser() call is observable as a bumped counter.
+ *   - $GLOBALS['__bcc_token_versions'] = [userId => [key => value]] is the
+ *     user-meta store (named for its first use). It backs get_user_meta /
+ *     update_user_meta in JwtToken's namespace, so a
+ *     JwtToken::revokeAllForUser() call is observable as a bumped counter,
+ *     and in AuthSupport's, so AuthSupport::voidVerifyLinks() is observable
+ *     as a bumped link generation. ONE store on purpose: the
+ *     UserMetaRepository double (tests/bootstrap.php) reads through JwtToken's
+ *     namespaced get_user_meta, and voidVerifyLinks() reads the generation
+ *     that way (guarded) before it writes through AuthSupport's.
+ *     $GLOBALS['__bcc_auth_meta_fail'] = true makes AuthSupport's
+ *     update_user_meta answer false (a write that did not land).
+ *   - $GLOBALS['__bcc_transients'] = [key => value] backs delete_transient in
+ *     AuthSupport's namespace, so a burned email code
+ *     (AuthSupport::burnEmailOtp()) is observable as a removed key.
+ *   - $GLOBALS['__bcc_log_warnings'] = [[message, context]…] records
+ *     Logger::warning().
  *
  * All definitions are guarded so a second require / the autoloader leaves
  * them alone.
@@ -72,6 +85,60 @@ namespace BCC\Trust\Core\Support {
         {
             $GLOBALS['__bcc_token_versions'][(int) $userId][$key] = $value;
             return true;
+        }
+    }
+}
+
+namespace BCC\Trust\Core\REST\Auth {
+    // AuthSupport::voidVerifyLinks() writes the next link generation here;
+    // the same store as JwtToken's namespace (see the header).
+    if (!function_exists('BCC\\Trust\\Core\\REST\\Auth\\get_user_meta')) {
+        function get_user_meta($userId, $key, $single = false)
+        {
+            return $GLOBALS['__bcc_token_versions'][(int) $userId][$key] ?? '';
+        }
+    }
+    if (!function_exists('BCC\\Trust\\Core\\REST\\Auth\\update_user_meta')) {
+        function update_user_meta($userId, $key, $value)
+        {
+            if (!empty($GLOBALS['__bcc_auth_meta_fail'])) {
+                return false;
+            }
+            $GLOBALS['__bcc_token_versions'][(int) $userId][$key] = $value;
+            return true;
+        }
+    }
+    // AuthSupport::burnEmailOtp() deletes the pending email code.
+    if (!function_exists('BCC\\Trust\\Core\\REST\\Auth\\delete_transient')) {
+        function delete_transient($key)
+        {
+            unset($GLOBALS['__bcc_transients'][(string) $key]);
+            return true;
+        }
+    }
+}
+
+namespace BCC\Core\Log {
+    // onPasswordReset logs a void that did not land.
+    if (!class_exists(Logger::class, false)) {
+        final class Logger
+        {
+            /** @param array<string, mixed> $context */
+            public static function warning(string $message, array $context = []): void
+            {
+                $GLOBALS['__bcc_log_warnings'][] = [$message, $context];
+            }
+
+            /** @param array<string, mixed> $context */
+            public static function error(string $message, array $context = []): void
+            {
+                $GLOBALS['__bcc_log_errors'][] = [$message, $context];
+            }
+
+            /** @param array<string, mixed> $context */
+            public static function audit(string $message, array $context = []): void
+            {
+            }
         }
     }
 }

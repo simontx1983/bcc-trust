@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -203,6 +204,33 @@ final class CardBioAboutVisibilityTest extends TestCase
             'premise: the accessor itself must consider About hidden here'
         );
         self::assertSame('', $this->bioFor(self::VIEWER));
+    }
+
+    /**
+     * ⭐ The card's bio is decoded ONCE on its way out. The card cuts the stored text as typed
+     * and the response envelope reads every `bio` one more time, so what the card hands over
+     * is escaped again and the single envelope pass returns the typed text. Stored `&amp;lt;3`
+     * is the typed `&lt;3`; reading it twice would show `<3`.
+     *
+     * @return array<string, array{string, string}> stored text, text a member sees
+     */
+    public static function storedBios(): array
+    {
+        return [
+            'an ampersand'                  => ['Fish &amp; chips', 'Fish & chips'],
+            'a typed entity'                => ['I typed &amp;lt;3 here', 'I typed &lt;3 here'],
+            'a typed entity of an ampersand' => ['AT&amp;amp;T', 'AT&amp;T'],
+            'quotes and a less-than'        => ['say &quot;hi&quot; &lt;ok&gt;', 'say "hi" <ok>'],
+            'plain text with no entity'     => ['No entities at all', 'No entities at all'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('storedBios')]
+    public function testTheCardBioIsDecodedOnceThroughTheEnvelope(string $stored, string $seen): void
+    {
+        $card = ['bio' => $this->bioFor(self::VIEWER, $stored)];
+
+        self::assertSame($seen, PlainTextFields::inResponse($card)['bio']);
     }
 
     private function givenAboutSetting(string $value): void

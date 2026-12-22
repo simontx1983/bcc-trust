@@ -738,8 +738,11 @@ final class PostsService
      * Symmetric counterpart to createReview: the security-critical
      * removal pipeline (score reversal, cache invalidation, fraud
      * audit) lives in VoteService::removePageVote — we call that
-     * directly. The explanation column drops with the row, so no
-     * follow-up cleanup is needed.
+     * directly. The vote row is only soft-deleted, so the written text
+     * does NOT go with it by itself: VoteRepository::delete sets the
+     * `explanation` column to NULL in the same UPDATE as the status
+     * change, inside the removal transaction. So there is no follow-up
+     * cleanup, and the text is gone as soon as the removal commits.
      *
      * Idempotent: removing when no vote exists returns success
      * (vote_id 0). Caller can refetch the card view-model to confirm
@@ -1883,10 +1886,19 @@ final class PostsService
         }
 
         // ── Cover image pin / un-pin ─────────────────────────────────
+        $previousCoverId = $coverAction !== 'unchanged' ? (int) get_post_thumbnail_id($postId) : 0;
         if ($coverAction === 'set' && $coverImageId !== null && $coverImageId > 0) {
             set_post_thumbnail($postId, $coverImageId);
         } elseif ($coverAction === 'clear') {
             delete_post_thumbnail($postId);
+        }
+        if ($coverAction !== 'unchanged') {
+            // The cover it replaced or removed is deleted when it was the author's own upload and nothing else uses it.
+            Plugin::instance()->storedPictureRemovalService()->onImageChanged(
+                $postId,
+                $previousCoverId,
+                (int) get_post_field('post_author', $postId)
+            );
         }
 
         // ── Chain-tag join replace (cache invalidation inside) ──────

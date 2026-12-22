@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\AccountSecurityMailer;
+use BCC\Trust\Core\Services\ValidatorTeamInviteNotifier;
 use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -24,20 +25,29 @@ final class ValidatorTeamBootRegistrationTest extends TestCase
     public function testMailListenerRegistersTheCompleteCommittedEvent(): void
     {
         Plugin::instance()->registerValidatorTeamListeners();
-        self::assertSame([[
-            'hook' => 'bcc_validator_team_changed',
-            'callback' => [AccountSecurityMailer::class, 'validatorTeamChanged'],
-            'priority' => 10, 'accepted_args' => 8,
-        ]], $GLOBALS['team_boot']['actions']);
+        self::assertSame([
+            [
+                'hook' => 'bcc_validator_team_changed',
+                'callback' => [AccountSecurityMailer::class, 'validatorTeamChanged'],
+                'priority' => 10, 'accepted_args' => 8,
+            ],
+            [
+                'hook' => 'bcc_validator_team_changed',
+                'callback' => [ValidatorTeamInviteNotifier::class, 'onTeamChanged'],
+                'priority' => 10, 'accepted_args' => 8,
+            ],
+        ], $GLOBALS['team_boot']['actions']);
     }
 
     public function testWordPressArgumentSlicingPreservesTheCommittedChangeIdentity(): void
     {
         Plugin::instance()->registerValidatorTeamListeners();
-        $registration = $GLOBALS['team_boot']['actions'][0];
         $event = ['invited', 10, 22, 7, 'member', 40, 'representative', 80];
-        call_user_func_array($registration['callback'], array_slice($event, 0, $registration['accepted_args']));
-        self::assertSame([$event], $GLOBALS['team_boot']['delivered']);
+        foreach ($GLOBALS['team_boot']['actions'] as $registration) {
+            call_user_func_array($registration['callback'], array_slice($event, 0, $registration['accepted_args']));
+        }
+        // Both listeners (the owner's mail and the invitee's bell + mail) get the whole committed event.
+        self::assertSame([$event, $event], $GLOBALS['team_boot']['delivered']);
     }
 
     /** Static placement only; the endpoint suite exercises its actual route registrations. */

@@ -32,6 +32,9 @@
  *   - aud ≠ configured audience (only when BCC_FRONTEND_ORIGIN is set)
  *   - ver ≠ TOKEN_VERSION
  *   - missing/zero user_id claim
+ *   - (S2) issued at or before the site-wide session cut-off
+ *   - (S2) any token at all while the WordPress signing keys are unsafe
+ *     (SessionKeys); encode() then throws instead of minting
  *
  * @package BCC\Trust\Core\Support
  * @since V1 (2026-04, Phase 2 hardening)
@@ -103,6 +106,19 @@ final class JwtToken
      * that tells the app to sign the member out.
      */
     public const ERR_STATE_UNAVAILABLE = 'jwt_state_unavailable';
+    /**
+     * S2: issued at or before the site-wide session cut-off
+     * (`wp bcc-trust sessions revoke-all`, cutOffAllSessions()). Internal
+     * only: BearerAuth and /auth/refresh answer it like any dead token (the
+     * uniform 401).
+     */
+    public const ERR_CUT_OFF = 'jwt_cut_off';
+    /**
+     * S2: the WordPress signing keys are unsafe (SessionKeys), so wp_salt()
+     * may be signing with a value stored in the database. No token is
+     * trusted until wp-config is fixed. Internal only, like ERR_CUT_OFF.
+     */
+    public const ERR_KEYS_UNSAFE = 'jwt_keys_unsafe';
 
     /**
      * F-253: mint the token for a REAL sign-in (password + 2FA, OAuth,
@@ -141,6 +157,13 @@ final class JwtToken
      */
     public static function encode(int $userId, string $handle, array $extraClaims = []): string
     {
+        // S2: never mint with a signing key that may live in the database.
+        // The sign-in fails (500) until wp-config is fixed: fail closed.
+        if (!\BCC\Trust\Core\Security\SessionKeys::wordPressKeysAreSafe()) {
+            self::logUnsafeKeys();
+            throw new \RuntimeException('No session token issued: the WordPress signing keys are missing, shared or the placeholder.');
+        }
+
         $now = time();
 
         $header = [
@@ -225,6 +248,54 @@ final class JwtToken
     }
 
     /**
+     * S2: refuse every token issued up to now, for every member: the
+     * site-wide cut-off is raised to the server's current second, and decode
+     * refuses any token whose `iat` is at or before it. One write, whatever
+     * the number of members; it only ever rises (TokenStateRepository::
+     * raiseCutOff()). Takes no time argument on purpose: a cut-off in the
+     * future could not be lowered by running it again.
+     *
+     * Only `wp bcc-trust sessions revoke-all` calls this (twice: first, and
+     * again once its deletes are done); the runbook says who may run it.
+     *
+     * @return int|null the cut-off now in force, or null when it could not be
+     *                  confirmed (logged): then nothing new was cut off, and
+     *                  any cut-off already in force stands
+     */
+    public static function cutOffAllSessions(): ?int
+    {
+        $at = time();
+
+        // The write, then the guarded read-back: the statement running is not
+        // proof that the value reached $at.
+        $inForce = \BCC\Trust\Core\Repositories\TokenStateRepository::raiseCutOff($at)
+            ? \BCC\Trust\Core\Repositories\TokenStateRepository::readCutOff()
+            : null;
+        if ($inForce === null || $inForce < $at) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] session cut-off not raised to now; any cut-off already in force stands');
+            return null;
+        }
+        return $inForce;
+    }
+
+    /** S2: the site-wide cut-off in force (0 = none), or null when it could not be read. */
+    public static function sessionCutOff(): ?int
+    {
+        return \BCC\Trust\Core\Repositories\TokenStateRepository::readCutOff();
+    }
+
+    /** S2: log unsafe signing keys once per request, never their values. */
+    private static function logUnsafeKeys(): void
+    {
+        static $logged = false;
+        if ($logged) {
+            return;
+        }
+        $logged = true;
+        \BCC\Core\Log\Logger::error('[bcc-trust] WordPress signing keys unsafe (AUTH_KEY / AUTH_SALT missing, shared or the placeholder); session tokens refused');
+    }
+
+    /**
      * Decode + verify a token (canonical path; rejects expired tokens
      * with the standard 60-second skew window).
      *
@@ -268,6 +339,13 @@ final class JwtToken
      */
     private static function decodeWithExpiryWindow(string $token, int $maxSecondsPastExp): array
     {
+        // S2: with unsafe signing keys anyone holding a database copy could
+        // sign a token, so none is trusted (before any other check).
+        if (!\BCC\Trust\Core\Security\SessionKeys::wordPressKeysAreSafe()) {
+            self::logUnsafeKeys();
+            return ['ok' => false, 'error' => self::ERR_KEYS_UNSAFE];
+        }
+
         $parts = explode('.', $token);
         if (count($parts) !== 3) {
             return ['ok' => false, 'error' => self::ERR_MALFORMED];
@@ -365,6 +443,17 @@ final class JwtToken
             // can say WHY: a suspension revokes every token (F-119), and
             // the member must be told to sign in again read-only (F-305).
             return ['ok' => false, 'error' => self::ERR_REVOKED, 'user_id' => $userId];
+        }
+
+        // S2: the site-wide cut-off (`wp bcc-trust sessions revoke-all`).
+        // Every token issued AT or before it is refused, whoever it belongs
+        // to: a token minted in the very second of the revoke must not
+        // survive it (a sign-in in that second just signs in again). Read by
+        // the same guarded query as tv; 0 = no cut-off. After the tv check,
+        // so a suspended member's revoked token still answers ERR_REVOKED
+        // (F-305's notice on /auth/refresh).
+        if ($state['cut_off'] > 0 && $iat <= $state['cut_off']) {
+            return ['ok' => false, 'error' => self::ERR_CUT_OFF];
         }
 
         // Single-token logout (F-120): a token signed out via POST
@@ -713,7 +802,7 @@ final class JwtToken
      * (TokenStateRepository), or null when it could not be read. Never
      * get_user_meta(): its cache answers "empty" after a failed SELECT.
      *
-     * @return array{tv: int, denylist: array<string, int>, retired: array<string, array{from: int, until: int}>}|null
+     * @return array{tv: int, denylist: array<string, int>, retired: array<string, array{from: int, until: int}>, cut_off: int}|null
      */
     private static function state(int $userId): ?array
     {
@@ -727,6 +816,7 @@ final class JwtToken
             'tv'       => $raw['tv'],
             'denylist' => self::denylistFrom($raw['denylist']),
             'retired'  => self::retiredFrom($raw['retired']),
+            'cut_off'  => $raw['cut_off'],
         ];
     }
 

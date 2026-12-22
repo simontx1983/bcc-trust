@@ -705,7 +705,8 @@ final class UsersEndpoint
         if ($type !== '') {
             $typeIds = PeepSoPageRepository::getUserIdsOwningPagesOfType($type);
             if ($typeIds === []) {
-                return self::membersEmptyResponse($page, $perPage, $typeCounts);
+                // Nobody owns a listable page of this type, whatever the other filters: its chip is 0.
+                return self::membersEmptyResponse($page, $perPage, \BCC\Trust\Core\Support\MemberDirectoryTypeCounts::withListedTotal($typeCounts, $type, 0));
             }
             $restrictedSets[] = $typeIds;
         }
@@ -908,7 +909,8 @@ final class UsersEndpoint
                 'total'       => $total,
                 'total_pages' => max(1, $totalPages),
             ],
-            'type_counts' => $typeCounts,
+            // The listed type's chip is this list's live total when nothing else narrowed it.
+            'type_counts' => \BCC\Trust\Core\Support\MemberDirectoryTypeCounts::withListedTotal($typeCounts, $type, ($q === '' && $verifiedAxes === [] && !$mentorFilter) ? $total : null),
         ];
 
         $response = ApiResponse::ok($payload);

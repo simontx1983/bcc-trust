@@ -11,6 +11,10 @@
     <testsuites>
         <testsuite name="Integration">
             <directory>tests/Integration</directory>
+            <!-- Needs a real WordPress core, which CI does not have, so it would only skip there and
+                 the fail-on-skipped flag would fail the job. Run it by path with BCC_TEST_WP_ROOT and
+                 BCC_TEST_WP_DB set. -->
+            <exclude>tests/Integration/WordPressHasPasswordRecordTest.php</exclude>
         </testsuite>
     </testsuites>
     <source>

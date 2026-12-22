@@ -29,8 +29,12 @@ final class ValidatorIndexCleanRuns
 {
     public const OPTION = 'bcc_onchain_validator_clean_runs';
 
-    /** How many runs are kept per chain. ValidatorStatusProjection::UNSEEN_RUNS must not exceed it. */
-    public const KEEP = 3;
+    /**
+     * How many runs are kept per chain. Neither
+     * ValidatorStatusProjection::UNSEEN_RUNS nor
+     * ChainRefreshService::RETIRE_RUNS may exceed it.
+     */
+    public const KEEP = 18;
 
     private const INSTANT = '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/';
 

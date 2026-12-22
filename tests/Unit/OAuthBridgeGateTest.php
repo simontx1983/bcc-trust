@@ -75,6 +75,15 @@ final class OAuthBridgeGateTest extends TestCase
         self::assertNull($this->gate($this->signedRequest()), 'a fresh, correctly-signed request must pass');
     }
 
+    public function testAGitHubBodyPassesTheSameGate(): void
+    {
+        $body = '{"provider":"github","provider_id":"4242","email":"a@b.co","email_verified":true}';
+
+        self::assertNull($this->gate($this->signedRequest($body)), 'the gate checks the signature, whatever the provider');
+        $tampered = $this->signedRequest($body, nonce: 'nonce-2', signatureOverride: $this->signature(time(), 'nonce-2', str_replace('4242', '4243', $body)));
+        self::assertInstanceOf(WP_REST_Response::class, $this->gate($tampered), 'a changed identity does not pass');
+    }
+
     public function testReplayedNonceIsRejected(): void
     {
         $request = $this->signedRequest();

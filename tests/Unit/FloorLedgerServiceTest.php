@@ -636,7 +636,51 @@ final class FloorLedgerServiceTest extends TestCase
 
         self::assertSame([], $payload['items']);
         self::assertCount(1, FloorLedgerFakes::calls('cache_set'));
-        self::assertSame(300, FloorLedgerFakes::calls('cache_set')[0]['ttl']);
+        // 60, not FloorLedgerService::CACHE_TTL: a literal, so a change to
+        // the constant (which the endpoint's Cache-Control is built from)
+        // fails here and has to be made on purpose.
+        self::assertSame(60, FloorLedgerFakes::calls('cache_set')[0]['ttl']);
+    }
+
+    /**
+     * The endpoint's `Cache-Control` is BUILT from this service's TTL, so
+     * the object cache and the shared caches go stale together.
+     *
+     * ⚠ SOURCE TEXT, NOT BEHAVIOUR. This reads FloorLedgerEndpoint.php with
+     * its comments stripped; it does not run the endpoint (that needs the
+     * plugin's repositories). It catches the regression that matters here,
+     * a literal `max-age` coming back beside the constant, and nothing
+     * subtler: the header value on the wire is not pinned by any test.
+     */
+    public function testTheEndpointBuildsItsCacheHeaderFromThisTtl(): void
+    {
+        $source = (string) file_get_contents(
+            __DIR__ . '/../../app/Domain/Core/REST/FloorLedgerEndpoint.php'
+        );
+        $code = '';
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token) && in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)) {
+                continue;
+            }
+            $code .= is_array($token) ? $token[1] : $token;
+        }
+        $code = (string) preg_replace('/\s+/', ' ', $code);
+
+        self::assertStringContainsString(
+            "header('Cache-Control', sprintf( 'public, max-age=%d, s-maxage=%d', FloorLedgerService::CACHE_TTL, FloorLedgerService::CACHE_TTL ))",
+            $code,
+            'the header is built from the service TTL, both directives'
+        );
+        self::assertDoesNotMatchRegularExpression(
+            '/(?:max-age|s-maxage)=\d/',
+            $code,
+            'no literal max-age or s-maxage beside the constant'
+        );
+        self::assertSame(
+            'public, max-age=60, s-maxage=60',
+            sprintf('public, max-age=%d, s-maxage=%d', FloorLedgerService::CACHE_TTL, FloorLedgerService::CACHE_TTL),
+            'what that builds today'
+        );
     }
 
     /**

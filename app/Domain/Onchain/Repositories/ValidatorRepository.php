@@ -3,6 +3,8 @@
 namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Core\DB\DB;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -17,10 +19,15 @@ if (!defined('ABSPATH')) {
  *     moniker: string|null,
  *     status: string,
  *     commission_rate: string|null,
+ *     commission_read_at?: string|null,
  *     total_stake: string|null,
  *     self_stake: string|null,
  *     delegator_count: string|null,
+ *     delegator_count_at: string|null,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     jailed_count: string|null,
  *     voting_power_rank: string|null,
  *     fetched_at: string,
@@ -82,6 +89,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -106,6 +116,9 @@ if (!defined('ABSPATH')) {
  *     operator_address: string,
  *     status: string,
  *     uptime_30d: string|null,
+ *     uptime_at: string|null,
+ *     uptime_window_blocks: string|null,
+ *     uptime_missed_blocks: string|null,
  *     commission_rate: string|null,
  *     voting_power_rank: string|null,
  *     total_stake: string|null,
@@ -171,14 +184,46 @@ if (!defined('ABSPATH')) {
  */
 final class ValidatorRepository
 {
+    /**
+     * `logo_source_ref` of a logo staff removed. No real source looks like it,
+     * and nothing fetches a logo for a validator that carries it.
+     */
+    public const LOGO_REMOVED_REF = 'removed-by-staff';
+
     use GuardsReadFailures;
 
     /** @var string Explicit column list — must match schema-validators.php. */
     private const COLUMNS = 'id, wallet_link_id, operator_address, chain_id, moniker, status,
-                 commission_rate, total_stake, self_stake, delegator_count, uptime_30d,
+                 commission_rate, commission_read_at, total_stake, self_stake, delegator_count, delegator_count_at,
+                 uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
+
+    /** The figures a fetcher may ask to have cleared (see clearedColumns()). */
+    private const CLEARABLE = ['total_stake', 'self_stake', 'commission_rate'];
+
+    /**
+     * What a row loses when its validator has left the chain's list. The rank,
+     * stake, delegator and uptime figures go with the status: the index writes
+     * them only on rows it returns, so on these rows they are as old as the
+     * status, and a kept rank collides with the validator that holds it now.
+     * The delegator count's and uptime's read clocks go too, so a returning
+     * validator is read again at once.
+     */
+    private const RETIRED_SET = "status = 'inactive',
+                    voting_power_rank = NULL,
+                    total_stake = NULL,
+                    self_stake = NULL,
+                    delegator_count = NULL,
+                    delegator_count_at = NULL,
+                    uptime_30d = NULL,
+                    uptime_at = NULL,
+                    uptime_window_blocks = NULL,
+                    uptime_missed_blocks = NULL";
+
+    /** A chain's read queue takes one wallet-linked row for this many others. */
+    private const LINKED_EVERY = 4;
 
     public static function table(): string
     {
@@ -300,6 +345,43 @@ final class ValidatorRepository
     }
 
     /**
+     * Does a validator row bind to this page, by either binding, whether or
+     * not the row's chain record still exists (a removed network's does not)?
+     * For public reads of what was written on the page, never for rights:
+     * those use {@see findFirstByPageId()}, which requires the chain. A read
+     * that fails answers no.
+     */
+    public static function isBoundToPage(int $pageId): bool
+    {
+        if ($pageId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table   = self::table();
+        $wallets = WalletRepository::table();
+
+        // One statement, so a failed read cannot fall through to a partial answer.
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT 1 AS bound
+               FROM {$table} v
+               JOIN {$wallets} w ON w.id = v.wallet_link_id
+              WHERE w.post_id = %d
+              UNION ALL
+             SELECT 1 AS bound
+               FROM {$wpdb->postmeta} pm
+               JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
+              WHERE pm.meta_key = '_bcc_onchain_validator_id'
+                AND pm.post_id  = %d
+              LIMIT 1",
+            $pageId,
+            $pageId
+        ), __FUNCTION__, false);
+
+        return $rows !== [];
+    }
+
+    /**
      * The two-leg resolution behind both variants, read through runRead()
      * (a failed read, including wpdb's pre-flush bail, is never read as a
      * row): no row, or a throw when $failClosed.
@@ -317,6 +399,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         /** @var list<object{validator_id: numeric-string, chain_slug: string, chain_type: string, chain_name: string, operator_address: string, vote_account: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
@@ -326,6 +409,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE w.post_id = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ), __FUNCTION__, $failClosed);
@@ -346,6 +430,7 @@ final class ValidatorRepository
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE pm.meta_key = '_bcc_onchain_validator_id'
                 AND pm.post_id  = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ), __FUNCTION__, $failClosed);
@@ -389,6 +474,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         /**
          * @var list<object{
@@ -407,7 +493,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
-              ORDER BY c.name ASC
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 32",
             $pageId
         ));
@@ -433,6 +519,7 @@ final class ValidatorRepository
                    JOIN {$chains} c ON c.id = v.chain_id
                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
                     AND pm.post_id  = %d
+                  ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
                   LIMIT 1",
                 $pageId
             ));
@@ -496,6 +583,7 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         // ⚠ v.moniker rides along DELIBERATELY. The card's display name
         // used to come from the frozen post_title; taking it from here means
@@ -504,7 +592,8 @@ final class ValidatorRepository
         // for it. Both SELECTs below share this list.
         $selectCols =
             "v.id AS validator_id, c.slug AS chain_slug, c.name AS chain_name,
-             v.operator_address, v.status, v.uptime_30d, v.commission_rate,
+             v.operator_address, v.status, v.uptime_30d, v.uptime_at,
+             v.uptime_window_blocks, v.uptime_missed_blocks, v.commission_rate,
              v.voting_power_rank, v.total_stake, v.self_stake,
              v.delegator_count, v.jailed_count, v.fetched_at, v.logo_url,
              v.moniker, v.chain_id, c.chain_type, c.native_token, v.last_indexed_at,
@@ -519,7 +608,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id IN ({$ph})
-              ORDER BY w.post_id ASC, c.name ASC
+              ORDER BY w.post_id ASC, {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1600",
             ...$idList
         ));
@@ -552,7 +641,7 @@ final class ValidatorRepository
                    JOIN {$chains} c ON c.id = v.chain_id
                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
                     AND pm.post_id IN ({$phMissing})
-                  ORDER BY pm.post_id ASC, c.name ASC
+                  ORDER BY pm.post_id ASC, {$stopped} ASC, c.name ASC
                   LIMIT 1600",
                 ...$missing
             ));
@@ -633,9 +722,16 @@ final class ValidatorRepository
             'wallet_link_id'   => $walletLinkId,
             'operator_address' => $data['operator_address'],
             'chain_id'         => (int) $data['chain_id'],
-            'moniker'          => isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null,
         ];
-        $format = ['%d', '%s', '%d', '%s'];
+        $format = ['%d', '%s', '%d'];
+
+        // `keep_moniker`: a fetcher whose names could not be read this run
+        // (Solana) asks for a stored moniker to be left exactly as it is. A
+        // NEW row still starts from the moniker it sent.
+        if (!($existing !== null && ($data['keep_moniker'] ?? false) === true)) {
+            $row['moniker'] = isset($data['moniker']) ? sanitize_text_field($data['moniker']) : null;
+            $format[]       = '%s';
+        }
 
         // A fetch that could not read the status leaves it out (the Polkadot
         // single-validator call keeps only the values it can map). An UPDATE
@@ -679,6 +775,24 @@ final class ValidatorRepository
             }
         }
 
+        // The count's own age: stamped only when THIS fetch read it (see
+        // enrichByOperator() for why `fetched_at` cannot say it).
+        if (self::countWasRead($data)) {
+            $row['delegator_count_at'] = $row['fetched_at'];
+            $format[]                  = '%s';
+        }
+
+        // The signing figure's window, missed count and clock (see
+        // uptimeColumns()). wpdb writes a null value as NULL.
+        foreach (self::uptimeColumns($data, $row['fetched_at']) as $col => $val) {
+            $row[$col] = $val;
+            $format[]  = '%s';
+        }
+        foreach (self::clearedColumns($data) as $col) {
+            $row[$col] = null;
+            $format[]  = '%f';
+        }
+
         if ($existing !== null) {
             if ($wpdb->update($table, $row, ['id' => $existing], $format, ['%d']) === false) {
                 return false;
@@ -701,7 +815,12 @@ final class ValidatorRepository
      * wallet-linked and bulk-indexed (NULL wallet_link_id) rows.
      *
      * Only updates columns that have non-null values in $data,
-     * preserving existing data for fields the fetcher didn't return.
+     * preserving existing data for fields the fetcher didn't return, except
+     * the ones it asks to clear (clearedColumns(), uptimeColumns()).
+     *
+     * `retired` = the provider says this is no longer a validator. One answer
+     * is not enough to take a validator off, so it counts only together with
+     * the index: see retireOneUnlisted().
      */
     /** @param array<string, mixed> $data */
     public static function enrichByOperator(array $data, int $ttlSeconds = HOUR_IN_SECONDS): bool
@@ -725,15 +844,56 @@ final class ValidatorRepository
             'identity'         => '%s',
         ];
 
+        // `keep_moniker` (see upsert()): the fetcher could not read names this
+        // call, so the moniker it carries is a placeholder. This is an UPDATE
+        // of an existing row, so the stored moniker is simply left alone.
+        $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+
         foreach ($enrichable as $col => $fmt) {
+            if ($col === 'moniker' && $keepMoniker) {
+                continue;
+            }
             if (isset($data[$col])) {
                 $sets[]   = "{$col} = {$fmt}";
                 $params[] = $data[$col];
             }
         }
 
+        foreach (self::uptimeColumns($data, current_time('mysql', true)) as $col => $val) {
+            if ($val === null) {
+                $sets[] = "{$col} = NULL";
+                continue;
+            }
+            $sets[]   = "{$col} = %s";
+            $params[] = $val;
+        }
+        foreach (self::clearedColumns($data) as $col) {
+            $sets[] = "{$col} = NULL";
+        }
+
         if (empty($sets)) {
             return false;
+        }
+
+        // ⚠ THE COUNT'S OWN CLOCK. `fetched_at` is stamped by this method on
+        // EVERY enrichment, by the index sweep on every changed row and on
+        // every unchanged row older than 6 h, and by upsert(), so it says
+        // "something touched this row", never "the delegator count was read".
+        // A count aged from it is re-aged by each of those touches and never
+        // comes due. `delegator_count_at` moves ONLY when the fetcher reports
+        // it read the count successfully this call (`delegator_count_read`), so
+        // a skipped, failed or refused read leaves it alone and the count stays
+        // due. NULL means due.
+        if (self::countWasRead($data)) {
+            $sets[]   = 'delegator_count_at = %s';
+            $params[] = current_time('mysql', true);
+        }
+
+        // When the fee question was last answered (NEAR). It orders the next
+        // reads, so a read that did not happen must not move it.
+        if (($data['commission_read'] ?? false) === true) {
+            $sets[]   = 'commission_read_at = %s';
+            $params[] = current_time('mysql', true);
         }
 
         // Always update timestamps.
@@ -750,7 +910,134 @@ final class ValidatorRepository
              . " WHERE chain_id = %d AND operator_address = %s";
 
         $result = $wpdb->query($wpdb->prepare($sql, ...$params));
-        return $result !== false;
+        if ($result === false) {
+            return false;
+        }
+
+        return ($data['retired'] ?? false) !== true
+            || self::retireOneUnlisted((int) $data['chain_id'], (string) $data['operator_address']);
+    }
+
+    /**
+     * Retire one validator its provider calls retired, but only when the
+     * chain's last clean index runs left it out as well (the rule that makes
+     * its page read `unknown`, {@see ValidatorStatusProjection::unseenCutoff()}).
+     *
+     * ⚠ THE LIST CONDITION IS IN THE WRITE, NOT CHECKED BEFORE IT. The hourly
+     * reads and the index run can overlap, so a row the index has just returned
+     * must be out of reach at the moment of writing. A chain without enough
+     * recorded clean runs judges nobody.
+     *
+     * @return bool false when the write failed; a row left alone is true
+     */
+    private static function retireOneUnlisted(int $chainId, string $operatorAddress): bool
+    {
+        $cutoff = ValidatorStatusProjection::unseenCutoff($chainId);
+        if ($cutoff === null) {
+            return true;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET " . self::RETIRED_SET . self::retiredCommissionSet($chainId) . "
+              WHERE chain_id = %d
+                AND operator_address = %s
+                AND status <> 'jailed'
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)",
+            $chainId,
+            $operatorAddress,
+            $cutoff
+        )) !== false;
+    }
+
+    /**
+     * On Polkadot a retired row's commission goes with its stake: no later read
+     * brings one, so the old one would stand as current for good. Other chains
+     * keep theirs.
+     */
+    private static function retiredCommissionSet(int $chainId): string
+    {
+        $chain = ChainRepository::getById($chainId);
+
+        return $chain !== null && $chain->chain_type === 'polkadot' ? ', commission_rate = NULL' : '';
+    }
+
+    /**
+     * The columns the fetcher asks to have emptied (`clear`): it learned that
+     * the stored figure no longer holds. A column it sends a value for is
+     * written, not emptied. A null value alone never clears: it means "not read".
+     *
+     * @param array<string, mixed> $data
+     * @return list<string>
+     */
+    private static function clearedColumns(array $data): array
+    {
+        $clear = $data['clear'] ?? [];
+        if (!is_array($clear)) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            self::CLEARABLE,
+            static fn (string $col): bool => in_array($col, $clear, true) && !isset($data[$col])
+        ));
+    }
+
+    /**
+     * Did the fetcher that produced `$data` READ the delegator count this call?
+     *
+     * True only for an explicit `delegator_count_read === true` alongside a
+     * real value. A fetcher that never sets the flag (every non-Cosmos driver)
+     * and a Cosmos fetch that kept the previous value (skipped as fresh, or the
+     * request failed) both answer false, so neither can move the count's clock.
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function countWasRead(array $data): bool
+    {
+        return ($data['delegator_count_read'] ?? false) === true
+            && isset($data['delegator_count']);
+    }
+
+    /**
+     * The signing figure's columns to write beside `uptime_30d`:
+     *  - the fetcher measured it this call (`uptime_read`): the block window it
+     *    covers, the missed count, and `uptime_at` = $now;
+     *  - there is nothing to measure (`uptime_clear`): all four NULL;
+     *  - otherwise nothing, so the stored figure and its clock stay.
+     *
+     * `uptime_30d` itself is written by the callers' own value handling, which
+     * also serves fetchers that report no block window (NEAR).
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, int|string|null>
+     */
+    private static function uptimeColumns(array $data, string $now): array
+    {
+        if (($data['uptime_clear'] ?? false) === true) {
+            return [
+                'uptime_30d'           => null,
+                'uptime_at'            => null,
+                'uptime_window_blocks' => null,
+                'uptime_missed_blocks' => null,
+            ];
+        }
+
+        if (
+            ($data['uptime_read'] ?? false) !== true
+            || !isset($data['uptime_30d'], $data['uptime_window_blocks'], $data['uptime_missed_blocks'])
+        ) {
+            return [];
+        }
+
+        return [
+            'uptime_at'            => $now,
+            'uptime_window_blocks' => (int) $data['uptime_window_blocks'],
+            'uptime_missed_blocks' => (int) $data['uptime_missed_blocks'],
+        ];
     }
 
     /** Rows per statement when stamping last_indexed_at. */
@@ -809,6 +1096,85 @@ final class ValidatorRepository
         }
 
         return true;
+    }
+
+    /**
+     * The chain's `active` rows, and how many of them retireUnlisted() would
+     * take for $listedSince, split by whether anything has read the row since
+     * $readSince (`fetched_at`, which a one-by-one read moves).
+     *
+     * @return array{active: int, recent: int, unread: int}|null null when the read failed
+     */
+    public static function countUnlisted(int $chainId, string $listedSince, string $readSince): ?array
+    {
+        if ($chainId <= 0 || $listedSince === '' || $readSince === '') {
+            return null;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var object{active_rows: numeric-string, unlisted_rows: numeric-string, recent_rows: numeric-string}|null $row */
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS active_rows,
+                    COALESCE(SUM(last_indexed_at IS NULL OR last_indexed_at < %s), 0) AS unlisted_rows,
+                    COALESCE(SUM((last_indexed_at IS NULL OR last_indexed_at < %s) AND fetched_at >= %s), 0) AS recent_rows
+               FROM {$table}
+              WHERE chain_id = %d AND status = 'active'",
+            $listedSince,
+            $listedSince,
+            $readSince,
+            $chainId
+        ));
+
+        if (!is_object($row) || (string) $wpdb->last_error !== '') {
+            return null;
+        }
+
+        return [
+            'active' => (int) $row->active_rows,
+            'recent' => (int) $row->recent_rows,
+            'unread' => (int) $row->unlisted_rows - (int) $row->recent_rows,
+        ];
+    }
+
+    /**
+     * Retire rows of one chain that its list no longer returns: still
+     * `active`, and not returned since $listedSince. At most $limit of them,
+     * the longest off the list first (never returned counts as longest).
+     *
+     * ⚠ CALL ONLY AFTER A COMPLETE RUN HAS BEEN RECORDED. A failed, empty or
+     * partial read says nothing about who has left.
+     *
+     * The figures go with the status (RETIRED_SET). A validator that returns is
+     * written back by the next index run. `fetched_at` is left alone: nothing
+     * was read.
+     *
+     * @return int|null rows changed; null when the write failed
+     */
+    public static function retireUnlisted(int $chainId, string $listedSince, int $limit): ?int
+    {
+        if ($chainId <= 0 || $listedSince === '' || $limit <= 0) {
+            return 0;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET " . self::RETIRED_SET . self::retiredCommissionSet($chainId) . "
+              WHERE chain_id = %d
+                AND status = 'active'
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)
+              ORDER BY last_indexed_at ASC, id ASC
+              LIMIT %d",
+            $chainId,
+            $listedSince,
+            $limit
+        ));
+
+        return $changed === false ? null : (int) $changed;
     }
 
     /**
@@ -917,12 +1283,21 @@ final class ValidatorRepository
             // key the column is left exactly as it is. Only the base58
             // alphabet is accepted, so the SQL fragment built from it can
             // carry no quote and no `%` into the prepare() below.
+            // A list that carries no fee (NEAR) leaves the key out; the fee
+            // enrichment stored is then kept.
+            $ownsCommission = array_key_exists('commission_rate', $data);
             $ownsVote    = array_key_exists('vote_account', $data);
             $voteAccount = $ownsVote && is_string($data['vote_account'])
                 && preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $data['vote_account']) === 1
                 ? $data['vote_account']
                 : null;
             $sqlVoteNew  = $voteAccount !== null ? $wpdb->prepare('%s', $voteAccount) : 'NULL';
+
+            // A fetcher whose names could not be read this run (Solana) sends
+            // `keep_moniker`: a stored moniker is then neither compared nor
+            // rewritten, so a failed, refused or empty names read can never
+            // blank a stored name. A NEW row still starts from its moniker.
+            $keepMoniker = ($data['keep_moniker'] ?? false) === true;
 
             if ($prev === null) {
                 // ── NEW ─────────────────────────────────────────────────
@@ -962,9 +1337,9 @@ final class ValidatorRepository
             }
 
             // ── EXISTING: check if anything the indexer owns has changed ─
-            $changed = ($data['moniker'] ?? null)           !== ($prev->moniker ?? null)
+            $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
                 || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
-                || round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2)
+                || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
                 || (int) ($data['voting_power_rank'] ?? 0)  !== (int) ($prev->voting_power_rank ?? 0)
@@ -994,6 +1369,9 @@ final class ValidatorRepository
             $sqlStake = ($data['total_stake'] ?? null) !== null
                 ? $wpdb->prepare('%f', (float) $data['total_stake'])
                 : 'NULL';
+            if (!$ownsCommission) {
+                $sqlCommission = 'commission_rate';
+            }
 
             // Build nullable voting_power_rank to preserve NULL (not 0)
             // for validators that left the active set.
@@ -1003,6 +1381,12 @@ final class ValidatorRepository
 
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
+
+            // The moniker is stranger-written text, so it goes through the
+            // outer prepare() as an ARGUMENT, never spliced in as a fragment
+            // (a `%` in a name must not become a placeholder). Keeping it is
+            // writing the stored value back.
+            $monikerToWrite = $keepMoniker ? ($prev->moniker ?? null) : ($data['moniker'] ?? null);
 
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$table}
@@ -1018,7 +1402,7 @@ final class ValidatorRepository
                      enrichment_attempts = 0,
                      retry_after         = NULL
                  WHERE id = %d",
-                $data['moniker'] ?? null,
+                $monikerToWrite,
                 $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
                 $now,
@@ -1219,6 +1603,9 @@ final class ValidatorRepository
      * The caller now passes the chains it actually indexed this run. An
      * empty list marks nothing.
      *
+     * A `jailed` row is left alone: that is what the chain last said about
+     * it, and `inactive` would say less.
+     *
      * @param list<int> $chainIds
      * @return int Number of rows updated.
      */
@@ -1242,7 +1629,7 @@ final class ValidatorRepository
                  next_enrichment_at = NULL
              WHERE enrichment_attempts >= %d
                AND fetched_at < DATE_SUB(NOW(), INTERVAL 30 DAY)
-               AND status != 'inactive'
+               AND status NOT IN ('inactive', 'jailed')
                AND chain_id IN ({$placeholders})",
             $maxAttempts,
             ...$ids
@@ -1252,42 +1639,140 @@ final class ValidatorRepository
     }
 
     /**
-     * Fetch the next batch of validators due for enrichment.
+     * The validators due for a read on the given chains, in the order they
+     * get their turn.
      *
+     * The chains take turns, and inside a chain the row that has been due
+     * longest goes first. Nothing in the order compares stake (its unit
+     * differs per token) or asks for a missing self-stake (some chains never
+     * send one): either would put the same rows in front every day.
+     *
+     * Wallet-linked rows queue apart from the others of their chain: the
+     * first goes ahead, then one after every LINKED_EVERY others. They are read
+     * far more often, so an even split would let them push the others of a
+     * large chain past their time. When few others are due, they get the rest.
+     *
+     * @param array<int, string|null> $chains  chain id => its last clean index
+     *        run (see dueRowsSql()), or null to judge no row by it. Chains not
+     *        named here are not read.
+     * @param int $perChain Most rows of each kind (linked, not linked) a chain can put in.
+     * @param int $limit    Most rows in total.
      * @return list<ValidatorRow>
+     * @throws RepositoryReadFailure So a failed read is never taken for "nothing is due".
      */
-    public static function fetchEnrichmentBatch(int $maxAttempts, int $limit): array
+    public static function fetchEnrichmentBatch(array $chains, int $perChain, int $limit): array
     {
+        if ($chains === [] || $perChain <= 0 || $limit <= 0) {
+            return [];
+        }
+
         global $wpdb;
-        $table = self::table();
+        [$dueSql, $params] = self::dueRowsSql($chains);
 
-        // LIMIT %d at tail of the prepared SQL; $limit is the caller's cap.
-        /** @var list<ValidatorRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            // next_enrichment_at / retry_after are written in UTC
-            // (EnrichmentScheduler uses gmdate()), so the due-check must
-            // compare against UTC_TIMESTAMP(), not NOW() (MySQL session tz).
-            // With NOW() on a non-UTC MySQL, every row fired late by the
-            // session offset and retry backoffs were inflated by it.
-            "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE (next_enrichment_at IS NULL OR next_enrichment_at <= UTC_TIMESTAMP())
-               AND (retry_after IS NULL OR retry_after <= UTC_TIMESTAMP())
-               AND enrichment_attempts < %d
-             ORDER BY
-                CASE
-                    WHEN wallet_link_id IS NOT NULL AND self_stake IS NULL THEN 0
-                    WHEN wallet_link_id IS NOT NULL THEN 1
-                    WHEN self_stake IS NULL THEN 2
-                    ELSE 3
-                END ASC,
-                total_stake DESC,
-                last_enriched_at ASC
-             LIMIT %d",
-            $maxAttempts,
-            $limit
-        ));
+        /** @var list<ValidatorRow> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT " . self::COLUMNS . "
+               FROM (
+                    SELECT " . self::COLUMNS . ", due_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY chain_id, wallet_link_id IS NULL
+                               ORDER BY due_at ASC, id ASC
+                           ) AS turn
+                      FROM ({$dueSql}) due
+               ) queue
+              WHERE turn <= %d
+              ORDER BY CASE WHEN wallet_link_id IS NULL THEN turn ELSE (turn - 1) * " . self::LINKED_EVERY . " + 1 END ASC,
+                       wallet_link_id IS NULL ASC, due_at ASC, id ASC
+              LIMIT %d",
+            ...[...$params, $perChain, $limit]
+        ), __FUNCTION__, true);
 
-        return $rows ?: [];
+        return $rows;
+    }
+
+    /**
+     * How many rows are due on each of the given chains, and since when the
+     * longest-waiting one has been. A chain with nothing due is absent.
+     *
+     * @param array<int, string|null> $chains As fetchEnrichmentBatch().
+     * @return array<int, array{waiting: int, longest_wait: int}> The wait is in seconds.
+     * @throws RepositoryReadFailure
+     */
+    public static function enrichmentBacklog(array $chains): array
+    {
+        if ($chains === []) {
+            return [];
+        }
+
+        global $wpdb;
+        [$dueSql, $params] = self::dueRowsSql($chains);
+
+        /** @var list<object{chain_id: string, waiting: string, longest_wait: string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT chain_id, COUNT(*) AS waiting,
+                    GREATEST(0, TIMESTAMPDIFF(SECOND, MIN(due_at), UTC_TIMESTAMP())) AS longest_wait
+               FROM ({$dueSql}) due
+              GROUP BY chain_id
+              LIMIT %d",
+            ...[...$params, count($chains)]
+        ), __FUNCTION__, true);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row->chain_id] = ['waiting' => (int) $row->waiting, 'longest_wait' => (int) $row->longest_wait];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The rows due now on the given chains, each with the instant it came due
+     * (`due_at`).
+     *
+     * A row is due when its schedule says so. An `active` row is also due when
+     * its chain's last clean index run left it out and it has not been read
+     * since: it may have left the set, and only its own record says why. It
+     * then counts as due from that run. `retry_after` holds both kinds back.
+     *
+     * next_enrichment_at / retry_after are written in UTC (EnrichmentScheduler
+     * uses gmdate()), so they are compared against UTC_TIMESTAMP(), not NOW()
+     * (MySQL session tz). With NOW() on a non-UTC MySQL, every row fired late
+     * by the session offset and retry backoffs were inflated by it.
+     *
+     * @param non-empty-array<int, string|null> $chains chain id => the start of
+     *        its last clean index run (UTC), or null to skip that second rule.
+     * @return array{string, list<int|string>} SQL for a derived table, and its parameters.
+     */
+    private static function dueRowsSql(array $chains): array
+    {
+        $table  = self::table();
+        $picks  = [];
+        $params = [];
+        foreach ($chains as $chainId => $cleanRunAt) {
+            $params[] = (int) $chainId;
+            if ($cleanRunAt === null) {
+                $picks[] = 'SELECT %d AS queue_chain, CAST(NULL AS DATETIME) AS clean_run_at';
+                continue;
+            }
+            $picks[]  = 'SELECT %d AS queue_chain, CAST(%s AS DATETIME) AS clean_run_at';
+            $params[] = $cleanRunAt;
+        }
+        $chainSql = implode(' UNION ALL ', $picks);
+
+        $unlisted = "(v.status = 'active' AND v.last_indexed_at < c.clean_run_at
+                      AND (v.last_enriched_at IS NULL OR v.last_enriched_at < c.clean_run_at))";
+        // A row that was never scheduled has waited since it was last written.
+        $scheduled = 'COALESCE(v.next_enrichment_at, v.fetched_at)';
+
+        // Unprefixed columns are safe: the chain list shares no name with the table.
+        $sql = "SELECT " . self::COLUMNS . ",
+                       CASE WHEN {$unlisted} THEN LEAST({$scheduled}, c.clean_run_at) ELSE {$scheduled} END AS due_at
+                  FROM ({$chainSql}) c
+                  JOIN {$table} v ON v.chain_id = c.queue_chain
+                 WHERE (v.retry_after IS NULL OR v.retry_after <= UTC_TIMESTAMP())
+                   AND (v.next_enrichment_at IS NULL OR v.next_enrichment_at <= UTC_TIMESTAMP() OR {$unlisted})";
+
+        return [$sql, $params];
     }
 
     /**
@@ -1324,6 +1809,11 @@ final class ValidatorRepository
 
     /**
      * Mark a validator enrichment as failed with backoff.
+     *
+     * The schedule moves to the retry time too, so the row queues behind the
+     * ones that were already waiting. The index run clears `retry_after` on
+     * every row it returns; without the schedule, a row that keeps failing
+     * would be the longest overdue again after each run.
      */
     public static function markEnrichmentFailure(int $validatorId, int $attempts, string $retryAfter): void
     {
@@ -1335,9 +1825,10 @@ final class ValidatorRepository
             [
                 'enrichment_attempts' => $attempts,
                 'retry_after'         => $retryAfter,
+                'next_enrichment_at'  => $retryAfter,
             ],
             ['id' => $validatorId],
-            ['%d', '%s'],
+            ['%d', '%s', '%s'],
             ['%d']
         );
 
@@ -1353,8 +1844,8 @@ final class ValidatorRepository
     // ── Admin queries (ChainsPage) ──────────────────────────────────────────
 
     /**
-     * A chain's validators that are not stored as inactive, largest stake
-     * first. Read by the Hall chain preview (HallsService).
+     * A chain's validators that are not stored as inactive or jailed, largest
+     * stake first. Read by the Hall chain preview (HallsService).
      *
      * $listedSince, when given, keeps only rows a clean index run of the
      * chain returned at or after that instant (`last_indexed_at >= it`). The
@@ -1381,7 +1872,7 @@ final class ValidatorRepository
         /** @var list<ValidatorRow>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE chain_id = %d AND status != 'inactive'{$listedSql}
+             WHERE chain_id = %d AND status NOT IN ('inactive', 'jailed'){$listedSql}
              ORDER BY total_stake DESC
              LIMIT %d",
             ...$params
@@ -1601,7 +2092,8 @@ final class ValidatorRepository
         $table  = self::table();
         $chains = ChainRepository::table();
 
-        $where  = ['v.wallet_link_id IS NULL'];
+        // A stopped network's pages stay, but it gets no new ones.
+        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
         $params = [];
 
         if ($chainId !== null) {
@@ -1692,7 +2184,8 @@ final class ValidatorRepository
         global $wpdb;
         $table = self::table();
 
-        $where  = ['v.wallet_link_id IS NULL'];
+        // A stopped network's pages stay, but it gets no new ones.
+        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
         $params = [];
 
         if ($chainId !== null) {
@@ -1730,6 +2223,10 @@ final class ValidatorRepository
      * @return object{
      *     status: string,
      *     uptime_30d: string|null,
+     *     uptime_at: string|null,
+     *     uptime_window_blocks: string|null,
+     *     uptime_missed_blocks: string|null,
+     *     chain_type: string,
      *     commission_rate: string|null,
      *     voting_power_rank: string|null,
      *     total_stake: string|null,
@@ -1753,9 +2250,11 @@ final class ValidatorRepository
         $table   = self::table();
         $wallets = WalletRepository::table();
         $chains  = ChainRepository::table();
+        $stopped = StoppedNetworks::stoppedSql('v.operator_address');
 
         $selectCols =
-            "v.status, v.uptime_30d, v.commission_rate, v.voting_power_rank,
+            "v.status, v.uptime_30d, v.uptime_at, v.uptime_window_blocks,
+             v.uptime_missed_blocks, c.chain_type, v.commission_rate, v.voting_power_rank,
              v.total_stake, v.self_stake, v.delegator_count, v.jailed_count,
              v.fetched_at, c.slug AS chain_slug, c.name AS chain_name, v.chain_id,
              v.last_indexed_at";
@@ -1764,6 +2263,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,
@@ -1783,6 +2286,7 @@ final class ValidatorRepository
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
               WHERE w.post_id = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ));
@@ -1796,6 +2300,10 @@ final class ValidatorRepository
          * @var object{
          *     status: string,
          *     uptime_30d: string|null,
+         *     uptime_at: string|null,
+         *     uptime_window_blocks: string|null,
+         *     uptime_missed_blocks: string|null,
+         *     chain_type: string,
          *     commission_rate: string|null,
          *     voting_power_rank: string|null,
          *     total_stake: string|null,
@@ -1816,6 +2324,7 @@ final class ValidatorRepository
                JOIN {$chains} c ON c.id = v.chain_id
               WHERE pm.meta_key = '_bcc_onchain_validator_id'
                 AND pm.post_id  = %d
+              ORDER BY {$stopped} ASC, c.name ASC, v.id ASC
               LIMIT 1",
             $pageId
         ));
@@ -1948,7 +2457,7 @@ final class ValidatorRepository
      * Read the logo-resolution state for a single validator (by PK).
      * Used by ValidatorLogoService to gate re-resolution.
      *
-     * @return object{id: string, chain_id: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null
+     * @return object{id: string, chain_id: string, operator_address: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null
      */
     public static function getLogoState(int $validatorId): ?object
     {
@@ -1959,9 +2468,9 @@ final class ValidatorRepository
         global $wpdb;
         $table = self::table();
 
-        /** @var object{id: string, chain_id: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null $row */
+        /** @var object{id: string, chain_id: string, operator_address: string, identity: string|null, logo_url: string|null, logo_source_ref: string|null, logo_checked_at: string|null}|null $row */
         $row = $wpdb->get_row($wpdb->prepare(
-            "SELECT id, chain_id, identity, logo_url, logo_source_ref, logo_checked_at
+            "SELECT id, chain_id, operator_address, identity, logo_url, logo_source_ref, logo_checked_at
                FROM {$table}
               WHERE id = %d
               LIMIT 1",
@@ -1974,6 +2483,9 @@ final class ValidatorRepository
     /**
      * Persist a resolved, locally-hosted logo for a validator. Stamps
      * logo_checked_at so the resolver throttle restarts.
+     *
+     * False when nothing was written, which includes a logo staff removed
+     * while this one was being downloaded: the caller discards its upload.
      */
     public static function setLogo(int $validatorId, string $localUrl, string $sourceRef): bool
     {
@@ -1982,20 +2494,196 @@ final class ValidatorRepository
         }
 
         global $wpdb;
+        $table = self::table();
 
-        $result = $wpdb->update(
-            self::table(),
-            [
-                'logo_url'        => $localUrl,
-                'logo_source_ref' => $sourceRef,
-                'logo_checked_at' => current_time('mysql', true),
-            ],
-            ['id' => $validatorId],
-            ['%s', '%s', '%s'],
-            ['%d']
-        );
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_url = %s, logo_source_ref = %s, logo_checked_at = %s
+              WHERE id = %d
+                AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
+            $localUrl,
+            $sourceRef,
+            current_time('mysql', true),
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
+
+        if ($result === false) {
+            return false;
+        }
+
+        // No row changed: it already held these values, or staff removed it.
+        return (int) $result > 0 || (self::getLogoState($validatorId)->logo_url ?? null) === $localUrl;
+    }
+
+    /**
+     * Stamp a fetch that stored nothing. A validator with no picture also
+     * records what was tried, which is what makes it wait for the next check;
+     * one that has a picture keeps the source of that picture.
+     */
+    public static function markLogoTried(int $validatorId, string $sourceRef): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_source_ref = IF(logo_url IS NULL OR logo_url = '', %s, logo_source_ref),
+                    logo_checked_at = %s
+              WHERE id = %d
+                AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
+            $sourceRef,
+            current_time('mysql', true),
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
 
         return $result !== false;
+    }
+
+    /**
+     * Which of these validators are due a logo fetch, those never tried first.
+     *
+     * "Never tried" is an empty source, whatever its check stamp says: rows
+     * were stamped before this chain had a logo source at all.
+     *
+     * @param list<string> $operatorAddresses those that published a source
+     * @return list<object{id: string, operator_address: string, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function logoFetchCandidates(int $chainId, array $operatorAddresses, string $checkedBefore, int $limit): array
+    {
+        if ($chainId <= 0 || $operatorAddresses === [] || $limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+        $in    = implode(',', array_fill(0, count($operatorAddresses), '%s'));
+
+        /** @var list<object{id: string, operator_address: string, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, operator_address, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE chain_id = %d
+                AND operator_address IN ({$in})
+                AND (logo_source_ref IS NULL
+                     OR (logo_source_ref <> %s
+                         AND (logo_checked_at IS NULL OR logo_checked_at < %s)))
+              ORDER BY logo_source_ref IS NOT NULL, logo_checked_at, id
+              LIMIT %d",
+            ...array_merge([$chainId], $operatorAddresses, [self::LOGO_REMOVED_REF, $checkedBefore, $limit])
+        ));
+
+        return $rows ?? [];
+    }
+
+    /**
+     * Staff take-down: drop the logo and mark it so that nothing fetches one
+     * for this validator again until it is allowed.
+     */
+    public static function removeLogo(int $validatorId): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_url = NULL, logo_source_ref = %s, logo_checked_at = %s
+              WHERE id = %d",
+            self::LOGO_REMOVED_REF,
+            current_time('mysql', true),
+            $validatorId
+        ));
+
+        return $result !== false;
+    }
+
+    /** Undo a take-down: the validator is due a fetch again. */
+    public static function allowLogo(int $validatorId): bool
+    {
+        if ($validatorId <= 0) {
+            return false;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET logo_source_ref = NULL, logo_checked_at = NULL
+              WHERE id = %d AND logo_source_ref = %s",
+            $validatorId,
+            self::LOGO_REMOVED_REF
+        ));
+
+        return is_int($result) && $result > 0;
+    }
+
+    /**
+     * For the staff logo screen: validators whose name contains the term or
+     * whose address is it.
+     *
+     * @return list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function searchForLogoStaff(string $term, int $limit): array
+    {
+        $term = trim($term);
+        if ($term === '' || $limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, chain_id, operator_address, moniker, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE operator_address = %s OR moniker LIKE %s
+              ORDER BY moniker, id
+              LIMIT %d",
+            $term,
+            '%' . $wpdb->esc_like($term) . '%',
+            $limit
+        ));
+
+        return $rows ?? [];
+    }
+
+    /**
+     * The validators whose logo staff removed, newest first.
+     *
+     * @return list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>
+     */
+    public static function removedLogos(int $limit): array
+    {
+        if ($limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{id: string, chain_id: string, operator_address: string, moniker: string|null, logo_url: string|null, logo_source_ref: string|null}>|null $rows */
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, chain_id, operator_address, moniker, logo_url, logo_source_ref
+               FROM {$table}
+              WHERE logo_source_ref = %s
+              ORDER BY logo_checked_at DESC, id DESC
+              LIMIT %d",
+            self::LOGO_REMOVED_REF,
+            $limit
+        ));
+
+        return $rows ?? [];
     }
 
     /**
@@ -2087,6 +2775,7 @@ final class ValidatorRepository
          *     delegator_count: string|null,
          *     native_token: string|null,
          *     chain_name: string|null,
+         *     chain_slug: string|null,
          *     chain_id: numeric-string,
          *     page_slug: string|null,
          *     page_title: string|null,
@@ -2096,7 +2785,7 @@ final class ValidatorRepository
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id AS validator_id, v.moniker, v.status, v.commission_rate,
                     v.total_stake, v.delegator_count, v.last_indexed_at,
-                    c.native_token, c.name AS chain_name, v.chain_id,
+                    c.native_token, c.name AS chain_name, c.slug AS chain_slug, v.chain_id,
                     COALESCE(p_wallet.post_name, p_meta.post_name) AS page_slug,
                     COALESCE(p_wallet.post_title, p_meta.post_title) AS page_title
                FROM {$table} v
@@ -2129,6 +2818,7 @@ final class ValidatorRepository
                     'delegator_count' => $row->delegator_count,
                     'native_token'    => $row->native_token,
                     'chain_name'      => $row->chain_name,
+                    'chain_slug'      => $row->chain_slug,
                     'chain_id'        => (int) $row->chain_id,
                     'page_slug'       => $row->page_slug,
                     'page_title'      => $row->page_title,

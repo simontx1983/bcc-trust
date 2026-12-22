@@ -30,6 +30,7 @@ use BCC\Core\PeepSo\PeepSoGroupWriter;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\CardUrlMap;
+use BCC\Trust\Core\Support\GroupLeaveGuard;
 use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -38,6 +39,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
@@ -88,7 +90,7 @@ final class HallsService
      *     hall_kind: 'chain'|'topic'|null,
      *     topic: array{slug: string, label: string}|null,
      *     member_count: int,
-     *     validator_count: int,
+     *     validator_count: int|null,
      *     collection_count: int,
      *     viewer_membership: array{is_member: bool, is_primary: bool, joined_at: string|null}|null,
      *     links: array{self: string},
@@ -126,7 +128,7 @@ final class HallsService
                 'hall_kind'         => $kindFacts[$groupId]['hall_kind'] ?? null,
                 'topic'             => $kindFacts[$groupId]['topic'] ?? null,
                 'member_count'      => (int) $row->member_count,
-                'validator_count'   => (int) ($contentCounts[$groupId]['validators'] ?? 0),
+                'validator_count'   => self::validatorCountFor($chainSlugs[$groupId] ?? null, $contentCounts[$groupId] ?? null),
                 'collection_count'  => (int) ($contentCounts[$groupId]['collections'] ?? 0),
                 'viewer_membership' => $this->renderViewerMembership(
                     $viewerId,
@@ -255,7 +257,7 @@ final class HallsService
      *   hall_kind: 'chain'|'topic'|null,
      *   topic: array{slug: string, label: string}|null,
      *   member_count: int,
-     *   validator_count: int,
+     *   validator_count: int|null,
      *   collection_count: int,
      *   validators: list<array{id: int, moniker: string, logo_url: string|null, total_stake: string|null, delegator_count: int|null, uptime_30d: string|null, voting_power_rank: int|null, commission_rate: string|null}>,
      *   collections: list<array{id: int, name: string|null, image_url: string|null, image_fallback_url: string|null, contract_address: string}>,
@@ -289,7 +291,7 @@ final class HallsService
             'hall_kind'         => $kindFacts[$groupId]['hall_kind'] ?? null,
             'topic'             => $kindFacts[$groupId]['topic'] ?? null,
             'member_count'      => (int) $row->member_count,
-            'validator_count'   => (int) ($contentCounts[$groupId]['validators'] ?? 0),
+            'validator_count'   => self::validatorCountFor($chainSlug, $contentCounts[$groupId] ?? null),
             'collection_count'  => (int) ($contentCounts[$groupId]['collections'] ?? 0),
             'validators'        => $preview['validators'],
             'collections'       => $preview['collections'],
@@ -427,11 +429,28 @@ final class HallsService
         }
 
         // Ordered by total_stake DESC in the repository — the "who secures
-        // this chain" question a newcomer actually has.
+        // this chain" question a newcomer actually has. Nobody secures a
+        // stopped network, so it previews no validators.
         return self::previewFromRows(
-            self::previewValidatorRows($chainId),
-            CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT)
+            StoppedNetworks::isStoppedSlug($chainSlug) ? [] : self::previewValidatorRows($chainId),
+            CollectionRepository::listVerifiedByChain($chainId, self::PREVIEW_LIMIT),
+            (string) (ChainRepository::getById($chainId)->chain_type ?? '')
         );
+    }
+
+    /**
+     * A Hall's validator count: null for a stopped network, whose stored rows
+     * are not current; otherwise the chain's count, 0 when it has none.
+     *
+     * @param array{validators: int, collections: int}|null $counts
+     */
+    private static function validatorCountFor(?string $chainSlug, ?array $counts): ?int
+    {
+        if (StoppedNetworks::isStoppedSlug($chainSlug)) {
+            return null;
+        }
+
+        return (int) ($counts['validators'] ?? 0);
     }
 
     /**
@@ -487,10 +506,18 @@ final class HallsService
      *   collections: list<array{id: int, name: string|null, image_url: string|null, image_fallback_url: string|null, contract_address: string}>
      * }
      */
-    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows): array
+    public static function previewFromRows(iterable $validatorRows, iterable $collectionRows, string $chainType): array
     {
         $validators = [];
         foreach ($validatorRows as $v) {
+            // Only an active validator is shown with a rank. The preview query
+            // already leaves inactive and jailed ones out; this checks again.
+            $unranked = in_array((string) ($v->status ?? ''), ['inactive', 'jailed'], true);
+
+            // Preview rows are already filtered for a stale chain and for
+            // unlisted rows (previewValidatorRows), so none is hidden here.
+            $signed = ValidatorStatusProjection::servedUptime($v, $chainType, false);
+
             $validators[] = [
                 'id'                => (int) ($v->id ?? 0),
                 'moniker'           => (string) ($v->moniker ?? ''),
@@ -498,8 +525,8 @@ final class HallsService
                 'logo_url'          => \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase(self::nonEmptyString($v->logo_url ?? null)),
                 'total_stake'       => self::nonEmptyString($v->total_stake ?? null),
                 'delegator_count'   => isset($v->delegator_count) ? (int) $v->delegator_count : null,
-                'uptime_30d'        => self::nonEmptyString($v->uptime_30d ?? null),
-                'voting_power_rank' => isset($v->voting_power_rank) ? (int) $v->voting_power_rank : null,
+                'uptime_30d'        => $signed['percent'] !== null ? self::nonEmptyString($v->uptime_30d ?? null) : null,
+                'voting_power_rank' => !$unranked && isset($v->voting_power_rank) ? (int) $v->voting_power_rank : null,
                 'commission_rate'   => self::nonEmptyString($v->commission_rate ?? null),
             ];
         }
@@ -773,17 +800,28 @@ final class HallsService
     /**
      * Remove the viewer from $groupId via PeepSo's canonical write path.
      *
-     * Atomic primary cleanup: if the user is leaving their primary Hall,
-     * we clear `bcc_primary_hall_group_id` BEFORE removing the membership
-     * so the pointer never dangles. Idempotent — leaving when not a
-     * member returns success with the non-member shape.
+     * The membership is read first, fail-closed, through the same decision
+     * the other leave routes use (GroupLeaveGuard::classify, F-667):
+     *   - the read failed       → bcc_unavailable, nothing written;
+     *   - the viewer is owner   → 403 `hall_owner`, and the writer is never
+     *                             called (it would refuse anyway, which used
+     *                             to surface as a non-retryable 503);
+     *   - no membership row     → the writer is not called; the idempotent
+     *                             200 below, as before (F-668);
+     *   - any other row (an active member, a pending row, a ban) goes to
+     *     the writer, which keeps a ban in place.
+     *
+     * The primary pointer is cleared only AFTER PeepSo accepts the leave,
+     * on purpose: a failed write must not strand a member with a cleared
+     * primary. Idempotent — leaving when not a member returns success with
+     * the non-member shape.
      *
      * @return array{
      *   ok: true,
      *   group_id: int,
      *   primary_cleared: bool,
      *   viewer_membership: array{is_member: false, is_primary: false, joined_at: null}
-     * }|array{error: string, message: string}
+     * }|array{error: string, message: string, data?: array{reason_code: string}}
      */
     public function leaveHall(int $viewerId, int $groupId): array
     {
@@ -797,10 +835,21 @@ final class HallsService
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
 
+        [$refusal, $status] = GroupLeaveGuard::classify($viewerId, $groupId);
+        if ($refusal === GroupLeaveGuard::UNAVAILABLE) {
+            return ['error' => 'bcc_unavailable', 'message' => 'Group membership service is unavailable.'];
+        }
+        if ($refusal === GroupLeaveGuard::OWNER) {
+            return [
+                'error'   => 'bcc_forbidden',
+                'message' => "A Hall's owner cannot leave it.",
+                'data'    => ['reason_code' => 'hall_owner'],
+            ];
+        }
+
         $wasPrimary = $this->loadPrimaryGroupId($viewerId) === $groupId;
 
-        $ok = PeepSoGroupWriter::leave($viewerId, $groupId);
-        if (!$ok) {
+        if ($status !== null && !PeepSoGroupWriter::leave($viewerId, $groupId)) {
             return ['error' => 'bcc_unavailable', 'message' => 'Group membership service is unavailable.'];
         }
 

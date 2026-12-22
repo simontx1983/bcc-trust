@@ -119,22 +119,27 @@ if (!defined('BCC_CORE_VERSION')) {
 
 /*
 |--------------------------------------------------------------------------
-| INERT-MODE GUARD — BCC_ENCRYPTION_KEY required
+| INERT-MODE GUARD — a usable BCC_ENCRYPTION_KEY required
 |--------------------------------------------------------------------------
 | Without this constant, every non-admin user receives 403 on trust,
 | dispute, and onchain REST calls (NullTrustReadService::isSuspended()
 | returns true across the board). Notices are aggressive and cron is
 | cleared so scheduled events do not fire into the void.
+|
+| S2: a key that is defined but unusable (under 32 bytes once trimmed,
+| which includes the documented placeholders; SessionKeys) is treated
+| exactly like a missing one. The value is never printed or logged.
 */
 
-if (!defined('BCC_ENCRYPTION_KEY')) {
+if (!\BCC\Trust\Core\Security\SessionKeys::encryptionKeyIsUsable()) {
     add_action('admin_notices', function () {
         echo '<div class="notice notice-error" style="border-left-color:#dc3232;border-left-width:6px;background:#fff5f5;">'
            . '<p style="font-size:14px;"><strong>⛔ CRITICAL: BCC Trust is DISABLED — ALL USERS ARE LOCKED OUT.</strong></p>'
-           . '<p>Define <code>BCC_ENCRYPTION_KEY</code> in <code>wp-config.php</code> to activate. '
-           . 'Without this key, every non-admin user receives 403 on all trust, dispute, and onchain API calls. '
+           . '<p>Define <code>BCC_ENCRYPTION_KEY</code> in <code>wp-config.php</code> as a random value of at least 32 characters to activate. '
+           . 'It is missing, or shorter than 32 characters. '
+           . 'Without a usable key, every non-admin user receives 403 on all trust, dispute, and onchain API calls. '
            . 'All trust scoring, fraud detection, and vote processing are currently offline.</p>'
-           . '<p><code>define(\'BCC_ENCRYPTION_KEY\', \'your-secret-key-here\');</code></p>'
+           . '<p><code>define(\'BCC_ENCRYPTION_KEY\', \'&lt;a random value of at least 32 characters&gt;\');</code></p>'
            . '</div>';
     });
     add_action('admin_bar_menu', function ($bar) {
@@ -143,11 +148,11 @@ if (!defined('BCC_ENCRYPTION_KEY')) {
         }
         $bar->add_node([
             'id'    => 'bcc-trust-inert',
-            'title' => '⛔ Trust DISABLED (BCC_ENCRYPTION_KEY missing)',
+            'title' => '⛔ Trust DISABLED (BCC_ENCRYPTION_KEY missing or too short)',
             'href'  => admin_url('plugins.php'),
             'meta'  => [
                 'class' => 'bcc-trust-inert-warning',
-                'title' => 'BCC Trust is inert. All non-admin users receive 403 on trust, dispute, and onchain API calls. Define BCC_ENCRYPTION_KEY in wp-config.php.',
+                'title' => 'BCC Trust is inert. All non-admin users receive 403 on trust, dispute, and onchain API calls. Define BCC_ENCRYPTION_KEY in wp-config.php as a random value of at least 32 characters.',
             ],
         ]);
     }, 100);
@@ -162,7 +167,7 @@ if (!defined('BCC_ENCRYPTION_KEY')) {
         }
     });
     if (function_exists('error_log')) {
-        error_log('[BCC CRITICAL] BCC_ENCRYPTION_KEY is not defined. Trust is inert. All non-admin users are locked out.');
+        error_log('[BCC CRITICAL] BCC_ENCRYPTION_KEY is missing or shorter than 32 characters. Trust is inert. All non-admin users are locked out.');
     }
     if (!get_option('bcc_trust_inert_since')) {
         update_option('bcc_trust_inert_since', time(), false);
@@ -215,6 +220,8 @@ require_once BCC_TRUST_PATH . 'includes/database/cleanup-last-login-usermeta.php
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-feature-override-usermeta.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-last-seen-rank-usermeta.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-dispute-panel.php';
+// Stamps already-claimed reporter-result emails as settled (registered in migration-runner.php).
+require_once BCC_TRUST_PATH . 'includes/database/backfill-dispute-emailed-marker.php';
 require_once BCC_TRUST_PATH . 'includes/database/cleanup-dispute-participations.php';
 require_once BCC_TRUST_PATH . 'includes/database/purge-edge-cache.php';
 require_once BCC_TRUST_PATH . 'includes/database/backfill-display-name-placeholders.php';
@@ -234,6 +241,8 @@ require_once BCC_TRUST_PATH . 'includes/database/flush-object-cache-display-name
 // groups whose _bcc_gate_chain_id no longer resolves; healthy groups are left
 // untouched.
 require_once BCC_TRUST_PATH . 'includes/database/repair-orphaned-cosmos-gates.php';
+// One-time refresh of the stored Hall descriptions and Polygon's token.
+require_once BCC_TRUST_PATH . 'includes/database/refresh-chain-identity.php';
 // One-shot retirement of the pre-2026-08 CW-721 discovery scan state:
 // the per-chain `bcc_trust_cw721_scan_{id}` option cursor and the
 // `bcc_trust_cw721_code_ids_{id}` transient. Both belonged to the closed
@@ -2445,6 +2454,18 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust attestations',
         \BCC\Trust\Core\CLI\AttestationOrphansCommand::class
+    );
+
+    // S2, the breach switch: refuse every session issued up to now, for
+    // every member, and remove every WordPress session, application password
+    // and push subscription. THIS IS ITS ONLY ENTRY POINT: no REST route,
+    // cron hook, migration or admin handler reaches it. Dry run by default
+    // (counts only); --apply needs the --confirm token and a --user-id
+    // holding manage_options (ApplyGuard). Who may run it, on whose yes:
+    // docs/operator-runbook.md §9.
+    \WP_CLI::add_command(
+        'bcc-trust sessions',
+        \BCC\Trust\Core\CLI\SessionsCommand::class
     );
 }
 

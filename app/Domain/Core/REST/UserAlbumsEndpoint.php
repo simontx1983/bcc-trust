@@ -18,6 +18,12 @@
  * so S3-only deployments degrade the same way the feed photo body
  * does (empty string, frontend gracefully omits the cover).
  *
+ * `photo_count` and `cover_url` cover the photos this viewer may see: a
+ * photo follows the audience of the post it came from
+ * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner's own list
+ * counts every photo. When that audience cannot be read the answer is
+ * 503 `bcc_unavailable`, never a low count or a missing cover.
+ *
  * Per §1: no raw $wpdb here. All DB reads route through
  * {@see PeepSoAlbumRepository::getAlbumsByOwner()}.
  *
@@ -29,9 +35,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoAlbumRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -96,13 +104,53 @@ final class UserAlbumsEndpoint
             return $this->respond([]);
         }
 
-        $items = [];
+        $albums = [];
         foreach ($rows as $row) {
             $acc = (int) ($row->pho_album_acc ?? 0);
-            if (!PeepSoAlbumAccess::canView($acc, $viewerId, $isSelf, $isFriend)) {
-                continue;
+            if (PeepSoAlbumAccess::canView($acc, $viewerId, $isSelf, $isFriend)) {
+                $albums[] = $row;
             }
-            $items[] = $this->composeItem($row, $targetId);
+        }
+        if ($albums === []) {
+            return $this->respond([]);
+        }
+
+        $items = [];
+        if ($isSelf) {
+            foreach ($albums as $row) {
+                $items[] = $this->composeItem($row, (int) ($row->photo_count ?? 0), $this->resolveCoverUrl($row, $targetId));
+            }
+
+            return $this->respond($items);
+        }
+
+        // ⚠ The row's own `photo_count` and cover columns count every photo,
+        // so they are the owner's. Anyone else's come from the photos their
+        // posts let this viewer see. null = a read did not run: "try
+        // again", never a count or a cover that looks complete.
+        $sources   = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
+        $photoRepo = new PhotoRepository();
+        $counts    = $sources === null ? null : $photoRepo->countVisibleByAlbum($targetId, $sources);
+        $covers    = $sources === null ? null : $photoRepo->findVisibleByIds(
+            array_map(static fn (object $row): int => (int) ($row->pho_cover ?? 0), $albums),
+            $targetId,
+            $sources
+        );
+        if ($counts === null || $covers === null) {
+            if ($sources !== null) {
+                // An unreadable audience is logged where it is read.
+                Logger::warning('[UserAlbumsEndpoint] photo counts or covers unreadable; answering 503', ['owner_id' => $targetId]);
+            }
+            return FeedUnavailable::response('Albums are temporarily unavailable. Please try again.');
+        }
+
+        foreach ($albums as $row) {
+            $cover   = $covers[(int) ($row->pho_cover ?? 0)] ?? null;
+            $items[] = $this->composeItem(
+                $row,
+                $counts[(int) ($row->pho_album_id ?? 0)] ?? 0,
+                $cover === null ? '' : PhotoRepository::resolvePhotoUrl($cover)
+            );
         }
 
         return $this->respond($items);
@@ -127,9 +175,11 @@ final class UserAlbumsEndpoint
      * mirrors the rest of /bcc/v1 — IDs first, display strings next,
      * counts/derived fields last.
      *
+     * @param int    $photoCount the photos this viewer may see
+     * @param string $coverUrl   '' when there is no cover they may see
      * @return array<string, mixed>
      */
-    private function composeItem(object $row, int $ownerId): array
+    private function composeItem(object $row, int $photoCount, string $coverUrl): array
     {
         $albumId  = (int) ($row->pho_album_id ?? 0);
         $isSystem = ((int) ($row->pho_system_album ?? 0)) === 1;
@@ -139,8 +189,8 @@ final class UserAlbumsEndpoint
             'id'              => $albumId,
             'title'           => $title,
             'description'     => $this->nullableString($row->pho_album_desc ?? null),
-            'photo_count'     => (int) ($row->photo_count ?? 0),
-            'cover_url'       => $this->resolveCoverUrl($row, $ownerId),
+            'photo_count'     => $photoCount,
+            'cover_url'       => $coverUrl,
             'privacy'         => $this->privacySlug((int) ($row->pho_album_acc ?? 0)),
             'privacy_label'   => $this->privacyLabel((int) ($row->pho_album_acc ?? 0)),
             'is_system_album' => $isSystem,

@@ -50,7 +50,8 @@
  * password_changed_send_failed, account_deleted_send_failed,
  * wallet_linked_send_failed, wallet_unlinked_send_failed,
  * sessions_revoked_all_send_failed, password_reset_requested_send_failed,
- * validator_owner_replaced_send_failed, validator_team_changed_send_failed}. The taxonomy is registered in
+ * validator_owner_replaced_send_failed, validator_team_changed_send_failed,
+ * sign_in_method_added_send_failed}. The taxonomy is registered in
  * bcc-core/bcc-core.php so /system/health surfaces sustained failure
  * on a hot security surface.
  *
@@ -63,7 +64,9 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Security\IpResolver;
+use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Support\FrontendRedirect;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
@@ -119,7 +122,7 @@ final class AccountSecurityMailer
             . "If you made this change, no action is needed — this is the last email you'll receive at this address.\n\n"
             . "If you did NOT make this change, your account may be compromised. Reply to this email immediately or contact support; we can help you recover the account.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $when,
             $ip,
@@ -137,7 +140,7 @@ final class AccountSecurityMailer
             . "IP:   %s\n\n"
             . "If you did not initiate this change, contact support immediately.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $when,
             $ip,
@@ -170,7 +173,7 @@ final class AccountSecurityMailer
             . "Sign in and visit your account settings to rotate the password again, "
             . "or reply to this email and we will help you secure the account.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -199,7 +202,7 @@ final class AccountSecurityMailer
         }
 
         $user        = get_userdata($userId);
-        $displayName  = $user instanceof \WP_User ? $user->display_name : 'there';
+        $displayName  = $user instanceof \WP_User ? PlainTextFields::forMail($user->display_name) : 'there';
 
         $siteName = get_bloginfo('name') ?: 'BCC';
         $subject  = sprintf('[%s] Recovery email added', $siteName);
@@ -238,6 +241,7 @@ final class AccountSecurityMailer
             return;
         }
 
+        $greetingName = PlainTextFields::forMail((string) $displayName);
         $siteName = get_bloginfo('name') ?: 'BCC';
         $subject  = sprintf('[%s] Your account was deleted', $siteName);
         $body     = sprintf(
@@ -251,7 +255,7 @@ final class AccountSecurityMailer
             . "We retain audit records that can help reconstruct the timeline "
             . "even after account deletion.\n\n"
             . "— The %s Team",
-            $displayName !== null && $displayName !== '' ? $displayName : 'there',
+            $greetingName !== '' ? $greetingName : 'there',
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -291,7 +295,7 @@ final class AccountSecurityMailer
             . "and unlink it from the wallet settings. Contact support if you "
             . "need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $chainSlug,
             self::truncateAddress($walletAddress),
@@ -301,6 +305,109 @@ final class AccountSecurityMailer
         );
 
         self::send($user->user_email, $subject, $body, 'wallet_linked_send_failed', $userId);
+    }
+
+    /**
+     * A new way to sign in was attached to the account: a GitHub or X
+     * connection that now signs its member in, or a provider linked by the
+     * email match at sign-in. Like walletLinked(), it broadens who can reach
+     * the account, so it is told out-of-band.
+     *
+     * Goes only to an address the member has proven (the account's email flag
+     * is '1') and that is usable (not the wallet placeholder): an unproven
+     * address may be someone else's. Names the provider only, never an
+     * account id or handle. Carries no IP address: the request that adds a
+     * method can come through the website's own server, so an address could
+     * show ours and worry a member for nothing. Never throws; a failed send
+     * is counted.
+     *
+     * @param string $provider the sign-in name: google, github or twitter
+     * @param bool $removableInSettings whether the member can remove it under
+     *        their connections (GitHub and X through Connect); a link made by
+     *        the email match has no such setting
+     */
+    public static function signInMethodAdded(int $userId, string $provider, bool $removableInSettings): void
+    {
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User || !$user->user_email) {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_NO_ADDRESS);
+            return;
+        }
+        if ((string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) !== '1') {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_ADDRESS_UNPROVEN);
+            return;
+        }
+        if (!AccountRecoveryService::isUsableEmail((string) $user->user_email)) {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_ADDRESS_UNUSABLE);
+            return;
+        }
+
+        $name = match ($provider) {
+            'github'  => 'GitHub',
+            'twitter' => 'X',
+            'google'  => 'Google',
+            default   => '',
+        };
+        if ($name === '') {
+            self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_PROVIDER_UNKNOWN);
+            return;
+        }
+
+        $siteName = get_bloginfo('name') ?: 'BCC';
+        $subject  = sprintf('[%s] A new way to sign in was added to your account', $siteName);
+        $undo     = $removableInSettings
+            ? 'sign in, remove the connection in your account settings, change your password, and contact support.'
+            : 'sign in, change your password, and contact support.';
+        $body     = sprintf(
+            "Hello %s,\n\n"
+            . "A way to sign in with %s was just added to your %s account.\n\n"
+            . "When: %s\n\n"
+            . "That %s account can now be used to sign in to this account. "
+            . "If you did this, you don't need to do anything.\n\n"
+            . "If you did not, %s\n\n"
+            . "— The %s Team",
+            PlainTextFields::forMail($user->display_name),
+            $name,
+            $siteName,
+            gmdate('Y-m-d H:i:s') . ' UTC',
+            $name,
+            $undo,
+            $siteName
+        );
+
+        if (self::send($user->user_email, $subject, $body, 'sign_in_method_added_send_failed', $userId)) {
+            self::noticeOutcome($userId, $provider, 'sent');
+        }
+        // A failed send is logged and counted by send() itself.
+    }
+
+    /** Why the sign-in notice was not sent (the log line's `reason`). */
+    public const NOTICE_ALREADY_HELD     = 'already_held';     // the member already held this sign-in: not a new way in
+    public const NOTICE_NO_ADDRESS       = 'no_address';
+    public const NOTICE_ADDRESS_UNPROVEN = 'address_unproven'; // the address is not confirmed ('0', or from before the flag)
+    public const NOTICE_ADDRESS_UNUSABLE = 'address_unusable'; // a wallet placeholder, or not a well-formed address
+    public const NOTICE_PROVIDER_UNKNOWN = 'provider_unknown';
+
+    /**
+     * One log line for the sign-in notice, so a missing mail can be explained:
+     * `sent`, or `skipped` with the reason. No address, only the member's id,
+     * as the failure lines of this class carry it.
+     */
+    public static function noticeOutcome(int $userId, string $provider, string $outcome, string $reason = ''): void
+    {
+        if (!class_exists('\\BCC\\Core\\Log\\Logger')) {
+            return;
+        }
+        $context = [
+            'event'    => 'sign_in_method_added',
+            'outcome'  => $outcome,
+            'provider' => in_array($provider, ['google', 'github', 'twitter'], true) ? $provider : 'other',
+            'user_id'  => $userId,
+        ];
+        if ($reason !== '') {
+            $context['reason'] = $reason;
+        }
+        \BCC\Core\Log\Logger::info('[bcc-trust] sign-in notice', $context);
     }
 
     /**
@@ -328,7 +435,7 @@ final class AccountSecurityMailer
             . "If you did NOT unlink this wallet, sign in and re-link it from the "
             . "wallet settings. Contact support if you need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             $chainSlug,
             self::truncateAddress($walletAddress),
@@ -371,7 +478,7 @@ final class AccountSecurityMailer
             . "If you hold the owner key, link that wallet and claim the page again.\n\n"
             . "If you did not expect this, contact support.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $title,
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
@@ -423,7 +530,7 @@ final class AccountSecurityMailer
             $origin = FrontendRedirect::firstOrigin();
             $link = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages/' . $pageId . '/team';
             $undo = $eventId > 0 && $actorKind === 'member' && $actorId !== $ownerId && in_array($event, ['invited', 'removed'], true);
-            $body = sprintf("Hello %s,\n\nYour team on %s changed.\n\n%s\n\nWhen: %s UTC\n", $user->display_name, $title, $change, gmdate('Y-m-d H:i:s'));
+            $body = sprintf("Hello %s,\n\nYour team on %s changed.\n\n%s\n\nWhen: %s UTC\n", PlainTextFields::forMail($user->display_name), $title, $change, gmdate('Y-m-d H:i:s'));
             if ($link !== '') {
                 $body .= "\nView the team: " . $link . "\n";
                 if ($undo) {
@@ -439,11 +546,104 @@ final class AccountSecurityMailer
         }
     }
 
+    /** Invite emails one invitee gets per page per window, and per window across all pages. */
+    private const TEAM_INVITE_MAIL_PER_PAGE   = 1;
+    private const TEAM_INVITE_MAIL_PAGE_WINDOW = 7 * 86400;
+    private const TEAM_INVITE_MAIL_PER_INVITEE = 3;
+    private const TEAM_INVITE_MAIL_INVITEE_WINDOW = 86400;
+
+    /**
+     * The invited member learns of the invitation by email (the bell is
+     * NotificationDispatcher::onValidatorTeamInvited). Runs after commit.
+     *
+     * An invitation is written whenever the inviter is allowed to invite, and
+     * this mails a person the inviter chose, so the mail is throttled: at most
+     * one per invitee and page per 7 days, and three per invitee per 24 hours
+     * across pages. A throttled invitation still exists and still rings the
+     * bell; only this email is skipped. The throttle is read through
+     * RateLimiter without counting denied calls, so a burst does not extend
+     * its own window.
+     *
+     * Plain text, a static subject, no request IP, no free text from anyone:
+     * the page title, the role and a display name the invitee may see (staff
+     * are "BCC staff"). The link opens a screen that asks, never a write; no
+     * deadline or count is stated. Mail failure uses the team-change failure
+     * event (already shown on /system/health). Never throws.
+     *
+     * @param 'member'|'staff'|'system' $actorKind
+     */
+    public static function validatorTeamInvitee(int $pageId, int $inviteeId, int $actorId, string $actorKind, string $role, int $eventId = 0): void
+    {
+        if ($pageId <= 0 || $inviteeId <= 0 || ($actorKind === 'member' && $actorId === $inviteeId)) {
+            return;
+        }
+        try {
+            $user = get_userdata($inviteeId);
+            if (!$user instanceof \WP_User || !$user->user_email) {
+                return;
+            }
+            $pageKey = 'validator_team_invite_mail:p' . $inviteeId . ':' . $pageId;
+            if (!RateLimiter::allowByKey($pageKey, self::TEAM_INVITE_MAIL_PER_PAGE, self::TEAM_INVITE_MAIL_PAGE_WINDOW, false)) {
+                \BCC\Core\Log\Logger::info('[bcc-trust] Validator team invite email throttled', ['page_id' => $pageId, 'event_id' => $eventId]);
+                return;
+            }
+            if (!RateLimiter::allowByKey('validator_team_invite_mail:u' . $inviteeId, self::TEAM_INVITE_MAIL_PER_INVITEE, self::TEAM_INVITE_MAIL_INVITEE_WINDOW, false)) {
+                // The daily cap refused this one, so the page's weekly slot it just took is given back: a skip must not also block the next real invite for that page.
+                RateLimiter::releaseByKey($pageKey, self::TEAM_INVITE_MAIL_PAGE_WINDOW);
+                \BCC\Core\Log\Logger::info('[bcc-trust] Validator team invite email throttled', ['page_id' => $pageId, 'event_id' => $eventId]);
+                return;
+            }
+            PrivacySettings::prime($actorKind === 'member' ? [$actorId] : []);
+            $actor     = $actorKind === 'member' && $actorId > 0 ? self::teamMailName($actorId, $inviteeId) : 'BCC staff';
+            $roleLabel = $role === 'administrator' ? 'administrator' : 'representative';
+            $title     = self::teamMailText(html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8'), 'a validator page');
+            $origin    = FrontendRedirect::firstOrigin();
+            $link      = $origin === null ? '' : rtrim($origin, '/') . '/me/validator-pages';
+            $siteName  = get_bloginfo('name') ?: 'BCC';
+
+            $body = sprintf(
+                "Hello %s,\n\n%s invited you to join the team of %s as %s.\n\nWhen: %s UTC\n",
+                self::teamMailText(PlainTextFields::decode((string) $user->display_name), 'there'),
+                $actor,
+                $title,
+                $roleLabel === 'administrator' ? 'an administrator' : 'a representative',
+                gmdate('Y-m-d H:i:s')
+            );
+            if ($link !== '') {
+                $body .= "\nReview the invitation: " . $link . "\n";
+            }
+            $body .= "\nNothing changes unless you accept the invitation on that page. If you do not recognise it, you can decline it there or leave it.\n\n— The " . $siteName . ' Team';
+
+            self::send($user->user_email, sprintf('[%s] You have been invited to a validator team', $siteName), $body, 'validator_team_changed_send_failed', $inviteeId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', 'validator_team_changed_send_failed');
+            \BCC\Core\Log\Logger::error('[bcc-trust] Validator team invitee email unavailable', ['page_id' => $pageId]);
+        }
+    }
+
     private static function teamMailName(int $userId, int $viewerId): string
     {
         $user = $userId > 0 ? get_userdata($userId) : false;
 
-        return $user instanceof \WP_User ? mb_substr(PublicIdentity::forUser($user, $viewerId)['display_name'], 0, 80) : 'A member';
+        return $user instanceof \WP_User ? self::teamMailText(PlainTextFields::decode(PublicIdentity::forUser($user, $viewerId)['display_name']), 'A member') : 'A member';
+    }
+
+    /**
+     * A name or title another person typed, made safe to put in a plain-text
+     * email: control characters and line breaks become single spaces, and
+     * anything a mail client would turn into a link (a scheme URL, a "www."
+     * address, a bare domain, an email address) is dropped. Capped at 80
+     * characters; $fallback stands in when nothing is left.
+     */
+    private static function teamMailText(string $text, string $fallback): string
+    {
+        $text = (string) preg_replace('~(?:[a-z][a-z0-9+.-]*://|www\.)\S*~iu', ' ', $text);
+        $text = (string) preg_replace('~\S+@\S+~u', ' ', $text);
+        $text = (string) preg_replace('~(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/:?#]\S*)?~iu', ' ', $text);
+        $text = (string) preg_replace('~[\p{C}\s]+~u', ' ', $text);
+        $text = trim(mb_substr(trim($text), 0, 80));
+
+        return $text !== '' ? $text : $fallback;
     }
 
     /**
@@ -478,7 +678,7 @@ final class AccountSecurityMailer
             . "compromised. Change your password immediately, then sign back "
             . "in. Reply to this email if you need help.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -522,7 +722,7 @@ final class AccountSecurityMailer
             . "someone is targeting your account; reply if you'd like help "
             . "investigating.\n\n"
             . "— The %s Team",
-            $user->display_name,
+            PlainTextFields::forMail($user->display_name),
             $siteName,
             gmdate('Y-m-d H:i:s') . ' UTC',
             self::clientIp(),
@@ -539,10 +739,19 @@ final class AccountSecurityMailer
      * Send wrapper. Never throws; logs + records DegradationMetric on
      * failure. Caller's mutation has already committed.
      */
-    private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): void
+    private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): bool
     {
         if ($to === '' || !is_email($to)) {
-            return;
+            // Nothing was handed to the mail function, and an address that cannot receive
+            // mail is not a mail-system fault: one line for triage (no address), no counter.
+            if (class_exists('\\BCC\\Core\\Log\\Logger')) {
+                \BCC\Core\Log\Logger::warning('[bcc-trust] AccountSecurityMailer recipient is not a usable address', [
+                    'event'   => $failureEvent,
+                    'user_id' => $userId,
+                ]);
+            }
+
+            return false;
         }
 
         $headers = [];
@@ -578,6 +787,8 @@ final class AccountSecurityMailer
             // mail subsystem unhealthy on a security-critical path.
             \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', $failureEvent);
         }
+
+        return $sent;
     }
 
     /**

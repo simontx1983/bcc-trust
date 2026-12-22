@@ -54,6 +54,7 @@ use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -65,7 +66,9 @@ use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
-use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
+use BCC\Trust\Onchain\Services\ValidatorPageFacts;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -99,6 +102,7 @@ if (!defined('ABSPATH')) {
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
+ *   page_operators?: array<int, array{state: string, user_id: int|null}>,
  *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
  * }
  *
@@ -154,7 +158,8 @@ final class CardViewService
         private readonly NewEntityReputationVelocityCap $newEntityVelocityCap,
         private readonly DivergenceStateClassifier $divergenceClassifier,
         private readonly UserViewService $userViewService,
-        private ?ViewerWatchResolver $viewerWatchResolver = null
+        private ?ViewerWatchResolver $viewerWatchResolver = null,
+        private ?PublicProfileIndex $publicIndex = null
     ) {
     }
 
@@ -165,6 +170,12 @@ final class CardViewService
     private function viewerWatches(): ViewerWatchResolver
     {
         return $this->viewerWatchResolver ??= \BCC\Trust\Core\Plugin::instance()->viewerWatchResolver();
+    }
+
+    /** Built lazily, like the watch resolver above. */
+    private function publicIndex(): PublicProfileIndex
+    {
+        return $this->publicIndex ??= \BCC\Trust\Core\Plugin::instance()->publicProfileIndex();
     }
 
     /**
@@ -391,6 +402,12 @@ final class CardViewService
         $validatorRows = ($prefetched !== null && isset($prefetched['validator_rows']))
             ? ($prefetched['validator_rows'][$pageId] ?? [])
             : null;
+        // The single card reads the page's chain rows ONCE: `chains` and the
+        // chain facts below share them (resolveChains read them itself
+        // before). A list card never reads them here.
+        $chainRows = ($kind === 'validator' && $prefetched === null)
+            ? ValidatorRepository::findAllByPageId($pageId)
+            : $validatorRows;
         // Batched auto-logo for the crest step — replaces the per-card
         // findLogoByPageId N+1 when a bundle is present. null in single-card
         // mode so resolvePageAvatarUrl keeps its per-page fallback.
@@ -415,12 +432,11 @@ final class CardViewService
 
         // ⛔⛔ A VALIDATOR PROFILE SHOWS THE CURRENT MONIKER.
         //
-        // $name above is post_title, which ValidatorPageMinter writes ONCE
-        // and nothing resyncs - there is no wp_update_post anywhere in
-        // Domain/Onchain. Measured on production: 61 of 2,906 validator
-        // pages showed a stale name, and some were actively misleading -
-        // one rendered as "Cosmostation" while the operator had renamed
-        // itself "[Shutting down] cosmostation please redelegate".
+        // $name above is post_title. ValidatorPageTitleSync follows the name
+        // on unclaimed pages only and a run behind, so a claimed page keeps
+        // an old title. Some stale names were actively misleading: one page
+        // kept the operator's old name while the operator had renamed itself
+        // to say it was shutting down and to redelegate.
         //
         // ⚠ PAGE IDENTITY IS DELIBERATELY UNTOUCHED. $handle stays
         // post_name and nothing here writes to wp_posts, so every /v/<slug>
@@ -531,7 +547,7 @@ final class CardViewService
             // pages (the common case) so the frontend doesn't render
             // a dead one-tab strip. Validator-only in V1.5; creator
             // gallery chain filter is V2 (per §H1).
-            'chains'              => self::resolveChains($kind, $pageId, $validatorRows),
+            'chains'              => self::resolveChains($kind, $pageId, $chainRows),
             // On-chain validator signals — status, uptime, commission,
             // voting power, stake. Validator-only; null for other kinds
             // and for validator pages with no resolvable on-chain row
@@ -598,6 +614,30 @@ final class CardViewService
             'actions'             => self::buildPageActions($kind, $pageId, $prefetched),
         ];
 
+        // ⚠ SINGLE CARD ONLY (contract v1.NEXT). The chain facts and the
+        // `indexable` flag are page-detail facts; a list card (it always
+        // carries a prefetch bundle) leaves the keys ABSENT and pays no
+        // query for them. See ValidatorPageFacts and
+        // PublicIndexRepository::pageIsIndexable().
+        if ($prefetched === null) {
+            if ($kind === 'validator') {
+                // A page whose chain row is missing has no chain rows; its own
+                // validator still says which network it was on.
+                $validatorId            = (int) ($chainRows[0]->validator_id
+                    ?? get_post_meta($pageId, '_bcc_onchain_validator_id', true));
+                $facts                  = ValidatorPageFacts::forValidator($validatorId);
+                $card['chain']          = $facts['chain'];
+                $card['chain_stopped']  = $facts['chain_stopped'];
+                $card['chain_context']  = $facts['chain_context'];
+                $card['neighbours']     = $facts['neighbours'];
+                $card['also_listed']    = $facts['also_listed'];
+            }
+            if ($kind === 'validator' || $kind === 'project') {
+                // true / false, or null when the read could not be trusted.
+                $card['indexable'] = $this->publicIndex()->isPageIndexable($pageId);
+            }
+        }
+
         // ⚠⚠ §4.32 ANNOUNCEMENTS — THE KEY WHOSE PRESENCE IS THE FEATURE GATE.
         //
         // The frontend mounts BOTH announcement surfaces on `announcements
@@ -618,31 +658,35 @@ final class CardViewService
         // `decide()` answers `not_a_validator_page` for anything else, so
         // calling it for a builder or nft card would do work to reach null.
         if ($kind === 'validator') {
-            $operatorDecision = ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
+            $operatorDecision = self::operatorDecision($pageId, $viewerId, $prefetched);
 
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
                 AnnouncementFeature::isEnabled()
             );
             if ($announcements !== null) {
-                // `has_any` exists so the page can reserve the bar's height
-                // before the client fetch resolves. Without it the bar sits
-                // at the very top with nothing rendered, then inserts itself
-                // and displaces the heading and everything below.
+                // `has_any` has two supported uses (contract §3.2
+                // `announcements.has_any`, v1.308):
+                //   1. the page reserves the section's height before the
+                //      client's rotator read resolves, so the section does not
+                //      insert itself late and displace everything below it;
+                //   2. a client may skip the rotator read when it is false or
+                //      absent. The frontend does that for visitors.
                 //
                 // ⚠ DETAIL PATH ONLY. `getPageCardForList()` loops this
                 // method once per card, so computing it there would add a
                 // query per validator card in the directory grid — and the
-                // grid never renders the bar, so it would buy nothing. The
-                // key is therefore ABSENT on the list path, which is the same
-                // additive-optional convention as the block that holds it;
-                // the client reserves nothing when it is absent.
+                // grid never renders the section, so it would buy nothing.
+                // The key is therefore ABSENT on the list path, which is the
+                // same additive-optional convention as the block that holds
+                // it; a client reads absent as false.
                 //
-                // ⚠ Fails to FALSE, deliberately. A read failure must not
-                // reserve a blank strip at the top of every page — false
-                // degrades to the pre-existing behaviour (a shift only where
-                // announcements exist), while true would introduce a gap on
-                // the pages that have none, which is most of them.
+                // ⚠ Fails to FALSE, deliberately. A wrong true reserves a
+                // blank strip on most validator pages, which have no
+                // announcements. But since use 2 a wrong false costs more
+                // than a layout shift: it HIDES a visitor's announcements for
+                // that render. The page's operator is unaffected, because the
+                // frontend always reads the rotator for them.
                 if ($prefetched === null) {
                     try {
                         $announcements['has_any'] = (new AnnouncementRepository())
@@ -672,6 +716,40 @@ final class CardViewService
         }
 
         return $card;
+    }
+
+    /**
+     * The operator decision behind a validator card's display flags
+     * (`page_stream.can_post`, the announcement block, the delegator-group
+     * controls). Never a write gate: every write decides live.
+     *
+     * A list card decides from its PageCardPrefetcher bundle, which already
+     * resolved every validator page's operator and read its validator rows,
+     * so a grid pays no claim or validator query per card. That path is
+     * taken only when the bundle carries BOTH for this page. Anything else
+     * decides live through decide(): the single card (no bundle),
+     * CardReviewsService's empty bundle, and any page the bundle did not
+     * resolve. Reading a missing entry as "unclaimed" instead would deny the
+     * page's own operator on their own card.
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @phpstan-param PageCardPrefetch|null $prefetched
+     * @return array{decision: string, reason: string|null, operator_user_id: int|null}
+     */
+    private static function operatorDecision(int $pageId, int $viewerId, ?array $prefetched): array
+    {
+        if ($prefetched !== null
+            && isset($prefetched['page_operators'][$pageId], $prefetched['validator_rows'])
+        ) {
+            return ValidatorPageOperatorAuthority::decideFromPrefetch(
+                $pageId,
+                $viewerId,
+                ($prefetched['validator_rows'][$pageId] ?? []) !== [],
+                $prefetched['page_operators'][$pageId]
+            );
+        }
+
+        return ValidatorPageOperatorAuthority::decide($pageId, $viewerId);
     }
 
     /**
@@ -1191,7 +1269,7 @@ final class CardViewService
             // GroupsService::getGroup); 25 words after 200 characters
             // is strictly tighter, so nothing regresses. '' when
             // unset, matching the page/member convention.
-            'bio'                 => self::truncateBio((string) ($groupData['description'] ?? '')),
+            'bio'                 => self::bioForResponse((string) ($groupData['description'] ?? '')),
             // The group's cover, PRODUCER-SUPPLIED exactly as `image_url`
             // above is, because this builder's contract is pure
             // composition with zero queries: a meta read here would be
@@ -1702,7 +1780,9 @@ final class CardViewService
         $row = $validatorRows !== null
             ? ($validatorRows[0] ?? null)
             : ValidatorRepository::findFirstByPageId($pageId);
-        if ($row === null) {
+        // No claim is offered on a stopped network. Staff can still verify an
+        // operator by hand.
+        if ($row === null || StoppedNetworks::isStoppedRow($row)) {
             return null;
         }
         $support = ValidatorClaimSupport::assess(
@@ -1736,14 +1816,22 @@ final class CardViewService
      * @return array{
      *     status: string,
      *     uptime_30d: float|null,
+     *     uptime_window_blocks: int|null,
+     *     uptime_missed_blocks: int|null,
      *     commission_rate: float|null,
      *     voting_power_rank: int|null,
      *     total_stake: string|null,
      *     self_stake: string|null,
      *     delegator_count: int|null,
      *     jailed_count: int|null,
-     *     last_fetched_at: string|null
+     *     last_fetched_at: string|null,
+     *     chain: array{slug: string, name: string}|null
      * }|null
+     *
+     * `chain` is the chain THESE figures belong to, on every validator card,
+     * list cards and claimed pages included. Two figures mean different
+     * things by chain (`jailed_count` is a lockout mark on a Cosmos-type
+     * chain and slash points on THORChain), so a client needs it to name them.
      *
      * `$validatorRows` (when non-null) is the page's slice of the
      * PageCardPrefetcher batch — its first row replaces the
@@ -1765,53 +1853,16 @@ final class CardViewService
             return null;
         }
 
-        // DB stores uptime/commission as DECIMAL(5,2) which the driver
-        // returns as a string like "98.73" — divide by 100 here so the
-        // frontend always gets a 0..1 ratio and never has to remember
-        // the unit convention.
-        $uptime = $row->uptime_30d !== null ? (float) $row->uptime_30d / 100.0 : null;
-        $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
+        $signals = ValidatorSignalsComposer::compose($row);
+        $slug    = (string) $row->chain_slug;
 
-        // F-584: the status reads `unknown` while the chain has stopped
-        // answering, or once its clean index runs no longer list this
-        // validator. F-635: the rank, stake and delegator figures are as old
-        // as that status (the index writes them only on rows it returns), so
-        // the same decision serves them as null.
-        $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
+        // Read off the row the figures came from, so on a page backed by
+        // several chains the two cannot name different validators.
+        $signals['chain'] = $slug !== ''
+            ? ['slug' => $slug, 'name' => (string) $row->chain_name]
+            : null;
 
-        return [
-            'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
-            'uptime_30d'        => $uptime,
-            'commission_rate'   => $comm,
-            'voting_power_rank' => !$hidden && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
-            // Stakes are DECIMAL(30,8); preserve precision by passing
-            // through as strings. The frontend formats with a chain-aware
-            // helper rather than parsing as float (which would clip
-            // precision for large Cosmos stake amounts).
-            'total_stake'       => $hidden ? null : $row->total_stake,
-            'self_stake'        => $hidden ? null : $row->self_stake,
-            'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
-            'jailed_count'      => $row->jailed_count !== null ? (int) $row->jailed_count : null,
-            'last_fetched_at'   => self::formatIso8601($row->fetched_at),
-        ];
-    }
-
-    /**
-     * Normalize a MySQL DATETIME (UTC) to ISO-8601 with a trailing Z.
-     * Returns null when the input is empty / unparseable, so the
-     * frontend can collapse "never fetched" into "—" rather than
-     * trying to format an empty string.
-     */
-    private static function formatIso8601(?string $mysqlDateTime): ?string
-    {
-        if ($mysqlDateTime === null || $mysqlDateTime === '' || $mysqlDateTime === '0000-00-00 00:00:00') {
-            return null;
-        }
-        $ts = strtotime($mysqlDateTime . ' UTC');
-        if ($ts === false) {
-            return null;
-        }
-        return gmdate('Y-m-d\TH:i:s\Z', $ts);
+        return $signals;
     }
 
     /**
@@ -1845,7 +1896,7 @@ final class CardViewService
      *
      * See docs/wallet-privacy-policy.md.
      *
-     * @phpstan-param list<ValidatorCardRow>|null $validatorRows
+     * @phpstan-param list<ValidatorCardRow>|list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string}>|null $validatorRows
      * @return list<array{slug: string, name: string, operator_verified: bool}>|null
      */
     private static function resolveChains(string $kind, int $pageId, ?array $validatorRows = null): ?array
@@ -1987,7 +2038,7 @@ final class CardViewService
             // we don't want bleeding into a single-line back-face bio.
             $raw = wp_strip_all_tags((string) $post->post_content);
         }
-        return self::truncateBio($raw);
+        return self::bioForResponse($raw);
     }
 
     /**
@@ -2024,7 +2075,19 @@ final class CardViewService
         }
 
         $raw = (string) ($user->description ?? '');
-        return self::truncateBio($raw);
+        return self::bioForResponse($raw);
+    }
+
+    /**
+     * The card's `bio` as it goes into the response. {@see truncateBio()} reads the stored
+     * text as typed to count it; the response envelope then reads every `bio` ONCE more
+     * (PlainTextFields). So the cut text is escaped again here, and that single pass gives
+     * back exactly what truncateBio returned: stored `&amp;lt;3` is the typed text `&lt;3`
+     * on the card, as it is on the profile, not `<3`.
+     */
+    private static function bioForResponse(string $raw): string
+    {
+        return htmlspecialchars(self::truncateBio($raw), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
     /** Structure A row 16 — the front-face bio is bounded in WORDS. */
@@ -2077,7 +2140,10 @@ final class CardViewService
      */
     private static function truncateBio(string $raw): string
     {
-        $clean = trim((string) preg_replace('/\s+/u', ' ', $raw));
+        // Stored entities read as the characters they stand for BEFORE the
+        // bound is counted, so "&amp;" is one character and a cut can never
+        // land inside one.
+        $clean = trim((string) preg_replace('/\s+/u', ' ', PlainTextFields::decode($raw)));
         if ($clean === '') {
             return '';
         }

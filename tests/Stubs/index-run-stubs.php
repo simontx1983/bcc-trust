@@ -38,6 +38,9 @@ namespace {
         /** @var array<string, mixed> */
         public static array $options = [];
 
+        /** @var array<int, string> chain id → the reason the fetcher gives for its answer */
+        public static array $fetchErrors = [];
+
         /** @var list<array{0: string, 1: mixed}> every call, in order */
         public static array $calls = [];
 
@@ -47,6 +50,12 @@ namespace {
         /** @var list<int> chain ids whose last_indexed_at stamp fails */
         public static array $stampFails = [];
 
+        /** @var array{active: int, recent: int, unread: int}|null what countUnlisted() answers */
+        public static ?array $unlisted = ['active' => 100, 'recent' => 0, 'unread' => 0];
+
+        /** What retireUnlisted() answers: rows changed, or null for a failed write. */
+        public static ?int $retired = 0;
+
         /** @var list<int> chain ids whose fetch notes a provider refusal on its receipt before it answers */
         public static array $refusals = [];
 
@@ -54,10 +63,13 @@ namespace {
         {
             self::$chains       = [];
             self::$fetchResults = [];
+            self::$fetchErrors  = [];
             self::$options      = [];
             self::$calls        = [];
             self::$resting      = [];
             self::$stampFails   = [];
+            self::$unlisted     = ['active' => 100, 'recent' => 0, 'unread' => 0];
+            self::$retired      = 0;
             self::$refusals     = [];
         }
 
@@ -163,6 +175,19 @@ namespace BCC\Trust\Onchain\Repositories {
                 return !in_array($chainId, \IndexRunRecorder::$stampFails, true);
             }
 
+            /** @return array{active: int, recent: int, unread: int}|null */
+            public static function countUnlisted(int $chainId, string $listedSince, string $readSince): ?array
+            {
+                \IndexRunRecorder::record('validators.countUnlisted', [$chainId, $listedSince, $readSince]);
+                return \IndexRunRecorder::$unlisted;
+            }
+
+            public static function retireUnlisted(int $chainId, string $listedSince, int $limit): ?int
+            {
+                \IndexRunRecorder::record('validators.retireUnlisted', [$chainId, $listedSince, $limit]);
+                return \IndexRunRecorder::$retired;
+            }
+
             /**
              * @param list<string> $operatorAddresses
              * @return list<int>
@@ -197,6 +222,11 @@ namespace BCC\Trust\Onchain\Factories {
                     public function supports_feature(string $feature): bool
                     {
                         return $feature === 'validator';
+                    }
+
+                    public function last_fetch_error(): ?string
+                    {
+                        return \IndexRunRecorder::$fetchErrors[$this->chainId] ?? null;
                     }
 
                     /** @return list<array<string, mixed>> */
@@ -267,6 +297,16 @@ namespace BCC\Trust\Onchain\Support {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    if (!class_exists(__NAMESPACE__ . '\\ValidatorPageFacts', false)) {
+        final class ValidatorPageFacts
+        {
+            public static function bumpGeneration(): void
+            {
+                \IndexRunRecorder::record('pageFacts.bumpGeneration');
+            }
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\EnrichmentScheduler', false)) {
         final class EnrichmentScheduler
         {
@@ -290,6 +330,17 @@ namespace BCC\Trust\Onchain\Services {
             {
                 \IndexRunRecorder::record('mintMissing', $chainId);
                 return ['scanned' => 0, 'minted' => 0, 'skipped' => 0, 'errors' => 0];
+            }
+        }
+    }
+
+    if (!class_exists(__NAMESPACE__ . '\\ValidatorPageTitleSync', false)) {
+        final class ValidatorPageTitleSync
+        {
+            public static function run(bool $dryRun = false): array
+            {
+                \IndexRunRecorder::record('titleSync.run');
+                return [];
             }
         }
     }

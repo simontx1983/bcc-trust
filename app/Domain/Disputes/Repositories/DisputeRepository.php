@@ -31,6 +31,16 @@ class DisputeRepository
     /** TTL for data that changes less often (individual dispute lookups). */
     private const TTL_WARM = DisputeRepositorySupport::TTL_WARM;
 
+    /**
+     * Done-option of the `dispute_emailed_marker_v1` migration (kept equal to
+     * the registry entry in includes/database/migration-runner.php; a unit
+     * test pins the two together).
+     */
+    public const EMAILED_MARKER_DONE_OPTION = 'bcc_trust_dispute_emailed_marker_backfilled';
+
+    /** Most claims one stuck-claim reset releases per tick. */
+    public const STUCK_CLAIM_RESET_LIMIT = 500;
+
     public static function disputes_table(): string
     {
         return DB::table('disputes');
@@ -1347,6 +1357,11 @@ class DisputeRepository
      * so clearResolvedNotified() can scope the rollback to *this* claim and
      * not blow away a concurrent successful send's marker.
      *
+     * `resolved_notified_at` is the CLAIM marker only. Whether the email was
+     * actually settled (delivered, or nothing to deliver to) is recorded
+     * separately in `resolved_emailed_at` by markResolvedEmailed(); a row that
+     * is already settled can never be claimed again.
+     *
      * This is the claim half of the claim-before-send pattern. Do NOT call
      * this AFTER wp_mail() — the whole point is to serialise two concurrent
      * AS workers before either one sends.
@@ -1357,12 +1372,54 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $affected = $wpdb->query($wpdb->prepare(
-            "UPDATE {$table} SET resolved_notified_at = %s WHERE id = %d AND resolved_notified_at IS NULL",
+            "UPDATE {$table} SET resolved_notified_at = %s
+             WHERE id = %d AND resolved_notified_at IS NULL AND resolved_emailed_at IS NULL",
             $ts,
             $disputeId
         ));
 
         return $affected > 0;
+    }
+
+    /**
+     * Record that the reporter-result email is settled: it was delivered, or
+     * there is no recipient address to deliver to.
+     *
+     * Scoped to OUR claim ($ts, the value markResolvedNotified() stored), so a
+     * worker whose claim was already released cannot stamp a row another
+     * worker now owns. Written only AFTER wp_mail() succeeds (or on the
+     * no-recipient branch) — never before. The stuck-claim reset and the
+     * pending sweep both treat a settled row as done, so this is what stops a
+     * delivered email from being sent again.
+     */
+    public static function markResolvedEmailed(int $disputeId, string $ts): bool
+    {
+        global $wpdb;
+        $table = self::disputes_table();
+
+        $affected = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET resolved_emailed_at = %s
+             WHERE id = %d AND resolved_notified_at = %s AND resolved_emailed_at IS NULL",
+            $ts,
+            $disputeId,
+            $ts
+        ));
+
+        return $affected > 0;
+    }
+
+    /**
+     * True once the `resolved_emailed_at` backfill has completed.
+     *
+     * The stuck-claim reset and the pending sweep must not run before it: in
+     * the window between the column existing and the existing claims being
+     * stamped settled, every already-delivered row would look unsent. The
+     * option is the migration runner's done-option for
+     * `dispute_emailed_marker_v1` (includes/database/migration-runner.php).
+     */
+    public static function emailedMarkerReady(): bool
+    {
+        return (bool) get_option(self::EMAILED_MARKER_DONE_OPTION);
     }
 
     /**
@@ -2018,9 +2075,12 @@ class DisputeRepository
      * enqueue soft-failed OR wp_mail failed and Action Scheduler exhausted
      * retries.
      *
-     * resolved_notified_at is the idempotency marker — markResolvedNotified
-     * only flips it after a confirmed wp_mail send, so this query is safe to
-     * run unbounded without re-delivery risk.
+     * A row is pending only while it is neither claimed (resolved_notified_at,
+     * set before the send) nor settled (resolved_emailed_at, set after a
+     * confirmed send or when there is nobody to send to). The settled check
+     * is redundant with the claim check on the normal path and is kept so a
+     * settled row can never be re-selected even if its claim is ever cleared.
+     * The result is capped by $limit.
      *
      * Grace period (180s) avoids colliding with the original enqueue dispatch.
      * Only terminal statuses are picked up (accepted / rejected / timeout_no_quorum);
@@ -2040,6 +2100,7 @@ class DisputeRepository
              WHERE status IN ('accepted', 'rejected', 'timeout_no_quorum')
                AND adjudication_status = 'completed'
                AND resolved_notified_at IS NULL
+               AND resolved_emailed_at IS NULL
                AND resolved_at <= %s
              ORDER BY resolved_at ASC
              LIMIT %d",
@@ -2068,10 +2129,17 @@ class DisputeRepository
      * Reset stuck reporter-result email claims (claim-then-send rows
      * whose worker died; targets disputes.resolved_notified_at).
      *
+     * Only a row that is claimed AND not settled is stuck. A row whose
+     * resolved_emailed_at is set was delivered (or had no recipient) and is
+     * never touched, so a delivered email is not sent again.
+     *
      * Guard: only reset where the dispute has reached a terminal status
      * and adjudication_status = 'completed'.  This avoids resetting
      * in-flight claims that the notification worker may legitimately
      * still be processing.
+     *
+     * Bounded: releases at most STUCK_CLAIM_RESET_LIMIT claims per call; the
+     * rest are picked up on the next tick.
      *
      * @return int Number of stuck claims released (0 on driver error).
      */
@@ -2084,10 +2152,13 @@ class DisputeRepository
             "UPDATE {$table}
              SET resolved_notified_at = NULL
              WHERE resolved_notified_at IS NOT NULL
+               AND resolved_emailed_at IS NULL
                AND resolved_notified_at < %s
                AND status IN ('accepted', 'rejected', 'timeout_no_quorum')
-               AND adjudication_status = 'completed'",
-            $cutoff
+               AND adjudication_status = 'completed'
+             LIMIT %d",
+            $cutoff,
+            self::STUCK_CLAIM_RESET_LIMIT
         ));
 
         return $affected === false ? 0 : (int) $affected;
@@ -2120,7 +2191,8 @@ class DisputeRepository
             reopen_count    TINYINT UNSIGNED NOT NULL DEFAULT 0,
             resolved_at              DATETIME DEFAULT NULL,
             resolved_notified_at     DATETIME DEFAULT NULL,
-            resolution_enqueued_at   DATETIME DEFAULT NULL,
+            resolved_emailed_at      DATETIME DEFAULT NULL,
+            resolution_enqueued_at  DATETIME DEFAULT NULL,
             PRIMARY KEY (id),
             INDEX idx_page   (page_id),
             INDEX idx_vote   (vote_id),
@@ -2179,6 +2251,47 @@ class DisputeRepository
         // DB-backed admin-email idempotency (replaces transient-based locking
         // which was prone to eviction and duplicate admin notifications).
         self::migrateAdminNotifiedAt();
+
+        // Post-install migration: add resolved_emailed_at to disputes, the
+        // settled marker of the reporter-result email (the claim marker,
+        // resolved_notified_at, cannot tell a delivered email from a dead
+        // worker). Existing claims are stamped by the dispute_emailed_marker_v1
+        // data migration, which the scheduler waits for.
+        self::migrateResolvedEmailedAt();
+    }
+
+    /**
+     * Add resolved_emailed_at to an existing disputes table.
+     *
+     * Idempotent: safe to run on every plugins_loaded version bump. A failure
+     * is logged and leaves the column absent; the data migration then reports
+     * INCOMPLETE and the scheduler keeps the reporter-result sweeps held, so a
+     * missing column can never cause a re-send.
+     */
+    private static function migrateResolvedEmailedAt(): void
+    {
+        global $wpdb;
+
+        $table = self::disputes_table();
+
+        $colExists = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'resolved_emailed_at'",
+            DB_NAME,
+            $table
+        ));
+
+        if ((int) $colExists > 0) {
+            return;
+        }
+
+        $wpdb->query("ALTER TABLE {$table} ADD COLUMN resolved_emailed_at DATETIME DEFAULT NULL AFTER resolved_notified_at");
+
+        if ($wpdb->last_error) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] Failed to add resolved_emailed_at column', [
+                'error' => $wpdb->last_error,
+            ]);
+        }
     }
 
     /**

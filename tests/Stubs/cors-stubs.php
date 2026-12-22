@@ -390,14 +390,6 @@ namespace BCC\Trust\Core\Support {
         }
     }
 
-    if (!function_exists('BCC\\Trust\\Core\\Support\\wp_parse_url')) {
-        /** @return array<string, int|string>|string|int|false|null */
-        function wp_parse_url(string $url, int $component = -1)
-        {
-            return parse_url($url, $component);
-        }
-    }
-
     if (!function_exists('BCC\\Trust\\Core\\Support\\rest_get_url_prefix')) {
         function rest_get_url_prefix(): string
         {

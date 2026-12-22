@@ -203,6 +203,35 @@ namespace BCC\Trust\Core\Tests\Unit {
             }
         }
 
+        /** The stopped-network exclusion as the shared rule writes it, for an alias. */
+        private static function notStopped(string $alias): string
+        {
+            return 'NOT ' . \BCC\Trust\Onchain\Support\StoppedNetworks::stoppedSql($alias . '.operator_address');
+        }
+
+        /**
+         * A validator on a stopped network reads `unknown` on its card, so no
+         * status value selects it: every value carries the exclusion, in the
+         * COUNT and the paged SELECT alike, ahead of the chain terms.
+         */
+        public function testTheStatusFilterExcludesStoppedNetworksForEveryValue(): void
+        {
+            foreach (['active', 'inactive', 'jailed'] as $status) {
+                $GLOBALS['wpdb']->results = [];
+                PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', $status, null, [3, 5]);
+
+                foreach (self::discoveryStatements() as $sql) {
+                    self::assertStringContainsString(
+                        "v_chain.status = '{$status}' AND " . self::notStopped('v_chain') . ' AND v_chain.chain_id IN (3,5)',
+                        $sql,
+                        $status
+                    );
+                }
+            }
+            // The exclusion has no placeholder, so a literal `%` cannot reach the statement.
+            self::assertStringNotContainsString('%', \BCC\Trust\Onchain\Support\StoppedNetworks::stoppedSql('v.operator_address'));
+        }
+
         /** No current chain (or none passed): the status filter matches nothing. */
         public function testWithNoCurrentChainTheStatusFilterMatchesNothing(): void
         {
@@ -280,7 +309,7 @@ namespace BCC\Trust\Core\Tests\Unit {
                 self::assertStringNotContainsString('v_chain.status =', $sql);
                 self::assertStringNotContainsString('1 = 0', $sql);
                 self::assertSame(
-                    substr_count($sql, 'CASE WHEN v_chain.chain_id IN (3)'),
+                    substr_count($sql, 'AND (v_chain.chain_id IN (3)) THEN v_chain.self_stake'),
                     substr_count($sql, 'v_chain.chain_id IN'),
                     'every chain allowlist is a self-stake axis, none a status filter'
                 );
@@ -379,9 +408,22 @@ namespace BCC\Trust\Core\Tests\Unit {
          * The self-stake of a `v_chain` row as its card shows it, prepared
          * for chains 3 and 8 without a cutoff and chain 5 with one.
          */
-        private const SHOWN_SELF_STAKE_3_5_8 = "CASE WHEN v_chain.chain_id IN (3,8)"
-            . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-            . ' THEN v_chain.self_stake ELSE NULL END';
+        private static function shownSelfStake358(): string
+        {
+            return self::shownSelfStake(
+                "v_chain.chain_id IN (3,8)"
+                . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
+            );
+        }
+
+        /**
+         * A shown self-stake as the repository writes it: a validator on a
+         * stopped network has none, then the chain terms.
+         */
+        private static function shownSelfStake(string $chainTerms): string
+        {
+            return 'CASE WHEN ' . self::notStopped('v_chain') . ' AND (' . $chainTerms . ') THEN v_chain.self_stake ELSE NULL END';
+        }
 
         /**
          * The `min_self_stake` floor reads the shown self-stake, in the COUNT
@@ -394,7 +436,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.5, [], [], [3, 5, 8], [5 => '2026-11-24 08:00:00']);
 
             foreach (self::discoveryStatements() as $sql) {
-                self::assertStringContainsString(self::SHOWN_SELF_STAKE_3_5_8 . ' >= 1.500000', $sql);
+                self::assertStringContainsString(self::shownSelfStake358() . ' >= 1.500000', $sql);
                 self::assertStringNotContainsString('v_chain.self_stake >=', $sql, 'the stored figure is never the floor');
             }
         }
@@ -411,11 +453,11 @@ namespace BCC\Trust\Core\Tests\Unit {
 
             [$count, $main] = self::discoveryStatements();
             self::assertStringContainsString('COUNT(', $count);
-            self::assertStringNotContainsString('CASE WHEN v_chain', $count, 'the COUNT has no ORDER BY');
+            self::assertStringNotContainsString('THEN v_chain.self_stake', $count, 'the COUNT has no ORDER BY');
             self::assertStringNotContainsString('self_stake', $count);
 
             self::assertMatchesRegularExpression(
-                '/ORDER BY COALESCE\(.+\), 0\) ASC, ' . preg_quote(self::SHOWN_SELF_STAKE_3_5_8, '/') . ' DESC, p\.ID DESC\s+LIMIT 12 OFFSET 12$/s',
+                '/ORDER BY COALESCE\(.+\), 0\) ASC, ' . preg_quote(self::shownSelfStake358(), '/') . ' DESC, p\.ID DESC\s+LIMIT 12 OFFSET 12$/s',
                 trim($main)
             );
             self::assertStringContainsString("rm.reputation_tier = 'trusted'", $main, 'the WHERE values bind first');
@@ -427,9 +469,10 @@ namespace BCC\Trust\Core\Tests\Unit {
         {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 24, 3, 'moniker', false, 'cosmos', 'active', 2.0, [3, 5], [5 => '2026-11-24 08:00:00'], [3, 5], [5 => '2026-11-24 08:00:00']);
 
-            $shown = "CASE WHEN v_chain.chain_id IN (3)"
+            $shown = self::shownSelfStake(
+                "v_chain.chain_id IN (3)"
                 . " OR (v_chain.chain_id = 5 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-                . ' THEN v_chain.self_stake ELSE NULL END';
+            );
 
             [$count, $main] = self::discoveryStatements();
             foreach ([$count, $main] as $sql) {
@@ -440,8 +483,8 @@ namespace BCC\Trust\Core\Tests\Unit {
                 self::assertStringContainsString($shown . ' >= 2.000000', $sql);
                 self::assertStringContainsString("p.post_title LIKE '%moniker%'", $sql);
             }
-            self::assertSame(1, substr_count($count, 'CASE WHEN v_chain'), 'the COUNT carries the floor only');
-            self::assertSame(2, substr_count($main, 'CASE WHEN v_chain'), 'the paged SELECT carries the floor and the sort');
+            self::assertSame(1, substr_count($count, 'THEN v_chain.self_stake'), 'the COUNT carries the floor only');
+            self::assertSame(2, substr_count($main, 'THEN v_chain.self_stake'), 'the paged SELECT carries the floor and the sort');
             self::assertMatchesRegularExpression('/ ' . preg_quote($shown, '/') . ' DESC, p\.ID DESC\s+LIMIT 24 OFFSET 48$/s', trim($main));
         }
 
@@ -450,7 +493,7 @@ namespace BCC\Trust\Core\Tests\Unit {
         {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'self_stake', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], [], []);
 
-            $none = 'CASE WHEN 1 = 0 THEN v_chain.self_stake ELSE NULL END';
+            $none = self::shownSelfStake('1 = 0');
             [$count, $main] = self::discoveryStatements();
             self::assertStringContainsString($none . ' >= 1.000000', $count);
             self::assertStringContainsString($none . ' >= 1.000000', $main);
@@ -463,7 +506,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', 1.0, [], [], ['3', 0, -1, 3, 8], [9 => '2026-11-24 08:00:00']);
 
             foreach (self::discoveryStatements() as $sql) {
-                self::assertStringContainsString('CASE WHEN v_chain.chain_id IN (3,8) THEN v_chain.self_stake ELSE NULL END >= 1.000000', $sql);
+                self::assertStringContainsString(self::shownSelfStake('v_chain.chain_id IN (3,8)') . ' >= 1.000000', $sql);
                 self::assertStringNotContainsString('chain_id = 9', $sql);
             }
         }
@@ -504,9 +547,10 @@ namespace BCC\Trust\Core\Tests\Unit {
             \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(5, '2026-11-24 12:00:00');
             \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
 
-            $shown = "CASE WHEN v_chain.chain_id IN (8)"
+            $shown = self::shownSelfStake(
+                "v_chain.chain_id IN (8)"
                 . " OR (v_chain.chain_id = 3 AND (v_chain.status <> 'active' OR v_chain.last_indexed_at >= '2026-11-24 08:00:00'))"
-                . ' THEN v_chain.self_stake ELSE NULL END';
+            );
 
             $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
             $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
@@ -540,6 +584,297 @@ namespace BCC\Trust\Core\Tests\Unit {
             foreach (self::discoveryStatements() as $sql) {
                 self::assertStringNotContainsString('v_chain', $sql);
             }
+        }
+
+        // ── Explore active-first: `quiet_last` ───────────────────────────
+
+        private static function quietMain(string $sort, bool $quietLast, string $search = ''): string
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], $sort, false, '', 0.0, false, 0, 12, 2, $search, false, '', '', null, [], [], [], [], $quietLast);
+
+            return self::mainSql();
+        }
+
+        /** Without the flag the statement is today's: no quiet tier, for any sort. */
+        public function testWithoutTheFlagNoSortHasAQuietTier(): void
+        {
+            foreach (['trust', '', 'endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                $sql = self::quietMain($sort, false);
+                self::assertStringNotContainsString('cl_quiet', $sql, "sort '{$sort}'");
+                self::assertStringNotContainsString('THEN 0 ELSE 1 END', $sql, "sort '{$sort}'");
+            }
+        }
+
+        /**
+         * With the flag, the default ranking is ordered: network-active key,
+         * then the quiet tier, THEN the named-first key, ranking, tiebreak
+         * (owner ruling: active first wins over named first, only for this list).
+         */
+        public function testTheQuietTierLeadsAndTheNamedKeyOrdersInsideIt(): void
+        {
+            foreach (['trust', ''] as $sort) {
+                $sql = self::quietMain($sort, true);
+                self::assertMatchesRegularExpression(
+                    '/ORDER BY CASE WHEN net_active\.post_id IS NULL THEN 1 ELSE 0 END ASC,\s+CASE WHEN \(\s*ABS\(rm\.trust_score - 50\.000000\) > 0\.0001.+?\) THEN 0 ELSE 1 END ASC,\s+COALESCE\(\(.+?\), 0\) ASC,\s+\(\s*rm\.trust_score\s*\* rm\.confidence_score.+, p\.ID DESC\s+LIMIT \d+ OFFSET \d+$/s',
+                    trim($sql),
+                    "sort '{$sort}'"
+                );
+            }
+        }
+
+        /**
+         * End to end through PageDiscoveryService: the active-first list gets the
+         * current chains and the `active` cutoffs (a stale chain is left out), and
+         * a status filter keeps its order with no key.
+         */
+        public function testTheServicePassesTheCurrentChainsAndCutoffsToTheNetworkActiveKey(): void
+        {
+            require_once __DIR__ . '/../Stubs/breaker-real-stubs.php';
+            \BccBreakerStore::reset();
+            \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
+            \BccBreakerStore::$cache['bcc_chains:active_all'] = [
+                (object) ['id' => '3', 'slug' => 'cosmos', 'chain_type' => 'cosmos'],
+                (object) ['id' => '5', 'slug' => 'kujira', 'chain_type' => 'cosmos'],
+                (object) ['id' => '8', 'slug' => 'solana', 'chain_type' => 'solana'],
+            ];
+            update_option('bcc_onchain_last_success_3', time() - 60, false);
+            update_option('bcc_onchain_last_success_5', time() - (\BCC\Trust\Onchain\Support\ValidatorStatusProjection::STALE_AFTER + 1), false); // stale
+            update_option('bcc_onchain_last_success_8', time() - 60, false);
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 08:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(3, '2026-11-24 12:00:00');
+            \BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns::record(8, '2026-11-24 12:00:00');
+
+            $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            $query   = new \ReflectionMethod($service, 'executeReadModelQuery');
+            $query->setAccessible(true);
+
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, true);
+            [$count, $main] = self::discoveryStatements();
+            self::assertStringContainsString(
+                "v_active.status = 'active' AND " . self::notStopped('v_active') . " AND (v_active.chain_id IN (8) OR (v_active.chain_id = 3 AND v_active.last_indexed_at >= '2026-11-24 08:00:00'))",
+                $main
+            );
+            self::assertStringNotContainsString('chain_id = 5', $main, 'a stale chain is not current');
+            self::assertStringNotContainsString('v_active', $count);
+
+            // A status filter, with the flag: its own list, no key.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', 'jailed', null, true);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('net_active', $sql);
+            }
+
+            // Without the flag the service reads no chain at all.
+            $GLOBALS['wpdb']->results = [];
+            $query->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, false);
+            foreach (self::discoveryStatements() as $sql) {
+                self::assertStringNotContainsString('net_active', $sql);
+                self::assertStringNotContainsString('v_chain', $sql);
+            }
+        }
+
+        // ── Explore network-active first: `quiet_last` with no `status` ────
+
+        /**
+         * @param array<int, int|string> $chains current chains
+         * @param array<int, string> $cutoffs unseen cutoffs for `active`
+         * @return array{count: string, main: string}
+         */
+        private static function networkMain(array $chains, array $cutoffs = [], string $chain = '', string $status = '', string $sort = 'trust', bool $quietLast = true): array
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], $sort, false, '', 0.0, false, 0, 12, 2, '', false, $chain, $status, null, $chains, $cutoffs, [], [], $quietLast);
+            [$count, $main] = self::discoveryStatements();
+
+            return ['count' => $count, 'main' => $main];
+        }
+
+        /** The key is the outermost, and it reads the chain rule the `status` filter reads. */
+        public function testTheNetworkActiveKeyIsOutermostAndUsesTheStatusRule(): void
+        {
+            $sql = self::networkMain([3, 5, 8], [5 => '2026-11-24 08:00:00'])['main'];
+
+            self::assertStringContainsString('ORDER BY CASE WHEN net_active.post_id IS NULL THEN 1 ELSE 0 END ASC,', $sql, 'first in the ORDER BY');
+            self::assertMatchesRegularExpression('/\sLEFT JOIN \(\s*SELECT DISTINCT pm_active\.post_id\s+FROM \S+ pm_active\b.+\) net_active ON net_active\.post_id = p\.ID\s+WHERE /s', $sql, 'a LEFT JOIN of the active set, before the WHERE');
+            self::assertStringContainsString("v_active.status = 'active' AND " . self::notStopped('v_active') . " AND (v_active.chain_id IN (3,8) OR (v_active.chain_id = 5 AND v_active.last_indexed_at >= '2026-11-24 08:00:00'))", $sql, 'same terms as the status filter, on its own alias, a stopped network excluded');
+            self::assertStringContainsString("pm_active.meta_key = '_bcc_onchain_validator_id'", $sql);
+            self::assertSame(1, substr_count($sql, 'v_active.status'), 'one key');
+            self::assertStringNotContainsString('pm_validator', $sql, 'no INNER JOIN to the validator row: pages with none stay in the list');
+        }
+
+        /** No current chain: nothing reads active, so every page is in the second half. */
+        public function testWithNoCurrentChainNoPageIsNetworkActive(): void
+        {
+            $sql = self::networkMain([])['main'];
+
+            self::assertStringContainsString("v_active.status = 'active' AND 1 = 0", $sql);
+        }
+
+        /** The COUNT never carries the key. */
+        public function testTheCountDoesNotCarryTheKey(): void
+        {
+            $count = self::networkMain([3])['count'];
+
+            self::assertStringNotContainsString('v_active', $count);
+            self::assertStringNotContainsString('net_active', $count);
+            self::assertStringNotContainsString('ORDER BY', $count);
+        }
+
+        /** With the chain filter the validator row is already joined: the key reads it, no subquery. */
+        public function testWithAChainFilterTheKeyReadsTheJoinedRow(): void
+        {
+            $sql = self::networkMain([3, 5], [], 'cosmos')['main'];
+
+            self::assertMatchesRegularExpression(
+                "/ORDER BY CASE WHEN v_chain\\.status = 'active' AND " . preg_quote(self::notStopped('v_chain'), '/') . " AND v_chain\\.chain_id IN \\(3,5\\) THEN 0 ELSE 1 END ASC,\\s+CASE WHEN \\(/",
+                $sql
+            );
+            self::assertStringNotContainsString('v_active', $sql);
+            self::assertStringNotContainsString('net_active', $sql);
+        }
+
+        /**
+         * `ql2` marks the list's new order. A cached page of the old one (`ql1`)
+         * is never read again, so no one sees it for up to the TTL after a deploy.
+         */
+        public function testTheCacheKeyNamesTheNewOrder(): void
+        {
+            $service = (new \ReflectionClass(\BCC\Trust\Core\Services\PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            $build   = new \ReflectionMethod($service, 'buildCacheKey');
+            $build->setAccessible(true);
+
+            $with    = (string) $build->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, true);
+            $without = (string) $build->invoke($service, ['validator'], 'trust', false, '', 0.0, false, 0, 12, 1, '', false, '', '', null, false);
+
+            self::assertStringEndsWith('_ql2', $with);
+            self::assertStringEndsWith('_ql0', $without);
+            self::assertNotSame($with, $without);
+        }
+
+        /** The status filter, a chosen sort and the absent flag keep today's statement. */
+        public function testNothingElseGainsTheKey(): void
+        {
+            foreach (['endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                self::assertSame(self::networkMain([3], [], '', '', $sort, false)['main'], self::networkMain([3], [], '', '', $sort, true)['main'], "sort '{$sort}'");
+            }
+            foreach (['jailed', 'active'] as $status) {
+                $sql     = self::networkMain([3], [], '', $status)['main'];
+                $orderBy = substr($sql, (int) strpos($sql, 'ORDER BY'));
+                self::assertStringNotContainsString('net_active', $sql, "status={$status} keeps its order");
+                // That statement takes the joined branch, so the key would read v_chain.
+                self::assertStringNotContainsString('v_chain.status', $orderBy, "status={$status}: no active-first term in the ORDER BY");
+                self::assertStringNotContainsString('v_chain.', substr($orderBy, 0, (int) strpos($orderBy, 'CASE WHEN (')), "status={$status}: nothing ahead of the quiet key");
+            }
+            self::assertStringNotContainsString('net_active', self::networkMain([3], [], '', '', 'trust', false)['main'], 'without the flag');
+            self::assertStringNotContainsString('net_active', self::networkMain([3], [], '', '', 'newest')['main'], 'a chosen sort');
+        }
+
+        /** Without the flag the named-first key is still the FIRST key: F-560 is untouched. */
+        public function testWithoutTheFlagTheNamedKeyStillLeads(): void
+        {
+            foreach (['trust', '', 'newest'] as $sort) {
+                self::assertMatchesRegularExpression(
+                    '/ORDER BY COALESCE\(\(.+?\), 0\) ASC,\s+\S/s',
+                    self::quietMain($sort, false),
+                    "sort '{$sort}'"
+                );
+            }
+        }
+
+        /** Every user-chosen sort keeps its meaning: the flag changes nothing for them. */
+        public function testAChosenSortIsUnchangedByTheFlag(): void
+        {
+            foreach (['endorsements', 'newest', 'followers', 'self_stake'] as $sort) {
+                self::assertSame(self::quietMain($sort, false), self::quietMain($sort, true), "sort '{$sort}'");
+            }
+        }
+
+        /** No COUNT carries the tier: the total is exactly as before. */
+        public function testNoCountCarriesTheQuietTier(): void
+        {
+            $GLOBALS['wpdb']->results = [];
+            PageDiscoveryRepository::queryFromReadModel(['validator'], 'trust', false, '', 0.0, false, 0, 12, 2, '', false, '', '', null, [], [], [], [], true);
+            $counts = array_values(array_filter($GLOBALS['wpdb']->results, static fn (string $sql): bool => str_contains($sql, 'COUNT(')));
+            self::assertCount(1, $counts);
+            self::assertStringNotContainsString('cl_quiet', $counts[0]);
+            self::assertStringNotContainsString('THEN 0 ELSE 1 END', $counts[0]);
+        }
+
+        /**
+         * The scored half is ScoreState::forReadModel()'s rule: every column that
+         * method reads (found by reading its source, so a counter added there
+         * fails here) is a `<> 0` term, the score is a deviation from the bound
+         * neutral, and nothing else is.
+         */
+        public function testTheScoredBranchHasExactlyScoreStatesFields(): void
+        {
+            $method = new \ReflectionMethod(\BCC\Trust\Core\Support\ScoreState::class, 'forReadModel');
+            $lines  = array_slice(
+                file((string) $method->getFileName(), FILE_IGNORE_NEW_LINES) ?: [],
+                $method->getStartLine() - 1,
+                $method->getEndLine() - $method->getStartLine() + 1
+            );
+            $code = implode("\n", array_filter($lines, static fn (string $l): bool => !preg_match('~^\s*(//|\*|/\*)~', $l)));
+            preg_match_all('/\$row->(\w+) \?\? null/', $code, $found);
+            $fields = array_values(array_unique($found[1]));
+            self::assertContains('trust_score', $fields, 'precondition: ScoreState reads the score');
+            self::assertGreaterThanOrEqual(8, count($fields), 'precondition: and its counters');
+
+            $sql = self::quietMain('trust', true);
+            preg_match('/CASE WHEN \((.+?)\) THEN 0 ELSE 1 END/s', $sql, $m);
+            $condition = $m[1] ?? '';
+            self::assertNotSame('', $condition);
+
+            $counters = array_values(array_diff($fields, ['trust_score']));
+            preg_match_all('/rm\.(\w+) <> 0/', $condition, $terms);
+            sort($counters);
+            $got = $terms[1];
+            sort($got);
+            self::assertSame($counters, $got, 'the <> 0 terms are ScoreState\'s counters, no more, no fewer');
+            self::assertStringContainsString('ABS(rm.trust_score - 50.000000) > 0.0001', $condition);
+        }
+
+        /** The baseline is the writers' accessor, never a literal in the SQL. */
+        public function testTheNeutralBaselineComesFromTheAccessor(): void
+        {
+            // The constant is fixed by the bootstrap, so the value cannot be varied here:
+            // the SQL is checked against the accessor, and the method's source for a literal.
+            $neutral = sprintf('%F', (float) \BCC\Trust\Core\Services\TrustScoreService::neutral());
+            self::assertStringContainsString("ABS(rm.trust_score - {$neutral}) > 0.0001", self::quietMain('trust', true));
+
+            $method = new \ReflectionMethod(PageDiscoveryRepository::class, 'quietSql');
+            $source = implode("\n", array_slice(
+                file((string) $method->getFileName(), FILE_IGNORE_NEW_LINES) ?: [],
+                $method->getStartLine() - 1,
+                $method->getEndLine() - $method->getStartLine() + 1
+            ));
+            self::assertStringContainsString('TrustScoreService::neutral()', $source);
+            self::assertDoesNotMatchRegularExpression('/trust_score\s*-\s*\d/', $source, 'no literal baseline');
+        }
+
+        /** Claimed = a verified owner claim on the page (the source of `is_claimed`), watched = a follower. */
+        public function testClaimedAndWatchedAreTheOtherTwoBranches(): void
+        {
+            $sql = self::quietMain('trust', true);
+
+            self::assertStringContainsString('OR rm.follower_count > 0', $sql);
+            self::assertMatchesRegularExpression(
+                "/EXISTS \(\s*SELECT 1 FROM wp_bcc_onchain_claims cl_quiet\s+WHERE cl_quiet\.entity_type = 'page'\s+AND cl_quiet\.entity_id = p\.ID\s+AND cl_quiet\.status = 'verified'\s+AND cl_quiet\.claim_role IN \('operator','creator'\)\s*\)/",
+                $sql
+            );
+            // Not the read model's wallet-link projection, and a follow is not a ScoreState signal.
+            self::assertStringNotContainsString('has_verified_claim', $sql);
+        }
+
+        /** The tier's placeholders bind after the WHERE's (the search) and before LIMIT/OFFSET. */
+        public function testThePlaceholdersBindInOrder(): void
+        {
+            $sql = self::quietMain('trust', true, 'abc');
+
+            self::assertStringContainsString("p.post_title LIKE '%abc%'", $sql);
+            self::assertStringContainsString("claim_role IN ('operator','creator')", $sql);
+            self::assertMatchesRegularExpression('/LIMIT 12 OFFSET 12$/', trim($sql));
         }
     }
 

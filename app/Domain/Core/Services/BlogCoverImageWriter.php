@@ -34,6 +34,7 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Media\ImageNormaliser;
 use BCC\Core\Security\Throttle;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 
@@ -122,31 +123,6 @@ final class BlogCoverImageWriter
     ];
 
     /**
-     * MIMEs whose stored bytes are left alone. Everything else is
-     * stripped.
-     *
-     * ⚠⚠ A SKIP LIST, NOT A STRIP LIST, SO AN UNSEEN MIME FAILS CLOSED.
-     * Spelling it the other way round — listing the mimes to strip — reads
-     * identically today, because ALLOWED_MIMES gates upload() to these
-     * four. But it fails OPEN: widen ALLOWED_MIMES later (HEIC is the
-     * obvious candidate, and HEIC is full of EXIF) and the new format
-     * would be stored unstripped, silently, with no test failing. This
-     * direction makes the omission refuse the upload instead.
-     *
-     * ⚠ GIF IS THE ONE DELIBERATE EXCLUSION, and not because GIF is
-     * trusted. Re-encoding an animated GIF through either image editor
-     * FLATTENS IT TO ONE FRAME, so stripping would silently destroy the
-     * upload. GIF also has no EXIF chunk, so the GPS this control exists
-     * for cannot be present. A GIF *can* hold a Comment/XMP extension,
-     * which is NOT stripped — stated here rather than left to be found.
-     *
-     * @var list<string>
-     */
-    private const METADATA_STRIP_SKIP_MIMES = [
-        'image/gif',
-    ];
-
-    /**
      * The stored filename: a neutral name with no caller-supplied byte.
      *
      * Pure, so it is asserted BY VALUE rather than by reading the source.
@@ -165,90 +141,28 @@ final class BlogCoverImageWriter
     }
 
     /**
-     * Whether this MIME's stored bytes must be re-written to drop
-     * embedded metadata. Pure + public so the decision table is asserted
-     * by value; see METADATA_STRIP_MIMES for why GIF is excluded.
+     * Rewrite $path so the stored picture is upright and carries no
+     * embedded metadata. Returns false when that could not be done.
+     *
+     * The work is bcc-core's {@see ImageNormaliser}, shared with the photo
+     * post and the member avatar and cover uploads: a byte-level rewrite
+     * that keeps the picture, its colour profile and any animation, drops
+     * every other block, and turns a photo upright when its orientation tag
+     * asks for it. It decides by the file's CONTENT, not by a mime, so a
+     * format it does not know is refused rather than stored untouched.
+     *
+     * ⛔ FAILS CLOSED, including when the shared class is missing: upload()
+     * refuses on false.
      */
-    public static function metadataStripApplies(string $mime): bool
+    private static function stripEmbeddedMetadata(string $path): bool
     {
-        return !in_array($mime, self::METADATA_STRIP_SKIP_MIMES, true);
-    }
+        if (!class_exists(ImageNormaliser::class)) {
+            Logger::warning('[BlogCoverImageWriter] the shared image normaliser is not available');
 
-    /**
-     * Rewrite $path so it carries no embedded metadata. Returns false only
-     * when a strip was REQUIRED and could not be completed.
-     *
-     * ⚠⚠ A PLAIN `$editor->save()` IS NOT A STRIP ON IMAGICK. Measured
-     * against WordPress 7.0.2's own editor: `strip_meta()` is called from
-     * exactly one place, `thumbnail_image()` (line 443, gated on the
-     * `image_strip_meta` filter), and `_save()` only calls
-     * `setImageFormat()`. `resize()` additionally returns EARLY when the
-     * target equals the current size, so a no-op resize cannot be used to
-     * reach the strip either. So on an Imagick host a re-save preserves
-     * EXIF — which is why Imagick is driven directly below rather than
-     * through the editor.
-     *
-     * GD has no metadata model at all: decoding to a resource and
-     * re-encoding drops everything, so the editor path is sufficient
-     * there and is the fallback.
-     *
-     * ⚠ The two IO branches are NOT exercised by the unit harness, which
-     * has neither extension loaded. metadataStripApplies() and
-     * neutralStoredName() are; the branch SELECTION is asserted through a
-     * stubbed `wp_get_image_editor`. The Imagick branch needs a staging
-     * check before release — named in the PR rather than implied.
-     */
-    private static function stripEmbeddedMetadata(string $path, string $mime): bool
-    {
-        if (!self::metadataStripApplies($mime)) {
-            return true;
-        }
-
-        // Imagick: the only definitive strip available, and the only one
-        // that covers a file already small enough that no resize happens.
-        if (class_exists('\Imagick')) {
-            try {
-                $image = new \Imagick($path);
-                $image->stripImage();
-                $image->writeImage($path);
-                $image->clear();
-
-                return true;
-            } catch (\Throwable $e) {
-                Logger::warning('[BlogCoverImageWriter] Imagick strip threw', [
-                    'mime'  => $mime,
-                    'error' => $e->getMessage(),
-                ]);
-                // Fall through to the editor rather than failing outright:
-                // a GD re-encode still drops the metadata.
-            }
-        }
-
-        $editor = wp_get_image_editor($path);
-        if (is_wp_error($editor) || !is_object($editor)) {
             return false;
         }
 
-        $saved = $editor->save($path, $mime);
-        if (is_wp_error($saved) || !is_array($saved)) {
-            return false;
-        }
-
-        // ⚠⚠ save() MAY WRITE SOMEWHERE ELSE, AND THEN REPORT SUCCESS.
-        // _save() routes its target through
-        // wp_get_image_editor_output_format() — a FILTERABLE mime→extension
-        // map — and falls back to generate_filename() when that comes back
-        // empty. So on a host that maps, say, JPEG to WebP, the re-encode
-        // lands on a NEW file and the unstripped original stays exactly
-        // where we put it. Accepting that as a strip would be a silent
-        // fail-open, which is the one failure mode this control cannot
-        // have. Verified against WordPress's own editor: _save() returns
-        // 'path' => $filename, so the destination is observable.
-        $writtenTo = isset($saved['path']) && is_string($saved['path'])
-            ? $saved['path']
-            : '';
-
-        return $writtenTo === $path;
+        return ImageNormaliser::normalise($path);
     }
 
     /**
@@ -482,7 +396,7 @@ final class BlogCoverImageWriter
         // than one that refuses: the operator would have no way to know
         // their location rode along. The upload is rejected and the moved
         // file is removed.
-        if (!self::stripEmbeddedMetadata($savedPath, $savedMime)) {
+        if (!self::stripEmbeddedMetadata($savedPath)) {
             Logger::warning('[BlogCoverImageWriter] metadata strip failed — refusing the upload', [
                 'user_id' => $authorId,
                 'mime'    => $savedMime,

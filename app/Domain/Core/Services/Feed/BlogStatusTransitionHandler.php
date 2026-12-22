@@ -8,17 +8,20 @@
  *
  *   draft  → publish — fire `bcc_blog_post_created` so
  *                      ActivityStreamWriter inserts the activity row
- *                      that surfaces this blog in feeds. Also save a
+ *                      that surfaces this blog in feeds, or finds the
+ *                      one it already has. Also save a
  *                      wp revision so the publish-state edit history
  *                      starts at "as published" rather than "as last
  *                      draft".
  *
- *   publish → draft  — un-publish. Find the existing
- *                      `peepso_activities` row for this post and DELETE
- *                      it (the post itself stays in WP; the floor feed
- *                      stops surfacing it). Mirrors the moderation-hide
- *                      surface but without the sidecar — un-publishing
- *                      is the author's choice, not moderation.
+ *   publish → draft  — un-publish (trash included). The
+ *                      `peepso_activities` row STAYS. An article keeps
+ *                      one row for life, so its feed id, reactions,
+ *                      reports and moderation state stay with it. Nobody
+ *                      can read it meanwhile, because every surface that
+ *                      shows posts asks for a PUBLISHED one. Only
+ *                      permanent deletion removes the row
+ *                      (UserLifecycleService::onActivityPostDelete).
  *
  *   publish → publish — edit-of-published. WordPress's default
  *                       wp_save_post_revision fires automatically on
@@ -39,7 +42,7 @@
  * Idempotency: each branch is safe to re-run. The activity-row insert
  * (downstream of the bcc_blog_post_created event) has its own
  * idempotency check in ActivityStreamWriter::handleBlogPostCreated;
- * the un-publish DELETE is a no-op when the row is already absent.
+ * the un-publish branch writes nothing.
  *
  * §1 compliance: this is a Service. It does NOT touch `$wpdb`
  * directly. All DB access flows through PeepSoActivityWriter
@@ -129,9 +132,8 @@ final class BlogStatusTransitionHandler
      *
      * Fires `bcc_blog_post_created`, which ActivityStreamWriter
      * subscribes to and translates into a peepso_activities row.
-     * The downstream handler is idempotent (existing-row check),
-     * so a second publish event on a post that's already surfaced
-     * is a safe no-op.
+     * The downstream handler is idempotent (existing-row check), so
+     * publishing an article again reuses the row it already has.
      */
     private function onPublish(int $authorId, int $postId): void
     {
@@ -174,9 +176,8 @@ final class BlogStatusTransitionHandler
         // wrong for a post that is no longer published:
         //
         //   - insert the activity row. The nested revert's publish→draft
-        //     branch already ran and found no row to remove, so this one
-        //     would be an ORPHAN — surfacing a draft on the feed, which is
-        //     the exact failure the parked-sidecar design exists to avoid.
+        //     branch removes nothing, so an article that was never
+        //     published would hold a row while it is a draft.
         //   - credit rank evidence for a publication that did not happen.
         //   - start the Apprentice confirmation clock, which is then voided
         //     as `content_unpublished` and imposes the 7-day cool-off. So a
@@ -208,41 +209,23 @@ final class BlogStatusTransitionHandler
     /**
      * publish → draft (or any non-publish state) branch.
      *
-     * Removes the corresponding peepso_activities row so the post
-     * stops surfacing in the floor feed + per-user blog tab. The
-     * wp_post stays — the author can re-publish later and the row
-     * comes back via the publish branch.
+     * ⚠⚠ THE ACTIVITY ROW STAYS, and nothing here may delete it. The
+     * act_id is the key of the article's reactions, reports, saves,
+     * shortcode, reach counters and moderation hide. A new row on the next
+     * publish would be a new act_id, and all of those would stay behind on
+     * the old one.
      *
-     * Per §A4 single-source-of-truth: BCC owns its activity rows;
-     * deleting one here is the right shape (vs. a sidecar hide
-     * marker, which would be wrong here — the row IS gone, not
-     * "hidden by moderation").
+     * The post stops surfacing because its status is no longer `publish`:
+     * the feeds, the Blog tab, the permalink, comments and reactions all
+     * check the backing post, as they do for a trashed status post.
+     *
+     * The lookup is for the log line only.
      */
     private function onUnpublish(int $postId): void
     {
-        $actId = $this->activityWriter->findActIdForExternal('blog', $postId);
-        if ($actId <= 0) {
-            // Already absent — idempotent no-op. Log at info because
-            // this is a real-but-benign state ("post was draft-only
-            // before, never published, then trashed").
-            Logger::info('[BlogStatusTransitionHandler] no activity row to remove on unpublish', [
-                'post_id' => $postId,
-            ]);
-            return;
-        }
-
-        $deleted = $this->activityWriter->deleteByActId($actId);
-        if (!$deleted) {
-            Logger::warning('[BlogStatusTransitionHandler] failed to remove activity row on unpublish', [
-                'post_id' => $postId,
-                'act_id'  => $actId,
-            ]);
-            return;
-        }
-
-        Logger::info('[BlogStatusTransitionHandler] publish→draft removed activity row', [
+        Logger::info('[BlogStatusTransitionHandler] blog unpublished; its activity row stays', [
             'post_id' => $postId,
-            'act_id'  => $actId,
+            'act_id'  => $this->activityWriter->findActIdForExternal('blog', $postId),
         ]);
     }
 }

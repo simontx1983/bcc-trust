@@ -8,6 +8,7 @@ use BCC\Trust\Core\Repositories\SuspensionRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Services\Vote\VoteRemovalService;
 use BCC\Trust\Core\Services\TrustScoreService;
+use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Infrastructure\EdgeCache;
@@ -289,6 +290,31 @@ final class ModerationService
             return ['success' => true, 'message' => 'User suspended. Reason: ' . $reason . '. ' . $warning];
         }
         return ['success' => true, 'message' => 'User suspended. Reason: ' . $reason];
+    }
+
+    /**
+     * Take an operator's profile off every public page, or put it back. Their
+     * saved name, logo, links and description are not changed.
+     *
+     * @return array{success: bool, message: string}
+     */
+    public function setOperatorProfileHidden(int $userId, bool $hidden): array
+    {
+        $profiles = new OperatorProfileRepository();
+        $done     = $userId > 0 && ($hidden ? $profiles->hide($userId) : $profiles->unhide($userId));
+        if (!$done) {
+            $message = 'The operator profile could not be changed: database error.';
+            echo '<div class="notice notice-error"><p>' . esc_html($message) . '</p></div>';
+            return ['success' => false, 'message' => $message];
+        }
+
+        $this->logAction($hidden ? 'admin_hide_operator_profile' : 'admin_show_operator_profile', $userId);
+
+        $message = $hidden
+            ? 'Operator profile hidden from every public page.'
+            : 'Operator profile is showing again.';
+        echo '<div class="notice notice-success"><p>' . esc_html($message) . '</p></div>';
+        return ['success' => true, 'message' => $message];
     }
 
     /**

@@ -29,6 +29,9 @@ use PHPUnit\Framework\TestCase;
  *
  * `CAST(... AS BINARY)` compares byte-wise with no padding. This file is the
  * evidence for that claim; it is not asserted anywhere else.
+ *
+ * `updateRestUrl()` and `updateRpcUrl()` share one statement, so every case
+ * runs against both columns.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -63,15 +66,15 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
         ChainRepository::clearCache();
     }
 
-    /** Seed the one row under test. A null $restUrl exercises the NULL branch. */
-    private function seed(?string $restUrl, string $slug = self::SLUG, int $isActive = 1): void
+    /** Seed the one row under test. A null $url exercises the NULL branch. */
+    private function seed(?string $url, string $slug = self::SLUG, int $isActive = 1, string $column = 'rest_url'): void
     {
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
 
-        if ($restUrl === null) {
+        if ($url === null) {
             $wpdb->query($wpdb->prepare(
-                "INSERT INTO `{$table}` (id, slug, name, chain_type, rest_url, is_active)
+                "INSERT INTO `{$table}` (id, slug, name, chain_type, {$column}, is_active)
                  VALUES (%d, %s, %s, %s, NULL, %d)",
                 self::CHAIN_ID,
                 $slug,
@@ -80,23 +83,23 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
                 $isActive
             ));
 
-            $this->assertFixtureLanded($restUrl);
+            $this->assertFixtureLanded($url, $column);
 
             return;
         }
 
         $wpdb->query($wpdb->prepare(
-            "INSERT INTO `{$table}` (id, slug, name, chain_type, rest_url, is_active)
+            "INSERT INTO `{$table}` (id, slug, name, chain_type, {$column}, is_active)
              VALUES (%d, %s, %s, %s, %s, %d)",
             self::CHAIN_ID,
             $slug,
             'CAS fixture',
             'cosmos',
-            $restUrl,
+            $url,
             $isActive
         ));
 
-        $this->assertFixtureLanded($restUrl);
+        $this->assertFixtureLanded($url, $column);
     }
 
     /**
@@ -106,7 +109,7 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
      * them pass for the wrong reason, because an absent row is also an
      * unchanged one. So the fixture proves itself before anything is measured.
      */
-    private function assertFixtureLanded(?string $restUrl): void
+    private function assertFixtureLanded(?string $url, string $column): void
     {
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
@@ -122,24 +125,32 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
             'fixture: exactly one row must exist to test against — ' . (string) $wpdb->last_error
         );
         self::assertSame(
-            $restUrl,
-            $this->storedRaw(),
+            $url,
+            $this->storedRaw($column),
             'fixture: the seeded endpoint must be stored byte for byte'
         );
     }
 
     /** The stored value, read straight from the column with no normalisation. */
-    private function storedRaw(): ?string
+    private function storedRaw(string $column = 'rest_url'): ?string
     {
         $wpdb  = $GLOBALS['wpdb'];
         $table = ChainRepository::table();
 
         $value = $wpdb->get_var($wpdb->prepare(
-            "SELECT rest_url FROM `{$table}` WHERE id = %d",
+            "SELECT {$column} FROM `{$table}` WHERE id = %d",
             self::CHAIN_ID
         ));
 
         return $value === null ? null : (string) $value;
+    }
+
+    /** @param array<string, mixed> $expected */
+    private function swap(string $column, array $expected): int
+    {
+        return $column === 'rpc_url'
+            ? ChainRepository::updateRpcUrl(self::CHAIN_ID, self::TARGET, $expected)
+            : ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, $expected);
     }
 
     /**
@@ -166,11 +177,21 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
     }
 
     /**
-     * stored incumbent, operand offered, whether the swap must happen.
+     * column, stored incumbent, operand offered, whether the swap must happen.
      *
-     * @return array<string, array{0: string|null, 1: string|null, 2: bool}>
+     * @return iterable<string, array{0: string, 1: string|null, 2: string|null, 3: bool}>
      */
-    public static function casCases(): array
+    public static function casCasesPerColumn(): iterable
+    {
+        foreach (['rest_url', 'rpc_url'] as $column) {
+            foreach (self::casCases() as $name => $case) {
+                yield "{$column}: {$name}" => [$column, ...$case];
+            }
+        }
+    }
+
+    /** @return array<string, array{0: string|null, 1: string|null, 2: bool}> */
+    private static function casCases(): array
     {
         $host = 'https://rest.cosmos.directory/cosmoshub';
 
@@ -189,20 +210,20 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
         ];
     }
 
-    #[DataProvider('casCases')]
-    public function testTheIncumbentComparisonIsByteExact(?string $stored, ?string $operand, bool $mustSwap): void
+    #[DataProvider('casCasesPerColumn')]
+    public function testTheIncumbentComparisonIsByteExact(string $column, ?string $stored, ?string $operand, bool $mustSwap): void
     {
-        $this->seed($stored);
+        $this->seed($stored, self::SLUG, 1, $column);
 
-        $affected = ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, [
-            'rest_url'  => $operand,
+        $affected = $this->swap($column, [
+            $column     => $operand,
             'slug'      => self::SLUG,
             'is_active' => 1,
         ]);
 
         if ($mustSwap) {
             self::assertSame(1, $affected, 'the reviewed value matched, so the row must move');
-            self::assertSame(self::TARGET, $this->storedRaw());
+            self::assertSame(self::TARGET, $this->storedRaw($column));
 
             return;
         }
@@ -210,56 +231,65 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
         self::assertSame(0, $affected, 'a value that is not byte-identical must not match');
         self::assertSame(
             $stored,
-            $this->storedRaw(),
+            $this->storedRaw($column),
             'and the column must be untouched, byte for byte'
         );
     }
 
     // ── The identity predicates ─────────────────────────────────────────
 
-    public function testASlugThatDiffersOnlyInCaseRefuses(): void
+    /** @return array<string, array{0: string}> */
+    public static function columns(): array
+    {
+        return ['rest_url' => ['rest_url'], 'rpc_url' => ['rpc_url']];
+    }
+
+    #[DataProvider('columns')]
+    public function testASlugThatDiffersOnlyInCaseRefuses(string $column): void
     {
         $incumbent = 'https://rest.cosmos.directory/cosmoshub';
-        $this->seed($incumbent, self::SLUG);
+        $this->seed($incumbent, self::SLUG, 1, $column);
 
-        $affected = ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, [
-            'rest_url'  => $incumbent,
+        $affected = $this->swap($column, [
+            $column     => $incumbent,
             'slug'      => 'Cas-Fixture-Chain',
             'is_active' => 1,
         ]);
 
         self::assertSame(0, $affected, 'slug is byte-exact too — policy is keyed on it');
-        self::assertSame($incumbent, $this->storedRaw());
+        self::assertSame($incumbent, $this->storedRaw($column));
     }
 
-    public function testASlugWithATrailingSpaceRefuses(): void
+    #[DataProvider('columns')]
+    public function testASlugWithATrailingSpaceRefuses(string $column): void
     {
         $incumbent = 'https://rest.cosmos.directory/cosmoshub';
-        $this->seed($incumbent, self::SLUG);
+        $this->seed($incumbent, self::SLUG, 1, $column);
 
-        $affected = ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, [
-            'rest_url'  => $incumbent,
+        $affected = $this->swap($column, [
+            $column     => $incumbent,
             'slug'      => self::SLUG . ' ',
             'is_active' => 1,
         ]);
 
         self::assertSame(0, $affected);
-        self::assertSame($incumbent, $this->storedRaw());
+        self::assertSame($incumbent, $this->storedRaw($column));
     }
 
-    public function testAChangedIsActiveRefuses(): void
+    #[DataProvider('columns')]
+    public function testAChangedIsActiveRefuses(string $column): void
     {
         $incumbent = 'https://rest.cosmos.directory/cosmoshub';
-        $this->seed($incumbent, self::SLUG, 1);
+        $this->seed($incumbent, self::SLUG, 1, $column);
 
-        $affected = ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, [
-            'rest_url'  => $incumbent,
+        $affected = $this->swap($column, [
+            $column     => $incumbent,
             'slug'      => self::SLUG,
             'is_active' => 0,
         ]);
 
         self::assertSame(0, $affected);
-        self::assertSame($incumbent, $this->storedRaw());
+        self::assertSame($incumbent, $this->storedRaw($column));
     }
 
     // ── Scope ───────────────────────────────────────────────────────────
@@ -269,15 +299,16 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
      * the one column, because "it only changed what I meant" is exactly the
      * claim a comment cannot carry.
      */
-    public function testItTouchesExactlyOneColumn(): void
+    #[DataProvider('columns')]
+    public function testItTouchesExactlyOneColumn(string $column): void
     {
         $incumbent = 'https://rest.cosmos.directory/cosmoshub';
-        $this->seed($incumbent, self::SLUG);
+        $this->seed($incumbent, self::SLUG, 1, $column);
 
         $before = $this->rowAsArray();
 
-        $affected = ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, [
-            'rest_url'  => $incumbent,
+        $affected = $this->swap($column, [
+            $column     => $incumbent,
             'slug'      => self::SLUG,
             'is_active' => 1,
         ]);
@@ -288,29 +319,30 @@ final class CosmosEndpointSwitchCasIntegrationTest extends TestCase
         self::assertNotSame([], $before, 'anti-vacuity: the row was readable');
         self::assertSame(array_keys($before), array_keys($after));
 
-        foreach ($before as $column => $value) {
-            if ($column === 'rest_url') {
-                self::assertSame(self::TARGET, $after[$column]);
+        foreach ($before as $name => $value) {
+            if ($name === $column) {
+                self::assertSame(self::TARGET, $after[$name]);
                 continue;
             }
 
-            self::assertSame($value, $after[$column], "column '{$column}' must not have moved");
+            self::assertSame($value, $after[$name], "column '{$name}' must not have moved");
         }
     }
 
-    public function testASecondPressWithTheNowStaleIncumbentRefuses(): void
+    #[DataProvider('columns')]
+    public function testASecondPressWithTheNowStaleIncumbentRefuses(string $column): void
     {
         $incumbent = 'https://rest.cosmos.directory/cosmoshub';
-        $this->seed($incumbent, self::SLUG);
+        $this->seed($incumbent, self::SLUG, 1, $column);
 
-        $expected = ['rest_url' => $incumbent, 'slug' => self::SLUG, 'is_active' => 1];
+        $expected = [$column => $incumbent, 'slug' => self::SLUG, 'is_active' => 1];
 
-        self::assertSame(1, ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, $expected));
+        self::assertSame(1, $this->swap($column, $expected));
         self::assertSame(
             0,
-            ChainRepository::updateRestUrl(self::CHAIN_ID, self::TARGET, $expected),
+            $this->swap($column, $expected),
             'the same confirmation cannot apply twice — the row has moved'
         );
-        self::assertSame(self::TARGET, $this->storedRaw());
+        self::assertSame(self::TARGET, $this->storedRaw($column));
     }
 }

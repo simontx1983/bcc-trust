@@ -108,6 +108,11 @@ namespace BCC\Core\DB {
             public static function acquire(string $key, int $timeout = 0): bool
             {
                 $GLOBALS['__bcc_ph']['locks'][] = 'acquire:' . $key;
+                // on_acquire: another request writes while this one waited for the lock.
+                if (empty($GLOBALS['__bcc_ph']['lock_deny']) && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
+                    // The hook removes itself when it has acted.
+                    ($GLOBALS['__bcc_ph']['on_acquire'])($key);
+                }
                 return empty($GLOBALS['__bcc_ph']['lock_deny']);
             }
 
@@ -132,11 +137,13 @@ namespace BCC\Core\Log {
             /** @param array<string, mixed> $context */
             public static function info(string $message, array $context = []): void
             {
+                $GLOBALS['__bcc_ph']['log_info'][] = [$message, $context];
             }
 
             /** @param array<string, mixed> $context */
             public static function warning(string $message, array $context = []): void
             {
+                $GLOBALS['__bcc_ph']['log_warnings'][] = [$message, $context];
             }
 
             /** @param array<string, mixed> $context */
@@ -353,7 +360,7 @@ namespace {
     }
     if (!function_exists('get_users')) {
         /**
-         * Only the shape findUserByOauthProvider uses: meta_key + meta_value.
+         * The shapes OAuthIdentity::holders() and the email lookups use: meta_key + meta_value, `orderby`, `number`.
          *
          * @param array<string, mixed> $args
          * @return list<int>
@@ -426,8 +433,16 @@ namespace {
         /** @param mixed $value */
         function delete_user_meta(int $userId, string $key, $value = ''): bool
         {
+            // As WordPress answers: true only to the call whose delete removed a row. A test can
+            // make the row vanish under the caller ('delete_lost') to stand for a concurrent request.
+            if (!empty($GLOBALS['__bcc_ph']['delete_lost'][$key])) {
+                unset($GLOBALS['__bcc_ph']['meta'][$userId][$key]);
+                return false;
+            }
+            $existed = array_key_exists($key, $GLOBALS['__bcc_ph']['meta'][$userId] ?? []);
             unset($GLOBALS['__bcc_ph']['meta'][$userId][$key]);
-            return true;
+
+            return $existed;
         }
     }
 
@@ -587,6 +602,43 @@ namespace {
         function wp_parse_url(string $url, int $component = -1)
         {
             return parse_url($url, $component);
+        }
+    }
+}
+
+namespace BCC\Core\Observability {
+    if (!class_exists(DegradationMetrics::class, false)) {
+        final class DegradationMetrics
+        {
+            public static function record(string $subsystem, string $event = 'activation'): void
+            {
+                $GLOBALS['__bcc_ph']['metrics'][] = $subsystem . ':' . $event;
+                // A test that also loads the breached-password stubs reads its calls here.
+                if (isset($GLOBALS['__bcc_hibp']) && is_array($GLOBALS['__bcc_hibp'])) {
+                    $GLOBALS['__bcc_hibp']['metrics'][] = $subsystem . '/' . $event;
+                }
+            }
+        }
+    }
+}
+
+namespace {
+    if (!function_exists('wp_mail')) {
+        /**
+         * The account-security mails (AccountSecurityMailer), recorded in
+         * `security_mail`; `wp_mail_fail` makes the send fail, `wp_mail_throws`
+         * makes it throw.
+         *
+         * @param array<int, string>|string $headers
+         */
+        function wp_mail(string $to, string $subject, string $body, $headers = []): bool
+        {
+            if (!empty($GLOBALS['__bcc_ph']['wp_mail_throws'])) {
+                throw new \RuntimeException('mailer misconfigured');
+            }
+            $GLOBALS['__bcc_ph']['security_mail'][] = ['to' => $to, 'subject' => $subject, 'body' => $body];
+            $GLOBALS['__bcc_ph']['order'][] = 'mail';
+            return empty($GLOBALS['__bcc_ph']['wp_mail_fail']);
         }
     }
 }

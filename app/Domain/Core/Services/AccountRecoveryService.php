@@ -108,12 +108,85 @@ final class AccountRecoveryService
     }
 
     /**
+     * Is the account's own address confirmed by its owner? The settings page
+     * uses it to offer "Confirm my email".
+     *
+     * true  = the address is proven ('1');
+     * false = a real address that is not proven yet: waiting for its code
+     *         ('0') or from before the flag existed ('', which signs in and
+     *         recovers as proven but gets no sign-in notices);
+     * null  = nothing to confirm: no address, one that is not well formed, or
+     *         a wallet-signup placeholder with no inbox (the same test the
+     *         mailer and the resend route use, isUsableEmail()).
+     *
+     * Own account only; it carries no address.
+     */
+    public static function emailConfirmed(int $userId): ?bool
+    {
+        if ($userId <= 0) {
+            return null;
+        }
+
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User || !self::isUsableEmail((string) $user->user_email)) {
+            return null;
+        }
+
+        return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) === '1';
+    }
+
+    /**
      * F-253: '1' when the member knows their password, '0' when the account
      * was minted with a random, never-shown one (wallet and OAuth signup).
      * Written at signup; flipped to '1' whenever a password is actually set
      * (reset, in-app change, wp-admin edit — UserLifecycleService).
      */
     public const META_HAS_PASSWORD = 'bcc_has_password';
+
+    /** True while createAccount() is inside wp_insert_user(): see {@see self::isCreatingAccount()}. */
+    private static bool $creatingAccount = false;
+
+    /**
+     * The ONE way an account is created, so its has-a-password record is
+     * written once and right.
+     *
+     * Core fires `wp_set_password` inside wp_insert_user() for a NEW user,
+     * before it saves `meta_input`, and our hook for it
+     * (UserLifecycleService::onPasswordSet) writes '1'. Core then ADDS
+     * `meta_input` rows with add_user_meta(), so a '0' passed in `meta_input`
+     * became a second row behind the '1' and was never read. While this runs
+     * the hook stands aside ({@see self::isCreatingAccount()}), so the one
+     * row is the one passed here: '1' when the member chose the password,
+     * '0' when it is random and never shown (wallet and OAuth sign-up).
+     *
+     * @param array<string, mixed> $userdata as for wp_insert_user(); a record of its own in
+     *        `meta_input` is replaced
+     * @return int|\WP_Error the new user id, or the error wp_insert_user() gave
+     */
+    public static function createAccount(array $userdata, bool $memberChoseThePassword): int|\WP_Error
+    {
+        $meta = isset($userdata['meta_input']) && is_array($userdata['meta_input']) ? $userdata['meta_input'] : [];
+        $meta[self::META_HAS_PASSWORD] = $memberChoseThePassword ? '1' : '0';
+        $userdata['meta_input']        = $meta;
+
+        $outer                = self::$creatingAccount;
+        self::$creatingAccount = true;
+        try {
+            return wp_insert_user($userdata);
+        } finally {
+            self::$creatingAccount = $outer;
+        }
+    }
+
+    /**
+     * Is an account being created right now by createAccount()? The
+     * `wp_set_password` hook ignores a password set as part of creation: it
+     * records what the member did, and creating the account is not that.
+     */
+    public static function isCreatingAccount(): bool
+    {
+        return self::$creatingAccount;
+    }
 
     /**
      * Does the member have a password they know? Drives which confirmation
@@ -133,12 +206,19 @@ final class AccountRecoveryService
             return null;
         }
 
-        $flag = (string) get_user_meta($userId, self::META_HAS_PASSWORD, true);
-        if ($flag === '1') {
-            return true;
-        }
-        if ($flag === '0') {
+        // Every row, not the first. An account made before createAccount()
+        // has two rows when it was created without a password the member
+        // knows: '1' (core's wp_set_password hook) then '0'. A real password
+        // set later rewrites ALL rows to '1' (update_user_meta), so a '0' row
+        // means no password was ever set, and it wins over a '1'.
+        $rows = get_user_meta($userId, self::META_HAS_PASSWORD, false);
+        $rows = is_array($rows) ? $rows : [$rows];
+        $flags = array_map(static fn ($row): string => (string) $row, $rows);
+        if (in_array('0', $flags, true)) {
             return false;
+        }
+        if (in_array('1', $flags, true)) {
+            return true;
         }
 
         $user = get_userdata($userId);

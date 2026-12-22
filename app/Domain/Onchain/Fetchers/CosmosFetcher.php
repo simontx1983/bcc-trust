@@ -265,9 +265,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         // No existing row on the initial fetch, so an unlearnable count stays
         // NULL ("unknown") rather than becoming a fabricated 0.
-        $delegator_count = $this->fetchDelegatorCount($valoper, null);
+        $delegator_count = $this->readDelegatorCount($valoper);
 
-        $uptime            = $this->fetchUptime($val);
+        $uptime            = $this->readUptime($val);
         $voting_power_rank = $this->fetchVotingPowerRank($valoper);
 
         $commission_rate = isset($val['commission']['commission_rates']['rate'])
@@ -279,7 +279,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             : null;
 
         $self_stake   = $this->fetchSelfDelegation($valoper);
-        $status       = $this->parseStatus($val['status'] ?? '');
+        $status       = $this->parseStatus($val);
         $jailed_count = $this->fetchJailedCount($val);
 
         return [
@@ -292,11 +292,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'total_stake'              => $total_stake,
             'self_stake'               => $self_stake,
             'delegator_count'          => $delegator_count,
-            'uptime_30d'               => $uptime,
+            // True only when the count above was READ this call (it is null
+            // otherwise, so false here): the repository stamps the count's own
+            // clock from it.
+            'delegator_count_read'     => $delegator_count !== null,
 
             'jailed_count'             => $jailed_count,
             'voting_power_rank'        => $voting_power_rank,
-        ];
+        ] + $uptime;
     }
 
     /**
@@ -351,10 +354,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             ? $this->tokensToDisplay($val['tokens'])
             : null;
 
-        // Age of the existing row — used by all skip-if-fresh checks below.
-        $fetchedAt = $existingRow->fetched_at ?? null;
-        $rowAge    = $fetchedAt ? (time() - strtotime($fetchedAt)) : PHP_INT_MAX;
-
         // Deterministic jitter (0.0–1.0) seeded from the operator address.
         // Spreads refresh times evenly across the window so validators don't
         // all expire on the same cron tick (thundering herd prevention).
@@ -375,41 +374,72 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $self_stake = (float) $previousSelf;
         }
 
-        // ── Delegator count: skip if fetched < 5–9 days ago ─────────────
+        // ── Delegator count: skip if READ < 5–9 days ago ────────────────
         // Base window 7 days ± 2 days of jitter per validator.
+        //
+        // ⚠ AGED FROM THE COUNT'S OWN CLOCK (`delegator_count_at`), NOT FROM
+        // `$rowAge`. `fetched_at` is re-stamped by every enrichment, by the
+        // index sweep and by upsert(), so a count aged from it never came due
+        // once it held a value. `delegator_count_at` moves only when the count
+        // was read successfully; NULL (never read, or every read since the
+        // column existed has failed) is due.
         $previousDelegators = $existingRow ? ($existingRow->delegator_count ?? null) : null;
         $delegatorsTtl      = (int) ((5 + $jitter * 4) * DAY_IN_SECONDS);
+        $countReadAt        = $existingRow->delegator_count_at ?? null;
+        $countAge           = $countReadAt ? (time() - (int) strtotime((string) $countReadAt)) : PHP_INT_MAX;
         // Treat 0 as "never fetched" — active validators always have >= 1 delegator (self).
-        $delegatorsStale    = $previousDelegators === null || (int) $previousDelegators === 0 || $rowAge >= $delegatorsTtl;
+        // A stored 0 stays "never fetched" on purpose, and the rule is kept
+        // for two reasons. (1) A node that ignores `count_total` answers 200
+        // with total "0", which resolve() stores as 0 rather than the previous
+        // count; this clause repairs that at the next visit instead of
+        // leaving a false 0 standing for 5-9 days. (2) It covers rows written
+        // before the fail-safe fix. The price is one extra request per visit
+        // for a validator that genuinely has 0 delegators (an unbonded or
+        // jailed one): bounded, and the same row-per-visit rate as any read.
+        $delegatorsStale    = $previousDelegators === null || (int) $previousDelegators === 0 || $countAge >= $delegatorsTtl;
+
+        // ⚠ A PER-RUN CEILING ON FAILED COUNT READS. After this many in one
+        // process the count is not tried again until the next run: a provider
+        // that fails only this route can neither use up the run's time budget
+        // nor charge the chain's breaker up to its threshold (the ceiling is
+        // below FAILURE_THRESHOLD). The stored count is kept and stays due.
+        if ($delegatorsStale && (self::$countReadFailures[(int) $this->chain->id] ?? 0) >= self::COUNT_READ_FAILURE_CEILING) {
+            $delegatorsStale = false;
+            self::logReadsPausedOnce('delegator count', (int) $this->chain->id, self::COUNT_READ_FAILURE_CEILING);
+        }
 
         $previousDelegatorCount = $previousDelegators === null
             ? null
             : DelegatorCount::parseTotal($previousDelegators);
 
+        // `$countRead` is what the repository stamps the count's clock from:
+        // true ONLY when a usable answer arrived THIS call. A skipped-as-fresh
+        // count, a failed or refused request and a body with no total are all
+        // false, so none of them can postpone the next attempt.
+        $countRead = false;
         if ($delegatorsStale) {
-            // ⚠ On ANY unusable answer this returns the PREVIOUS value, so a
+            // ⚠ On ANY unusable answer the PREVIOUS value is kept, so a
             // refused or failed request re-persists exactly what was already
-            // stored instead of overwriting it with 0.
-            $delegator_count = $this->fetchDelegatorCount($valoper, $previousDelegatorCount);
+            // stored instead of overwriting it with 0 — and the clock stays put.
+            $freshCount      = $this->readDelegatorCount($valoper);
+            $countRead       = $freshCount !== null;
+            $delegator_count = DelegatorCount::resolve($freshCount, $previousDelegatorCount);
         } else {
             $delegator_count = $previousDelegatorCount;
         }
 
-        // ── Uptime: skip if fetched < 18–30h ago ────────────────────────
-        // Base window 24h ± 6h of jitter per validator.
-        $previousUptime = $existingRow ? ($existingRow->uptime_30d ?? null) : null;
-        $uptimeTtl      = (int) ((18 + $jitter * 12) * HOUR_IN_SECONDS);
-        // Treat 0 as "never fetched" — a bonded validator with 0% uptime would be
-        // slashed/jailed long before we see it. Fixes stale 0.00 from bulkUpsert bug.
-        $uptimeStale    = $previousUptime === null || (float) $previousUptime === 0.0 || $rowAge >= $uptimeTtl;
+        // ── Uptime: skip if READ < 18–30h ago ───────────────────────────
+        // Base window 24h ± 6h of jitter per validator. Aged from the figure's
+        // own clock (`uptime_at`), not `fetched_at`, which every sweep and
+        // enrichment re-stamps. NULL (never read with the chain's real window)
+        // is due. A validator that is not signing is judged every visit, with
+        // no request, so its stored figure is cleared.
+        $uptimeReadAt = $existingRow->uptime_at ?? null;
+        $uptimeAge    = $uptimeReadAt ? (time() - (int) strtotime((string) $uptimeReadAt)) : PHP_INT_MAX;
+        $uptimeTtl    = (int) ((18 + $jitter * 12) * HOUR_IN_SECONDS);
+        $uptime       = !self::isSigning($val) || $uptimeAge >= $uptimeTtl ? $this->readUptime($val) : [];
 
-        if ($uptimeStale) {
-            $uptime = $this->fetchUptime($val);
-        } else {
-            $uptime = (float) $previousUptime;
-        }
-
-        $status       = $this->parseStatus($val['status'] ?? '');
+        $status       = $this->parseStatus($val);
         $jailed_count = $this->fetchJailedCount($val);
 
         return [
@@ -422,15 +452,20 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'total_stake'              => $total_stake,
             'self_stake'               => $self_stake,
             'delegator_count'          => $delegator_count,
-            'uptime_30d'               => $uptime,
+            'delegator_count_read'     => $countRead,
 
             'jailed_count'             => $jailed_count,
             'voting_power_rank'        => $voting_power_rank,
-        ];
+        ] + $uptime;
     }
 
     /**
-     * How many delegators does this validator have — or keep what we had.
+     * The delegator count the chain gave THIS call, or `null` when it did not
+     * give a usable one (failed or refused request, a body with no total, a
+     * malformed or overflowing total). `null` is "not learned", never zero. A
+     * caller keeps what it already had with
+     * `DelegatorCount::resolve($read, $previous)`, and uses `!== null` to know
+     * whether the count's own clock may move.
      *
      * ⚠ THIS USES {@see lcdGetResult()}, NOT {@see lcdGet()}, AND THAT IS THE
      * WHOLE POINT. `lcdGet()` folds a transport error, a 429, a 4xx refusal, a
@@ -445,24 +480,27 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * breaker as `http_5xx` / `standard_request` exactly as before. Failing
      * safe on the VALUE must never make the provider's failure invisible.
      *
-     * @param  int|null $previous the count already persisted, if any.
-     * @return int|null           >= 0 when learned; `$previous` when not.
+     * @return int|null >= 0 when learned; null when not.
      */
-    private function fetchDelegatorCount(string $valoper, ?int $previous): ?int
+    private function readDelegatorCount(string $valoper): ?int
     {
+        // ⚠ ONE ATTEMPT, NO RETRIES. This read is optional (the previous
+        // count is kept on failure) and it is often a row's only request, so a
+        // provider that fails only this route must not cost each row the
+        // transport's whole retry sequence. The row is read again at its next
+        // visit. A provider fault is STILL charged to the breaker, once.
         $result = $this->lcdGetResult("/cosmos/staking/v1beta1/validators/{$valoper}/delegations", [
             'pagination.limit'       => 1,
             'pagination.count_total' => 'true',
-        ]);
+        ], false, null, false, null, 0);
 
-        if (!$result['ok']) {
-            return $previous;
+        $count = $result['ok'] ? DelegatorCount::fromDelegationsResponse($result['data']) : null;
+        if ($count === null) {
+            $chainId = (int) $this->chain->id;
+            self::$countReadFailures[$chainId] = (self::$countReadFailures[$chainId] ?? 0) + 1;
         }
 
-        return DelegatorCount::resolve(
-            DelegatorCount::fromDelegationsResponse($result['data']),
-            $previous
-        );
+        return $count;
     }
 
     /**
@@ -522,14 +560,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 'chain_id'                 => (int) $this->chain->id,
                 'moniker'                  => $val['description']['moniker'] ?? null,
                 'identity'                 => self::cleanIdentity($val['description']['identity'] ?? null),
-                'status'                   => $this->parseStatus($val['status'] ?? ''),
+                'status'                   => $this->parseStatus($val),
                 'commission_rate'          => $commission,
                 'total_stake'              => isset($val['tokens']) ? $this->tokensToDisplay($val['tokens']) : null,
                 'self_stake'               => null,  // Expensive per-validator call — populated on refresh
                 'delegator_count'          => null,  // Same — populated on refresh
                 'uptime_30d'               => null,  // Same — populated on refresh
 
-                'jailed_count'             => ($val['jailed'] ?? false) ? 1 : 0,
+                'jailed_count'             => $this->fetchJailedCount($val),
                 'voting_power_rank'        => $rank + 1,
             ];
         }
@@ -541,7 +579,49 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
     /** Per-(wallet, contract) defensive page-walk ceiling (matches EVM/SOL pattern). */
     private const PER_CONTRACT_TOKEN_CAP = 100;
-    private const DEFAULT_SIGNED_BLOCKS_WINDOW = 10000;
+
+    /**
+     * Failed delegator-count reads one process tolerates per chain before it
+     * stops asking (see enrich_validator()). This and the signing figure's
+     * ceiling TOGETHER stay below the circuit breaker's FAILURE_THRESHOLD (5),
+     * so the two optional reads cannot trip it even when both routes fail.
+     */
+    private const COUNT_READ_FAILURE_CEILING = 2;
+
+    /** @var array<int, int> failed count reads this process, by chain id */
+    private static array $countReadFailures = [];
+
+    /**
+     * The same ceiling for the signing figure's reads, counted separately so
+     * that one broken route does not stop the other.
+     */
+    private const UPTIME_READ_FAILURE_CEILING = 2;
+
+    /** Largest value the INT UNSIGNED block columns hold. */
+    private const MAX_STORED_BLOCKS = 4294967295;
+
+    private const SIGNED_WINDOW_CACHE_PREFIX = 'bcc_cos_signed_window_';
+
+    /** @var array<int, int> failed signing-figure reads this process, by chain id */
+    private static array $uptimeReadFailures = [];
+
+    /** @var array<string, true> reads whose pause has been logged this process */
+    private static array $readsPauseLogged = [];
+
+    private static function logReadsPausedOnce(string $what, int $chainId, int $failures): void
+    {
+        $key = $what . ':' . $chainId;
+        if (isset(self::$readsPauseLogged[$key])) {
+            return;
+        }
+        self::$readsPauseLogged[$key] = true;
+        \BCC\Core\Log\Logger::warning(sprintf(
+            '[Cosmos Fetcher] %s reads paused for chain %d this run after %d failed reads; stored values kept',
+            $what,
+            $chainId,
+            $failures
+        ));
+    }
 
     /** CW-721 `tokens` query page size — Cosmos LCDs commonly cap at ~30. */
     private const TOKENS_PAGE_SIZE = 30;
@@ -2207,7 +2287,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         bool $smartQuery = false,
         ?ProviderOutcomeReceipt $outcome = null,
         bool $contractRefusalIsAnswer = false,
-        ?int $deadlineAt = null
+        ?int $deadlineAt = null,
+        ?int $maxRetries = null
     ): array {
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
@@ -2256,6 +2337,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // — see fetch_delegations_result().
         if ($deadlineAt !== null) {
             $retryOptions['deadline_at'] = $deadlineAt;
+        }
+
+        // A caller that can live without the answer (the delegator count) asks
+        // for fewer retries; absent = the transport's default, exactly as before.
+        if ($maxRetries !== null) {
+            $retryOptions['max_retries'] = $maxRetries;
         }
 
         // ONLY smart queries may reinterpret a 5xx. A code listing or a
@@ -2651,50 +2738,168 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         return Bech32::encode($bech32Prefix . 'valoper', $bytes);
     }
 
-    private function parseStatus(string $status): string
+    /**
+     * The status to store for a chain's validator record.
+     *
+     * `jailed` is asked first: a jailed validator's bond status reads
+     * unbonding or unbonded, the same as one that left the set by choice, so
+     * the bond status alone stores it as a plain `inactive`.
+     *
+     * @param array<string, mixed> $val
+     */
+    private function parseStatus(array $val): string
     {
+        if (self::isJailed($val)) {
+            return 'jailed';
+        }
+
         $map = [
             'BOND_STATUS_BONDED'    => 'active',
             'BOND_STATUS_UNBONDED'  => 'inactive',
             'BOND_STATUS_UNBONDING' => 'inactive',
         ];
 
-        return $map[$status] ?? 'unknown';
+        $status = $val['status'] ?? '';
+
+        return is_string($status) ? ($map[$status] ?? 'unknown') : 'unknown';
     }
 
-    /** @param array<string, mixed> $val */
-    private function fetchUptime(array $val): ?float
+    /**
+     * True only when the record itself says so; a record without the flag is
+     * judged by its bond status.
+     *
+     * @param array<string, mixed> $val
+     */
+    private static function isJailed(array $val): bool
     {
-        $cons_key = $val['consensus_pubkey']['key'] ?? null;
-        if (!$cons_key) {
+        return ($val['jailed'] ?? false) === true;
+    }
+
+    /**
+     * Is the validator signing blocks now (bonded and not jailed)? A jailed or
+     * unbonded validator has no current signing figure: its counter is frozen,
+     * or was reset to 0 when it was jailed for downtime.
+     *
+     * @param array<string, mixed> $val
+     */
+    private static function isSigning(array $val): bool
+    {
+        return ($val['status'] ?? '') === 'BOND_STATUS_BONDED' && !self::isJailed($val);
+    }
+
+    /**
+     * What share of its recent blocks the validator signed, as the row fields
+     * the repository writes. Three outcomes:
+     *
+     *  - READ: `uptime_30d` (percent), `uptime_window_blocks` (how many blocks
+     *    the figure covers), `uptime_missed_blocks` and `uptime_read` = true.
+     *  - NOTHING TO MEASURE: `uptime_clear` = true. The validator is not
+     *    signing, or its counter has covered no block yet.
+     *  - NOT LEARNED: `[]`. The window or the signing record could not be read,
+     *    or they disagree. The stored figure and its clock are left alone, and
+     *    readers stop serving it once it is too old.
+     *
+     * The window is the chain's own `signed_blocks_window`, never assumed. The
+     * SDK counts `index_offset` blocks since the counter last started (it
+     * restarts at 0 after a downtime jailing), so a validator that has not yet
+     * covered a whole window is measured over the blocks it has. Nothing is
+     * clamped: an impossible pair is "not learned".
+     *
+     * @param array<string, mixed> $val
+     * @return array<string, mixed>
+     */
+    private function readUptime(array $val): array
+    {
+        if (!self::isSigning($val)) {
+            return ['uptime_clear' => true];
+        }
+
+        $consKey = $val['consensus_pubkey']['key'] ?? null;
+        if (!is_string($consKey) || $consKey === '') {
+            return [];
+        }
+
+        // Cosmos SDK: valcons = bech32(prefix + "valcons", SHA256(pubkey)[:20]).
+        $consAddress = $this->deriveConsensusAddress($consKey, (string) ($val['operator_address'] ?? ''));
+        if (!$consAddress) {
+            return [];
+        }
+
+        // Same per-run ceiling as the delegator count, counted separately (see
+        // the constants): a provider that fails these routes can neither use up
+        // the run's time budget nor charge the breaker up to its threshold.
+        $chainId = (int) $this->chain->id;
+        if ((self::$uptimeReadFailures[$chainId] ?? 0) >= self::UPTIME_READ_FAILURE_CEILING) {
+            self::logReadsPausedOnce('uptime', $chainId, self::UPTIME_READ_FAILURE_CEILING);
+            return [];
+        }
+
+        $window = $this->readSignedBlocksWindow();
+        $result = $window === null ? null : $this->lcdGetResult(
+            "/cosmos/slashing/v1beta1/signing_infos/{$consAddress}",
+            [], false, null, false, null, 0
+        );
+        $info   = $result !== null && $result['ok'] ? ($result['data']['val_signing_info'] ?? null) : null;
+        $offset = is_array($info) ? self::wholeNumber($info['index_offset'] ?? null) : null;
+        $missed = is_array($info) ? self::wholeNumber($info['missed_blocks_counter'] ?? null) : null;
+
+        if ($window === null || $offset === null || $missed === null) {
+            self::$uptimeReadFailures[$chainId] = (self::$uptimeReadFailures[$chainId] ?? 0) + 1;
+            return [];
+        }
+
+        $blocks = min($window, $offset);
+        if ($blocks === 0) {
+            return ['uptime_clear' => true];
+        }
+        if ($missed > $blocks) {
+            return [];
+        }
+
+        return [
+            // Rounded DOWN, so it reads 100 only when nothing was missed.
+            'uptime_30d'           => intdiv(($blocks - $missed) * 10000, $blocks) / 100,
+            'uptime_window_blocks' => $blocks,
+            'uptime_missed_blocks' => $missed,
+            'uptime_read'          => true,
+        ];
+    }
+
+    /**
+     * The chain's `signed_blocks_window` slashing parameter, cached for a day.
+     * Null when it cannot be read; a failure is not cached and no default is
+     * assumed.
+     */
+    private function readSignedBlocksWindow(): ?int
+    {
+        $key    = self::SIGNED_WINDOW_CACHE_PREFIX . (int) $this->chain->id;
+        $cached = self::wholeNumber(get_transient($key));
+        if ($cached !== null && $cached > 0) {
+            return $cached;
+        }
+
+        $result = $this->lcdGetResult('/cosmos/slashing/v1beta1/params', [], false, null, false, null, 0);
+        $window = $result['ok']
+            ? self::wholeNumber($result['data']['params']['signed_blocks_window'] ?? null)
+            : null;
+        // Refused, not cut down, when the column could not hold it.
+        if ($window === null || $window <= 0 || $window > self::MAX_STORED_BLOCKS) {
             return null;
         }
 
-        // Derive the valcons address from the consensus pubkey so we can
-        // match against the signing_infos "address" field.
-        // Cosmos SDK: valcons_address = bech32(prefix + "valcons", SHA256(pubkey)[:20])
-        $cons_address = $this->deriveConsensusAddress($cons_key, $val['operator_address'] ?? '');
-        if (!$cons_address) {
-            return null;
+        set_transient($key, $window, DAY_IN_SECONDS);
+
+        return $window;
+    }
+
+    /** A non-negative integer as the LCD sends one (a decimal string), or null. */
+    private static function wholeNumber(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value >= 0 ? $value : null;
         }
 
-        // Use the single-validator signing info endpoint (no pagination needed).
-        $signing_info = $this->lcdGet("/cosmos/slashing/v1beta1/signing_infos/{$cons_address}");
-
-        if (!$signing_info || !isset($signing_info['val_signing_info'])) {
-            return null;
-        }
-
-        $missed = (int) ($signing_info['val_signing_info']['missed_blocks_counter'] ?? 0);
-
-        // Cosmos `signed_blocks_window` varies per chain (e.g. Osmosis 10k,
-        // Injective 20k). 10k is the most common default; chains with a
-        // different window will read inaccurately until we fetch
-        // `/cosmos/slashing/v1beta1/params` per chain (deferred).
-        $window = self::DEFAULT_SIGNED_BLOCKS_WINDOW;
-        $uptime = round((1 - ($missed / $window)) * 100, 2);
-
-        return max(0, min(100, $uptime));
+        return is_string($value) && strlen($value) <= 12 && ctype_digit($value) ? (int) $value : null;
     }
 
     /**
@@ -2720,7 +2925,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         // Derive the valcons HRP from the operator address.
         // e.g. cosmosvaloper1... → cosmos, osmovaloper1... → osmo
-        $hrp = $this->getValconsHrp($operatorAddress);
+        $hrp = self::relatedPrefixes($operatorAddress)['consensus'] ?? null;
         if (!$hrp) {
             return null;
         }
@@ -2729,17 +2934,28 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * Extract the valcons HRP from an operator address.
-     * cosmosvaloper1... → cosmosvalcons
-     * osmovaloper1...   → osmovalcons
+     * The account and consensus HRPs that go with an operator address.
+     * cosmosvaloper1... → cosmos, cosmosvalcons
+     * crocncl1...       → cro, crocnclcons (listed below)
+     * Any other prefix answers null: it is not guessed.
+     *
+     * @return array{account: string, consensus: string}|null
      */
-    private function getValconsHrp(string $operatorAddress): ?string
+    private static function relatedPrefixes(string $operatorAddress): ?array
     {
         $pos = strpos($operatorAddress, 'valoper1');
-        if ($pos === false) {
-            return null;
+        if ($pos !== false) {
+            $base = substr($operatorAddress, 0, $pos);
+
+            return ['account' => $base, 'consensus' => $base . 'valcons'];
         }
-        return substr($operatorAddress, 0, $pos) . 'valcons';
+
+        // The bech32 separator is the last '1': the data part cannot hold one.
+        $separator = strrpos($operatorAddress, '1');
+
+        return $separator === false
+            ? null
+            : (self::IRREGULAR_OPERATOR_PREFIXES[substr($operatorAddress, 0, $separator)] ?? null);
     }
 
     // ── Bech32 encoding/decoding (delegates to bcc-core's strict Crypto\Bech32) ───
@@ -2774,13 +2990,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     public function valoperToAccountAddress(string $valoper): ?string
     {
-        $pos = strpos($valoper, 'valoper1');
-        if ($pos === false) {
+        $accountHrp = self::relatedPrefixes($valoper)['account'] ?? null; // "cosmos", "osmo", "cro", etc.
+        if ($accountHrp === null) {
             return null;
         }
 
-        $accountHrp = substr($valoper, 0, $pos); // "cosmos", "osmo", "akash", etc.
-        $rawBytes   = $this->bech32Decode($valoper);
+        $rawBytes = $this->bech32Decode($valoper);
         if ($rawBytes === null) {
             return null;
         }
@@ -2796,6 +3011,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     {
         return Bech32::decode($bech32)['bytes'] ?? null;
     }
+
+    /**
+     * Operator HRPs that do not end in `valoper`, with the account and
+     * consensus HRPs that go with them. Cronos POS (Crypto.org Chain).
+     */
+    private const IRREGULAR_OPERATOR_PREFIXES = [
+        'crocncl' => ['account' => 'cro', 'consensus' => 'crocnclcons'],
+    ];
 
     /** Bonded validators requested per LCD page. */
     private const BONDED_PAGE_LIMIT = 500;
@@ -2883,7 +3106,13 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $pageVals = self::parseBondedValidatorsPage($response);
             $pagination = $response['pagination'] ?? null;
             $rawNext = is_array($pagination) ? ($pagination['next_key'] ?? null) : null;
+            // ⚠ NO PAGINATION BLOCK, NO PROOF THE SET ENDED. A node or proxy
+            // that cuts a page short and drops the block would otherwise read as
+            // a complete set, and a complete set can retire validators. Only an
+            // empty first answer may omit it (no set to cut).
+            $unproven = !is_array($pagination) && ($page > 0 || $pageVals !== []);
             if ($pageVals === null
+                || $unproven
                 || ($pagination !== null && !is_array($pagination))
                 || ($rawNext !== null && !is_string($rawNext))
             ) {
@@ -3009,7 +3238,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /** @param array<string, mixed> $val */
     private function fetchJailedCount(array $val): int
     {
-        $jailed = $val['jailed'] ?? false;
-        return $jailed ? 1 : 0;
+        return self::isJailed($val) ? 1 : 0;
     }
 }

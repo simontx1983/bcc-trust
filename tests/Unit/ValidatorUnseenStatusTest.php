@@ -67,12 +67,24 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
         // ── The clean-run history ───────────────────────────────────────
 
-        public function testItKeepsTheNewestThreeNewestFirst(): void
+        public function testItKeepsTheNewestRunsNewestFirst(): void
         {
-            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-24 04:00:00');
+            $older = [];
+            for ($i = ValidatorIndexCleanRuns::KEEP - 2; $i > 0; $i--) {
+                $older[] = sprintf('2026-11-20 %02d:00:00', $i);
+            }
+            // Two more than are kept: the two oldest drop off.
+            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-19 04:00:00');
+            ValidatorIndexCleanRuns::record(self::CHAIN, '2026-11-19 08:00:00');
+            foreach ($older as $run) {
+                ValidatorIndexCleanRuns::record(self::CHAIN, $run);
+            }
             self::threeCleanRuns();
 
-            self::assertSame([self::R0, self::R1, self::R2], ValidatorIndexCleanRuns::forChain(self::CHAIN));
+            self::assertSame(
+                array_slice(array_merge([self::R0, self::R1, self::R2], $older), 0, ValidatorIndexCleanRuns::KEEP),
+                ValidatorIndexCleanRuns::forChain(self::CHAIN)
+            );
             self::assertSame([], ValidatorIndexCleanRuns::forChain(6), 'per chain');
         }
 
@@ -106,6 +118,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             self::assertSame(2, ValidatorStatusProjection::UNSEEN_RUNS);
             self::assertLessThanOrEqual(ValidatorIndexCleanRuns::KEEP, ValidatorStatusProjection::UNSEEN_RUNS);
+            self::assertLessThanOrEqual(ValidatorIndexCleanRuns::KEEP, \BCC\Trust\Onchain\Services\ChainRefreshService::RETIRE_RUNS);
         }
 
         // ── The projection ──────────────────────────────────────────────
@@ -264,6 +277,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000', 'self_stake' => '10', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $at,
+                'chain_slug' => 'cosmos', 'chain_name' => 'Cosmos Hub',
             ];
             $stats = static fn (?string $at, string $status = 'active'): object => (object) [
                 'moniker' => 'Validator One', 'status' => $status, 'commission_rate' => '5.00', 'total_stake' => '1000',

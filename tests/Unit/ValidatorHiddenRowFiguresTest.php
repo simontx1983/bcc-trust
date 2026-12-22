@@ -81,15 +81,17 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         }
 
         /** @return array<string, mixed>|null */
-        private static function signals(?string $lastIndexedAt, string $status = 'active'): ?array
+        private static function signals(?string $lastIndexedAt, string $status = 'active', array $over = []): ?array
         {
             $method = new \ReflectionMethod(CardViewService::class, 'resolveOnchainSignals');
             $method->setAccessible(true);
-            $row = (object) [
+            $row = (object) ($over + [
                 'status' => $status, 'uptime_30d' => '99.50', 'commission_rate' => '5.00', 'voting_power_rank' => '3',
                 'total_stake' => '1000.00000000', 'self_stake' => '10.00000000', 'delegator_count' => '12', 'jailed_count' => '0',
                 'fetched_at' => '2026-08-01 00:00:00', 'chain_id' => (string) self::CHAIN, 'last_indexed_at' => $lastIndexedAt,
-            ];
+                // A chain whose stored percentage is served as it is.
+                'chain_slug' => 'near', 'chain_name' => 'NEAR', 'chain_type' => 'near',
+            ]);
 
             /** @var array<string, mixed>|null */
             return $method->invoke(null, 'validator', 9, [$row]);
@@ -168,7 +170,30 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame('unknown', $s['status']);
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
             // Uptime, commission and jailed count are not part of F-635 and keep showing.
-            self::assertSame([0.995, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+            self::assertSame([null, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+        }
+
+        /** A Cosmos signing figure reaches the card with the blocks it covers, and not from a hidden row. */
+        public function testTheCardCarriesACosmosSigningFigureWithItsBlocks(): void
+        {
+            self::current();
+            self::threeCleanRuns();
+            $cosmos = [
+                'chain_type' => 'cosmos', 'uptime_at' => gmdate('Y-m-d H:i:s'),
+                'uptime_window_blocks' => '10000', 'uptime_missed_blocks' => '50',
+            ];
+
+            $listed = self::signals(self::R0, 'active', $cosmos);
+            $hidden = self::signals(self::R2, 'active', $cosmos);
+            $old    = self::signals(self::R0, 'active', ['chain_type' => 'cosmos']);
+
+            self::assertIsArray($listed);
+            self::assertIsArray($hidden);
+            self::assertIsArray($old);
+            $keys = static fn (array $s): array => [$s['uptime_30d'], $s['uptime_window_blocks'], $s['uptime_missed_blocks']];
+            self::assertSame([0.995, 10000, 50], $keys($listed));
+            self::assertSame([null, null, null], $keys($hidden));
+            self::assertSame([null, null, null], $keys($old), 'a figure measured before the window was read');
         }
 
         public function testEveryRowOnAStaleChainShowsNoRankStakeOrDelegators(): void
@@ -183,8 +208,11 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
         }
 
-        /** A stored `inactive` is a status a fetch saw: shown with its figures, listed or not. */
-        public function testAStoredInactiveUnlistedRowKeepsItsFigures(): void
+        /**
+         * A stored `inactive` is a status a fetch saw: shown with its stake,
+         * listed or not. Its rank is left over from when it was active.
+         */
+        public function testAStoredInactiveUnlistedRowKeepsItsStakeAndNoRank(): void
         {
             self::current();
             self::threeCleanRuns();
@@ -192,7 +220,30 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $s = self::signals(self::R2, 'inactive');
 
             self::assertIsArray($s);
-            self::assertSame(['inactive', 3, '1000.00000000'], [$s['status'], $s['voting_power_rank'], $s['total_stake']]);
+            self::assertSame(['inactive', null, '1000.00000000', 12], [$s['status'], $s['voting_power_rank'], $s['total_stake'], $s['delegator_count']]);
+        }
+
+        /** @return iterable<string, array{0: string, 1: int|null}> */
+        public static function ranksByStatus(): iterable
+        {
+            yield 'active'   => ['active', 3];
+            yield 'inactive' => ['inactive', null];
+            yield 'jailed'   => ['jailed', null];
+            // Not a statement that it left the set: nothing is blanked.
+            yield 'unknown'  => ['unknown', 3];
+        }
+
+        /** Listed or not makes no difference: only the active set is ranked. */
+        #[DataProvider('ranksByStatus')]
+        public function testOnlyAValidatorStillInTheSetShowsARank(string $status, ?int $rank): void
+        {
+            self::current();
+            self::threeCleanRuns();
+
+            $s = self::signals(self::R0, $status);
+
+            self::assertIsArray($s);
+            self::assertSame([$status, $rank], [$s['status'], $s['voting_power_rank']]);
         }
 
         public function testWithFewerThanTwoCleanRunsNoRowIsHidden(): void
@@ -269,7 +320,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             self::assertCount(1, $GLOBALS['wpdb']->sql);
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status != 'inactive' AND last_indexed_at >= '" . self::R1 . "' ORDER BY total_stake DESC LIMIT 6",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status NOT IN ('inactive', 'jailed') AND last_indexed_at >= '" . self::R1 . "' ORDER BY total_stake DESC LIMIT 6",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }
@@ -284,7 +335,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
             self::assertCount(1, $GLOBALS['wpdb']->sql);
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status != 'inactive' ORDER BY total_stake DESC LIMIT 6",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 5 AND status NOT IN ('inactive', 'jailed') ORDER BY total_stake DESC LIMIT 6",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }
@@ -296,7 +347,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             ValidatorRepository::getActiveForChain(7, 25);
 
             self::assertStringEndsWith(
-                "FROM wp_bcc_onchain_validators WHERE chain_id = 7 AND status != 'inactive' ORDER BY total_stake DESC LIMIT 25",
+                "FROM wp_bcc_onchain_validators WHERE chain_id = 7 AND status NOT IN ('inactive', 'jailed') ORDER BY total_stake DESC LIMIT 25",
                 self::normalised($GLOBALS['wpdb']->sql[0])
             );
         }

@@ -35,10 +35,15 @@ function bcc_onchain_create_validators_table(): void {
         moniker VARCHAR(200) DEFAULT NULL,
         status VARCHAR(20) NOT NULL DEFAULT 'unknown',
         commission_rate DECIMAL(5,2) DEFAULT NULL,
+        commission_read_at DATETIME DEFAULT NULL,
         total_stake DECIMAL(30,8) DEFAULT NULL,
         self_stake DECIMAL(30,8) DEFAULT NULL,
         delegator_count INT UNSIGNED DEFAULT NULL,
+        delegator_count_at DATETIME DEFAULT NULL,
         uptime_30d DECIMAL(5,2) DEFAULT NULL,
+        uptime_at DATETIME DEFAULT NULL,
+        uptime_window_blocks INT UNSIGNED DEFAULT NULL,
+        uptime_missed_blocks INT UNSIGNED DEFAULT NULL,
         jailed_count INT UNSIGNED DEFAULT 0,
         voting_power_rank INT UNSIGNED DEFAULT NULL,
         fetched_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -61,6 +66,7 @@ function bcc_onchain_create_validators_table(): void {
         KEY expires_at (expires_at),
         KEY status (status),
         KEY voting_power_rank (voting_power_rank),
+        KEY identity (identity),
         KEY idx_enrichment_schedule (next_enrichment_at, retry_after),
         KEY idx_chain_last_indexed (chain_id, last_indexed_at)
     ) {$charset_collate};";

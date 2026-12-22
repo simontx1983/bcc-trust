@@ -27,6 +27,22 @@ final class Encryption
         return base64_encode($iv . $tag . $ct);
     }
 
+    /**
+     * Encrypt or throw: for a value that must never be stored in the clear.
+     * `encrypt()` answers '' when the key is missing or openssl fails, and a
+     * caller that stores that '' would silently drop the secret.
+     *
+     * @throws \RuntimeException when the value cannot be encrypted
+     */
+    public static function encryptStrict(string $plaintext): string
+    {
+        $encrypted = self::encrypt($plaintext);
+        if ($encrypted === '') {
+            throw new \RuntimeException('Encryption unavailable.');
+        }
+        return $encrypted;
+    }
+
     public static function decrypt(string $data): string
     {
         if (!defined('BCC_ENCRYPTION_KEY') || $data === '') {

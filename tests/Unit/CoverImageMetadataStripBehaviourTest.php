@@ -6,24 +6,19 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\BlogCoverImageWriter;
 use PHPUnit\Framework\Attributes\CoversNothing;
-use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
- * THE BYTE-LEVEL STRIP, exercised against a real image library on a real
- * JPEG that really carries GPS.
+ * THE BYTE-LEVEL STRIP, exercised on real bytes through the writer's own
+ * private method, and the profile-image gate that shares it.
  *
- * ── WHY THIS FILE EXISTS SEPARATELY ─────────────────────────────────────
- * `CoverImagePrivacyTest` pins the DECISIONS — which name is minted, which
- * mimes are stripped, that a failure is reported so upload() can refuse —
- * through a stubbed editor. It deliberately never enters the Imagick
- * branch, which is the only branch that actually removes bytes on an
- * Imagick host. That left the one claim the whole control rests on —
- * "the stored file no longer carries the uploader's EXIF" — asserted
- * nowhere.
- *
- * This file closes that. It drives `stripEmbeddedMetadata()` against a
- * genuine Imagick and asserts the metadata is gone FROM THE BYTES.
+ * ── WHAT IS UNDER TEST ──────────────────────────────────────────────────
+ * `BlogCoverImageWriter::stripEmbeddedMetadata()` hands the stored file to
+ * bcc-core's `ImageNormaliser`, a pure byte-level rewrite. It needs no image
+ * library, so every case here runs on every host. `CoverImagePrivacyTest`
+ * pins the decisions around it (the minted name, the order, the cleanup).
+ * The rewrite's own cases (every format, every orientation) live in bcc-core.
  *
  * ── HOW THE EVIDENCE IS GATHERED, AND WHY NOT exif_read_data() ──────────
  * ⚠ Absence is asserted by walking JPEG markers in pure PHP, not by asking
@@ -43,15 +38,8 @@ use PHPUnit\Framework\TestCase;
  *
  * ⚠ A hand-built fixture can be wrong in a way that makes every later
  * assertion vacuous, so `testTheFixtureCarriesTheMetadataThisStripMustRemove`
- * runs on EVERY host, with or without Imagick, and fails if the fixture
- * ever stops carrying the metadata the strip is supposed to remove.
- *
- * ── WHAT IS STILL NOT COVERED ───────────────────────────────────────────
- * ⚠ The `wp_get_image_editor()` fallback, taken on a host with GD but no
- * Imagick. It needs WordPress, which this harness does not load, and
- * stubbing it would only test the stub. Its contract — the strip counts
- * only when `$saved['path']` is the path requested — is pinned by value in
- * `CoverImagePrivacyTest`.
+ * fails if the fixture ever stops carrying the metadata the strip is
+ * supposed to remove.
  */
 #[CoversNothing]
 final class CoverImageMetadataStripBehaviourTest extends TestCase
@@ -258,13 +246,13 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
         return $out;
     }
 
-    private static function strip(string $path, string $mime): bool
+    private static function strip(string $path): bool
     {
         $m = new \ReflectionMethod(BlogCoverImageWriter::class, 'stripEmbeddedMetadata');
         $m->setAccessible(true);
 
         /** @var bool $out */
-        $out = $m->invoke(null, $path, $mime);
+        $out = $m->invoke(null, $path);
 
         return $out;
     }
@@ -314,12 +302,11 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
      * ⭐ THE ASSERTION THE WHOLE CONTROL RESTS ON: after the strip, the
      * stored file does not carry the uploader's EXIF.
      */
-    #[RequiresPhpExtension('imagick')]
     public function testARealStripRemovesTheExifSegmentFromTheStoredBytes(): void
     {
         $path = $this->fixtureFile();
 
-        self::assertTrue(self::strip($path, 'image/jpeg'), 'the strip must report success');
+        self::assertTrue(self::strip($path), 'the strip must report success');
 
         $after = (string) file_get_contents($path);
 
@@ -335,12 +322,11 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
     }
 
     /** A strip that destroyed the image would be a different bug, not a fix. */
-    #[RequiresPhpExtension('imagick')]
     public function testARealStripLeavesTheImageUsable(): void
     {
         $path = $this->fixtureFile();
 
-        self::assertTrue(self::strip($path, 'image/jpeg'));
+        self::assertTrue(self::strip($path));
 
         $info = @getimagesize($path);
 
@@ -359,13 +345,12 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
      * while the original sits untouched where we put it. Here the proof is
      * direct — the file at `$path` itself changed and shrank.
      */
-    #[RequiresPhpExtension('imagick')]
     public function testTheStripOverwritesTheFileItWasGivenRatherThanASibling(): void
     {
         $path   = $this->fixtureFile();
         $before = (string) file_get_contents($path);
 
-        self::assertTrue(self::strip($path, 'image/jpeg'));
+        self::assertTrue(self::strip($path));
 
         $after = (string) file_get_contents($path);
 
@@ -382,24 +367,175 @@ final class CoverImageMetadataStripBehaviourTest extends TestCase
         );
     }
 
-    /**
-     * GIF is on the skip list by design: re-encoding flattens animation, and
-     * GIF has no EXIF chunk for the GPS this exists for. Asserted here with
-     * a real library present, so the skip is not an artefact of the stubbed
-     * harness — the file must come back BYTE-IDENTICAL.
-     */
-    #[RequiresPhpExtension('imagick')]
-    public function testAGifIsReportedDoneWithoutItsBytesBeingTouched(): void
+    /** GIF used to be skipped (a re-encode flattens it); now its comment and extension blocks go and the frames stay. */
+    public function testAGifLosesItsCommentAndKeepsItsAnimation(): void
     {
-        $path   = $this->fixtureFile('.gif');
+        // 1x1, two colours, a loop block, a comment, and one frame.
+        $gif = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00"
+            . "\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00"
+            . "\x21\xFE\x1CFakeCam comment 12.58 -98.76\x00"
+            . "\x21\xF9\x04\x00\x0A\x00\x00\x00"
+            . "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00"
+            . "\x3B";
+        $path = $this->tempPath('.gif', $gif);
+
+        self::assertTrue(self::strip($path));
+
+        $after = (string) file_get_contents($path);
+        self::assertStringNotContainsString('FakeCam', $after, 'the comment block is gone');
+        self::assertStringContainsString('NETSCAPE2.0', $after, 'the loop block is kept');
+        self::assertIsArray(@getimagesize($path), 'and it is still a GIF');
+    }
+
+    /**
+     * ⛔ The fail-closed direction the old skip list existed for, kept: a format the rewrite does not know is
+     * REFUSED, not stored untouched, so widening the allowed list can never publish a new format unstripped.
+     */
+    public function testAFormatTheRewriteDoesNotKnowIsRefusedNotStoredAsIs(): void
+    {
+        $path   = $this->tempPath('.heic', "\x00\x00\x00\x18ftypheic" . str_repeat("\x00", 64) . 'FakeCam GPS 12.58 -98.76');
         $before = (string) file_get_contents($path);
 
-        self::assertTrue(self::strip($path, 'image/gif'), 'a skipped mime is not a failure');
+        self::assertFalse(self::strip($path));
+        self::assertSame($before, (string) file_get_contents($path), 'and it is left as it was');
+    }
 
-        self::assertSame(
-            $before,
-            (string) file_get_contents($path),
-            'the skip list must mean untouched, not re-encoded'
-        );
+    public function testATruncatedPictureIsRefused(): void
+    {
+        $path = $this->tempPath('.jpg', self::cutAfterThePictureHeader());
+
+        self::assertFalse(self::strip($path));
+    }
+
+    /** The fixture cut just after its frame header: dimensions still read, the rest of the picture is missing. */
+    private static function cutAfterThePictureHeader(): string
+    {
+        $bytes = self::fixtureBytes();
+        $sof   = strpos($bytes, "\xFF\xC0");
+        self::assertIsInt($sof);
+
+        return substr($bytes, 0, $sof + 20);
+    }
+
+    private function tempPath(string $suffix, string $bytes): string
+    {
+        $base = (string) tempnam(sys_get_temp_dir(), 'bcccover');
+        $path = $base . $suffix;
+        file_put_contents($path, $bytes);
+        $this->temps[] = $base;
+        $this->temps[] = $path;
+
+        return $path;
+    }
+
+    // ── the profile avatar and cover gate ───────────────────────────────
+
+    /**
+     * Runs MyProfileEndpoint::extractFile() (the one validator behind both uploads) on a real temp file, with the
+     * smallest stand-ins for the WordPress classes it touches. Separate process: the stand-ins are declared globally.
+     *
+     * @return \WP_REST_Response|array<string, mixed>
+     */
+    private function extract(string $path)
+    {
+        require_once __DIR__ . '/../Stubs/profile-image-gate-stubs.php';
+        $GLOBALS['__bcc_profile_gate_files'] = [
+            'file' => ['name' => 'x.jpg', 'type' => 'image/jpeg', 'tmp_name' => $path, 'error' => 0, 'size' => (int) filesize($path)],
+        ];
+        $m = new \ReflectionMethod(\BCC\Trust\Core\REST\MyProfileEndpoint::class, 'extractFile');
+        $m->setAccessible(true);
+
+        return $m->invoke(null, new \WP_REST_Request(), 'file', 5 * 1024 * 1024);
+    }
+
+    #[RunInSeparateProcess]
+    public function testAProfilePictureComesBackCleanFromTheGate(): void
+    {
+        $path = $this->fixtureFile();
+
+        $out = $this->extract($path);
+
+        self::assertIsArray($out, 'a readable picture passes');
+        $after = (string) file_get_contents($path);
+        self::assertNotContains('APP1', self::markers($after));
+        self::assertStringNotContainsString('BCC Test Camera', $after);
+        self::assertStringNotContainsString(self::GPS_POINTER_BYTES, $after);
+    }
+
+    #[RunInSeparateProcess]
+    public function testAProfilePictureThatCannotBeCleanedIsRefusedWithTheExistingMessage(): void
+    {
+        // Passes the header checks (type, size, dimensions) but is cut short, so it cannot be rewritten.
+        $path = $this->tempPath('.jpg', self::cutAfterThePictureHeader());
+
+        $out = $this->extract($path);
+
+        self::assertInstanceOf(\WP_REST_Response::class, $out);
+        self::assertSame(422, $out->get_status());
+        self::assertSame('bcc_invalid_request', $out->get_data()['error']['code'] ?? null);
+        self::assertSame('Could not read the image. Please upload a valid JPEG, PNG, or WebP.', $out->get_data()['error']['message'] ?? null);
+    }
+
+    // ── the shared class is not there (core not yet deployed) ───────────
+
+    /**
+     * Loads what the cases below call, then hides bcc-core's ImageNormaliser from every autoloader. Separate process only: the bootstrap's autoloader is what normally finds it.
+     */
+    private function withoutTheNormaliser(): void
+    {
+        self::assertFalse(class_exists(\BCC\Core\Media\ImageNormaliser::class, false), 'a fresh process has not loaded it');
+        require_once __DIR__ . '/../Stubs/profile-image-gate-stubs.php';
+        if (!class_exists(\BCC\Core\Log\Logger::class, false)) {
+            eval('namespace BCC\\Core\\Log; final class Logger { public static function warning(string $m, array $c = []): void {} }');
+        }
+        foreach ([BlogCoverImageWriter::class, \BCC\Trust\Core\REST\MyProfileEndpoint::class, \BCC\Trust\Core\Support\ApiResponse::class] as $loaded) {
+            self::assertTrue(class_exists($loaded), $loaded);
+        }
+        // Every other class still loads (PHPUnit needs its own); only this one is made unfindable.
+        $loaders = spl_autoload_functions();
+        foreach ($loaders as $loader) {
+            spl_autoload_unregister($loader);
+        }
+        spl_autoload_register(static function (string $class) use ($loaders): void {
+            if ($class === \BCC\Core\Media\ImageNormaliser::class) {
+                return;
+            }
+            foreach ($loaders as $loader) {
+                $loader($class);
+                if (class_exists($class, false) || interface_exists($class, false) || trait_exists($class, false)) {
+                    return;
+                }
+            }
+        });
+        self::assertFalse(class_exists(\BCC\Core\Media\ImageNormaliser::class), 'the precondition: the class cannot be found');
+    }
+
+    #[RunInSeparateProcess]
+    public function testTheBlogCoverStripFailsClosedWhenTheSharedClassIsMissing(): void
+    {
+        $path   = $this->fixtureFile();
+        $before = (string) file_get_contents($path);
+        $this->withoutTheNormaliser();
+
+        self::assertFalse(self::strip($path), 'no class, no strip, so the upload is refused');
+        self::assertSame($before, (string) file_get_contents($path));
+    }
+
+    #[RunInSeparateProcess]
+    public function testTheProfileGateFailsClosedWhenTheSharedClassIsMissing(): void
+    {
+        $path = $this->fixtureFile();
+        $GLOBALS['__bcc_profile_gate_files'] = [
+            'file' => ['name' => 'x.jpg', 'type' => 'image/jpeg', 'tmp_name' => $path, 'error' => 0, 'size' => (int) filesize($path)],
+        ];
+        $this->withoutTheNormaliser();
+        $m = new \ReflectionMethod(\BCC\Trust\Core\REST\MyProfileEndpoint::class, 'extractFile');
+        $m->setAccessible(true);
+
+        $out = $m->invoke(null, new \WP_REST_Request(), 'file', 5 * 1024 * 1024);
+
+        self::assertInstanceOf(\WP_REST_Response::class, $out, 'refused, not passed through unclean');
+        self::assertSame(422, $out->get_status());
+        self::assertContains('APP1', self::markers((string) file_get_contents($path)), 'and the file was not touched');
     }
 }

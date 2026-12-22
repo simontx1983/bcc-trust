@@ -31,7 +31,7 @@
  *   post_author  = 0  (no human owner until a real claim transfers it;
  *                       see PeepSoIntegration::onPageClaimed for the
  *                       handoff that fires from bcc_page_claimed)
- *   post_title   = moniker  (resync-able when the indexer sees a rename)
+ *   post_title   = moniker  (followed afterwards by ValidatorPageTitleSync)
  *   post_name    = {moniker-sanitized}-{chain-slug}-{addr-tail-6}
  *                  (locked at creation; never recomputed — links must be
  *                   stable across moniker rebrands)

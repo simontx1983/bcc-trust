@@ -20,6 +20,16 @@ if (!defined('ABSPATH')) {
     define('ABSPATH', __DIR__ . '/');
 }
 
+// S2: JwtToken mints and trusts tokens only while AUTH_KEY and AUTH_SALT are
+// proper wp-config constants (SessionKeys). Throwaway test values, distinct
+// from each other and from WordPress's placeholder; guarded, so a suite that
+// defines its own first keeps them. SessionKeysTest covers the rule itself.
+foreach (['AUTH_KEY' => 'bcc-unit-test-auth-key-throwaway', 'AUTH_SALT' => 'bcc-unit-test-auth-salt-throwaway'] as $name => $value) {
+    if (!defined($name)) {
+        define($name, $value);
+    }
+}
+
 // The real configuration modules (trust-weights, scoring, tiers, ranks,
 // limits, stoke, attestation, ...) — pure defines, WP-free, the same file
 // production requires from bcc-trust.php. Loaded before any test file so a
@@ -47,7 +57,7 @@ require_once __DIR__ . '/Support/CoreSibling.php';
 // reaching a guarded start drives it through its $wpdb double
 // (tests/Support/TxProbeAnswers.php). Resolved through CoreSibling, so a
 // missing sibling FAILS the test in CI and SKIPS it locally, exactly like a
-// per-test require. Narrow on purpose: only these five (stubbed by no suite);
+// per-test require. Narrow on purpose: only these eight (stubbed by no suite);
 // every other bcc-core file is still required explicitly.
 spl_autoload_register(static function (string $class): void {
     $files = [
@@ -56,6 +66,9 @@ spl_autoload_register(static function (string $class): void {
         'BCC\\Core\\Crypto\\Bech32'              => 'src/Crypto/Bech32.php',
         'BCC\\Core\\Wallet\\ChallengeRepository' => 'src/Wallet/ChallengeRepository.php',
         'BCC\\Core\\DB\\TransactionState'        => 'src/DB/TransactionState.php',
+        'BCC\\Core\\Media\\ImageNormaliser'      => 'src/Media/ImageNormaliser.php',
+        'BCC\\Core\\Media\\MemberFileRemover'    => 'src/Media/MemberFileRemover.php',
+        'BCC\\Core\\Media\\MemberFolders'        => 'src/Media/MemberFolders.php',
     ];
     if (isset($files[$class])) {
         require_once \BCC\Trust\Tests\Support\CoreSibling::require($files[$class]);

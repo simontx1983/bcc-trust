@@ -85,6 +85,12 @@ final class TwoFactorAttemptCapTest extends TestCase
         return 'bcc_2fa_otp_' . AuthSupport::twoFaChallengeKey($challenge);
     }
 
+    /** The challenge itself: stored under a hash of the token, never the token. */
+    private static function challengeKey(string $challenge): string
+    {
+        return 'bcc_2fa_ct_' . AuthSupport::twoFaChallengeKey($challenge);
+    }
+
     public function testFourWrongCodesThenTheRightOneStillSignsIn(): void
     {
         $c = self::login();
@@ -103,6 +109,8 @@ final class TwoFactorAttemptCapTest extends TestCase
     public function testTheFifthWrongCodeBurnsTheOtpAndTheChallenge(): void
     {
         $c = self::login();
+        self::assertArrayHasKey(self::challengeKey($c), $GLOBALS['__bcc_ph']['transients'], 'the challenge is stored');
+        self::assertArrayNotHasKey('bcc_2fa_ct_' . $c, $GLOBALS['__bcc_ph']['transients'], 'never under the raw token');
         for ($i = 1; $i <= 4; $i++) {
             self::verify($c, '000000');
         }
@@ -112,7 +120,7 @@ final class TwoFactorAttemptCapTest extends TestCase
         self::assertSame([401, 'bcc_invalid_2fa_token'], [$status, $code]);
         self::assertSame('Too many incorrect codes. Please sign in again.', $data['error']['message']);
         self::assertArrayNotHasKey(self::otpKey($c), $GLOBALS['__bcc_ph']['transients'], 'OTP burned');
-        self::assertArrayNotHasKey('bcc_2fa_ct_' . $c, $GLOBALS['__bcc_ph']['transients'], 'challenge burned');
+        self::assertArrayNotHasKey(self::challengeKey($c), $GLOBALS['__bcc_ph']['transients'], 'challenge burned');
 
         // Even the right code no longer works — the user must sign in again.
         [$status, $code] = self::verify($c, self::RIGHT);
@@ -189,13 +197,14 @@ final class TwoFactorAttemptCapTest extends TestCase
     public function testAttemptsBeyondTheCapAreRefusedBeforeAnyCompare(): void
     {
         $c = self::login();
+        self::assertArrayHasKey(self::challengeKey($c), $GLOBALS['__bcc_ph']['transients'], 'the challenge is stored');
         $GLOBALS['__bcc_ph']['throttle_hits']['2fa_attempt:' . self::USER . ':' . substr(hash('sha256', $c), 0, 32)] = AuthSupport::TWO_FA_MAX_FAILURES;
 
         [$status, $code] = self::verify($c, self::RIGHT);
 
         self::assertSame([401, 'bcc_invalid_2fa_token'], [$status, $code], 'refused, not compared');
         self::assertArrayNotHasKey(self::otpKey($c), $GLOBALS['__bcc_ph']['transients'], 'OTP burned');
-        self::assertArrayNotHasKey('bcc_2fa_ct_' . $c, $GLOBALS['__bcc_ph']['transients'], 'challenge burned');
+        self::assertArrayNotHasKey(self::challengeKey($c), $GLOBALS['__bcc_ph']['transients'], 'challenge burned');
     }
 
     public function testEveryAttemptIsCountedIncludingTheRightOne(): void

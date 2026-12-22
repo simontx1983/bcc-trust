@@ -162,8 +162,8 @@ file_put_contents($f, str_replace($old, $new, $s));
 # (it accepts the collection leg) arriving here by omission.
 mutate "$AUTH" '
 $f = $argv[1]; $s = file_get_contents($f);
-$old = "        return \\BCC\\Trust\\Onchain\\Repositories\\ValidatorRepository::findFirstByPageId(\$pageId) !== null;";
-$new = "        return true;";
+$old = "            && \\BCC\\Trust\\Onchain\\Repositories\\ValidatorRepository::findFirstByPageId(\$pageId) !== null;";
+$new = "            && true;";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
 ' 'testAPageWithNoValidatorLegIsOutOfScopeRatherThanUnclaimed' 'M5 any published page is treated as a validator page'
@@ -200,13 +200,32 @@ file_put_contents($f, str_replace($old, $new, $s));
 # Plant a forbidden authorization input in executable code. The source guard
 # must catch it. Without this control the guard could be passing because its
 # needle list never matches anything, rather than because the code is clean.
+#
+# Anchored in `ladder()`, where both entry points (`decide()` and the card
+# builder's `decideFromPrefetch()`) read their resolution, so the planted line
+# sits in code every decision runs.
 mutate "$AUTH" '
 $f = $argv[1]; $s = file_get_contents($f);
-$old = "        \$resolution = ClaimRepository::resolveVerifiedOperatorForPage(\$pageId);";
-$new = "        \$resolution = ClaimRepository::resolveVerifiedOperatorForPage(\$pageId);\n        \$ignored = get_post_meta(\$pageId, \x27_claimed_by\x27, true);";
+$old = "        \$resolution = \$resolve();";
+$new = "        \$resolution = \$resolve();\n        \$ignored = get_post_meta(\$pageId, \x27_claimed_by\x27, true);";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
 ' 'testTheAuthorityNamesNoForbiddenAuthorizationInput' 'M8 a forbidden input is planted in executable code'
+
+# ── M9. THE CARD PATH ACCEPTS A NON-VALIDATOR PAGE ──────────────────────────
+#
+# M5 for the card builder's entry point. `decideFromPrefetch()` takes the
+# validator leg from the prefetched rows instead of reading it; drop that
+# operand and a page with a resolved claim but no validator row (its network
+# removed, say) shows operator flags on the list card while `decide()` still
+# calls it out of scope. The two entry points must agree.
+mutate "$AUTH" '
+$f = $argv[1]; $s = file_get_contents($f);
+$old = "static fn (int \$id): bool => \$validatorBacked && self::isPublishedPage(\$id),";
+$new = "static fn (int \$id): bool => self::isPublishedPage(\$id),";
+if (substr_count($s, $old) !== 1) { exit(1); }
+file_put_contents($f, str_replace($old, $new, $s));
+' 'testAResolvedClaimWithoutAValidatorRowIsOutOfScopeOnTheCardPath' 'M9 the card path treats any published page as a validator page'
 
 for f in "$AUTH" "$STUBS"; do restore "$f"; done
 rm -rf "$SNAPDIR"

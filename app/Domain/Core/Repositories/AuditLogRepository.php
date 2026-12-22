@@ -12,6 +12,7 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
+use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -493,39 +494,164 @@ class AuditLogRepository {
     }
 
     /**
-     * Archive old activity records by copying them to the archive table
-     * and then deleting the originals.
+     * Archive old activity records: copy them to the archive table, then
+     * delete from the live table only the rows whose copy the archive holds.
+     *
+     * One batch per call, chosen by primary key, so the copy and the delete
+     * act on the SAME rows:
+     *   1. read the ids of up to $batchSize rows older than 90 days, lowest
+     *      id first;
+     *   2. copy exactly those ids into the archive (INSERT IGNORE: an id the
+     *      archive already holds is left as it is);
+     *   3. delete from the live table only those ids whose archive row
+     *      matches the live row, so no row is removed without its copy.
+     * Steps 2 and 3 run in one transaction. On any failure nothing is
+     * deleted: the error is logged, 0 is returned, and the next run starts
+     * again from the same rows.
+     *
+     * Before this, the copy and the delete each took "any $batchSize old
+     * rows" with no ORDER BY and no transaction. That only worked while a
+     * single batch held every old row. With more old rows than one batch,
+     * or after a delete that failed once the copy had succeeded, the delete
+     * could remove rows that were never copied, and a batch made up of
+     * already-copied rows copied 0 and skipped the delete on every later run.
+     *
+     * A row an earlier interrupted run already copied is deleted by step 3
+     * (its copy is proven), so such rows never hold up the batch. A live row
+     * whose id the archive holds with DIFFERENT content, in any column, stays
+     * in the live table; the warning names up to 10 such ids, lowest first.
+     *
+     * A failed step logs the database's own error. It is taken inside the
+     * transaction, before the rollback clears it. A deadlock or lock timeout
+     * in step 2 or 3 is therefore recognised and retried by TransactionManager;
+     * running the batch again is safe, because the copy skips ids the archive
+     * already holds and the delete removes only proven copies.
      *
      * @param int $batchSize Maximum rows to process per call.
-     * @return int Number of rows copied to archive.
+     * @return int Rows newly copied to the archive by this call.
      */
     public function archiveBatch(int $batchSize = 5000): int {
         global $wpdb;
 
-        $archiveTable = \BCC\Trust\Core\Database\TableRegistry::activityArchive();
+        $batchSize    = max(1, $batchSize);
+        $archiveTable = TableRegistry::activityArchive();
 
-        // The column list is EXPLICIT on both sides, so a new column on the
-        // live table is not carried across automatically — it is silently
-        // dropped at the 90-day boundary instead. `meta` is listed here for
-        // exactly that reason: without it, audit metadata would appear to work
-        // for 90 days and then vanish on archive, which is the worst possible
-        // shape for a data-loss bug. A column added to bcc_trust_activity in
-        // future MUST be added to both lists below.
-        $copied = (int) $wpdb->query($wpdb->prepare(
+        // Step 1. A read that did not run is not "nothing to archive": the
+        // guarded read throws, and this run does nothing.
+        try {
+            $rows = self::runRead(
+                (string) $wpdb->prepare(
+                    "SELECT id FROM {$this->table}
+                     WHERE created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)
+                     ORDER BY id ASC
+                     LIMIT %d",
+                    $batchSize
+                ),
+                __FUNCTION__,
+                true
+            );
+        } catch (RepositoryReadFailure $e) {
+            return 0; // runRead() logged it; nothing copied, nothing deleted.
+        }
+
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row->id ?? 0);
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+        if ($ids === []) {
+            return 0;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        // Step 2. The column list is EXPLICIT on both sides, so a new column
+        // on the live table is not carried across automatically — it is
+        // silently dropped at the 90-day boundary instead. `meta` is listed
+        // here for exactly that reason: without it, audit metadata would
+        // appear to work for 90 days and then vanish on archive, which is the
+        // worst possible shape for a data-loss bug. A column added to
+        // bcc_trust_activity in future MUST be added to both lists below, and
+        // to the match in step 3.
+        // The age test is repeated so that only old rows can ever be touched.
+        $copySql = (string) $wpdb->prepare(
             "INSERT IGNORE INTO {$archiveTable} (id, user_id, action, target_type, target_id, ip_address, created_at, meta)
              SELECT id, user_id, action, target_type, target_id, ip_address, created_at, meta FROM {$this->table}
-             WHERE created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)
-             LIMIT %d",
-            $batchSize
-        ));
+             WHERE id IN ({$placeholders})
+               AND created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)",
+            ...$ids
+        );
 
-        if ($copied > 0) {
-            $wpdb->query($wpdb->prepare(
-                "DELETE FROM {$this->table}
-                 WHERE created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)
-                 LIMIT %d",
-                $batchSize
-            ));
+        // Step 3. Delete a live row only when the archive holds a row with the
+        // same id AND the same content in every copied column, so a copy that
+        // did not happen (or an archive id that belongs to some other row)
+        // never costs a live row. The two nullable columns use `<=>`, so two
+        // NULLs match.
+        $deleteSql = (string) $wpdb->prepare(
+            "DELETE l FROM {$this->table} l
+             INNER JOIN {$archiveTable} a
+                ON a.id = l.id
+               AND a.user_id = l.user_id
+               AND a.action = l.action
+               AND a.target_type = l.target_type
+               AND a.target_id = l.target_id
+               AND a.created_at = l.created_at
+               AND a.ip_address <=> l.ip_address
+               AND a.meta <=> l.meta
+             WHERE l.id IN ({$placeholders})
+               AND l.created_at < DATE_SUB(NOW(), INTERVAL 90 DAY)",
+            ...$ids
+        );
+
+        try {
+            // The database's error goes into the exception HERE: once
+            // TransactionManager has run its ROLLBACK, `last_error` describes
+            // that statement instead (empty when it succeeded).
+            /** @var array{0: int, 1: int} $counts */
+            $counts = TransactionManager::run(static function () use ($wpdb, $copySql, $deleteSql): array {
+                $copied = $wpdb->query($copySql);
+                if ($copied === false) {
+                    throw new RepositoryException('audit archive: the copy did not run: ' . $wpdb->last_error);
+                }
+                $deleted = $wpdb->query($deleteSql);
+                if ($deleted === false) {
+                    throw new RepositoryException('audit archive: the delete did not run: ' . $wpdb->last_error);
+                }
+                return [(int) $copied, (int) $deleted];
+            });
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] audit archive batch failed; rolled back, nothing deleted', [
+                'error' => $e->getMessage(),
+                'batch' => count($ids),
+            ]);
+            return 0;
+        }
+
+        [$copied, $deleted] = $counts;
+        if ($deleted < count($ids)) {
+            // Which rows stayed: up to 10 ids, lowest first, so the log
+            // points at them. These rows are picked again on every later run,
+            // so they need a look. A read that fails here is logged by
+            // runRead() and leaves the sample empty; the warning still goes out.
+            $keptIds = [];
+            $kept    = self::runRead(
+                (string) $wpdb->prepare(
+                    "SELECT id FROM {$this->table} WHERE id IN ({$placeholders}) ORDER BY id ASC LIMIT %d",
+                    ...[...$ids, 10]
+                ),
+                __FUNCTION__,
+                false
+            );
+            foreach ($kept as $row) {
+                $keptIds[] = (int) ($row->id ?? 0);
+            }
+            \BCC\Core\Log\Logger::warning('[bcc-trust] audit archive: some rows of the batch stay in the live table (no matching archive copy)', [
+                'batch'    => count($ids),
+                'deleted'  => $deleted,
+                'kept_ids' => $keptIds,
+            ]);
         }
 
         return $copied;

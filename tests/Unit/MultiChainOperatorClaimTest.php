@@ -285,7 +285,9 @@ final class MultiChainOperatorClaimTest extends TestCase
      */
     public function testTheEndpointMakesNoMembershipClaimAndHidesFetchedAt(): void
     {
-        $ep = self::read('app/Domain/Core/REST/MeValidatorPagesEndpoint.php');
+        // The rows are built by the fleet service behind the endpoint; both are the surface.
+        $ep = self::read('app/Domain/Core/REST/MeValidatorPagesEndpoint.php')
+            . "\n" . self::read('app/Domain/Core/Services/ValidatorFleetReadService.php');
         $code = self::code($ep);
 
         self::assertStringContainsString("'/me/validator-pages'", $code);

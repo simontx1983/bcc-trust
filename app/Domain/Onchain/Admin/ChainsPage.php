@@ -106,6 +106,7 @@ class ChainsPage
         add_action('admin_post_' . self::ACTION_HALL_CREATE,   [self::class, 'handle_hall_create']);
         add_action('admin_post_' . self::ACTION_ENDPOINT_REVIEW, [self::class, 'handle_endpoint_review']);
         add_action('admin_post_' . self::ACTION_ENDPOINT_SWITCH, [self::class, 'handle_endpoint_switch']);
+        ValidatorLogoPanel::register_actions();
 
         // The six CosmWasm discovery routes that used to be registered here
         // now live on NftDiscoveryPage, along with the sub-tab they served.
@@ -300,7 +301,7 @@ class ChainsPage
         // removed, falling back to Validators is the right failure: an
         // unknown sub-tab must not render a blank page.
         $activeTab = sanitize_key($_GET['subtab'] ?? 'validators');
-        if (!in_array($activeTab, ['validators', 'identity', 'halls'], true)) {
+        if (!in_array($activeTab, ['validators', 'identity', 'halls', ValidatorLogoPanel::SUBTAB], true)) {
             $activeTab = 'validators';
         }
         ?>
@@ -354,12 +355,19 @@ class ChainsPage
                    <?php echo $activeTab === 'halls' ? 'aria-current="page"' : ''; ?>>
                     Halls
                 </a>
+                <a href="<?php echo esc_url(add_query_arg('subtab', ValidatorLogoPanel::SUBTAB)); ?>"
+                   class="nav-tab <?php echo $activeTab === ValidatorLogoPanel::SUBTAB ? 'nav-tab-active' : ''; ?>"
+                   <?php echo $activeTab === ValidatorLogoPanel::SUBTAB ? 'aria-current="page"' : ''; ?>>
+                    Validator logos
+                </a>
             </nav>
 
             <?php if ($activeTab === 'validators'): ?>
                 <?php self::render_validators_tab($chains, $valCountMap); ?>
             <?php elseif ($activeTab === 'halls'): ?>
                 <?php self::render_halls_tab($chains); ?>
+            <?php elseif ($activeTab === ValidatorLogoPanel::SUBTAB): ?>
+                <?php ValidatorLogoPanel::render($chains); ?>
             <?php else: ?>
                 <?php self::render_endpoint_review_panel(); ?>
                 <?php self::render_endpoint_entry_form($chains); ?>

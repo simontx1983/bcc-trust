@@ -46,6 +46,9 @@ final class WalletUnlinkSessionTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/wallet-unlink-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        // The unlink's claim revoke lives in WalletLinkWriteService, which
+        // implements this bcc-core interface (the checkout beside this plugin).
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Contracts/WalletLinkWriteInterface.php');
 
         $GLOBALS['__bcc_ph'] = [
             'users'      => [],
@@ -57,9 +60,10 @@ final class WalletUnlinkSessionTest extends TestCase
         ];
         $GLOBALS['__bcc_wu'] = [
             'wallets'      => [],
-            'current_user' => self::OWNER,
-            'read_fails'   => false,
-            'side_effects' => [],
+            'current_user'  => self::OWNER,
+            'read_fails'    => false,
+            'revoke_throws' => false,
+            'side_effects'  => [],
         ];
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
@@ -165,6 +169,88 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertArrayNotHasKey('token', $data);
         self::assertNull(self::decodeError($session));
         self::assertSame(self::STRANGER, WalletRepository::findUserIdByAddress(self::CHAIN, 'cosmos1strangerwallet'));
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], "no claim of the stranger's is revoked, nothing is deleted");
+    }
+
+    // ── W-M1: claims are revoked before the link goes ───────────────────
+
+    public function testTheWalletsClaimsAreRevokedBeforeItsLinkIsDeleted(): void
+    {
+        $data = self::unlink(501);
+
+        self::assertTrue($data['removed']);
+        $effects = $GLOBALS['__bcc_wu']['side_effects'];
+        $revoke  = array_search('revoke:wallet_unlinked:' . self::ADDRESS . ':' . self::CHAIN, $effects, true);
+        $delete  = array_search('delete:501', $effects, true);
+        self::assertIsInt($revoke, "the wallet's claims are revoked, scoped to its address and chain: " . json_encode($effects));
+        self::assertIsInt($delete, 'the link is deleted');
+        self::assertLessThan($delete, $revoke, 'revoke first, then delete');
+    }
+
+    public function testAFailedRevokeRefusesTheUnlinkAndDeletesNothing(): void
+    {
+        $GLOBALS['__bcc_ph']['options'][WalletController::UNLINK_REVOKES_SESSIONS_OPTION] = '1';
+        $GLOBALS['__bcc_wu']['revoke_throws'] = true;
+        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
+
+        $res = WalletController::rest_unlink_wallet(new \WP_REST_Request(['id' => 501]));
+
+        self::assertSame(503, $res->get_status());
+        $body = $res->get_data();
+        self::assertIsArray($body);
+        self::assertSame('bcc_unavailable', $body['error']['code'] ?? null, 'retryable');
+        self::assertSame('This wallet was not removed. Please try again.', $body['error']['message'] ?? null, 'true even when some claims were already revoked');
+        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
+        self::assertSame(['revoke:wallet_unlinked:' . self::ADDRESS . ':' . self::CHAIN], $GLOBALS['__bcc_wu']['side_effects'], 'no delete, NFT cleanup, audit or mail');
+        self::assertNotContains('bcc_wallet_disconnected', $GLOBALS['__bcc_ph']['actions'], 'no disconnect event');
+        self::assertNull(self::decodeError($session), 'no session is revoked');
+        self::assertNotEmpty($GLOBALS['__bcc_ph']['log_errors'] ?? [], 'the refusal is logged');
+
+        // Once the revoke works, the same request goes through.
+        $GLOBALS['__bcc_wu']['revoke_throws'] = false;
+        self::assertTrue(self::unlink(501)['removed']);
+    }
+
+    /**
+     * The row could not be read, so there is no wallet to revoke claims for.
+     * Deleting the link anyway would leave its claims behind: nothing goes.
+     */
+    public function testAnUnreadableWalletRowIsNotDeleted(): void
+    {
+        $GLOBALS['__bcc_wu']['get_fails'] = true;
+
+        $data = self::unlink(501);
+
+        self::assertFalse($data['removed']);
+        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'no revoke, no delete');
+    }
+
+    /**
+     * A wallet's claims are the ones stored with its exact address, and no
+     * claim proven by a wallet is stored with a blank one, so a blank
+     * address has nothing to revoke: the revoke is skipped (the claim read
+     * would refuse it) and the link is still removed.
+     */
+    public function testABlankAddressRevokesNothingAndTheLinkIsStillRemoved(): void
+    {
+        $this->wallet(502, self::OWNER, '');
+
+        $data = self::unlink(502);
+
+        self::assertTrue($data['removed']);
+        $effects = $GLOBALS['__bcc_wu']['side_effects'];
+        self::assertContains('delete:502', $effects);
+        self::assertSame([], array_values(array_filter($effects, static fn (string $e): bool => str_starts_with($e, 'revoke:'))), 'no revoke: ' . json_encode($effects));
+    }
+
+    public function testAnAbsentWalletRevokesNothingAndDeletesNothing(): void
+    {
+        $data = self::unlink(999);
+
+        self::assertFalse($data['removed']);
+        self::assertArrayNotHasKey('token', $data);
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects']);
     }
 
     // ── POST /auth/verify-email ─────────────────────────────────────────

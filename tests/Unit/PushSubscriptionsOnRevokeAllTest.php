@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\REST\Auth\SessionController;
 use BCC\Trust\Core\REST\MyAccountEndpoint;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -185,7 +186,11 @@ final class PushSubscriptionsOnRevokeAllTest extends TestCase
         self::assertSame(200, $res->get_status());
         self::assertSame(['sessions_revoked_all'], $GLOBALS['__bcc_ph']['audit'] ?? null);
         self::assertContains('sessionsRevokedAll:' . self::USER, $GLOBALS['__bcc_ph']['canary']);
-        self::assertSame(['bcc_token_version'], $GLOBALS['__bcc_ph']['updates'] ?? null, 'the revocation landed');
+        self::assertSame(
+            ['bcc_token_version', AuthSupport::META_VERIFY_LINK_GEN],
+            $GLOBALS['__bcc_ph']['updates'] ?? null,
+            'the revocation landed, then the verify links were voided'
+        );
     }
 
     /**

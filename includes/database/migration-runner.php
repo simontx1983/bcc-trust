@@ -297,6 +297,17 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_dispute_panel_cleaned',
                 'callback'    => 'bcc_trust_cleanup_dispute_panel',
             ],
+            // Stamps every reporter-result email that already carries a claim
+            // as settled (resolved_emailed_at), so the new settled-marker
+            // logic does not re-mail past reporters. done_option MUST equal
+            // DisputeRepository::EMAILED_MARKER_DONE_OPTION: the scheduler
+            // holds the stuck-claim reset and the pending sweep until it is
+            // set. A unit test pins the two together.
+            [
+                'id'          => 'dispute_emailed_marker_v1',
+                'done_option' => 'bcc_trust_dispute_emailed_marker_backfilled',
+                'callback'    => 'bcc_trust_backfill_dispute_emailed_marker',
+            ],
             [
                 'id'          => 'cleanup_dispute_participations_v1',
                 'done_option' => 'bcc_trust_dispute_participations_cleaned',
@@ -483,6 +494,20 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'id'          => 'repoint_polkadot_endpoint_v1',
                 'done_option' => 'bcc_trust_polkadot_endpoint_repointed_v1',
                 'callback'    => 'bcc_trust_repoint_polkadot_endpoint',
+            ],
+            // NEAR's row still on the deprecated seeded address moves the same
+            // way (`rpc_url`).
+            [
+                'id'          => 'repoint_near_endpoint_v1',
+                'done_option' => 'bcc_trust_near_endpoint_repointed_v1',
+                'callback'    => 'bcc_trust_repoint_near_endpoint',
+            ],
+            // Replaces the seeded Hall descriptions, and Polygon's MATIC token,
+            // only where the stored value is still the old seeded one.
+            [
+                'id'          => 'hall_identity_2026_12_v1',
+                'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
+                'callback'    => 'bcc_trust_refresh_chain_identity',
             ],
         ];
     }

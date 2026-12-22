@@ -41,6 +41,8 @@ if (!defined('ABSPATH')) {
  */
 final class PushSubscriptionRepository
 {
+    use \BCC\Core\Repositories\ProbesReads;
+
     /** Explicit column list — must match schema-push-subscriptions.php. */
     private const COLUMNS = 'id, user_id, endpoint, endpoint_hash, p256dh_key, auth_key, user_agent, created_at, last_used_at';
 
@@ -320,6 +322,80 @@ final class PushSubscriptionRepository
             return 0;
         }
         return $deleted;
+    }
+
+    /** S2: rows deleteAll() removes per statement. */
+    private const DELETE_ALL_BATCH = 1000;
+
+    /**
+     * S2: statements deleteAll() runs at most: up to 100 000 rows per call.
+     * Past it, deleteAll() stops and answers null (logged); the caller counts
+     * what is left (countAll()) and is run again.
+     */
+    private const DELETE_ALL_MAX_BATCHES = 100;
+
+    /**
+     * S2: how many subscriptions exist, for every member, or null when the
+     * read failed (one guarded COUNT; a failed read never reads as 0).
+     * For `wp bcc-trust sessions revoke-all`.
+     */
+    public function countAll(): ?int
+    {
+        $rows = self::trustedRows("SELECT COUNT(*) AS n FROM {$this->table}");
+        if ($rows === null || !isset($rows[0]->n)) {
+            return null;
+        }
+        return (int) $rows[0]->n;
+    }
+
+    /**
+     * S2: delete EVERY member's subscriptions (`wp bcc-trust sessions
+     * revoke-all`): a device cut off by the site-wide session cut-off must
+     * stop receiving pushes too, as after sign-out-everywhere. Each device
+     * re-registers on its next sign-in.
+     *
+     * In batches of DELETE_ALL_BATCH rows, oldest id first, until a batch
+     * comes back short, so no one statement holds the table long. Bounded:
+     * at most DELETE_ALL_MAX_BATCHES statements (100 000 rows). Reaching the
+     * bound with rows possibly left, or any failed statement, stops the run
+     * and answers null (logged); the rows already deleted stay deleted, and
+     * the caller checks countAll() and runs it again.
+     *
+     * @return int|null the rows deleted, or null when it did not finish
+     */
+    public function deleteAll(): ?int
+    {
+        global $wpdb;
+
+        $sql = $wpdb->prepare(
+            "DELETE FROM {$this->table} ORDER BY id ASC LIMIT %d",
+            self::DELETE_ALL_BATCH
+        );
+        if (!is_string($sql)) {
+            return null;
+        }
+
+        $deleted = 0;
+        for ($batch = 0; $batch < self::DELETE_ALL_MAX_BATCHES; $batch++) {
+            self::clearLastError();
+            $rows = $wpdb->query($sql);
+            if ($rows === false || self::lastReadFailed()) {
+                \BCC\Core\Log\Logger::error('[bcc-trust] push subscriptions not all deleted: a batch failed', [
+                    'deleted' => $deleted,
+                    'error'   => (string) ($wpdb->last_error ?? ''),
+                ]);
+                return null;
+            }
+            $deleted += (int) $rows;
+            if ((int) $rows < self::DELETE_ALL_BATCH) {
+                return $deleted;
+            }
+        }
+
+        \BCC\Core\Log\Logger::error('[bcc-trust] push subscriptions not all deleted: batch bound reached; run again', [
+            'deleted' => $deleted,
+        ]);
+        return null;
     }
 
     /**

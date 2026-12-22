@@ -57,9 +57,12 @@ class UserLifecycleService
         // JWT revocation on credential change outside the BCC REST
         // endpoints (audit H-2 residual). WP core reset_password() fires
         // after_password_reset — this also covers PeepSo's own
-        // reset-password shortcode, which calls reset_password(). The
-        // wp-admin / PeepSo-profile password-CHANGE path is handled by the
-        // hash diff in onProfileUpdate below.
+        // reset-password shortcode, which calls reset_password(). A password
+        // set through wp_update_user() (wp-admin user edit, wp-cli) is caught
+        // by the hash diff in onProfileUpdate below. PeepSo's own profile
+        // page is NOT: it calls wp_set_password() before wp_update_user(),
+        // so the diff sees no change there. A planned follow-up (PR-B2)
+        // acts on the wp_set_password action instead.
         add_action('after_password_reset', [$this, 'onPasswordReset'], 10, 1);
         // F-253: wp_set_password() — the in-app change and core
         // reset_password() both go through it — means the member now knows
@@ -68,7 +71,8 @@ class UserLifecycleService
         add_action('wp_login', [$this, 'onLogin'], 10, 2);
         add_action('peepso_page_created', [$this, 'onPageCreated']);
         add_action('before_delete_post', [$this, 'onPageDelete'], 10, 1);
-        // F-324: purge a post's reach counters on PERMANENT deletion.
+        // F-324: purge a post's reach counters on PERMANENT deletion, and
+        // with them an article's activity row.
         //
         // ⚠ A SEPARATE handler, not a branch inside onPageDelete: that one
         // returns early unless the post is a `peepso-page`, and member posts
@@ -110,8 +114,11 @@ class UserLifecycleService
         // hash — bumping the token version unconditionally would log the
         // user out of the frontend on any profile edit. This closes the
         // path where a password changes OUTSIDE the BCC REST endpoints
-        // (wp-admin user edit, PeepSo profile shortcode), which those
-        // endpoints' point-wise revokes don't cover.
+        // through wp_update_user() (wp-admin user edit, wp-cli), which those
+        // endpoints' point-wise revokes don't cover. It does NOT catch
+        // PeepSo's profile page, which writes the password with
+        // wp_set_password() first, so the stored hash already matches here
+        // (planned follow-up PR-B2: the wp_set_password action).
         if ($oldUserData instanceof \WP_User) {
             $fresh = get_userdata($userId);
             if ($fresh instanceof \WP_User
@@ -120,6 +127,10 @@ class UserLifecycleService
             ) {
                 JwtToken::revokeAllForUser($userId);
                 AccountRecoveryService::markHasPassword($userId);
+                // A password set by staff (wp-admin user-edit, or wp-cli
+                // through wp_update_user) is a rotation like any other: the
+                // emailed sign-in proofs end with it, as the tokens do.
+                self::voidEmailProofsOrWarn($userId, 'password set outside the app');
             }
 
             // H1: an email change made OUTSIDE PendingEmailService (core REST
@@ -166,15 +177,53 @@ class UserLifecycleService
     /**
      * WP `after_password_reset` — fires from core reset_password(), used by
      * WP's own reset flow AND PeepSo's reset-password shortcode. Revoke
-     * every bearer JWT so a token stolen before the reset can't outlive it.
+     * every bearer JWT so a token stolen before the reset can't outlive it,
+     * then end every emailed sign-in proof mailed before it (the verify links
+     * and the pending email code, AuthSupport::voidEmailProofsAfterRotation()):
+     * each one signs its account in, so none may outlive a reset either.
      * WP passes ($user, $new_pass); only the user is needed.
+     *
+     * An account still waiting on its email confirmation loses its pending
+     * link and code here WITHOUT being confirmed (unlike the app's route,
+     * which confirms a pure email sign-up); the member asks for a new link,
+     * which goes to the same inbox.
+     *
+     * The app's own POST /auth/reset-password also calls reset_password(),
+     * after it has already revoked the tokens and ended the emailed proofs
+     * (before its password write, where a failure can still be refused).
+     * This hook covers a reset finished anywhere else; on the app's path the
+     * second bump and burn are harmless. Here the password is already
+     * written, so nothing can be refused: the code is burned even when the
+     * link void did not land, a void that did not land is logged, and the
+     * tokens are revoked either way.
      *
      * @param \WP_User|mixed $user
      */
     public function onPasswordReset(mixed $user): void
     {
-        if ($user instanceof \WP_User) {
-            JwtToken::revokeAllForUser((int) $user->ID);
+        if (!$user instanceof \WP_User) {
+            return;
+        }
+        $userId = (int) $user->ID;
+
+        JwtToken::revokeAllForUser($userId);
+
+        self::voidEmailProofsOrWarn($userId, 'password reset');
+    }
+
+    /**
+     * End $userId's emailed sign-in proofs after a password was already
+     * written (AuthSupport::voidEmailProofsAfterRotation(): the code is burned
+     * whatever the link void's result). Nothing can be refused at that point,
+     * so a void that did not land is logged, with the user id only; a code
+     * that could not be burned is logged by AuthSupport::burnEmailOtp().
+     */
+    private static function voidEmailProofsOrWarn(int $userId, string $what): void
+    {
+        if (!AuthSupport::voidEmailProofsAfterRotation($userId)) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] ' . $what . ': verify links not voided; links mailed before it still work', [
+                'user_id' => $userId,
+            ]);
         }
     }
 
@@ -186,6 +235,12 @@ class UserLifecycleService
     public function onPasswordSet(mixed $password, mixed $userId): void
     {
         unset($password);
+        // Creating an account sets a password, but that is not the member
+        // setting one: AccountRecoveryService::createAccount() writes the
+        // record itself.
+        if (AccountRecoveryService::isCreatingAccount()) {
+            return;
+        }
         AccountRecoveryService::markHasPassword((int) $userId);
     }
 
@@ -441,8 +496,8 @@ class UserLifecycleService
     }
 
     /**
-     * F-324 — drop a post's reach counters when the post is PERMANENTLY
-     * deleted.
+     * F-324 — drop a post's reach counters, and an article's activity row,
+     * when the post is PERMANENTLY deleted.
      *
      * ⚠⚠ PERMANENT ONLY, deliberately. `PostsService::deletePost()` calls
      * `wp_trash_post()`, which is recoverable — so trashing a post keeps its
@@ -460,6 +515,15 @@ class UserLifecycleService
      * Dedupe rows are intentionally NOT purged here: they are at most 48
      * hours from expiry anyway, and deleting by post would add an extra
      * scan on a table whose only index is on `seen_at`.
+     *
+     * It then removes a BLOG's activity row. An article keeps one row for
+     * life, through draft and trash, so this is the only place it goes.
+     * PeepSo does not do it: on `before_delete_post` it cleans up only its
+     * own embeds of WordPress articles, and its own delete removes only its
+     * own module's rows. The module in the WHERE (204) leaves every other
+     * row alone.
+     *
+     * ⚠ THE ROW GOES LAST: the reach purge finds the act_id through it.
      */
     public function onActivityPostDelete(int $postId): void
     {
@@ -472,6 +536,14 @@ class UserLifecycleService
         if ($deleted === null) {
             // Fail loud in the log, never block the deletion itself.
             \BCC\Core\Log\Logger::error('[bcc-trust] post-reach purge failed on permanent delete', [
+                'wp_post_id' => $postId,
+            ]);
+        }
+
+        $rows = (new \BCC\Trust\Core\Repositories\PeepSoActivityWriter())->deleteForExternal('blog', $postId);
+
+        if ($rows === null) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] blog activity row not removed on permanent delete', [
                 'wp_post_id' => $postId,
             ]);
         }

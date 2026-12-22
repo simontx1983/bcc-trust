@@ -229,6 +229,23 @@ final class CardsListEndpoint
     }
 
     /**
+     * Whether discovery lists validators that show `active` on their network
+     * first, and inside that pages with a score, a claim or a follower before
+     * pages with none (`quiet_last`). Explore's validator list under
+     * its default ranking, and nothing else: another kind, a chosen sort
+     * (`newest`, `endorsements`, `followers`, `self_stake`) and every other
+     * discovery caller keep today's order.
+     *
+     * Server-decided from `kind` and `sort`, never a request parameter, so
+     * the REST surface is unchanged. `$sort` is the resolved sort: an empty
+     * `sort` param is already `trust` by the time this is asked.
+     */
+    public static function quietLast(string $kind, string $sort): bool
+    {
+        return $kind === 'validator' && $sort === 'trust';
+    }
+
+    /**
      * The list's pagination, from one discovery result. `total` (structure
      * A, for the Explore tab counts) is the count behind `total_pages`: the
      * same discovery statement's COUNT, with the same filters and the same
@@ -391,6 +408,7 @@ final class CardsListEndpoint
             'chain_slug'         => $chainSlug,
             'status'             => $statusParam,
             'min_self_stake'     => $minSelfStake,
+            'quiet_last'         => self::quietLast($kindParam, $sort),
         ]);
 
         $rows = isset($discoveryResult['results']) && is_array($discoveryResult['results'])

@@ -8,7 +8,9 @@ declare(strict_types=1);
  * BonusRetryService is autoloaded, so these declarations win.
  *
  * - options live in BonusRetryWorld::$options (namespaced get/update_option);
- * - every advisory lock is granted;
+ * - every advisory lock is granted, except the acquires listed in
+ *   BonusRetryWorld::$denyAcquire (lock key => 1-based ordinals of the
+ *   acquire calls on that key that time out);
  * - no page has an owner, so the signal and claim reads return nothing
  *   without a database and the bonus to write is 0.0;
  * - the score contributor records each page it is asked to write, and THROWS
@@ -33,9 +35,15 @@ namespace {
         public static array $throwFor = [];
         /** @var list<array{string, array<string, mixed>}> */
         public static array $errors = [];
+        /** @var array<string, list<int>> lock key => ordinals of acquire() calls that fail */
+        public static array $denyAcquire = [];
+        /** @var array<string, int> lock key => acquire() calls so far */
+        public static array $acquireCount = [];
 
         public static function reset(): void
         {
+            self::$denyAcquire  = [];
+            self::$acquireCount = [];
             self::$options  = [];
             self::$applied  = [];
             self::$throwFor = [];
@@ -66,7 +74,12 @@ namespace BCC\Core\DB {
     if (!class_exists(__NAMESPACE__ . '\\AdvisoryLock', false)) {
         final class AdvisoryLock
         {
-            public static function acquire(string $key, int $timeout = 0): bool { return true; }
+            public static function acquire(string $key, int $timeout = 0): bool
+            {
+                $n = (\BonusRetryWorld::$acquireCount[$key] ?? 0) + 1;
+                \BonusRetryWorld::$acquireCount[$key] = $n;
+                return !in_array($n, \BonusRetryWorld::$denyAcquire[$key] ?? [], true);
+            }
             public static function release(string $key): bool { return true; }
         }
     }

@@ -22,6 +22,7 @@
 namespace BCC\Trust\Core\REST\Auth;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\AuthMailer;
@@ -423,9 +424,23 @@ final class AuthSupport
     public const META_EMAIL_VERIFIED = '_bcc_email_verified';
 
     /**
+     * User meta key: '1' while a SIGN-UP is still waiting for its email code, so
+     * the code that finishes it sends the welcome mail, once. Written with the
+     * sign-up's '0' (markSignupAwaitingEmail); removed when the welcome goes, when
+     * a password reset confirms the address, and when the address changes outside
+     * BCC. A legacy account, an email change or a second confirmation never has it.
+     */
+    public const META_WELCOME_DUE = '_bcc_welcome_due';
+
+    /**
      * H1: user meta holding the generation of the user's emailed
-     * verification links (see storeVerifyToken). Absent = 0. Only
-     * revokeEmailVerification() bumps it.
+     * verification links (see storeVerifyToken). Absent = 0. Bumped by
+     * revokeEmailVerification(), by finalizeVerification() so that the
+     * other links still out stop working once the address is proven, and by
+     * every credential rotation: a completed password reset, the signed-in
+     * password change, "sign out everywhere" and a password set by staff
+     * (see voidVerifyLinks(), voidEmailProofs() and
+     * voidEmailProofsAfterRotation()).
      */
     public const META_VERIFY_LINK_GEN = 'bcc_verify_link_gen';
 
@@ -604,7 +619,22 @@ final class AuthSupport
             return ApiResponse::error('bcc_internal_error', 'User not found.', 500);
         }
 
+        // Only the code that finishes a SIGN-UP gets the welcome mail. A member
+        // confirming an older address (no marker), after an address change, or a
+        // second time never does. The key is CLAIMED before anything is sent: the
+        // delete answers true only to the request whose delete removed the row, so
+        // two codes finishing at once cannot both send it.
+        $dueByKeys  = (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
+            && (string) get_user_meta($userId, self::META_EMAIL_VERIFIED, true) === '0';
+        $claimed    = delete_user_meta($userId, self::META_WELCOME_DUE);
+        $welcomeDue = $dueByKeys && $claimed;
+
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '1');
+
+        // The address is proven: every other verify link still out for this
+        // account stops working (each one records the generation it was
+        // mailed under; see consumeVerifyToken). A resend mails a fresh one.
+        self::voidVerifyLinks($userId);
 
         // Clean up the OTP transient regardless of which path was used.
         // Token-path verification bypasses consumeOtpForUser but the OTP
@@ -646,11 +676,13 @@ final class AuthSupport
         // Welcome email — best-effort, never throws. Sent once at the moment
         // the account transitions from pending → active. FrontendRedirect
         // resolves the floor URL from the same env var used everywhere else.
-        AuthMailer::sendWelcomeEmail(
-            $user->user_email,
-            $handle,
-            FrontendRedirect::defaultReturn('/')
-        );
+        if ($welcomeDue) {
+            AuthMailer::sendWelcomeEmail(
+                $user->user_email,
+                $handle,
+                FrontendRedirect::defaultReturn('/')
+            );
+        }
 
         $response = ApiResponse::ok([
             'user_id'          => $userId,
@@ -710,8 +742,9 @@ final class AuthSupport
 
     /**
      * Generate a single-use verify token (64 hex chars = 256 bits).
-     * Stored in a transient keyed by the token string itself; the value is
-     * the userId with its link generation and address (storeVerifyToken).
+     * Stored in a transient keyed by a hash of the token (twoFaChallengeKey),
+     * never the token itself; the value is the userId with its link
+     * generation and address (storeVerifyToken).
      * Consuming deletes the transient (single-use).
      */
     public static function generateVerifyToken(): string
@@ -739,26 +772,142 @@ final class AuthSupport
      * Store a verify token mapped to $userId, bound to $email, the address
      * the link is mailed to.
      *
-     * Key: `bcc_vt_{token}`, value: `{userId}:{gen}:{address mac}`, TTL:
-     * TOKEN_TTL (24 h). Multiple tokens can be live at once (one per resend
-     * call). They are keyed by token, so they cannot be deleted by user;
-     * instead each one records the user's link generation
-     * (META_VERIFY_LINK_GEN), and revokeEmailVerification() bumps it to void
-     * them all.
+     * Key: `bcc_vt_{hash of token}`, value: `{userId}:{gen}:{address mac}`,
+     * TTL: TOKEN_TTL (24 h). Multiple tokens can be live at once (one per
+     * resend call). They are keyed by token, so they cannot be deleted by
+     * user; instead each one records the user's link generation
+     * (META_VERIFY_LINK_GEN), and voidVerifyLinks() bumps it to void them
+     * all.
      */
     public static function storeVerifyToken(string $token, int $userId, string $email): void
     {
         set_transient(
-            'bcc_vt_' . $token,
+            'bcc_vt_' . self::twoFaChallengeKey($token),
             $userId . ':' . self::verifyLinkGeneration($userId) . ':' . self::addressMac($email),
             self::TOKEN_TTL
         );
     }
 
+    /**
+     * The generation a link mailed NOW records. Left unguarded on purpose: a
+     * failed read records 0, and a link that records a stale generation is
+     * refused when it is used, so the failure is closed in effect.
+     */
     private static function verifyLinkGeneration(int $userId): int
     {
         $gen = get_user_meta($userId, self::META_VERIFY_LINK_GEN, true);
         return is_numeric($gen) ? max(0, (int) $gen) : 0;
+    }
+
+    /**
+     * The account's link generation from a guarded read (bcc-core
+     * UserMetaRepository, never the meta cache), or null when it cannot be
+     * read. Every row counts and the highest wins: update_metadata() falls
+     * through to an INSERT when its own lookup fails, and a void only ever
+     * raises the value.
+     */
+    private static function verifyLinkGenerationOrUnknown(int $userId): ?int
+    {
+        $values = UserMetaRepository::valuesOrUnknown([$userId], [self::META_VERIFY_LINK_GEN], true);
+        if ($values === null) {
+            return null;
+        }
+        $gen = 0;
+        foreach ($values[$userId][self::META_VERIFY_LINK_GEN] ?? [] as $value) {
+            if (is_numeric($value)) {
+                $gen = max($gen, (int) $value);
+            }
+        }
+        return $gen;
+    }
+
+    /**
+     * Void every verify link mailed to $userId so far (see storeVerifyToken).
+     *
+     * Called when the address is proven (finalizeVerification), when it is
+     * no longer proven (revokeEmailVerification), and through
+     * voidEmailProofs() / voidEmailProofsAfterRotation() by every credential
+     * rotation: a verify link signs its account in, so like the bearer
+     * tokens it must not outlive one.
+     *
+     * The current generation comes from a guarded read. When it cannot be
+     * read, the generation jumps to a value no link can have recorded (the
+     * current time in milliseconds, as JwtToken::revokeAllForUser() does for
+     * the token version): links record small counters, or an earlier value
+     * of this, and are compared for equality.
+     *
+     * @return bool false when the write did not land: the links still work.
+     */
+    public static function voidVerifyLinks(int $userId): bool
+    {
+        $known = self::verifyLinkGenerationOrUnknown($userId);
+        $next  = $known !== null ? $known + 1 : (int) floor(microtime(true) * 1000);
+        if (update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) $next) !== false) {
+            return true;
+        }
+
+        // update_user_meta() also answers false when the stored value already
+        // equals $next: another void that ran at the same moment wrote it.
+        // The links are void then too. Only a generation still below $next
+        // (or one that cannot be read) means this write did not land.
+        $after = self::verifyLinkGenerationOrUnknown($userId);
+        return $after !== null && $after >= $next;
+    }
+
+    /**
+     * A credential rotation ends every emailed sign-in proof of the account:
+     * every verify link mailed so far is voided, and the pending email code
+     * is burned. Each one completes a verification, which signs the account
+     * in, so neither may outlive a rotation (the caller revokes the bearer
+     * tokens). Two forms:
+     *
+     *   - this one, for a rotation that can still be REFUSED (the signed-in
+     *     password change, and the app's reset route, before their password
+     *     writes): the code is burned only once the links are void, so a
+     *     void that did not land changes nothing and the caller answers "try
+     *     again". A refused request rotates nothing, so the code has nothing
+     *     to outlive; the retry burns it.
+     *   - voidEmailProofsAfterRotation(), for a rotation that already
+     *     happened.
+     *
+     * An account still waiting on its email confirmation loses its pending
+     * link and code WITHOUT being confirmed; the member asks for a new one,
+     * which goes to the same inbox.
+     *
+     * @return bool false when the link void did not land: the links and the
+     *              code still work. A code that could not be burned after
+     *              the links were voided is logged (burnEmailOtp()) and does
+     *              not make this false: the links are void, so the caller
+     *              goes on.
+     */
+    public static function voidEmailProofs(int $userId): bool
+    {
+        if (!self::voidVerifyLinks($userId)) {
+            return false;
+        }
+        self::burnEmailOtp($userId);
+        return true;
+    }
+
+    /**
+     * voidEmailProofs() for a rotation that already happened and can no
+     * longer be refused: every completed password reset
+     * (UserLifecycleService::onPasswordReset: core's reset form, PeepSo's
+     * reset page, and the app's route, whose reset_password() call reaches
+     * it), a password set by staff (UserLifecycleService::onProfileUpdate),
+     * and "sign out everywhere". The link void and the code burn are each
+     * attempted whatever the other's result: neither may outlive the
+     * rotation, so a failed void still burns the code.
+     *
+     * @return bool false when the link void did not land: the links still
+     *              work (the caller logs it). A code that could not be
+     *              burned is logged by burnEmailOtp().
+     */
+    public static function voidEmailProofsAfterRotation(int $userId): bool
+    {
+        $voided = self::voidVerifyLinks($userId);
+        self::burnEmailOtp($userId);
+        return $voided;
     }
 
     /**
@@ -851,8 +1000,9 @@ final class AuthSupport
             return;
         }
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        delete_user_meta($userId, self::META_WELCOME_DUE); // an address change is not a sign-up
         self::burnEmailOtp($userId);
-        update_user_meta($userId, self::META_VERIFY_LINK_GEN, (string) (self::verifyLinkGeneration($userId) + 1));
+        self::voidVerifyLinks($userId);
         delete_user_meta($userId, PendingEmailService::META_PENDING_SIGNUP_EMAIL);
     }
 
@@ -908,6 +1058,16 @@ final class AuthSupport
     }
 
     /**
+     * A new account whose email is not proven yet: '0' (the sign-in and link-by-email
+     * gates) and the welcome mail owed to the code that finishes this sign-up.
+     */
+    public static function markSignupAwaitingEmail(int $userId): void
+    {
+        update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        update_user_meta($userId, self::META_WELCOME_DUE, '1');
+    }
+
+    /**
      * Email state for a freshly created wallet-signup account.
      *
      * Sets META_EMAIL_VERIFIED = '0' — a wallet signature proves control of
@@ -919,7 +1079,7 @@ final class AuthSupport
      */
     public static function startWalletSignupEmailVerification(int $userId, string $email): void
     {
-        update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
+        self::markSignupAwaitingEmail($userId);
 
         if ($email === '' || AccountRecoveryService::isPlaceholderEmail($email)) {
             return;
@@ -952,7 +1112,7 @@ final class AuthSupport
      *
      * Requires the signed bridge payload to say so explicitly
      * (`email_verified` is the JSON boolean `true` — not "1", not 1, not
-     * "true") for a provider whose verification we trust (Google), and a
+     * "true") for a provider whose verification we trust (Google, GitHub), and a
      * well-formed address. Everything else fails closed: an email's mere
      * presence proves nothing, since a provider can return an unverified one.
      *
@@ -960,7 +1120,7 @@ final class AuthSupport
      */
     public static function isProviderVerifiedEmail(string $provider, string $email, $emailVerifiedClaim): bool
     {
-        return $provider === 'google'
+        return in_array($provider, ['google', 'github'], true)
             && $emailVerifiedClaim === true
             && $email !== ''
             && is_email($email) !== false;
@@ -980,10 +1140,26 @@ final class AuthSupport
         return substr(hash('sha256', $stored), 0, 32);
     }
 
-    /** Burn the user's pending email-verification code (the emailed link stays valid). */
-    public static function burnEmailOtp(int $userId): void
+    /**
+     * Burn the user's pending email-verification code (the emailed link stays
+     * valid).
+     *
+     * delete_transient() also answers false when there was nothing to delete,
+     * so a false answer is checked by reading the code back: only a code
+     * still there is a failed burn. That is logged with the user id only.
+     *
+     * @return bool false when the code is still there after the delete.
+     */
+    public static function burnEmailOtp(int $userId): bool
     {
-        delete_transient('bcc_otp_' . (string) $userId);
+        $key = 'bcc_otp_' . (string) $userId;
+        if (delete_transient($key) || get_transient($key) === false) {
+            return true;
+        }
+        Logger::warning('[bcc-trust] pending email code not burned; it still works until it expires', [
+            'user_id' => $userId,
+        ]);
+        return false;
     }
 
     /**
@@ -1035,7 +1211,8 @@ final class AuthSupport
             return null;
         }
 
-        $stored = get_transient('bcc_vt_' . $token);
+        $key    = 'bcc_vt_' . self::twoFaChallengeKey($token);
+        $stored = get_transient($key);
         if ($stored === false || !is_string($stored) || $stored === '') {
             return null;
         }
@@ -1046,8 +1223,13 @@ final class AuthSupport
             return null;
         }
 
-        delete_transient('bcc_vt_' . $token);
-        if ((int) $genPart !== self::verifyLinkGeneration($userId)) {
+        delete_transient($key);
+        // A guarded read: a generation that cannot be read refuses the link
+        // (it is already spent; the member asks for a new one). An unguarded
+        // read answers 0 on a failure, which a link mailed before any void
+        // records, so a voided link would pass.
+        $current = self::verifyLinkGenerationOrUnknown($userId);
+        if ($current === null || (int) $genPart !== $current) {
             return null;
         }
         if (!self::isBoundToVerificationTarget($userId, $addressMac)) {
@@ -1154,8 +1336,15 @@ final class AuthSupport
     // ── 2FA OTP / challenge-token helpers ─────────────────────────────
 
     /**
-     * Transient-key fragment for a challenge token: a hash, so the raw token
-     * (a bearer secret for the 2FA step) never appears in an option name.
+     * Transient-key fragment for a one-time token: a hash, so the raw token
+     * (a bearer secret) never appears in an option or cache key name. Used
+     * for the 2FA challenge, the email verify link, the OAuth hand-off and
+     * the moderation undo token.
+     *
+     * A plain SHA-256 (truncated to 160 bits), not a keyed one: every token
+     * hashed here is at least 128 random bits from random_bytes(), so the
+     * name cannot be turned back into the token by guessing. A key would
+     * add nothing, and a key rotation would void every live token.
      */
     public static function twoFaChallengeKey(string $challengeToken): string
     {
@@ -1213,12 +1402,13 @@ final class AuthSupport
         if (is_string($previous) && $previous !== '') {
             delete_transient('bcc_2fa_otp_' . $previous);
         }
-        set_transient('bcc_2fa_ct_' . $token, (string) $userId, self::TWO_FA_CHALLENGE_TTL);
-        set_transient($pointerKey, self::twoFaChallengeKey($token), self::TWO_FA_CHALLENGE_TTL);
+        $key = self::twoFaChallengeKey($token);
+        set_transient('bcc_2fa_ct_' . $key, (string) $userId, self::TWO_FA_CHALLENGE_TTL);
+        set_transient($pointerKey, $key, self::TWO_FA_CHALLENGE_TTL);
         // F-292: when this challenge was issued, for the absolute lifetime
         // a resend checks (rearm2faChallenge). Outlives any re-armed life.
         set_transient(
-            'bcc_2fa_iat_' . self::twoFaChallengeKey($token),
+            'bcc_2fa_iat_' . $key,
             (string) time(),
             self::TWO_FA_CHALLENGE_MAX_AGE + self::TWO_FA_OTP_TTL
         );
@@ -1234,7 +1424,7 @@ final class AuthSupport
         if ($token === '') {
             return null;
         }
-        $stored = get_transient('bcc_2fa_ct_' . $token);
+        $stored = get_transient('bcc_2fa_ct_' . self::twoFaChallengeKey($token));
         if ($stored === false || !is_string($stored) || $stored === '') {
             return null;
         }
@@ -1281,7 +1471,7 @@ final class AuthSupport
         if (time() - (int) $issued >= self::TWO_FA_CHALLENGE_MAX_AGE) {
             return false;
         }
-        set_transient('bcc_2fa_ct_' . $token, (string) $userId, self::TWO_FA_OTP_TTL);
+        set_transient('bcc_2fa_ct_' . $key, (string) $userId, self::TWO_FA_OTP_TTL);
         set_transient('bcc_2fa_current_' . (string) $userId, $key, self::TWO_FA_OTP_TTL);
         return true;
     }
@@ -1290,7 +1480,7 @@ final class AuthSupport
     public static function consume2faChallenge(string $token): void
     {
         if ($token !== '') {
-            delete_transient('bcc_2fa_ct_' . $token);
+            delete_transient('bcc_2fa_ct_' . self::twoFaChallengeKey($token));
         }
     }
 
@@ -1301,7 +1491,7 @@ final class AuthSupport
      */
     public static function storeOauthProviderToken(string $token, array $data): void
     {
-        set_transient('bcc_oauth_pt_' . $token, wp_json_encode($data), self::OAUTH_PROVIDER_TOKEN_TTL);
+        set_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token), wp_json_encode($data), self::OAUTH_PROVIDER_TOKEN_TTL);
     }
 
     /**
@@ -1314,7 +1504,7 @@ final class AuthSupport
         if ($token === '') {
             return null;
         }
-        $raw = get_transient('bcc_oauth_pt_' . $token);
+        $raw = get_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token));
         if ($raw === false || !is_string($raw) || $raw === '') {
             return null;
         }
@@ -1326,7 +1516,7 @@ final class AuthSupport
     public static function consumeOauthProviderToken(string $token): void
     {
         if ($token !== '') {
-            delete_transient('bcc_oauth_pt_' . $token);
+            delete_transient('bcc_oauth_pt_' . self::twoFaChallengeKey($token));
         }
     }
 
@@ -1356,27 +1546,5 @@ final class AuthSupport
         }
         set_transient($key, 1, $ttl);
         return true;
-    }
-
-    /**
-     * Find a WP user by OAuth provider ID stored in user meta.
-     * Returns the user ID or null if not found.
-     */
-    public static function findUserByOauthProvider(string $provider, string $providerId): ?int
-    {
-        if ($provider === '' || $providerId === '') {
-            return null;
-        }
-        $users = get_users([
-            'meta_key'   => self::META_OAUTH_PREFIX . $provider,
-            'meta_value' => $providerId,
-            'number'     => 1,
-            'fields'     => 'ID',
-        ]);
-        if (!empty($users)) {
-            $id = (int) reset($users);
-            return $id > 0 ? $id : null;
-        }
-        return null;
     }
 }

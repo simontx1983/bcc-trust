@@ -353,13 +353,15 @@ final class Bech32StrictDecoderDifferentialTest extends TestCase
     public function testValoperToAccountAddressAnswersAsBefore(string $valoper): void
     {
         $pos = strpos($valoper, 'valoper1');
-        if ($pos === false) {
-            // Crypto.org's `crocncl`: no `valoper` HRP, refused before any decode, as before.
+        if ($pos === false && !str_starts_with($valoper, 'crocncl1')) {
+            // No `valoper` HRP and not a listed one: refused before any decode, as before.
             self::assertNull(self::fetcher()->valoperToAccountAddress($valoper));
             return;
         }
 
-        $expected = LegacyBech32::encode(substr($valoper, 0, $pos), (string) LegacyBech32::decodeToBytes($valoper));
+        // Crypto.org's `crocncl` goes with the `cro` account HRP.
+        $account  = $pos === false ? 'cro' : substr($valoper, 0, $pos);
+        $expected = LegacyBech32::encode($account, (string) LegacyBech32::decodeToBytes($valoper));
         self::assertSame($expected, self::fetcher()->valoperToAccountAddress($valoper));
     }
 

@@ -34,6 +34,9 @@ final class ValidatorRelationshipBellsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        if (!function_exists('get_userdata')) {
+            eval('function get_userdata(int $id) { return $id > 0 ? (object) ["ID" => $id, "display_name" => ($GLOBALS["__bcc_names"][$id] ?? "Staff " . $id)] : false; }');
+        }
         require_once __DIR__ . '/../Stubs/mention-audience-stubs.php';
         if (!function_exists('get_users')) {
             eval('function get_users(array $args = []): array { return ($args["role"] ?? "") === "administrator" ? ["1", "2"] : []; }');
@@ -45,6 +48,12 @@ final class ValidatorRelationshipBellsTest extends TestCase
         foreach ([self::STAFF, self::ADMIN2, self::MEMBER] as $id) {
             $GLOBALS['__bcc_mna']['meta'][$id] = ['bcc_handle' => 'member' . $id];
         }
+    }
+
+    protected function tearDown(): void
+    {
+        unset($GLOBALS['__bcc_names']);
+        parent::tearDown();
     }
 
     private static function dispatcher(): NotificationDispatcher
@@ -74,6 +83,16 @@ final class ValidatorRelationshipBellsTest extends TestCase
             [self::ADMIN2, self::STAFF, NotificationType::VALIDATOR_OWNER_LINKED, self::PAGE],
             [self::MEMBER, self::MEMBER, NotificationType::VALIDATOR_OWNERSHIP_GRANTED, self::PAGE],
         ], self::bells());
+    }
+
+    /** The staff member's stored name is written as typed ("&amp;"); the bell is plain text and reads "&". */
+    public function testTheStaffMembersStoredNameIsReadBackInTheAdminBell(): void
+    {
+        $GLOBALS['__bcc_names'] = [self::STAFF => 'Ana &amp; Bo'];
+
+        self::dispatcher()->onValidatorRelationshipChanged('owner_linked', self::PAGE, self::MEMBER, self::STAFF, 77);
+
+        self::assertSame('Ana & Bo linked an owner to Iqlusion.', $GLOBALS['__bcc_mna']['bells'][0]['message']);
     }
 
     public function testARevokeAndACancelTellTheMemberTheyAreNoLongerTheOwner(): void

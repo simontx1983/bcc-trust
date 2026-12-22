@@ -19,9 +19,12 @@
 namespace BCC\Trust\Core\REST\Auth;
 
 use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\HandleService;
+use BCC\Trust\Core\Services\OAuthIdentity;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\JwtToken;
@@ -228,7 +231,7 @@ final class OAuthController
         $email       = sanitize_email((string) $request->get_param('email'));
         $displayName = sanitize_text_field((string) $request->get_param('display_name'));
 
-        if (!in_array($provider, ['google', 'twitter'], true)) {
+        if (!in_array($provider, ['google', 'twitter', 'github'], true)) {
             return ApiResponse::error('bcc_invalid_request', 'Unsupported OAuth provider.', 400);
         }
         if ($providerId === '') {
@@ -252,7 +255,7 @@ final class OAuthController
         // Is the forwarded email one the PROVIDER verified? Only when the
         // signed bridge payload says so explicitly (`email_verified: true`,
         // a JSON boolean) AND the provider is one whose verification we
-        // trust (Google). Fail closed otherwise — an email's mere presence
+        // trust (Google, GitHub). Fail closed otherwise — an email's mere presence
         // proves nothing (a provider can return an unverified address).
         $emailVerifiedByProvider = AuthSupport::isProviderVerifiedEmail(
             $provider,
@@ -261,13 +264,27 @@ final class OAuthController
         );
 
         // Lookup order:
-        //   1. Exact provider-ID match in user meta (fastest; covers users who
-        //      previously signed in or linked via this provider).
+        //   1. Exact provider-ID match: the sign-in link in user meta, or a
+        //      connection made by the guarded Connect step (see OAuthIdentity).
+        //      Exactly one member must hold it; two or more is refused and
+        //      audited, never picked between.
         //   2. Email match (covers users who signed up with email/password and
         //      are signing in via OAuth for the first time with the same email).
         //      Only applies when the provider VERIFIED the email (above) AND
         //      the matched account's own email is proven — see the gate below.
-        $userId = AuthSupport::findUserByOauthProvider($provider, $providerId);
+        //      Taken under the identity's lock, with the lookup repeated inside.
+        $identity = new OAuthIdentity();
+        try {
+            $holders = $identity->holders($provider, $providerId);
+        } catch (RepositoryException $e) {
+            Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
+            return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
+        }
+        if (count($holders) > 1) {
+            OAuthIdentity::auditAmbiguous($provider, $providerId, $holders);
+            return self::identityRefused();
+        }
+        $userId = $holders[0] ?? null;
 
         if ($userId === null && $emailVerifiedByProvider) {
             $wpUser = get_user_by('email', $email);
@@ -284,9 +301,32 @@ final class OAuthController
                 // /auth/resend-verification and link afterwards.
                 $emailVerified = (string) get_user_meta($candidateId, AuthSupport::META_EMAIL_VERIFIED, true);
                 if (AuthSupport::mayLinkOauthByEmail($emailVerified)) {
-                    $userId = $candidateId;
-                    // Store the OAuth link so the next sign-in skips the email lookup.
-                    update_user_meta($userId, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+                    if (!OAuthIdentity::acquire($provider, $providerId)) {
+                        return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
+                    }
+                    try {
+                        // Look again inside the lock: another request may have
+                        // taken the identity since the check above.
+                        try {
+                            // Writers look at every claim, a connection from before the marker included.
+                            $again = $identity->claimants($provider, $providerId);
+                        } catch (RepositoryException $e) {
+                            Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
+                            return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
+                        }
+                        if (count($again) > 1) {
+                            OAuthIdentity::auditAmbiguous($provider, $providerId, $again);
+                            return self::identityRefused();
+                        }
+                        if ($again !== [] && $again[0] !== $candidateId) {
+                            return self::identityClaimed();
+                        }
+                        $userId = $candidateId;
+                        // Store the OAuth link so the next sign-in skips the email lookup.
+                        update_user_meta($userId, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+                    } finally {
+                        OAuthIdentity::release($provider, $providerId);
+                    }
                     // A new identity was just attached to this account. Revoke
                     // every Bearer token minted before the link, so a session
                     // that predates it (e.g. one held by whoever created the
@@ -296,6 +336,15 @@ final class OAuthController
                     // above) do not reach this branch, so only the first link
                     // revokes.
                     JwtToken::revokeAllForUser($userId);
+                    // Members are told when a sign-in method is added. This
+                    // link has no setting to remove it under, so the notice
+                    // omits that step. Best effort: a failed mail never
+                    // blocks the sign-in.
+                    try {
+                        AccountSecurityMailer::signInMethodAdded($userId, $provider, false);
+                    } catch (\Throwable $e) {
+                        // counted by the mailer when it can be; the sign-in stands
+                    }
                 }
             }
         }
@@ -335,7 +384,20 @@ final class OAuthController
             return $response;
         }
 
-        // No matching user — issue a provider_token so the frontend can
+        // No matching user. If a member already has this provider account
+        // connected (a connection that does not sign in, e.g. one made before
+        // the marker), do not offer a second account for it: say so now. The
+        // sign-up repeats this check under the identity's lock.
+        try {
+            if ($identity->claimants($provider, $providerId) !== []) {
+                return self::identityClaimed();
+            }
+        } catch (RepositoryException $e) {
+            Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
+            return ApiResponse::error('bcc_unavailable', 'Sign-in is unavailable. Please try again.', 503);
+        }
+
+        // Issue a provider_token so the frontend can
         // collect a handle and create the account via /auth/oauth-complete.
         $providerToken = bin2hex(random_bytes(32));
         AuthSupport::storeOauthProviderToken($providerToken, [
@@ -454,6 +516,28 @@ final class OAuthController
         return self::signedInResponse($userId, $handle);
     }
 
+    /**
+     * One identity found on more than one member: a generic refusal that
+     * says nothing about who holds it. The audit line has the detail.
+     */
+    private static function identityRefused(): WP_REST_Response
+    {
+        return ApiResponse::error('bcc_invalid_state', 'This sign-in cannot be used right now. Contact support.', 409);
+    }
+
+    /**
+     * The provider account is already connected to a member, but this sign-in
+     * is not that member's (or cannot be shown to be). Names no one.
+     */
+    private static function identityClaimed(): WP_REST_Response
+    {
+        return ApiResponse::error(
+            'bcc_conflict',
+            'That account is already linked to a member. Sign in to that member first.',
+            409
+        );
+    }
+
     private static function spentProviderToken(): WP_REST_Response
     {
         return ApiResponse::error('bcc_invalid_oauth_token', 'Session expired. Please sign in again.', 400);
@@ -568,55 +652,85 @@ final class OAuthController
             }
         }
 
-        $login    = AuthSupport::deriveLogin($handle);
-        $password = wp_generate_password(64, true, true);
-
-        $userId = wp_insert_user([
-            'user_login'   => $login,
-            'user_email'   => $email,
-            'user_pass'    => $password,
-            'display_name' => $displayName,
-            'role'         => 'subscriber',
-            // Core saves meta_input BEFORE firing user_register, so the
-            // handle-assignment hook in Plugin.php sees the chosen handle
-            // and leaves it alone.
-            'meta_input'   => [
-                HandleService::META_HANDLE => $handle,
-                // F-253: the password above is random and never shown.
-                \BCC\Trust\Core\Services\AccountRecoveryService::META_HAS_PASSWORD => '0',
-            ],
-        ]);
-
-        if (is_wp_error($userId)) {
-            $code = $userId->get_error_code();
-            if ($code === 'existing_user_login' || AuthSupport::isDuplicateKeyError($userId)) {
-                return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
-            }
-            if ($code === 'existing_user_email') {
-                return ApiResponse::error(
-                    'bcc_conflict',
-                    'An account with that email already exists.',
-                    409
-                );
-            }
-            Logger::error('[bcc-trust] oauth-complete wp_insert_user failed', [
-                'code'     => $code,
-                'error'    => $userId->get_error_message(),
-                'provider' => $provider,
-            ]);
-            return ApiResponse::error('bcc_internal_error', 'Failed to create account.', 500);
+        // The identity must not already be held by another member, and two
+        // requests for the same identity must not both pass that check: take
+        // its lock and look again inside it (see OAuthIdentity). Held until
+        // the sign-in link is written.
+        $identity       = new OAuthIdentity();
+        $lockedIdentity = $provider !== '' && $providerId !== '';
+        if ($lockedIdentity && !OAuthIdentity::acquire($provider, $providerId)) {
+            return ApiResponse::error('bcc_unavailable', 'Your sign-up is still being completed. Please try again.', 503);
         }
+        try {
+            if ($lockedIdentity) {
+                try {
+                    $holders = $identity->claimants($provider, $providerId);
+                } catch (RepositoryException $e) {
+                    Logger::error('[bcc-trust] oauth identity lookup failed', ['provider' => $provider]);
+                    return ApiResponse::error('bcc_unavailable', 'Sign-up is unavailable. Please try again.', 503);
+                }
+                if ($holders !== []) {
+                    // The provider token stays valid; nothing was created.
+                    return self::identityClaimed();
+                }
+            }
 
-        $userIdInt = (int) $userId;
-        update_user_meta($userIdInt, HandleService::META_HANDLE, $handle);
-        // Provider-verified email (Google) → '1'. User-typed email (Twitter)
-        // → '0' until /auth/verify-email succeeds. '0' blocks password login
-        // (see login()) and the oauthLogin() email-fallback link, but NOT
-        // provider sign-in — oauthLogin matches by provider ID first, so the
-        // user keeps signing in with the provider they signed up with.
-        update_user_meta($userIdInt, AuthSupport::META_EMAIL_VERIFIED, $emailProviderVerified ? '1' : '0');
-        if ($provider !== '' && $providerId !== '') {
-            update_user_meta($userIdInt, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+            $login    = AuthSupport::deriveLogin($handle);
+            $password = wp_generate_password(64, true, true);
+
+            $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
+                'user_login'   => $login,
+                'user_email'   => $email,
+                'user_pass'    => $password,
+                'display_name' => $displayName,
+                'role'         => 'subscriber',
+                // Core saves meta_input BEFORE firing user_register, so the
+                // handle-assignment hook in Plugin.php sees the chosen handle
+                // and leaves it alone.
+                'meta_input'   => [
+                    HandleService::META_HANDLE => $handle,
+                ],
+            ], false); // the password above is random and never shown
+
+            if (is_wp_error($userId)) {
+                $code = $userId->get_error_code();
+                if ($code === 'existing_user_login' || AuthSupport::isDuplicateKeyError($userId)) {
+                    return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
+                }
+                if ($code === 'existing_user_email') {
+                    return ApiResponse::error(
+                        'bcc_conflict',
+                        'An account with that email already exists.',
+                        409
+                    );
+                }
+                Logger::error('[bcc-trust] oauth-complete wp_insert_user failed', [
+                    'code'     => $code,
+                    'error'    => $userId->get_error_message(),
+                    'provider' => $provider,
+                ]);
+                return ApiResponse::error('bcc_internal_error', 'Failed to create account.', 500);
+            }
+
+            $userIdInt = (int) $userId;
+            update_user_meta($userIdInt, HandleService::META_HANDLE, $handle);
+            // Provider-verified email (Google) → '1'. User-typed email (Twitter)
+            // → '0' until /auth/verify-email succeeds. '0' blocks password login
+            // (see login()) and the oauthLogin() email-fallback link, but NOT
+            // provider sign-in — oauthLogin matches by provider ID first, so the
+            // user keeps signing in with the provider they signed up with.
+            update_user_meta($userIdInt, AuthSupport::META_EMAIL_VERIFIED, $emailProviderVerified ? '1' : '0');
+            if (!$emailProviderVerified) {
+                // The sign-up is still waiting for its code: that code sends the welcome mail.
+                update_user_meta($userIdInt, AuthSupport::META_WELCOME_DUE, '1');
+            }
+            if ($provider !== '' && $providerId !== '') {
+                update_user_meta($userIdInt, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+            }
+        } finally {
+            if ($lockedIdentity) {
+                OAuthIdentity::release($provider, $providerId);
+            }
         }
 
         // Consume the provider_token only after the user row is committed.

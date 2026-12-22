@@ -191,7 +191,25 @@ final class OutOfBandEmailChangeTest extends TestCase
             static fn($k): bool => str_starts_with((string) $k, 'bcc_vt_')
         ));
         self::assertCount(1, $tokens, 'one new link');
-        return ['code' => self::lastCodeTo($to), 'token' => substr((string) $tokens[0], strlen('bcc_vt_'))];
+        // The link's token comes from the mail; it is stored only as a hash.
+        $token = self::lastLinkTokenTo($to);
+        self::assertSame(self::vtKey($token), (string) $tokens[0], 'stored under the hash of the mailed token');
+        return ['code' => self::lastCodeTo($to), 'token' => $token];
+    }
+
+    /** The verify-link token in the last mail to $to. */
+    private static function lastLinkTokenTo(string $to): string
+    {
+        $mails = array_values(array_filter($GLOBALS['__bcc_ph']['mail'], static fn(array $m): bool => $m['to'] === $to));
+        self::assertNotEmpty($mails, 'a link was mailed to ' . $to);
+        self::assertSame(1, preg_match('#/verify-email\?token=([a-f0-9]{64})#', end($mails)['html'], $m));
+        return $m[1];
+    }
+
+    /** The transient name a verify-link token is stored under. */
+    private static function vtKey(string $token): string
+    {
+        return 'bcc_vt_' . AuthSupport::twoFaChallengeKey($token);
     }
 
     /** @param array<string, string> $params */
@@ -372,7 +390,7 @@ final class OutOfBandEmailChangeTest extends TestCase
         $mailed = self::mailVerification(self::USER, self::VICTIM);
         self::assertStringStartsWith(
             self::USER . ':1:',
-            (string) ($GLOBALS['__bcc_ph']['transients']['bcc_vt_' . $mailed['token']] ?? ''),
+            (string) ($GLOBALS['__bcc_ph']['transients'][self::vtKey($mailed['token'])] ?? ''),
             'stored under the new link generation'
         );
 
@@ -528,7 +546,7 @@ final class OutOfBandEmailChangeTest extends TestCase
         self::assertSame(400, $res->get_status());
         self::assertSame('bcc_invalid_verify_token', self::errorCode($res));
         self::assertSame('0', self::flag(self::USER), 'the victim address is NOT marked verified');
-        self::assertArrayNotHasKey('bcc_vt_' . $mailed['token'], $GLOBALS['__bcc_ph']['transients'], 'the link is consumed');
+        self::assertArrayNotHasKey(self::vtKey($mailed['token']), $GLOBALS['__bcc_ph']['transients'], 'the link is consumed');
     }
 
     /** Codes and links stored before the binding existed carry no address: refused. */
@@ -538,7 +556,8 @@ final class OutOfBandEmailChangeTest extends TestCase
         $mailed = self::mailVerification(self::USER, self::OWN);
         // Strip the address, leaving each value in its pre-binding shape.
         $otpKey = 'bcc_otp_' . self::USER;
-        $vtKey  = 'bcc_vt_' . $mailed['token'];
+        $vtKey  = self::vtKey($mailed['token']);
+        self::assertArrayHasKey($vtKey, $GLOBALS['__bcc_ph']['transients'], 'the link to strip is stored');
         $GLOBALS['__bcc_ph']['transients'][$otpKey] = explode(':', (string) $GLOBALS['__bcc_ph']['transients'][$otpKey])[0];
         $GLOBALS['__bcc_ph']['transients'][$vtKey]  = explode(':', (string) $GLOBALS['__bcc_ph']['transients'][$vtKey])[0];
 
@@ -551,14 +570,15 @@ final class OutOfBandEmailChangeTest extends TestCase
     public function testTheBindingIgnoresCaseAndSpaces(): void
     {
         self::account(self::USER, self::OWN, '0');
-        AuthSupport::beginEmailVerification(self::USER, ' Me@Example.COM ');
-        $tokens = array_values(array_filter(
-            array_keys($GLOBALS['__bcc_ph']['transients']),
-            static fn($k): bool => str_starts_with((string) $k, 'bcc_vt_')
-        ));
-        self::assertCount(1, $tokens);
+        // Stored as beginEmailVerification() stores it, bound to the address
+        // as typed. No mail goes to an address with stray spaces, so the
+        // token is chosen here rather than read back from a mail (it is
+        // stored only as a hash, so the key cannot give it back either).
+        $token = bin2hex(random_bytes(32));
+        AuthSupport::storeVerifyToken($token, self::USER, ' Me@Example.COM ');
+        self::assertArrayHasKey(self::vtKey($token), $GLOBALS['__bcc_ph']['transients']);
 
-        self::assertSame(200, self::verify(['token' => substr((string) $tokens[0], strlen('bcc_vt_'))])->get_status());
+        self::assertSame(200, self::verify(['token' => $token])->get_status());
         self::assertSame('1', self::flag(self::USER));
     }
 

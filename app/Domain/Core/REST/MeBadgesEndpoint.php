@@ -91,6 +91,8 @@ final class MeBadgesEndpoint
         // within 10s (e.g. visibility change + interval tick) gets one
         // network hit. The server-side 15s cache catches the rest.
         $resp->header('Cache-Control', 'private, max-age=10');
+        // Per-viewer body: key the stored copy on the credential too.
+        $resp->header('Vary', 'Authorization, Cookie');
         return $resp;
     }
 

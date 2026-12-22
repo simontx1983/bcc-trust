@@ -423,6 +423,10 @@ class VoteService {
     /**
      * Remove a vote.
      *
+     * The caller's own review is removed with it: the vote row is
+     * soft-deleted and the review text (`explanation`) is erased in the same
+     * statement, inside the transaction below (VoteRepository::delete).
+     *
      * Locking order (must match VoteWriter::write):
      *   1. Vote row  — FOR UPDATE via VoteRepository
      *   2. Score row — reverseVoteDelta UPDATE

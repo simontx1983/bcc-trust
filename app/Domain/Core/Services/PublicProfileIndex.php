@@ -136,6 +136,16 @@ final class PublicProfileIndex
     }
 
     /**
+     * Does search index this validator or project page? The rule the
+     * sitemap lists by, for one page. Null when the read could not be
+     * trusted: never false on a failed read.
+     */
+    public function isPageIndexable(int $pageId): ?bool
+    {
+        return $this->repository->pageIsIndexable($pageId);
+    }
+
+    /**
      * One keyset page of listable entity pages (validators, projects,
      * creators). A page whose `_bcc_page_type` maps to no card kind is not
      * listed; an empty type is a project (the PageTypeMap default).

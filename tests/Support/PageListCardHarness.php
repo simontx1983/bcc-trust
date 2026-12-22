@@ -47,9 +47,11 @@ trait PageListCardHarness
      * — and takes the read model from the map rather than the repository.
      * So this needs no `$wpdb` and no read-model double.
      *
+     * @param list<object> $validatorRows the page's rows, as
+     *        ValidatorRepository::findCardRowsByPageIds() answers them
      * @return array<string, mixed>
      */
-    protected function pageListCard(int $pageId): array
+    protected function pageListCard(int $pageId, array $validatorRows = []): array
     {
         $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
 
@@ -88,7 +90,7 @@ trait PageListCardHarness
                 ],
             ],
             'viewer_attestations'        => [],
-            'validator_rows'             => [],
+            'validator_rows'             => $validatorRows === [] ? [] : [$pageId => $validatorRows],
             'validator_logos'            => [],
             'operator_profiles'          => [],
             // ⭐ EVERY key the service reads, enumerated from the source

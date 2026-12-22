@@ -49,6 +49,32 @@ final class OAuthCompleteRetryTest extends TestCase
         ];
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
+            public string $usermeta = 'wp_usermeta';
+            public string $last_error = '';
+
+            /** @param mixed ...$args */
+            public function prepare(string $sql, ...$args): string
+            {
+                return $sql;
+            }
+
+            /**
+             * The connections store, read only (a sign-up never writes it):
+             * members holding a bound connection, per test in `conn_holders`,
+             * and members with any active connection in `conn_rows`.
+             *
+             * @return list<string>|null
+             */
+            public function get_col(string $sql): ?array
+            {
+                if (!empty($GLOBALS['__bcc_ph']['conn_error'])) {
+                    $this->last_error = 'simulated read failure';
+                    return null;
+                }
+                $key = str_contains($sql, 'JOIN') ? 'conn_holders' : 'conn_rows';
+                return array_map('strval', $GLOBALS['__bcc_ph'][$key] ?? []);
+            }
+
             /** @param array<int, mixed> $args */
             public function __call(string $name, array $args): never
             {
@@ -201,11 +227,122 @@ final class OAuthCompleteRetryTest extends TestCase
     {
         self::complete();
 
+        // The token's lock encloses the identity's lock (taken for the account
+        // write, see OAuthIdentity), and both are released.
         $locks = $GLOBALS['__bcc_ph']['locks'];
-        self::assertCount(2, $locks);
+        self::assertCount(4, $locks);
         self::assertStringStartsWith('acquire:bcc_oauth_complete_', $locks[0]);
-        self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[1]);
+        self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[1]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[2]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[3]);
         self::assertStringNotContainsString(self::TOKEN, $locks[0], 'keyed on a hash, never the token');
+    }
+
+    // ── a GitHub sign-up: the identity is checked inside its lock ───────
+
+    private static function githubToken(string $providerId = '4242'): void
+    {
+        AuthSupport::storeOauthProviderToken(self::TOKEN, [
+            'provider'       => 'github',
+            'provider_id'    => $providerId,
+            'email'          => 'newcomer@example.test',
+            'email_verified' => true,
+            'display_name'   => 'Newcomer',
+        ]);
+    }
+
+    private static function otherMemberHolds(string $provider, string $providerId): int
+    {
+        $id = 900;
+        $GLOBALS['__bcc_ph']['users'][$id] = ['email' => 'other@example.test', 'login' => 'other', 'display' => 'Other'];
+        $GLOBALS['__bcc_ph']['meta'][$id]  = [AuthSupport::META_OAUTH_PREFIX . $provider => $providerId];
+        return $id;
+    }
+
+    public function testAGitHubSignUpWritesTheSignInLinkAndNoConnection(): void
+    {
+        self::githubToken();
+
+        $res = self::complete();
+
+        self::assertSame(201, $res['status']);
+        $id = (int) $res['data']['user_id'];
+        self::assertSame('4242', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_OAUTH_PREFIX . 'github']);
+        self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_EMAIL_VERIFIED], 'a verified GitHub email starts proven');
+        // Not a verified link: no bound marker, no connection (the double throws on any write).
+        self::assertArrayNotHasKey('_bcc_link_bound_github', $GLOBALS['__bcc_ph']['meta'][$id]);
+        // The identity's lock enclosed the account write and was released.
+        $locks = $GLOBALS['__bcc_ph']['locks'];
+        self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[1]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[2]);
+    }
+
+    public function testASignUpForAnIdentityAnotherMemberAlreadyHoldsCreatesNothing(): void
+    {
+        self::githubToken();
+        self::otherMemberHolds('github', '4242');
+
+        $res = self::complete();
+
+        self::assertSame(409, $res['status']);
+        self::assertSame('bcc_conflict', $res['code']);
+        self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'only the other member exists');
+        self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN), 'the token is intact');
+        self::assertSame('release:', substr((string) end($GLOBALS['__bcc_ph']['locks']), 0, 8), 'the locks are released');
+    }
+
+    public function testASignUpForAnIdentityHeldOnlyByABoundConnectionCreatesNothing(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_holders'] = [77];
+
+        $res = self::complete();
+
+        self::assertSame(409, $res['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['users']);
+    }
+
+    public function testASignUpForAnIdentityWithAnEarlierUnmarkedConnectionCreatesNothing(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_rows'] = [77]; // connected before the marker existed
+
+        $res = self::complete();
+
+        self::assertSame(409, $res['status']);
+        self::assertSame('bcc_conflict', $res['code']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['users'], 'no second account for that GitHub identity');
+        self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN));
+    }
+
+    public function testTwoSignUpsForOneIdentityCreateOnlyTheFirst(): void
+    {
+        self::githubToken();
+        // While this submit waits for the identity's lock, another request finishes its own sign-up.
+        $GLOBALS['__bcc_ph']['on_acquire'] = static function (string $key): void {
+            if (str_starts_with($key, 'bcc_oauth_id_')) {
+                unset($GLOBALS['__bcc_ph']['on_acquire']);
+                self::otherMemberHolds('github', '4242');
+            }
+        };
+
+        // The token's lock is taken first (the hook ignores it); the identity's is the second.
+        $res = self::complete();
+
+        self::assertSame(409, $res['status']);
+        self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'no second account for the identity');
+    }
+
+    public function testASignUpWhoseIdentityCannotBeCheckedCreatesNothing(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_error'] = true;
+
+        $res = self::complete();
+
+        self::assertSame(503, $res['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['users']);
+        self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN));
     }
 
     public function testOnceTheRetryWindowHasPassedTheTokenIsSpent(): void

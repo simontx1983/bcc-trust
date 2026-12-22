@@ -58,6 +58,9 @@ if (!defined('ABSPATH')) {
  * rather than falling back to per-card queries. viewer_has_endorsed is
  * derived from viewer_attestations (vouch slot) — there is no separate
  * endorsements batch since the legacy endorsements-table retirement.
+ * page_operators holds an entry for EVERY validator page, UNCLAIMED filled
+ * in, whether or not validator messaging is armed (see
+ * resolveValidatorOperators()).
  *
  * @phpstan-type PageCardPrefetchBundle array{
  *   read_models: array<int, PageReadModelRow>,
@@ -97,6 +100,12 @@ final class PageCardPrefetcher
         'project'   => 'project_card',
         'creator'   => 'creator_card',
     ];
+
+    /**
+     * Most ids `ClaimRepository::resolveOperators()` answers in one call
+     * (it slices its input to 100). See resolveValidatorOperators().
+     */
+    private const OPERATOR_RESOLVE_CHUNK = 100;
 
     /**
      * Prime the per-page-signal map CardViewService reads on
@@ -272,21 +281,23 @@ final class PageCardPrefetcher
             ? DelegatorGroupView::groupsForPages($validatorRows)
             : [];
 
-        // ── 3.5 Validator messaging (viewer-independent half) ───────
-        // Deterministic operator resolution + first-activation presence
-        // for the validator pages on this page of results. Two flat
-        // queries; unclaimed/never-activated pages cost nothing extra
-        // downstream. Skipped entirely when the surface is disarmed.
-        $pageOperators   = [];
-        $pageActivations = [];
-        // The same single resolution, now also carrying how each page's
-        // owner proved it (the public owner_verification badge).
-        $resolved = $validatorPageIds !== []
-            ? ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)
-            : ['operators' => [], 'methods' => []];
-        $profileOperators = $resolved['operators'];
-        $ownerMethods     = $resolved['methods'];
-        $operatorProfiles = $validatorPageIds !== []
+        // ── 3.5 The verified operator of every validator page ───────
+        // ONE resolution, read four ways: the public owner_verification
+        // badge (owner_methods), operator branding (operator_profiles),
+        // every validator card's operator decision (page_operators, through
+        // ValidatorPageOperatorAuthority::decideFromPrefetch()) and, when
+        // the surface is armed, validator messaging (page_operators too).
+        //
+        // ⚠ page_operators is NOT behind the messaging switch any more: the
+        // card's operator decision needs it whatever messaging does, and
+        // without it a signed-in grid paid two to four queries per
+        // validator card. It costs nothing extra: this resolution always
+        // ran, for the badge and the branding.
+        $operatorsResolved = self::resolveValidatorOperators($validatorPageIds);
+        $pageOperators     = $operatorsResolved['page_operators'];
+        $profileOperators  = $operatorsResolved['operators'];
+        $ownerMethods      = $operatorsResolved['methods'];
+        $operatorProfiles  = $validatorPageIds !== []
             ? (new OperatorProfileRepository())->findPublicForResolvedPages($profileOperators)
             : [];
 
@@ -303,8 +314,13 @@ final class PageCardPrefetcher
             _prime_post_caches(array_keys($operatorLogoIds), false, true);
         }
 
-        if ($validatorPageIds !== [] && MessagesService::validatorMessagingEnabled()) {
-            $pageOperators = $profileOperators;
+        // ── 3.6 Validator messaging (viewer-independent half) ───────
+        // First-activation presence for the validator pages on this page of
+        // results: one flat query, skipped entirely when the surface is
+        // disarmed. The operator it routes to is page_operators above.
+        $pageActivations = [];
+        $messagingArmed  = $validatorPageIds !== [] && MessagesService::validatorMessagingEnabled();
+        if ($messagingArmed) {
             foreach (ValidatorMsgActivationRepository::getByPageIds($validatorPageIds) as $activatedPageId => $_row) {
                 $pageActivations[$activatedPageId] = true;
             }
@@ -344,8 +360,15 @@ final class PageCardPrefetcher
         // fetched lazily) — flat regardless of per_page. Anon gets the
         // empty map per the bundle convention; CardViewService's
         // per-card fallback short-circuits with zero queries.
+        //
+        // ⚠ Gated on the messaging switch EXPLICITLY. page_operators used to
+        // be empty whenever messaging was disarmed, which gated this block
+        // by accident; it now holds every validator page (the card's
+        // operator decision reads it), so without $messagingArmed a
+        // signed-in grid would run the sender gates, the blocked set and
+        // the friends read for a surface that is switched off.
         $messageEligibility = [];
-        if ($viewerId > 0 && $pageOperators !== []) {
+        if ($viewerId > 0 && $messagingArmed && $pageOperators !== []) {
             $operatorIds = [];
             foreach ($pageOperators as $resolution) {
                 if ($resolution['user_id'] !== null) {
@@ -392,6 +415,55 @@ final class PageCardPrefetcher
             'page_activations'           => $pageActivations,
             'message_eligibility'        => $messageEligibility,
             'delegator_groups'           => $delegatorGroups,
+        ];
+    }
+
+    /**
+     * The verified operator of EVERY validator page in the bundle, from the
+     * resolver `ValidatorPageOperatorAuthority::decide()` itself uses
+     * (`ClaimRepository::resolveOperators()`, here through its batch form).
+     *
+     * `page_operators` has an entry for every page, UNCLAIMED filled in where
+     * the batch had none (the batch leaves unclaimed pages out; the point
+     * resolver answers UNCLAIMED for them). A card reads it only when its
+     * page HAS an entry, so a page this did not resolve falls back to the
+     * live decision rather than reading as unclaimed.
+     *
+     * Chunked because the resolver answers only the first
+     * OPERATOR_RESOLVE_CHUNK ids it is given. Every producer passes fewer
+     * today (cards ≤ 50 a page); the chunks are what keep "every page has an
+     * entry" true if one ever passes more.
+     *
+     * `operators` and `methods` are the resolver's own answer, unfilled, for
+     * the branding read and the owner badge exactly as before.
+     *
+     * @param list<int> $validatorPageIds
+     * @return array{
+     *     page_operators: array<int, array{state: string, user_id: int|null}>,
+     *     operators: array<int, array{state: string, user_id: int|null}>,
+     *     methods: array<int, list<string>>
+     * }
+     */
+    private static function resolveValidatorOperators(array $validatorPageIds): array
+    {
+        $operators = [];
+        $methods   = [];
+        foreach (array_chunk($validatorPageIds, self::OPERATOR_RESOLVE_CHUNK) as $chunk) {
+            $resolved  = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($chunk);
+            $operators += $resolved['operators'];
+            $methods   += $resolved['methods'];
+        }
+
+        $pageOperators = [];
+        foreach ($validatorPageIds as $pageId) {
+            $pageOperators[$pageId] = $operators[$pageId]
+                ?? ['state' => ClaimRepository::OPERATOR_UNCLAIMED, 'user_id' => null];
+        }
+
+        return [
+            'page_operators' => $pageOperators,
+            'operators'      => $operators,
+            'methods'        => $methods,
         ];
     }
 }

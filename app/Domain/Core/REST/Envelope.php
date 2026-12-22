@@ -3,6 +3,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\ApiResponse;
 
 if (!defined('ABSPATH')) {
@@ -80,6 +81,15 @@ final class Envelope
 
         $data   = $response->get_data();
         $status = (int) $response->get_status();
+
+        // Text a member typed leaves the API as typed: WordPress stores it
+        // entity-encoded ("&amp;"), and the website draws what it is given as
+        // text. Success answers only, so an error's own wording is never
+        // rewritten. See PlainTextFields for the list of keys and why.
+        if ($status >= 200 && $status < 300 && is_array($data)) {
+            $data = PlainTextFields::inResponse($data);
+            $response->set_data($data);
+        }
 
         // Phase 6: on a rate-limit 429, advertise backoff guidance — Retry-After
         // + X-RateLimit-* headers and an optional data.retry_after_seconds
