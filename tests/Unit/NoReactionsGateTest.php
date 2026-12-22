@@ -228,13 +228,10 @@ final class NoReactionsGateTest extends TestCase
 
     /**
      * Every endpoint that writes engagement must consult the gate. This is
-     * the only assertion that catches a gate nobody calls, and it is why
-     * the reaction-removal path is listed: it is NOT grammar-gated, so the
-     * empty kind set does not cover it.
+     * the only assertion that catches a gate nobody calls.
      *
-     * Counts, not just presence — `StokeEndpoint` and `ReactionsEndpoint`
-     * each have two handlers, and covering one of the two would leave the
-     * toggle open in one direction.
+     * Counts, not just presence — `StokeEndpoint` has two handlers, and
+     * covering one of the two would leave the toggle open in one direction.
      */
     public function testEveryEngagementWritePathConsultsTheGate(): void
     {
@@ -243,7 +240,6 @@ final class NoReactionsGateTest extends TestCase
         $expected = [
             // file => required number of NoReactionsGate::check() call sites
             'StokeEndpoint.php'       => 2,   // addStoke + removeStoke
-            'ReactionsEndpoint.php'   => 2,   // setReaction + removeReaction
             'HelpfulMarkEndpoint.php' => 1,   // one shared handle() for all four routes
             // F-346: one shared gate helper, reached TWICE per repost (the
             // submitted id, then the resolved root) — a repost is engagement
@@ -313,8 +309,8 @@ final class NoReactionsGateTest extends TestCase
             $checked++;
         }
 
-        // The same five handlers the call-site count above covers.
-        self::assertSame(5, $checked);
+        // The same three handlers the call-site count above covers.
+        self::assertSame(3, $checked);
     }
 
     /**

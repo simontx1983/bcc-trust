@@ -6,7 +6,6 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AttestationRepository;
-use BCC\Trust\Core\REST\UserEndorsementsEndpoint;
 use BCC\Trust\Core\REST\UsersEndpoint;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -17,18 +16,17 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * F-421: the three routes that read the vouches a member has GIVEN answer a
+ * F-421: the route that reads the vouches a member has GIVEN answers a
  * retryable 503 when that read did not run, never an answer that looks like
  * "none":
  *
  *   - GET /users/:handle/endorsements  (the profile's vouches-given tab)
- *   - GET /endorsements/mine
- *   - GET /endorsements/mine/stats
  *
- * All three read AttestationRepository::listActiveVouchesByAttestor(). wpdb's
+ * It reads AttestationRepository::listActiveVouchesByAttestor(). wpdb's
  * get_results() hands back [] on a failed query, so before F-421 a failed
- * read answered 200 `items: []` ("hasn't vouched for any pages yet") or
- * zeroed stats ("0 given").
+ * read answered 200 `items: []` ("hasn't vouched for any pages yet").
+ * (`GET /endorsements/mine` and `/endorsements/mine/stats`, which shared this
+ * read, were removed; nothing called them.)
  *
  * The real repository, service and REST handlers run over a real
  * attestations table, with ONE statement broken by the harness: the vouch
@@ -40,7 +38,6 @@ use PHPUnit\Framework\TestCase;
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 #[CoversClass(AttestationRepository::class)]
-#[CoversClass(UserEndorsementsEndpoint::class)]
 #[CoversClass(UsersEndpoint::class)]
 final class EndorsementsGivenReadFailureIntegrationTest extends TestCase
 {
@@ -98,8 +95,6 @@ final class EndorsementsGivenReadFailureIntegrationTest extends TestCase
     {
         return [
             'the profile tab, /users/:handle/endorsements' => ['tab'],
-            '/endorsements/mine'                           => ['mine'],
-            '/endorsements/mine/stats'                     => ['stats'],
         ];
     }
 
@@ -150,20 +145,16 @@ final class EndorsementsGivenReadFailureIntegrationTest extends TestCase
     {
         return match ($route) {
             'tab'   => (new UsersEndpoint())->endorsements(new \WP_REST_Request(['handle' => 'f421voucher', 'limit' => 20])),
-            'mine'  => UserEndorsementsEndpoint::handleList(new \WP_REST_Request(['limit' => 20])),
-            'stats' => UserEndorsementsEndpoint::handleStats(new \WP_REST_Request([])),
         };
     }
 
-    /** How many vouches the route reported: `total` on the lists, `total_endorsements_given` on the stats. */
+    /** How many vouches the route reported. */
     private static function vouchCount(string $route, \WP_REST_Response $response): int
     {
         $data = $response->get_data();
 
         return (int) match ($route) {
             'tab'   => $data['data']['total'],
-            'mine'  => $data['total'],
-            'stats' => $data['total_endorsements_given'],
         };
     }
 

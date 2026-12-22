@@ -263,11 +263,6 @@ final class NotificationViewService
         ];
     }
 
-    public function getUnreadCount(int $userId): int
-    {
-        return $this->repo->countUnreadForUser($userId);
-    }
-
     // ──────────────────────────────────────────────────────────────────
     // Row → view-model
     // ──────────────────────────────────────────────────────────────────

@@ -1190,8 +1190,7 @@ final class CommentService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * Parse "feed_<n>" → numeric act_id. Mirrors ReactionsEndpoint's
-     * parser; clients always round-trip the exact id the server
+     * Parse "feed_<n>" → numeric act_id. Clients always round-trip the exact id the server
      * emitted. Returns null on any deviation from the expected shape.
      */
     private static function parseFeedId(string $feedId): ?int

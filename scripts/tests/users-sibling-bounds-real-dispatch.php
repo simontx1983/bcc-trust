@@ -1,6 +1,6 @@
 <?php
 /**
- * The six sibling bounded routes in `UsersEndpoint` — REAL WordPress REST
+ * The five sibling bounded routes in `UsersEndpoint` — REAL WordPress REST
  * dispatch, one route at a time, each against ITS OWN documented cap.
  *
  * ── WHAT THIS MEASURES ──────────────────────────────────────────────────
@@ -15,11 +15,8 @@
  *   /users/:handle/endorsements  limit     max 50
  *   /users/:handle/reviews       per_page  max 50   (shared handler)
  *   /users/:handle/disputes      per_page  max 50   (shared handler)
- *   /users/:handle/shift-log     weeks     max 104  ← its own number
  *
- * ⚠ `weeks` is 104, not 50. A shared number would silently halve a
- * documented two-year window, so every assertion below uses the cap the
- * contract documents for that route.
+ * Every assertion below uses the cap the contract documents for that route.
  *
  * ⚠ IT CANNOT RUN IN CI — the jobs provide no WordPress core. The
  * CI-executable half is `tests/Unit/UsersEndpointSiblingBoundsTest.php`
@@ -115,7 +112,6 @@ $routes = array(
     'endorsements' => array('/bcc/v1/users/%s/endorsements', 'limit', 50),
     'reviews'      => array('/bcc/v1/users/%s/reviews', 'per_page', 50),
     'disputes'     => array('/bcc/v1/users/%s/disputes', 'per_page', 50),
-    'shift-log'    => array('/bcc/v1/users/%s/shift-log', 'weeks', 104),
 );
 
 echo "\n=== 1. EACH ROUTE REFUSES BEYOND ITS OWN CAP ===\n";
@@ -133,25 +129,14 @@ foreach ($routes as $name => $spec) {
     ck("$name: $param=100000 -> 400", 400, $r['status']);
 
     // ⚠ at its own cap it must be ACCEPTED, not refused — this is the
-    // assertion that catches a borrowed number. shift-log at 104 would fail
-    // if someone enforced 50 here.
+    // assertion that catches a borrowed number.
     if ($handle !== null) {
         $r = hit($route, array($param => (string) $cap));
         ck("$name: $param=$cap (its own cap) is ACCEPTED", true, $r['status'] !== 400);
     }
 }
 
-echo "\n=== 2. ⚠ THE BORROWED-NUMBER TRAP: shift-log's cap is 104, not 50 ===\n";
-if ($handle !== null) {
-    $r = hit(sprintf('/bcc/v1/users/%s/shift-log', $handle), array('weeks' => '104'));
-    ck('weeks=104 accepted (would fail if 50 were enforced)', true, $r['status'] !== 400);
-    $r = hit(sprintf('/bcc/v1/users/%s/shift-log', $handle), array('weeks' => '51'));
-    ck('weeks=51 accepted (inside 104)', true, $r['status'] !== 400);
-}
-$r = hit(sprintf('/bcc/v1/users/%s/shift-log', $handle ?? 'nobody-at-all'), array('weeks' => '105'));
-ck('weeks=105 refused (just over 104)', 400, $r['status']);
-
-echo "\n=== 3. NEGATIVE / FRACTIONAL / MALFORMED, PER ROUTE ===\n";
+echo "\n=== 2. NEGATIVE / FRACTIONAL / MALFORMED, PER ROUTE ===\n";
 foreach ($routes as $name => $spec) {
     list($tpl, $param, $cap) = $spec;
     $route = sprintf($tpl, $handle ?? 'nobody-at-all');
@@ -161,7 +146,7 @@ foreach ($routes as $name => $spec) {
     }
 }
 
-echo "\n=== 4. ⚠⚠ A REFUSED REQUEST REACHES NO DATABASE OR PREFETCH WORK ===\n";
+echo "\n=== 3. ⚠⚠ A REFUSED REQUEST REACHES NO DATABASE OR PREFETCH WORK ===\n";
 // Before this change each of these resolved the handle (a DB read) before
 // even looking at the bound, then ran an unbounded query.
 foreach ($routes as $name => $spec) {
@@ -189,7 +174,7 @@ foreach ($routes as $name => $spec) {
     ck("$name: refusal asks for no LIMIT at all", 0, $r['maxLimit']);
 }
 
-echo "\n=== 5. CONTROL — an ACCEPTED request still does the work ===\n";
+echo "\n=== 4. CONTROL — an ACCEPTED request still does the work ===\n";
 if ($handle !== null) {
     foreach ($routes as $name => $spec) {
         list($tpl, $param, $cap) = $spec;
@@ -209,7 +194,7 @@ if ($handle !== null) {
     echo "    would also be zero if the spy were broken.\n";
 }
 
-echo "\n=== 6. mention-search UNCHANGED — it already clamped both ends ===\n";
+echo "\n=== 5. mention-search UNCHANGED — it already clamped both ends ===\n";
 $ms = hit('/bcc/v1/users/mention-search', array('q' => 'ab', 'limit' => '100000'));
 ck('mention-search still CLAMPS rather than refusing', true, $ms['status'] !== 400);
 ck('mention-search never asks for more than its own cap', true, $ms['maxLimit'] <= 8);

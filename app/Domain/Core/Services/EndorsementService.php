@@ -7,9 +7,8 @@
  * backing table too. Every read here now sources the Trust Attestation
  * Layer (`bcc_trust_attestations`, active kind=vouch rows) — the live
  * truth since Slice E — while preserving the external §J.6 row shape
- * BYTE-FOR-BYTE (field names, endpoint envelopes, `/endorsements/mine`
- * + `/endorsements/mine/stats` unenveloped realities per contract §4.30,
- * `/users/:handle/endorsements` per §4.22). The frozen
+ * BYTE-FOR-BYTE (field names, endpoint envelope; `/users/:handle/endorsements`
+ * per §4.22). The frozen
  * `bcc_trust_endorsements` table, EndorsementRepository, and
  * EndorsementQueryService were deleted outright (fresh-install doctrine).
  *
@@ -30,10 +29,9 @@
  * What remains here:
  *   - getEndorseEligibility* — the §L5 can_endorse preflight gate
  *     (vouch-aligned; delegates to AttestationService's can_vouch tier gate).
- *   - getUserEndorsements / getUserEndorsementStats — given-direction
- *     reads, attestation-backed.
- *   - hydrateEndorsementItems — §J.6 row hydration shared by
- *     UserEndorsementsEndpoint + UsersEndpoint.
+ *   - getUserEndorsements — given-direction read, attestation-backed.
+ *   - hydrateEndorsementItems — §J.6 row hydration for
+ *     UsersEndpoint (`GET /users/:handle/endorsements`).
  *
  * @package BCC\Trust\Core\Services
  * @version 4.0.0
@@ -57,9 +55,6 @@ class EndorsementService {
 
     private AttestationService $attestationService;
     private AttestationRepository $attestationRepo;
-
-    /** Defensive ceiling on the stats aggregate read (§4 bounded queries). */
-    private const STATS_MAX_ROWS = 5000;
 
     public function __construct(
         AttestationService     $attestationService
@@ -345,13 +340,7 @@ class EndorsementService {
      * shape (page_title + page_url + page-owner avatar, current tier
      * snapshot, weight + context + reason + timestamp).
      *
-     * Shared between:
-     *   - UserEndorsementsEndpoint::handleList  (`GET /endorsements/mine`)
-     *   - UsersEndpoint::endorsements           (`GET /users/:handle/endorsements`)
-     *
-     * Single source of trust per §A4 — both surfaces emit identical
-     * row shapes. The owner-side and public-side reads diverge on
-     * permission + cache headers, not on row shape.
+     * Used by UsersEndpoint::endorsements (`GET /users/:handle/endorsements`).
      *
      * Snapshot sources by target family:
      *   - entity-card rows — tier/score/avatar from bcc_page_read_model,
@@ -467,50 +456,5 @@ class EndorsementService {
             ];
         }
         return $items;
-    }
-
-    /**
-     * Aggregate stats over the caller's authored endorsements (§4.30,
-     * UNENVELOPED raw array at the document root — preserved exactly).
-     * Attestation-backed: one bounded repo read feeds every field.
-     *
-     * Key-for-key legacy parity:
-     *   - total_endorsements_given — count of ACTIVE vouch attestations.
-     *   - unique_pages_endorsed — distinct pages within the 10 most
-     *     recent only (legacy semantics preserved, not lifetime distinct).
-     *   - recent_endorsements — up to 5 raw rows (contract: OPAQUE).
-     *   - endorsement_weight_avg — avg cast-time weight across active
-     *     vouches; floors to 1.0 when no positive average.
-     *   - last_endorsement — newest active vouch created_at, or null.
-     *
-     * @return array<string, mixed>
-     * @throws RepositoryReadFailure when the vouch read did not run (F-421)
-     */
-    public function getUserEndorsementStats(int $userId): array {
-        $rows   = $this->attestationRepo->listActiveVouchesByAttestor($userId, self::STATS_MAX_ROWS);
-        $shaped = $this->shapeGivenRows($rows, $userId, $userId);
-
-        $uniquePages = [];
-        foreach (array_slice($shaped, 0, 10) as $e) {
-            $uniquePages[(int) $e['page_id']] = true;
-        }
-
-        $weightSum = 0.0;
-        foreach ($shaped as $e) {
-            $weightSum += (float) $e['weight'];
-        }
-        $avg = count($shaped) > 0 ? $weightSum / count($shaped) : 0.0;
-
-        return [
-            'user_id' => $userId,
-            'total_endorsements_given' => count($shaped),
-            'unique_pages_endorsed' => count($uniquePages),
-            'recent_endorsements' => array_map(
-                static fn(array $e): object => (object) $e,
-                array_slice($shaped, 0, 5)
-            ),
-            'endorsement_weight_avg' => $avg > 0 ? round($avg, 2) : 1.0,
-            'last_endorsement' => $shaped !== [] ? $shaped[0]['created_at'] : null,
-        ];
     }
 }

@@ -1492,15 +1492,11 @@ final class Plugin
         // The Core domain listens to bcc_wallet_verified / bcc_wallet_disconnected
         // hooks in CronService::registerCacheInvalidation() for scoring updates.
 
-        // User endorsements endpoint (my endorsements)
-        \BCC\Trust\Core\REST\UserEndorsementsEndpoint::register();
-
         // Read model health monitoring (admin-only)
         \BCC\Trust\Core\REST\ReadModelHealthEndpoint::register();
 
         // V1 contract: rank catalog + viewer's current rank (§4.8)
         \BCC\Trust\Core\REST\RanksEndpoint::register();
-        \BCC\Trust\Core\REST\MeProgressionEndpoint::register();
         // Rank Phase 8: once-only member appeal on a misconduct finding
         // (own finding only; §15.5)
         \BCC\Trust\Core\REST\MeFindingAppealEndpoint::register();
@@ -1520,7 +1516,7 @@ final class Plugin
         // Anonymous, viewer-independent, fail-closed.
         \BCC\Trust\Core\REST\SitemapEndpoint::register();
 
-        // V1 contract: per-user 52-week shift-log activity grid (§4.4)
+        // V1 contract: member profile reads (§4.4)
         \BCC\Trust\Core\REST\UsersEndpoint::register();
 
         // V1 contract: hot feed (§F2 zero-follow fallback) — routes through
@@ -1568,7 +1564,7 @@ final class Plugin
         // (card_kind, reputation_tier, headless route prefix) per §A2.
         \BCC\Trust\Core\REST\CardsSearchEndpoint::register();
 
-        // V1 contract: §I1 notifications. List + unread-count + mark-read.
+        // V1 contract: §I1 notifications. List + mark-read.
         // Backed by peepso_notifications scoped to BCC_NOTIFICATION_MODULE_ID
         // (single-graph rule); writes route through PeepSoNotificationWriter.
         \BCC\Trust\Core\REST\NotificationsEndpoint::register();
@@ -1605,12 +1601,6 @@ final class Plugin
         // Site-wide tour engine — GET/POST /me/tours-seen, the server
         // half of the frontend's localStorage∪server "seen" union.
         \BCC\Trust\Core\REST\MeToursSeenEndpoint::register();
-
-        // V1 contract: §D5 reaction set/remove — POST /reactions and
-        // DELETE /reactions/:feed_id. Routes through PeepSoReactionWriter
-        // (single-graph rule); response shape matches FeedItem.reactions
-        // so the frontend can patch its cache without translation.
-        \BCC\Trust\Core\REST\ReactionsEndpoint::register();
 
         // Stoke — POST/DELETE /feed/{id}/stoke. NOT a reaction-kind
         // write (accumulates, capped, own bcc_trust_stokes table via
@@ -1735,7 +1725,7 @@ final class Plugin
         \BCC\Trust\Core\REST\MessagesEndpoint::register();
 
         // v2 polling-coalesce: one cached payload replaces the two
-        // unread-count polls + the per-thread "did my conversation
+        // former unread-count polls + the per-thread "did my conversation
         // move forward?" 5s poll. See BadgesService for the cache
         // shape; invalidated from NotificationDispatcher::dispatch,
         // NotificationsEndpoint::markRead, MessagesService::sendMessage,
@@ -2805,10 +2795,6 @@ final class Plugin
         // Priority 30 (after activity-stream writers at 10 and the rank
         // evidence subscribers at 20) so the message can reference any
         // state those subscribers wrote first.
-
-        add_action('bcc_reaction_added', function (int $actorId, int $actId, string $kind): void {
-            $this->notificationDispatcher()->onReactionAdded($actorId, $actId, $kind);
-        }, 30, 3);
 
         // Vouch is no longer a post reaction — it relocated to the first-class
         // per-author byline Vouch toggle (full-weight cast() via

@@ -22,7 +22,6 @@
  *     observability hook for §K1 abuse signals later.
  *
  * V1 coverage (§I2 launch checklist):
- *   - bcc_reaction_added         → notify post author
  *   - bcc_review_published       → notify page owner
  *   - bcc_card_watched           → notify followee user
  *   - bcc_rank_awarded           → notify the user (self-notification
@@ -121,60 +120,6 @@ final class NotificationDispatcher
         private readonly CommentRepository $commentRepository,
         private readonly \Closure $canViewActivity,
     ) {
-    }
-
-    // ──────────────────────────────────────────────────────────────────
-    // bcc_reaction_added — a reaction on a post (solid / social kinds)
-    // ──────────────────────────────────────────────────────────────────
-
-    /**
-     * Notify the post author when someone reacts to their post.
-     *
-     * Skips when the actor IS the author (self-reactions don't
-     * generate noise — the user already knows they reacted).
-     *
-     * @param string $kind reaction key — 'solid' (trust grammar) or a
-     *                      social kind. NOTE: `vouch`/`stand_behind` are
-     *                      NOT reactions — they're attestations (a
-     *                      different system, notified separately below).
-     */
-    public function onReactionAdded(int $actorId, int $actId, string $kind): void
-    {
-        if ($actorId <= 0 || $actId <= 0) {
-            return;
-        }
-        try {
-            // F-265: no bell for a reaction on a post (or a comment under a
-            // post) that is deleted or moderation-hidden. Same rule as the
-            // write gate the reaction came through.
-            if (\BCC\Trust\Core\Support\GroupInteractionGate::resolveLiveTarget($actId) === null) {
-                return;
-            }
-
-            $authorId = $this->resolveActAuthor($actId);
-            if ($authorId <= 0 || $authorId === $actorId) {
-                return;
-            }
-
-            $actorHandle = self::resolveHandle($actorId);
-            $verb        = self::reactionVerb($kind);
-            $message     = sprintf('@%s %s your post.', $actorHandle, $verb);
-
-            $this->dispatch(
-                $actorId,
-                $authorId,
-                $message,
-                NotificationType::REACTION,
-                $actId,
-                $actId
-            );
-        } catch (\Throwable $e) {
-            Logger::warning('[NotificationDispatcher] reaction dispatch failed', [
-                'actor_id' => $actorId,
-                'act_id'   => $actId,
-                'error'    => $e->getMessage(),
-            ]);
-        }
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -832,8 +777,8 @@ final class NotificationDispatcher
     }
 
     /**
-     * Dispatch a single mention bell + push. Mirrors onReactionAdded
-     * shape — sync write, self-skip, per-recipient error log. The
+     * Dispatch a single mention bell + push. Mirrors the other single-recipient
+     * dispatchers — sync write, self-skip, per-recipient error log. The
      * shared dispatch() helper applies the bell pref gate; the push
      * dispatcher self-gates on the push pref + 5-min debounce.
      *
@@ -994,8 +939,8 @@ final class NotificationDispatcher
     }
 
     /**
-     * Dispatch a single primary-Hall post bell + push. Mirrors
-     * onReactionAdded shape — self-skip, per-recipient error log,
+     * Dispatch a single primary-Hall post bell + push. Same
+     * shape as the other single-recipient dispatchers — self-skip, per-recipient error log,
      * shared dispatch() helper for bell write, PushDispatcher::enqueue
      * for push.
      *
@@ -2498,15 +2443,6 @@ final class NotificationDispatcher
         return $senderId;
     }
 
-    /**
-     * Look up the post author the activity row points to. Returns 0
-     * when the act / post is missing (deleted post, stale event).
-     */
-    private function resolveActAuthor(int $actId): int
-    {
-        return PeepSoActivityRepository::getAuthorId($actId);
-    }
-
     private static function resolveHandle(int $userId): string
     {
         $handle = (string) get_user_meta($userId, 'bcc_handle', true);
@@ -2526,19 +2462,5 @@ final class NotificationDispatcher
             return '';
         }
         return (string) $post->post_title;
-    }
-
-    /**
-     * Map trust reaction kinds to the verb that reads naturally in
-     * the notification headline. Plain-English first per §N1 — the
-     * user shouldn't have to learn the brand name to understand
-     * what just happened.
-     */
-    private static function reactionVerb(string $kind): string
-    {
-        return match ($kind) {
-            'solid' => 'agreed with',
-            default => 'reacted to',
-        };
     }
 }
