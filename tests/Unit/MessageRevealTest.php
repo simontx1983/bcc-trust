@@ -84,6 +84,7 @@ final class MessageRevealTest extends TestCase
         $post->post_type    = $type;
         $post->post_status  = $status;
         $post->post_content = self::REAL_BODY;
+        $post->post_author  = 11;
         $GLOBALS['__bcc_122_posts'][$id] = $post;
     }
 
@@ -113,7 +114,29 @@ final class MessageRevealTest extends TestCase
 
         $out = self::service()->revealMessageBody(self::VIEWER, self::CONVERSATION, self::MESSAGE);
 
-        $this->assertSame(['id' => self::MESSAGE, 'body' => self::REAL_BODY], $out);
+        $this->assertSame(['id' => self::MESSAGE, 'body' => self::REAL_BODY, 'is_deleted' => false], $out);
+    }
+
+    /** Author 0 is what bcc-core's account eraser leaves. The text is gone from the row as well. */
+    public function testAMessageOfADeletedMemberSaysSo(): void
+    {
+        self::seedHappyPath();
+        $GLOBALS['__bcc_122_posts'][self::MESSAGE]->post_author = 0;
+
+        $this->assertSame(
+            ['id' => self::MESSAGE, 'body' => 'Message deleted', 'is_deleted' => true],
+            self::service()->revealMessageBody(self::VIEWER, self::CONVERSATION, self::MESSAGE)
+        );
+    }
+
+    /** The two plugins are released separately, so this one can run beside an older bcc-core. */
+    public function testABccCoreWithoutTheDeletedPeerReadAnswersNone(): void
+    {
+        $this->assertFalse(method_exists(PeepSoMessageRepository::class, 'conversationsWithDeletedPeerOrUnknown'));
+
+        $read = new \ReflectionMethod(MessagesService::class, 'rootsWithDeletedPeer');
+
+        $this->assertSame([], $read->invoke(null, [self::CONVERSATION]));
     }
 
     /** ⚠ It is the explicit reveal, so the block is irrelevant to it. */
@@ -294,7 +317,7 @@ final class MessageRevealTest extends TestCase
             $svc->revealMessageBody(self::VIEWER, self::CONVERSATION, self::UNDELIVERED_MESSAGE)
         );
         $this->assertSame(
-            ['id' => self::MESSAGE, 'body' => self::REAL_BODY],
+            ['id' => self::MESSAGE, 'body' => self::REAL_BODY, 'is_deleted' => false],
             $svc->revealMessageBody(self::VIEWER, self::CONVERSATION, self::MESSAGE)
         );
     }
