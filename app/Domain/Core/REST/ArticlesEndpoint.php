@@ -58,7 +58,9 @@ final class ArticlesEndpoint
                         'default'           => self::MAX_LIMIT,
                         'minimum'           => 1,
                         'maximum'           => self::MAX_LIMIT,
-                        'sanitize_callback' => 'absint',
+                        // Not absint: it would read -5 as 5. What isn't a
+                        // number becomes 0, which index() refuses.
+                        'sanitize_callback' => static fn (mixed $value): int => is_scalar($value) ? (int) $value : 0,
                     ],
                 ],
             ]

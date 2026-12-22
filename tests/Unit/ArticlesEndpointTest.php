@@ -67,6 +67,28 @@ final class ArticlesEndpointTest extends TestCase
         self::assertSame([[0, null, 20], [0, null, 20]], Plugin::$asked);
     }
 
+    /** WordPress hands the callback what the address says, with two more arguments. */
+    #[DataProvider('limitsAsSent')]
+    public function testTheLimitIsReadAsSent(mixed $sent, int $status): void
+    {
+        require_once __DIR__ . '/../Stubs/route-registration-stubs.php';
+        ArticlesEndpoint::register();
+        $read = $GLOBALS['__bcc_routes'][0]['args']['args']['limit']['sanitize_callback'];
+
+        self::assertSame($status, self::get(['limit' => $read($sent, new \WP_REST_Request([]), 'limit')])->get_status());
+    }
+
+    /** @return iterable<string, array{mixed, int}> */
+    public static function limitsAsSent(): iterable
+    {
+        yield 'five' => ['5', 200];
+        yield 'minus five' => ['-5', 400];
+        yield 'none' => ['0', 400];
+        yield 'too many' => ['21', 400];
+        yield 'a word' => ['many', 400];
+        yield 'a list' => [['5'], 400];
+    }
+
     /** @return iterable<string, array{array<string, mixed>}> */
     public static function refused(): iterable
     {

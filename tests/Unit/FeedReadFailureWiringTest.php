@@ -39,6 +39,7 @@ final class FeedReadFailureWiringTest extends TestCase
 {
     /** file (under app/Domain/Core/REST) => methods that read a feed */
     private const GUARDED = [
+        'ArticlesEndpoint.php'      => ['index'],
         'FeedEndpoint.php'          => ['hot', 'tagFeed', 'feed', 'feedItemByShortcode', 'respondWithFeedItem'],
         'GroupsDetailEndpoint.php'  => ['feed'],
         'PagesEndpoint.php'         => ['feed'],
