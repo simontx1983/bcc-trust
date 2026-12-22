@@ -15,7 +15,7 @@
  * 503 `bcc_unavailable`, never an empty or shorter album.
  *
  * Each photo carries:
- *   - id           → pho_id
+ *   - id           → pho_id, as text (past what a JSON number keeps exact)
  *   - photo_url    → resolved via PhotoRepository::resolvePhotoUrl
  *                    (S3-aware; empty string when V1 can't resolve)
  *   - source_post  → { id, url } for the wp_post the photo was
@@ -179,7 +179,7 @@ final class UserAlbumPhotosEndpoint
         }
 
         return [
-            'id'          => $photoId,
+            'id'          => (string) $photoId,
             'photo_url'   => $url,
             'source_post' => $sourcePost,
         ];
