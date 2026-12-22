@@ -14,7 +14,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * A highlight names only a page its viewer may see.
+ * A highlight names only a page its viewer can open: published, and visible
+ * to them.
  *
  * Runs the real service, PageAccess, PageDiscoveryRepository,
  * ScoreEventRepository and bcc-core's follower, page-owner and page-privacy
@@ -29,6 +30,7 @@ final class HighlightsPageVisibilityTest extends TestCase
     private const OWNER  = 70;
     private const OPEN   = 10;
     private const SECRET = 20;
+    private const OTHER  = 30;
     private const OWN    = 40;
 
     private \BccSecretPageListWpdb $db;
@@ -38,6 +40,8 @@ final class HighlightsPageVisibilityTest extends TestCase
 
     /** @var list<int> page ids with a recent event, newest first */
     private array $events = [];
+
+    private bool $failPublishedRead = false;
 
     protected function setUp(): void
     {
@@ -102,6 +106,40 @@ final class HighlightsPageVisibilityTest extends TestCase
         self::assertSame(['Page 20 received a vouch.'], $this->titles());
     }
 
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function statuses(): iterable
+    {
+        yield 'draft'     => ['draft', 'Page 10 received a vouch.'];
+        yield 'trashed'   => ['trash', 'Page 10 received a vouch.'];
+        yield 'published' => ['publish', 'Page 30 received a vouch.'];
+    }
+
+    #[DataProvider('statuses')]
+    public function testOnlyAPublishedPageIsNamed(string $status, string $title): void
+    {
+        $this->world([self::OTHER, self::OPEN], []);
+        $GLOBALS['__bcc_spl']['posts'][self::OTHER]->post_status = $status;
+
+        self::assertSame([$title], $this->titles());
+    }
+
+    public function testASiteAdminIsNotToldAboutAnUnpublishedPageEither(): void
+    {
+        $GLOBALS['__bcc_profile_access']['is_admin'] = true;
+        $GLOBALS['__bcc_spl']['posts'][self::SECRET]->post_status = 'draft';
+
+        self::assertSame(['Page 10 received a vouch.'], $this->titles());
+    }
+
+    public function testWhenPublicationCannotBeReadThereIsNoHighlight(): void
+    {
+        $this->failPublishedRead = true;
+
+        self::assertSame([], $this->highlights());
+        self::assertSame([], $this->db->ofKind('batch'));
+        self::assertSame([], $this->eventReads());
+    }
+
     public function testTheViewersOwnPageIsStillLeftOut(): void
     {
         $this->world([self::OWN, self::OPEN], []);
@@ -149,11 +187,12 @@ final class HighlightsPageVisibilityTest extends TestCase
         self::assertSame(['Page 1050 received a vouch.'], $this->titles());
     }
 
-    public function testVisiblePagesCostOneReadHoweverManyThereAre(): void
+    public function testVisiblePagesCostOneReadPerCheckHoweverManyThereAre(): void
     {
         $this->world(range(1001, 1300), []);
 
         self::assertSame(['Page 1001 received a vouch.'], $this->titles());
+        self::assertCount(1, $this->publishedReads());
         self::assertCount(1, $this->db->ofKind('batch'));
         self::assertSame([], $this->db->ofKind('single'));
         self::assertSame([], $this->memberChecks());
@@ -196,6 +235,12 @@ final class HighlightsPageVisibilityTest extends TestCase
         return array_values(array_filter($this->db->queries, static fn (string $sql): bool => str_contains($sql, 'se.page_id IN (')));
     }
 
+    /** @return list<string> */
+    private function publishedReads(): array
+    {
+        return array_values(array_filter($this->db->queries, static fn (string $sql): bool => str_contains($sql, "post_status = 'publish'")));
+    }
+
     /** @return list<string> the per-page member checks, not the page-owner reads */
     private function memberChecks(): array
     {
@@ -213,6 +258,22 @@ final class HighlightsPageVisibilityTest extends TestCase
             foreach (explode(',', $m[1]) as $userId) {
                 foreach ($this->owned[(int) $userId] ?? [] as $pageId) {
                     $rows[] = ['page_id' => (string) $pageId]; // read as ARRAY_A
+                }
+            }
+
+            return $rows;
+        }
+        if (preg_match("/WHERE ID IN \(([\d,]+)\)\s+AND post_type = 'peepso-page'\s+AND post_status = 'publish'/", $sql, $m) === 1) {
+            if ($this->failPublishedRead) {
+                $this->db->last_error = 'MySQL server has gone away';
+
+                return [];
+            }
+            $rows = [];
+            foreach (array_map('intval', explode(',', $m[1])) as $pageId) {
+                $post = $GLOBALS['__bcc_spl']['posts'][$pageId] ?? null;
+                if ($post?->post_status === 'publish') {
+                    $rows[] = (object) ['ID' => (string) $pageId, 'post_title' => $post->post_title, 'post_name' => $post->post_name];
                 }
             }
 

@@ -423,8 +423,8 @@ final class HighlightsService
      * before the events query. Those movements go to POSITIVE slot
      * ("your work got endorsed", "your dispute resolved"), not here.
      *
-     * Visibility: only pages the viewer may see go on to the events query
-     * ({@see pagesVisibleTo()}), so a highlight never names another one.
+     * Visibility: only pages the viewer can open go on to the events query
+     * ({@see pagesViewerCanOpen()}), so a highlight never names another one.
      *
      * Priority ladder (highest first) — civic + accountability bias:
      *   1. Tier change (any direction)   — rarest, most consequential.
@@ -447,7 +447,7 @@ final class HighlightsService
      * fresh event row to appear.
      *
      * Returns null when (a) the viewer follows nobody, (b) followed
-     * users own no pages the viewer may see, (c) no civic-significant
+     * users own no pages the viewer can open, (c) no civic-significant
      * event landed in the 24h window, or (d) the repo dep is missing
      * (legacy bare-construct).
      *
@@ -502,7 +502,7 @@ final class HighlightsService
             }
         }
 
-        $pageIds = self::pagesVisibleTo($pageIds, $viewerId);
+        $pageIds = self::pagesViewerCanOpen($pageIds, $viewerId);
         if ($pageIds === []) {
             return null;
         }
@@ -571,19 +571,22 @@ final class HighlightsService
     }
 
     /**
-     * Of $pageIds, the ones the viewer may see. PageAccess::visibleAmong()
-     * decides; this only bounds what it may cost on a list this long.
+     * Of $pageIds, the ones the viewer can open: published, and visible to
+     * them. PageAccess::visibleAmong() decides the second; this only bounds
+     * what it may cost on a list this long.
      *
-     * One read finds the restricted pages, or every page when it fails. Each
-     * of those may need its own check, so more than
-     * PageAccess::HIDDEN_LIST_CAP are left out unchecked, for admins too: a
-     * missing highlight does no harm, a wrongly named page does.
+     * One read each finds the published pages (none when it fails) and the
+     * restricted ones among them (all when it fails). Each restricted page
+     * may need its own check, so more than PageAccess::HIDDEN_LIST_CAP are
+     * left out unchecked, for admins too: a missing highlight does no harm,
+     * a wrongly named page does.
      *
      * @param list<int> $pageIds
      * @return list<int>
      */
-    private static function pagesVisibleTo(array $pageIds, int $viewerId): array
+    private static function pagesViewerCanOpen(array $pageIds, int $viewerId): array
     {
+        $pageIds    = array_keys(PageDiscoveryRepository::findPublishedByIds($pageIds));
         $restricted = PageDiscoveryRepository::findSecretOrUnknownIds($pageIds);
         if ($restricted === []) {
             return $pageIds;
