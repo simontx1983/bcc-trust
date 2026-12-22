@@ -9,6 +9,7 @@ use BCC\Trust\Core\Repositories\PhotoAltRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Services\Feed\PhotoBodyHydrator;
 use BCC\Trust\Core\Services\StoredPictureRemovalService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
@@ -52,6 +53,8 @@ final class StoredPictureRemovalTest extends TestCase
             'posts' => [], 'meta' => [], 'files' => [], 'photos' => [], 'alts' => [],
             'deleted' => [], 'fail' => [], 'logs' => [], 'logo_attachments' => [],
         ];
+        // PhotoBodyHydrator cleans the caption with the real bcc-core class.
+        require_once CoreSibling::require('src/Feed/ActivityFeedService.php');
         require_once __DIR__ . '/../Stubs/stored-picture-removal-stubs.php';
         // The stub file ran once per process: reset the wpdb error flag it carries.
         $GLOBALS['wpdb']->last_error = '';
