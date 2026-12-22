@@ -5,7 +5,12 @@
  *
  * The one definition of "restricted" (§11), used by the profile Blog tab,
  * which replaces its group gate with this list once a blog post can live
- * inside a group.
+ * inside a group, and by the photo albums, which follow the tab's rule.
+ *
+ * ⚠ Membership here is the RANKED status, as in the "My Groups" feed:
+ * getActiveMemberGroupIdsOrFail(), never getUserMemberGroupIds(). A pair can
+ * carry a stale duplicate row (F-354), so a member row alone proves nothing;
+ * only published groups count; and a failed read is null, not "no groups".
  *
  *   forViewerOrNull()       — the restricted set, or NULL when it cannot be
  *                             proven complete: the caller uses it as its
@@ -33,15 +38,14 @@ if (!defined('ABSPATH')) {
 final class RestrictedGroups
 {
     /**
-     * Membership-lookup bound.
+     * Membership-lookup bound: the most bcc-core's ranked read answers.
      *
      * ⚠ A viewer in more than this many groups gets a truncated
      * membership list, so groups they really belong to stay on the
      * restricted list and their own group content is hidden from them.
-     * That direction is SAFE (it hides more, never less) and is
-     * unreachable in practice, so it is recorded rather than fixed.
+     * That direction is SAFE: it hides more, never less.
      */
-    private const MEMBER_GROUPS_LOOKUP = 1000;
+    private const MEMBER_GROUPS_LOOKUP = 200;
 
     /**
      * The bound to ask the non-open lookup for.
@@ -55,8 +59,9 @@ final class RestrictedGroups
 
     /**
      * The groups the viewer may not see, or NULL when the non-open set may
-     * be incomplete. Every non-open group, minus the ones they are a member
-     * of; an anonymous viewer (id <= 0) is restricted from all of them. An
+     * be incomplete or the viewer's memberships could not be read. Every
+     * non-open group, minus the published ones they are a member of; an
+     * anonymous viewer (id <= 0) is restricted from all of them. An
      * unpublished (archived) Hall stays restricted for its members too.
      *
      * For a caller that replaces a visibility gate with this list — the
@@ -88,7 +93,10 @@ final class RestrictedGroups
         if ($viewerId <= 0) {
             return $nonOpen;
         }
-        $myGroups = PeepSoGroupRepository::getUserMemberGroupIds($viewerId, self::MEMBER_GROUPS_LOOKUP);
+        $myGroups = PeepSoGroupRepository::getActiveMemberGroupIdsOrFail($viewerId, self::MEMBER_GROUPS_LOOKUP);
+        if ($myGroups === null) {
+            return null;
+        }
         if ($myGroups === []) {
             return $nonOpen;
         }
@@ -115,10 +123,10 @@ final class RestrictedGroups
      * a member reads every visibility, while a non-member of a group they
      * can merely SEE reads only public_group / public_all.
      *
-     * ⚠ Truncation here is SAFE in a way it is not for the deny list. A
-     * short membership list makes the viewer look like a non-member of
-     * some group, which shows LESS, so the lenient lookup is the right
-     * one and its bound is not a correctness problem.
+     * ⚠ A short list is SAFE here in a way it is not for the deny list: it
+     * makes the viewer look like a non-member of some group, which shows
+     * LESS. So a read that did not run answers [], and the bound is not a
+     * correctness problem.
      *
      * @return list<int>
      */
@@ -128,6 +136,6 @@ final class RestrictedGroups
             return [];
         }
 
-        return PeepSoGroupRepository::getUserMemberGroupIds($viewerId, self::MEMBER_GROUPS_LOOKUP);
+        return PeepSoGroupRepository::getActiveMemberGroupIdsOrFail($viewerId, self::MEMBER_GROUPS_LOOKUP) ?? [];
     }
 }

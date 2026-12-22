@@ -10,6 +10,7 @@ use BCC\Trust\Core\Services\Feed\ViewerExclusions;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -40,8 +41,7 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
             'feed'    => [(object) ['act_id' => 1, 'act_external_id' => 70, 'act_time' => '2026-01-01 00:00:00']],
             'blocks'  => [],
             'nonOpen' => [900],
-            'active'  => [],
-            'claimed' => [],
+            'members' => [[]],
         ];
     }
 
@@ -71,9 +71,19 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         $this->sources();
     }
 
-    public function testUnreadableMembershipsThrow(): void
+    /** @return iterable<string, array{0: list<list<int>|null>}> */
+    public static function unreadableMemberships(): iterable
     {
-        $GLOBALS['__album_reads']['active'] = null;
+        yield 'every read'                => [[null]];
+        yield 'the restricted list alone' => [[null, []]];
+        yield 'its own read alone'        => [[[], null, []]];
+    }
+
+    /** @param list<list<int>|null> $answers */
+    #[DataProvider('unreadableMemberships')]
+    public function testUnreadableMembershipsThrow(array $answers): void
+    {
+        $GLOBALS['__album_reads']['members'] = $answers;
         $this->expectException(ActivityReadFailedException::class);
         $this->sources();
     }
@@ -85,28 +95,26 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         $this->sources();
     }
 
-    /** The plain list answers [] on a failed read; a group the ranked list proves gives it away. */
-    public function testAPlainMembershipListThatMissesAProvenGroupThrows(): void
+    /** The member list answers [] on a failed read; a group the album's own read proves gives it away. */
+    public function testAMemberListThatMissesAProvenGroupThrows(): void
     {
-        $GLOBALS['__album_reads']['active']  = [7];
-        $GLOBALS['__album_reads']['claimed'] = [];
+        $GLOBALS['__album_reads']['members'] = [[7], [7], null];
         $this->expectException(ActivityReadFailedException::class);
         $this->sources();
     }
 
-    /** The restricted list still holds a group the viewer is proven to be in: its own membership read did not run. */
+    /** The restricted list still holds a group the viewer is proven to be in: the two reads disagree. */
     public function testARestrictedListThatHoldsAProvenGroupThrows(): void
     {
-        $GLOBALS['__album_reads']['active']  = [900];
-        $GLOBALS['__album_reads']['claimed'] = [[], [900]];
+        $GLOBALS['__album_reads']['members'] = [[], [900]];
         $this->expectException(ActivityReadFailedException::class);
         $this->sources();
     }
 
-    /** A non-open group the ranked list does not prove is restricted, whatever the plain list said each time. */
-    public function testANonOpenGroupIsLiftedByTheRankedMembershipOnly(): void
+    /** A non-open group the album's own read does not prove is restricted, whatever the read before it said. */
+    public function testANonOpenGroupTheLaterReadDoesNotProveIsRestricted(): void
     {
-        $GLOBALS['__album_reads']['claimed'] = [[900], []];
+        $GLOBALS['__album_reads']['members'] = [[900], []];
         $GLOBALS['wpdb'] = new class {
             public string $posts = 'wp_posts';
             public string $postmeta = 'wp_postmeta';
@@ -130,11 +138,10 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         self::assertSame([[900], 'viewer_access', []], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));
     }
 
-    /** A group only the plain list names is not a group the viewer is in. */
-    public function testAGroupTheRankedMembershipRefusesStaysRestricted(): void
+    /** A group only the member list names is not a group the viewer is in. */
+    public function testAGroupOnlyTheMemberListNamesStaysRestricted(): void
     {
-        $GLOBALS['__album_reads']['active']  = [7];
-        $GLOBALS['__album_reads']['claimed'] = [7, 8];
+        $GLOBALS['__album_reads']['members'] = [[7], [7], [7, 8]];
         $this->sources();
 
         self::assertSame([[900, 8], 'viewer_access', [7]], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));

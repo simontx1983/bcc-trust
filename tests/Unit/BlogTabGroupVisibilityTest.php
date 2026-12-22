@@ -194,6 +194,39 @@ final class BlogTabGroupVisibilityTest extends TestCase
     }
 
     /**
+     * Membership is the RANKED status: a member row that another row of the
+     * same pair overrules lifts nothing and is no membership.
+     */
+    public function testAStaleMemberRowIsNoMembership(): void
+    {
+        $this->session(self::VISITOR);
+        PeepSoGroupRepository::$strictNonOpen    = [3, 4];
+        PeepSoGroupRepository::$memberships      = [4];
+        PeepSoGroupRepository::$staleMemberships = [3, 8];
+
+        $this->service()->getUserBlog(self::OWNER, self::VISITOR);
+
+        $call = $this->lastCall();
+        self::assertSame([3], $call['restrictedGroupIds']);
+        self::assertSame([4], $call['viewerMemberGroupIds'], 'the open group (8) is no membership either');
+    }
+
+    /** Unreadable memberships: null and no mode, like an unproven group list. */
+    public function testUnreadableMembershipsSendNullAndNoModeSoTheGateStays(): void
+    {
+        $this->session(self::VISITOR);
+        PeepSoGroupRepository::$strictNonOpen = [3];
+        PeepSoGroupRepository::$memberships   = null;
+
+        $this->service()->getUserBlog(self::OWNER, self::VISITOR);
+
+        $call = $this->lastCall();
+        self::assertNull($call['restrictedGroupIds']);
+        self::assertNull($call['groupGateMode']);
+        self::assertNull($call['viewerMemberGroupIds']);
+    }
+
+    /**
      * Topic Halls 3b (F-597): an archived Hall's group-blog posts stay off the
      * Blog tab for its own members too. Membership lifts the closed group (4),
      * never the archived Hall (5).

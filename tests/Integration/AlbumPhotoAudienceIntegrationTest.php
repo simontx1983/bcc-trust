@@ -369,7 +369,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
             'the feed read'          => [self::FEED_READ],
             'the exact block read'   => ['/WHERE \(blk_user_id = \d+ AND blk_blocked_id IN/'],
             'the ranked memberships' => ['/GROUP BY gm\.gm_group_id/'],
-            'the plain memberships'  => ['/WHERE gm_user_id     = \d+\s+AND gm_user_status LIKE .*\s+ORDER BY gm_joined/'],
+            'the ranked statuses'    => ['/SELECT gm_group_id, gm_user_status\s+FROM/'],
             'the non-open groups'    => ['/peepso_group_privacy/'],
             'the photo rows'         => ['/FROM wp_peepso_photos\s+WHERE .*pho_post_id IN/s'],
         ];
@@ -387,9 +387,6 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
 
         foreach (['photos' => $this->photosResponse(...), 'albums' => $this->albumsResponse(...)] as $route => $call) {
             foreach (['failQueriesMatching' => 'injectedFailures', 'failSilentlyMatching' => 'silentFailures'] as $mode => $hits) {
-                if ($mode === 'failSilentlyMatching' && str_contains($statement, 'gm_joined')) {
-                    continue; // read with get_col(), which the harness fails only with a driver error
-                }
                 $wpdb->clearFaultInjection();
                 $wpdb->{$mode} = $statement;
                 $GLOBALS['__bcc_test_object_cache'] = [];
