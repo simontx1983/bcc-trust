@@ -12,6 +12,7 @@
 
 namespace BCC\Trust\Core\Services\Feed;
 
+use BCC\Core\Feed\ActivityFeedService;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Repositories\PhotoAltRepository;
 
@@ -92,6 +93,14 @@ final class PhotoBodyHydrator
      * docblock) so the field is never NULL on the DB side. We collapse
      * a whitespace-only post_content back to null at this layer so
      * the frontend treats photo-only posts as caption-less.
+     *
+     * PeepSo stores a web address as an `<a>` element and a typed `<` as an
+     * entity, so the stored value goes through the same bcc-core clean-up a
+     * status post's text does.
+     *
+     * ⚠ The result is PLAIN TEXT, not HTML, and may contain a literal `<`.
+     * Every reader must keep treating it as text and never print it as
+     * markup. Mention ranges are computed later, from this returned text.
      */
     public static function resolvePhotoCaption(int $postId): ?string
     {
@@ -102,7 +111,7 @@ final class PhotoBodyHydrator
         if (!($post instanceof \WP_Post)) {
             return null;
         }
-        $caption = trim((string) $post->post_content);
+        $caption = trim(ActivityFeedService::plainTextFromStoredContent((string) $post->post_content));
         return $caption === '' ? null : $caption;
     }
 }

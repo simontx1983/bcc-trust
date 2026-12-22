@@ -237,10 +237,9 @@ final class StargazeFanOutRemovedTest extends TestCase
         $endpoint = new CreatorGalleryEndpoint();
         $response = $endpoint->handle(new \WP_REST_Request(['slug' => 'a-creator', 'page' => 1]));
 
-        // The endpoint may legitimately 404 in this stub world (resolving a
-        // WP post is out of scope); what matters is that NOTHING was
-        // scheduled and NOTHING was contacted on the way to that answer.
-        self::assertInstanceOf(\WP_REST_Response::class, $response);
+        // 200: the stale row was served, so the path that could dispatch ran.
+        // NOTHING was scheduled and NOTHING was contacted on the way.
+        self::assertSame(200, $response->get_status());
         self::assertSame([], \BccFanOutWorld::$scheduled, 'an anonymous GET must schedule no background work');
         self::assertSame([], \BccFanOutWorld::$http, 'and must contact nobody');
         self::assertSame([], \BccFanOutWorld::$fetchCollectionsCalls);
