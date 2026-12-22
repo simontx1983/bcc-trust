@@ -400,6 +400,29 @@ final class PolkadotAssetHubWalkTest extends TestCase
         }
     }
 
+    /**
+     * `retired` is passed on for the writer to weigh against the index, never
+     * as a status; only a not-elected answer asks to clear the old figures.
+     */
+    public function testRetiredIsPassedOnAndOnlyANotElectedAnswerClearsFigures(): void
+    {
+        $sent = [];
+        foreach (['active', 'waiting', 'inactive', 'retired', '', 'Retired', 'chilled'] as $status) {
+            $sent[$status] = array_intersect_key(self::single($status), ['status' => 1, 'retired' => 1, 'clear' => 1]);
+        }
+        $figures = ['total_stake', 'self_stake', 'commission_rate'];
+
+        self::assertSame([
+            'active'   => ['status' => 'active'],
+            'waiting'  => ['status' => 'inactive', 'clear' => $figures],
+            'inactive' => ['status' => 'inactive', 'clear' => $figures],
+            'retired'  => ['retired' => true],
+            ''         => [],
+            'Retired'  => [],
+            'chilled'  => [],
+        ], $sent);
+    }
+
     /** The list walk still carries the amounts and the rank, from the list. */
     public function testTheListStillCarriesTheAmounts(): void
     {

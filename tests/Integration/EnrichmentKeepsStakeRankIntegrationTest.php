@@ -210,6 +210,48 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
         self::assertSame(0.07, ValidatorSignalsComposer::compose((object) ((array) $row() + ['chain_slug' => 'rankfix-fee']))['commission_rate']);
     }
 
+    /** @return iterable<string, array{int, int, string}> blocks made, blocks due, the figure they store */
+    public static function earlierEpochs(): iterable
+    {
+        yield 'missed every block' => [0, 40, '0.00'];
+        yield 'made every block'   => [40, 40, '100.00'];
+    }
+
+    /** NEAR: once an epoch gives a validator no block to make, the figure of an earlier one goes. */
+    #[DataProvider('earlierEpochs')]
+    public function testAnEpochWithNoBlockDueEmptiesTheStoredUptime(int $made, int $due, string $stored): void
+    {
+        global $wpdb;
+        $chains = \BCC\Core\DB\DB::table('chains');
+        self::assertNotFalse($wpdb->insert($chains, [
+            'slug' => self::SLUG_PREFIX . 'idle', 'name' => 'Rank Fix idle', 'chain_type' => 'near',
+            'rpc_url' => 'https://rankfix-idle.example.test', 'is_active' => 1,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        $chainId = (int) $wpdb->insert_id;
+        update_option('bcc_onchain_last_success_' . $chainId, time());
+        $chain = \BCC\Trust\Onchain\Repositories\ChainRepository::getById($chainId);
+        self::assertNotNull($chain);
+        $fetcher = FetcherFactory::make_for_chain($chain);
+        $table   = ValidatorRepository::table();
+        $row     = static fn (): object => $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE chain_id = %d", $chainId));
+
+        // An epoch: the index reads the whole list, then the hourly read writes the figure.
+        $epoch = static function (int $made, int $due) use ($fetcher, $row): void {
+            $GLOBALS['__s2_wire'] = [['', (string) json_encode(['jsonrpc' => '2.0', 'id' => 'bcc', 'result' => [
+                'current_validators' => [['account_id' => 'rankfix-idle.poolv1.near', 'stake' => '1000000000000000000000000', 'num_produced_blocks' => $made, 'num_expected_blocks' => $due]],
+            ]])]];
+            ValidatorRepository::bulkUpsert($fetcher->fetch_all_validators(), 3600);
+            self::assertTrue((new \ReflectionMethod(EnrichmentScheduler::class, 'enrichRow'))->invoke(null, $row()));
+        };
+
+        $epoch($made, $due);
+        self::assertSame($stored, $row()->uptime_30d);
+
+        $epoch(0, 0);
+        self::assertNull($row()->uptime_30d, 'nothing was due, so there is no figure');
+        self::assertSame('active', $row()->status);
+    }
+
     /**
      * With one fee read in a run, a pool that answers but cannot be read takes
      * its turn and then goes to the back, so the next run reaches the other one.
