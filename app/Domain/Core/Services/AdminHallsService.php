@@ -565,8 +565,8 @@ final class AdminHallsService
 
     /**
      * The admin view of each Hall, in the order given, in any post status.
-     * Six bounded reads for the whole list; a Hall that no longer exists is
-     * left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
+     * Seven bounded reads for the whole list, three of them for the owners;
+     * a Hall that no longer exists is left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
      * then only the description is editable; an owner that could not be read
      * is `unknown`, never `none`. Null when the status read
      * cannot be verified: `archived` is never a guess.
