@@ -113,6 +113,29 @@ final class NearFetcherSnapshotTest extends TestCase
         self::assertNull($uptime['none'], 'nothing due is no figure, not 0');
     }
 
+    /** Nothing due clears the figure of an earlier epoch; a count that is not there says nothing. */
+    public function testOnlyACountOfZeroExpectedBlocksClearsTheStoredUptime(): void
+    {
+        $rows = [];
+        foreach (['none-due' => [0, 0], 'missed-all' => [0, 40], 'signed-all' => [40, 40], 'null-count' => [0, null], 'text-count' => [0, '']] as $name => [$made, $due]) {
+            $rows[] = ['account_id' => $name, 'num_produced_blocks' => $made, 'num_expected_blocks' => $due] + self::validator($name);
+        }
+        $bare = self::validator('no-count');
+        unset($bare['num_expected_blocks']);
+        $rows[] = $bare;
+        \BccWire::$always = self::snapshot($rows);
+
+        $clears = [];
+        foreach (self::fetcher()->fetch_all_validators() as $row) {
+            if (array_key_exists('uptime_clear', $row)) {
+                $clears[$row['operator_address']] = $row['uptime_clear'];
+            }
+        }
+
+        self::assertSame(['none-due' => true], $clears);
+        self::assertTrue(self::fetcher()->enrich_validator('none-due')['uptime_clear'], 'the hourly read, which writes the figure, carries it too');
+    }
+
     public function testSnapshotIsScopedToBothChainAndConfiguredEndpoint(): void
     {
         \BccWire::$always = self::snapshot([self::validator('alpha.poolv1.near')]);

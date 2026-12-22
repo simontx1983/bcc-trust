@@ -296,7 +296,7 @@ class NearFetcher implements FetcherInterface
         $moniker = $accountId;
         $moniker = preg_replace('/\.pool(v1)?\.near$/', '', $moniker);
 
-        return [
+        $mapped = [
             'operator_address'  => $accountId,
             'chain_id'          => (int) $this->chain->id,
             'moniker'           => $moniker,
@@ -311,6 +311,16 @@ class NearFetcher implements FetcherInterface
             'jailed_count'      => 0,
             'voting_power_rank' => $rank + 1,
         ];
+
+        // The chain says no block is due this epoch: there is nothing to
+        // measure, so the figure of an earlier epoch is cleared, not kept
+        // (ValidatorRepository::uptimeColumns()). A missing or unreadable
+        // count says nothing, and clears nothing.
+        if (($v['num_expected_blocks'] ?? null) === 0) {
+            $mapped['uptime_clear'] = true;
+        }
+
+        return $mapped;
     }
 
     /**

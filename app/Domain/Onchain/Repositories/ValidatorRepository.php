@@ -4,6 +4,7 @@ namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Core\DB\DB;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -198,6 +199,28 @@ final class ValidatorRepository
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
                  identity, logo_url, logo_source_ref, logo_checked_at';
+
+    /** The figures a fetcher may ask to have cleared (see clearedColumns()). */
+    private const CLEARABLE = ['total_stake', 'self_stake', 'commission_rate'];
+
+    /**
+     * What a row loses when its validator has left the chain's list. The rank,
+     * stake, delegator and uptime figures go with the status: the index writes
+     * them only on rows it returns, so on these rows they are as old as the
+     * status, and a kept rank collides with the validator that holds it now.
+     * The delegator count's and uptime's read clocks go too, so a returning
+     * validator is read again at once.
+     */
+    private const RETIRED_SET = "status = 'inactive',
+                    voting_power_rank = NULL,
+                    total_stake = NULL,
+                    self_stake = NULL,
+                    delegator_count = NULL,
+                    delegator_count_at = NULL,
+                    uptime_30d = NULL,
+                    uptime_at = NULL,
+                    uptime_window_blocks = NULL,
+                    uptime_missed_blocks = NULL";
 
     /** A chain's read queue takes one wallet-linked row for this many others. */
     private const LINKED_EVERY = 4;
@@ -765,6 +788,10 @@ final class ValidatorRepository
             $row[$col] = $val;
             $format[]  = '%s';
         }
+        foreach (self::clearedColumns($data) as $col) {
+            $row[$col] = null;
+            $format[]  = '%f';
+        }
 
         if ($existing !== null) {
             if ($wpdb->update($table, $row, ['id' => $existing], $format, ['%d']) === false) {
@@ -788,7 +815,12 @@ final class ValidatorRepository
      * wallet-linked and bulk-indexed (NULL wallet_link_id) rows.
      *
      * Only updates columns that have non-null values in $data,
-     * preserving existing data for fields the fetcher didn't return.
+     * preserving existing data for fields the fetcher didn't return, except
+     * the ones it asks to clear (clearedColumns(), uptimeColumns()).
+     *
+     * `retired` = the provider says this is no longer a validator. One answer
+     * is not enough to take a validator off, so it counts only together with
+     * the index: see retireOneUnlisted().
      */
     /** @param array<string, mixed> $data */
     public static function enrichByOperator(array $data, int $ttlSeconds = HOUR_IN_SECONDS): bool
@@ -835,6 +867,9 @@ final class ValidatorRepository
             $sets[]   = "{$col} = %s";
             $params[] = $val;
         }
+        foreach (self::clearedColumns($data) as $col) {
+            $sets[] = "{$col} = NULL";
+        }
 
         if (empty($sets)) {
             return false;
@@ -875,7 +910,80 @@ final class ValidatorRepository
              . " WHERE chain_id = %d AND operator_address = %s";
 
         $result = $wpdb->query($wpdb->prepare($sql, ...$params));
-        return $result !== false;
+        if ($result === false) {
+            return false;
+        }
+
+        return ($data['retired'] ?? false) !== true
+            || self::retireOneUnlisted((int) $data['chain_id'], (string) $data['operator_address']);
+    }
+
+    /**
+     * Retire one validator its provider calls retired, but only when the
+     * chain's last clean index runs left it out as well (the rule that makes
+     * its page read `unknown`, {@see ValidatorStatusProjection::unseenCutoff()}).
+     *
+     * ⚠ THE LIST CONDITION IS IN THE WRITE, NOT CHECKED BEFORE IT. The hourly
+     * reads and the index run can overlap, so a row the index has just returned
+     * must be out of reach at the moment of writing. A chain without enough
+     * recorded clean runs judges nobody.
+     *
+     * @return bool false when the write failed; a row left alone is true
+     */
+    private static function retireOneUnlisted(int $chainId, string $operatorAddress): bool
+    {
+        $cutoff = ValidatorStatusProjection::unseenCutoff($chainId);
+        if ($cutoff === null) {
+            return true;
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET " . self::RETIRED_SET . self::retiredCommissionSet($chainId) . "
+              WHERE chain_id = %d
+                AND operator_address = %s
+                AND status <> 'jailed'
+                AND (last_indexed_at IS NULL OR last_indexed_at < %s)",
+            $chainId,
+            $operatorAddress,
+            $cutoff
+        )) !== false;
+    }
+
+    /**
+     * On Polkadot a retired row's commission goes with its stake: no later read
+     * brings one, so the old one would stand as current for good. Other chains
+     * keep theirs.
+     */
+    private static function retiredCommissionSet(int $chainId): string
+    {
+        $chain = ChainRepository::getById($chainId);
+
+        return $chain !== null && $chain->chain_type === 'polkadot' ? ', commission_rate = NULL' : '';
+    }
+
+    /**
+     * The columns the fetcher asks to have emptied (`clear`): it learned that
+     * the stored figure no longer holds. A column it sends a value for is
+     * written, not emptied. A null value alone never clears: it means "not read".
+     *
+     * @param array<string, mixed> $data
+     * @return list<string>
+     */
+    private static function clearedColumns(array $data): array
+    {
+        $clear = $data['clear'] ?? [];
+        if (!is_array($clear)) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            self::CLEARABLE,
+            static fn (string $col): bool => in_array($col, $clear, true) && !isset($data[$col])
+        ));
     }
 
     /**
@@ -1038,12 +1146,9 @@ final class ValidatorRepository
      * ⚠ CALL ONLY AFTER A COMPLETE RUN HAS BEEN RECORDED. A failed, empty or
      * partial read says nothing about who has left.
      *
-     * The rank, stake, delegator and uptime figures go with the status: the
-     * index writes them only on rows it returns, so on these rows they are as
-     * old as the status, and a kept rank collides with the validator that
-     * holds it now. The delegator count's and uptime's read clocks go too, so
-     * a returning validator is read again at once. A validator that returns is written
-     * back by the next index run. `fetched_at` is left alone: nothing was read.
+     * The figures go with the status (RETIRED_SET). A validator that returns is
+     * written back by the next index run. `fetched_at` is left alone: nothing
+     * was read.
      *
      * @return int|null rows changed; null when the write failed
      */
@@ -1058,16 +1163,7 @@ final class ValidatorRepository
 
         $changed = $wpdb->query($wpdb->prepare(
             "UPDATE {$table}
-                SET status = 'inactive',
-                    voting_power_rank = NULL,
-                    total_stake = NULL,
-                    self_stake = NULL,
-                    delegator_count = NULL,
-                    delegator_count_at = NULL,
-                    uptime_30d = NULL,
-                    uptime_at = NULL,
-                    uptime_window_blocks = NULL,
-                    uptime_missed_blocks = NULL
+                SET " . self::RETIRED_SET . self::retiredCommissionSet($chainId) . "
               WHERE chain_id = %d
                 AND status = 'active'
                 AND (last_indexed_at IS NULL OR last_indexed_at < %s)

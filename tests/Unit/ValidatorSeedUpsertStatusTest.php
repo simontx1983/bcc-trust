@@ -130,6 +130,28 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame('%d', self::formats($write)['jailed_count'], 'the columns after status keep their formats');
         }
 
+        /** A figure the fetch sends is written, not emptied, and each column keeps one format. */
+        public function testClearedFiguresAreWrittenAsNullBesideTheirFormats(): void
+        {
+            $GLOBALS['wpdb']->existing = (object) ['id' => '7', 'live_link_id' => '11'];
+
+            ValidatorRepository::upsert(
+                self::seed('inactive') + ['clear' => ['total_stake', 'self_stake', 'commission_rate', 'operator_address']],
+                11,
+                3600
+            );
+
+            $write   = $GLOBALS['wpdb']->updates[0];
+            $formats = self::formats($write);
+            foreach (['total_stake', 'self_stake'] as $col) {
+                self::assertArrayHasKey($col, $write['data']);
+                self::assertNull($write['data'][$col]);
+                self::assertSame('%f', $formats[$col]);
+            }
+            self::assertSame(3.0, $write['data']['commission_rate']);
+            self::assertNotNull($write['data']['operator_address'], 'only the figures can be cleared');
+        }
+
         public function testANewRowWithoutAStatusStartsAtUnknown(): void
         {
             self::assertSame(42, ValidatorRepository::upsert(self::seed(), 11, 3600));
