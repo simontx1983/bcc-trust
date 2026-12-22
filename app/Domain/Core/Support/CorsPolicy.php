@@ -309,7 +309,7 @@ final class CorsPolicy
     /**
      * The path and query of a request URI, read the way WordPress's
      * `wp_parse_url()` reads them. PHP's own `parse_url()` refuses some
-     * valid relative URIs (a `:80` in the query, for one), so a stand-in
+     * valid relative URIs (a path that ends in `:80`, for one), so a stand-in
      * scheme and host go in front first, exactly as WordPress does.
      *
      * @return array{path?: string, query?: string}

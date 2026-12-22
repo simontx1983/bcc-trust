@@ -69,8 +69,11 @@ if (!defined('ABSPATH')) {
         if (!is_file($support . 'CorsPolicy.php') || !is_file($support . 'FrontendOrigin.php')) {
             return;
         }
-        require_once $support . 'FrontendOrigin.php';
-        require_once $support . 'CorsPolicy.php';
+        // `include`, not `require`: a file that disappears after the check
+        // above then ends in the catch below. A failed `require` cannot be
+        // caught.
+        include_once $support . 'FrontendOrigin.php';
+        include_once $support . 'CorsPolicy.php';
 
         // `wp-json` is WordPress's default REST prefix, which this site
         // keeps. rest_get_url_prefix() does not exist yet. A site that

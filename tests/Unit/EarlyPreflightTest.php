@@ -191,6 +191,7 @@ final class EarlyPreflightTest extends TestCase
             '/wp-json/bcc/v1/users'                      => true,
             '/wp-json/bcc/v1/users/?page=2&at=10:80'     => true,
             '/wp-json/bcc-trust/v1/example'              => true,
+            '/wp-json/bcc/v1/item/x:80'                  => true, // plain parse_url() refuses this one
             '/wp-json/wp/v2/types'                       => true,
             '/site/wp-json/bcc/v1/users'                 => true,
             '/?rest_route=/bcc/v1/users'                 => true,
