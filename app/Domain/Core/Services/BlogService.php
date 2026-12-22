@@ -268,7 +268,8 @@ final class BlogService
 
     /**
      * The blog tab's own read: $authorId's articles that $readerId may read
-     * there, newest first. NULL when no numeric blog module is registered.
+     * there, newest first. NULL when no numeric blog module is registered,
+     * or when $provenGroupsOnly is set and the restricted groups are unknown.
      *
      * One read for both askers, so they cannot disagree: the tab
      * ({@see getUserBlog()}) and the article's own page
@@ -281,6 +282,10 @@ final class BlogService
      * @param bool|null $readerIsExempt the admin exemption; null = the
      *        signed-in user's. FALSE when asking about a signed-out reader,
      *        or an admin's request would answer as the admin.
+     * @param bool $provenGroupsOnly the tab falls back to the global feed's
+     *        gate when it cannot tell which groups are restricted; TRUE
+     *        refuses instead. That gate admits a closed group's `public_all`
+     *        article, which the article's own page shows as a summary.
      * @return list<ActivityRow>|null
      * @throws \BCC\Core\Contracts\ActivityReadFailedException when the read did not run
      */
@@ -290,7 +295,8 @@ final class BlogService
         ?bool $readerIsExempt,
         ?string $cursorTime,
         ?int $cursorActId,
-        int $limit
+        int $limit,
+        bool $provenGroupsOnly = false
     ): ?array {
         // §K1 Phase C — moderation-hidden act_ids excluded so a flagged
         // blog post doesn't surface in its author's tab either.
@@ -332,6 +338,9 @@ final class BlogService
             // NEVER substitute []: that asserts "restricted from nothing"
             // and would publish every group blog on this profile.
             $restricted = RestrictedGroups::forViewerOrNull($readerId);
+            if ($restricted === null && $provenGroupsOnly) {
+                return null;
+            }
             $gateMode   = $restricted === null
                 ? null
                 : PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS;
@@ -520,7 +529,7 @@ final class BlogService
 
         // The tab's keyset starts strictly below the cursor, so one id above
         // makes this article the first row, if the tab has it at all.
-        $rows = $this->tabRows($authorId, $readerId, $readerIsExempt, gmdate('Y-m-d H:i:s', $ts), $actId + 1, 1);
+        $rows = $this->tabRows($authorId, $readerId, $readerIsExempt, gmdate('Y-m-d H:i:s', $ts), $actId + 1, 1, true);
 
         return $rows !== null && $rows !== [] && (int) $rows[0]->act_id === $actId;
     }

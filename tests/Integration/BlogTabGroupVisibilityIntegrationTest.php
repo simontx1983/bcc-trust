@@ -541,12 +541,18 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
             $page = $this->pageText($viewer, $postId);
         };
 
-        // The list of groups that aren't open.
-        $this->withQueriesFailing(
-            static fn (string $sql): bool => str_contains($sql, "'peepso_group_privacy'") && str_contains($sql, "'peepso-group'"),
-            fn () => $ask(0, $this->pOpenPublic)
-        );
-        self::assertSame('', $page['full_text'] ?? null, 'restricted groups unreadable');
+        // The list of groups that aren't open. The closed group's article is
+        // the one the tab's fallback gate would let through.
+        $this->insertGroup(self::CLOSED_GROUP, 'closed-group', '1');
+        $closedAll = $this->insertExtraBlog(self::CLOSED_GROUP, 'public_all');
+        update_post_meta($closedAll, '_bcc_post_group_privacy_at_post', '1');
+        foreach ([$closedAll, $this->pOpenPublic] as $postId) {
+            $this->withQueriesFailing(
+                static fn (string $sql): bool => str_contains($sql, "'peepso_group_privacy'") && str_contains($sql, "'peepso-group'"),
+                fn () => $ask(0, $postId)
+            );
+            self::assertSame('', $page['full_text'] ?? null, 'restricted groups unreadable');
+        }
 
         // The reader's own memberships.
         $this->withQueriesFailing(
