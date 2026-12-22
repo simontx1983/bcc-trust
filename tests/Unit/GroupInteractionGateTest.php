@@ -7,6 +7,8 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Tests\Support\EngagementWriteRoutes;
 use BCC\Trust\Tests\Support\GateOrder;
 use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
+use BCC\Trust\Tests\Support\SuspendedMembers;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -84,6 +86,7 @@ final class GroupInteractionGateTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/group-interaction-gate-stubs.php';
         self::loadRealFeedAllowlist();
+        SuspendedMembers::reset();
 
         $GLOBALS['__bcc_gig'] = [
             // §F-02: act ids whose audience excludes the viewer, and the
@@ -671,6 +674,80 @@ final class GroupInteractionGateTest extends TestCase
     public function testCheckCommentStillAllowsAVisibleParent(): void
     {
         self::assertNull((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT));
+    }
+
+    // ── A suspended member's post, while the suspension lasts ───────────
+
+    private const POSTER = 30;
+    private const ADMIN  = 8;
+
+    /** Every post is the suspended POSTER's. */
+    private function suspendThePoster(): void
+    {
+        foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+            $GLOBALS['__bcc_gig']['acts'][$act]['author'] = self::POSTER;
+        }
+        $GLOBALS['__bcc_gig']['post_author'] = [self::PLAIN_POST_ID => self::POSTER, self::GROUP_POST_ID => self::POSTER];
+        $GLOBALS['__bcc_gig']['members']     = [self::USER . ':' . self::GROUP => true];
+        SuspendedMembers::$suspended         = [self::POSTER];
+        SuspendedMembers::$admins            = [self::ADMIN];
+    }
+
+    /** @return iterable<string, array{string, int}> the gate method and the act it is asked about */
+    public static function actsOfASuspendedMembersPost(): iterable
+    {
+        yield 'the post'                              => ['check', self::PLAIN_POST_ACT];
+        yield 'a group post, asked by a member'       => ['check', self::GROUP_POST_ACT];
+        yield 'a comment under it, on the act route'  => ['check', self::AUDIENCE_COMMENT_ACT];
+        yield 'a comment under it'                    => ['checkComment', self::AUDIENCE_COMMENT_ACT];
+        yield 'a comment whose parent act is unknown' => ['checkComment', self::PLAIN_COMMENT_ACT];
+        yield 'the same, on the act route'            => ['check', self::PLAIN_COMMENT_ACT];
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testASuspendedMembersPostAnswersAsAnUnknownAct(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+
+        $refused = (self::GATE)::$method(self::USER, $actId);
+        $unknown = (self::GATE)::$method(self::USER, self::UNKNOWN_ACT);
+
+        self::assertNotNull($refused);
+        self::assertNotNull($unknown);
+        self::assertSame($unknown->get_status(), $refused->get_status());
+        self::assertSame($unknown->get_data(), $refused->get_data());
+        self::assertSame([[self::POSTER]], SuspendedMembers::$reads, 'one suspension read');
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAnAdminMayStillReactAndSoMayEveryoneAfterwards(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+        $GLOBALS['__bcc_gig']['members'][self::ADMIN . ':' . self::GROUP] = true;
+        self::assertNull((self::GATE)::$method(self::ADMIN, $actId), 'an admin');
+
+        SuspendedMembers::$suspended = [];
+        self::assertNull((self::GATE)::$method(self::USER, $actId), 'the suspension ended');
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAnUnreadableSuspensionBlocksNothing(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+        SuspendedMembers::$unreadable = true;
+
+        self::assertNull((self::GATE)::$method(self::USER, $actId));
+    }
+
+    /** Their comment under someone else's post is not their post. */
+    public function testASuspendedMembersCommentUnderAnotherMembersPostStillTakesReactions(): void
+    {
+        $this->suspendThePoster();
+        $GLOBALS['__bcc_gig']['acts'][self::PLAIN_POST_ACT]['author']       = 31;
+        $GLOBALS['__bcc_gig']['acts'][self::AUDIENCE_COMMENT_ACT]['author'] = self::POSTER;
+
+        self::assertNull((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT));
+        self::assertNull((self::GATE)::check(self::USER, self::AUDIENCE_COMMENT_ACT));
     }
 
     // ── F-461: "is this a group post" comes from the database ───────────
