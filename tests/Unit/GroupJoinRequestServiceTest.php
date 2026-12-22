@@ -254,6 +254,96 @@ final class GroupJoinRequestServiceTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_gjr']['notes']);
     }
 
+    // ── a group without an owner (E-59) ───────────────────────────────
+
+    /** @return list<int> */
+    private static function told(): array
+    {
+        $told = $GLOBALS['__bcc_gjr']['notes'][0][3] ?? [];
+        sort($told);
+        return $told;
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function ownerless(): array
+    {
+        return ['the owner row is gone' => [false], 'the row names an account that is gone' => [true]];
+    }
+
+    /** ⭐ The request is written, and the remaining managers and the administrators are told. */
+    #[DataProvider('ownerless')]
+    public function testWithoutAnOwnerTheManagersAndTheAdministratorsAreTold(bool $rowLeft): void
+    {
+        if ($rowLeft) {
+            $GLOBALS['__bcc_gjr']['gone'] = [self::OWNER];
+        } else {
+            unset($GLOBALS['__bcc_gjr']['memberships'][self::OWNER][self::CLOSED]);
+        }
+        // A block with the account that is gone holds nobody up.
+        $GLOBALS['__bcc_gjr']['blocks'] = [[self::OWNER, self::REQUESTER]];
+
+        [$status] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame(200, $status);
+        self::assertSame([['requestJoin', self::REQUESTER, self::CLOSED, null, true]], self::writes());
+        self::assertSame([self::MANAGER, self::SITE_ADMIN], self::told());
+    }
+
+    public function testWithoutAnOwnerNobodyBlockedIsToldAndNobodyTwice(): void
+    {
+        unset($GLOBALS['__bcc_gjr']['memberships'][self::OWNER][self::CLOSED]);
+        $GLOBALS['__bcc_gjr']['administrators'] = [self::SITE_ADMIN, self::MANAGER, self::INVITEE];
+        $GLOBALS['__bcc_gjr']['blocks']         = [[self::REQUESTER, self::SITE_ADMIN]];
+
+        self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame([self::MANAGER, self::INVITEE], self::told());
+    }
+
+    /** ⭐ "Could not be read" is never "no owner". */
+    public function testOwnersThatCannotBeReadRefuseRetryably(): void
+    {
+        $GLOBALS['__bcc_gjr']['owners_fail'] = true;
+
+        [$status, $data] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame([503, 'bcc_unavailable'], [$status, self::errorCode($data)]);
+        self::assertSame([[], []], [self::writes(), $GLOBALS['__bcc_gjr']['notes']]);
+    }
+
+    /** @return array<string, array{int, int}> owner field, who is blocked */
+    public static function twoBooks(): array
+    {
+        return [
+            'an appointment not finished: the row counts' => [0, self::OWNER],
+            'the owner field names someone else'          => [self::MEMBER, self::MEMBER],
+            'and the row counts beside it'                => [self::MEMBER, self::OWNER],
+        ];
+    }
+
+    /** The block check covers a living owner on either of PeepSo's books. */
+    #[DataProvider('twoBooks')]
+    public function testABlockWithALivingOwnerOnEitherBookRefuses(int $ownerField, int $blocked): void
+    {
+        $GLOBALS['__bcc_gjr']['owner_field'] = [self::CLOSED => $ownerField];
+        $GLOBALS['__bcc_gjr']['blocks']      = [[$blocked, self::REQUESTER]];
+
+        [$status] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame(403, $status);
+        self::assertSame([], self::writes());
+    }
+
+    /** With an owner nothing changes: the site's administrators are not told. */
+    public function testAnUnfinishedAppointmentTellsThatOwnerAndTheManagersOnly(): void
+    {
+        $GLOBALS['__bcc_gjr']['owner_field'] = [self::CLOSED => 0];
+
+        self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame([self::OWNER, self::MANAGER], self::told());
+    }
+
     public function testAManagerBlockedWithTheRequesterIsNotNotified(): void
     {
         $GLOBALS['__bcc_gjr']['blocks'] = [[self::MANAGER, self::REQUESTER]];
