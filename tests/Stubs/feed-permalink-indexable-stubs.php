@@ -1,10 +1,11 @@
 <?php
 /**
- * Stubs for FeedPermalinkIndexableTest.
+ * Stubs for FeedPermalinkIndexableTest and ArticlePagePermalinkTest.
  *
  * ⚠ FOR A PROCESS-ISOLATED TEST ONLY: it declares a double under the real
  * name of the Plugin container. The REAL FeedEndpoint runs; what it asks
- * for is doubled: the hydrated item, and the public index's answer. The
+ * for is doubled: the hydrated item, an article's text, and the public
+ * index's answer. The
  * rule itself is proven on the real class and a real database
  * (PublicSitemapIndexIntegrationTest).
  */
@@ -30,6 +31,15 @@ namespace BCC\Trust\Core {
             /** @var list<int> member ids the public index was asked about */
             public static array $asked = [];
 
+            /** @var array{full_text: string, updated_at: ?string, open_to_everyone: bool}|null an article's text */
+            public static ?array $articleText = null;
+
+            /** Thrown by the article text read when set. */
+            public static ?\Throwable $articleFailure = null;
+
+            /** @var list<array{int, int, string}> what the article text was asked for */
+            public static array $articleAsked = [];
+
             private static ?self $instance = null;
 
             public static function instance(): self
@@ -48,6 +58,22 @@ namespace BCC\Trust\Core {
                         }
 
                         return Plugin::$item;
+                    }
+                };
+            }
+
+            public function blogService(): object
+            {
+                return new class {
+                    /** @return array{full_text: string, updated_at: ?string, open_to_everyone: bool}|null */
+                    public function articlePageText(int $postId, int $actId, string $postedAt): ?array
+                    {
+                        Plugin::$articleAsked[] = [$postId, $actId, $postedAt];
+                        if (Plugin::$articleFailure !== null) {
+                            throw Plugin::$articleFailure;
+                        }
+
+                        return Plugin::$articleText;
                     }
                 };
             }
