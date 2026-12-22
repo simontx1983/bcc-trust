@@ -71,7 +71,8 @@ class UserLifecycleService
         add_action('wp_login', [$this, 'onLogin'], 10, 2);
         add_action('peepso_page_created', [$this, 'onPageCreated']);
         add_action('before_delete_post', [$this, 'onPageDelete'], 10, 1);
-        // F-324: purge a post's reach counters on PERMANENT deletion.
+        // F-324: purge a post's reach counters on PERMANENT deletion, and
+        // with them an article's activity row.
         //
         // ⚠ A SEPARATE handler, not a branch inside onPageDelete: that one
         // returns early unless the post is a `peepso-page`, and member posts
@@ -495,8 +496,8 @@ class UserLifecycleService
     }
 
     /**
-     * F-324 — drop a post's reach counters when the post is PERMANENTLY
-     * deleted.
+     * F-324 — drop a post's reach counters, and an article's activity row,
+     * when the post is PERMANENTLY deleted.
      *
      * ⚠⚠ PERMANENT ONLY, deliberately. `PostsService::deletePost()` calls
      * `wp_trash_post()`, which is recoverable — so trashing a post keeps its
@@ -514,6 +515,15 @@ class UserLifecycleService
      * Dedupe rows are intentionally NOT purged here: they are at most 48
      * hours from expiry anyway, and deleting by post would add an extra
      * scan on a table whose only index is on `seen_at`.
+     *
+     * It then removes a BLOG's activity row. An article keeps one row for
+     * life, through draft and trash, so this is the only place it goes.
+     * PeepSo does not do it: on `before_delete_post` it cleans up only its
+     * own embeds of WordPress articles, and its own delete removes only its
+     * own module's rows. The module in the WHERE (204) leaves every other
+     * row alone.
+     *
+     * ⚠ THE ROW GOES LAST: the reach purge finds the act_id through it.
      */
     public function onActivityPostDelete(int $postId): void
     {
@@ -526,6 +536,14 @@ class UserLifecycleService
         if ($deleted === null) {
             // Fail loud in the log, never block the deletion itself.
             \BCC\Core\Log\Logger::error('[bcc-trust] post-reach purge failed on permanent delete', [
+                'wp_post_id' => $postId,
+            ]);
+        }
+
+        $rows = (new \BCC\Trust\Core\Repositories\PeepSoActivityWriter())->deleteForExternal('blog', $postId);
+
+        if ($rows === null) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] blog activity row not removed on permanent delete', [
                 'wp_post_id' => $postId,
             ]);
         }
