@@ -8,6 +8,7 @@ use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\ArticlesEndpoint;
 use BCC\Trust\Tests\Support\CoreSibling;
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -25,6 +26,21 @@ final class ArticlesEndpointTest extends TestCase
     {
         require_once __DIR__ . '/../Stubs/articles-endpoint-stubs.php';
         require_once CoreSibling::require('src/Contracts/ActivityReadFailedException.php');
+    }
+
+    public function testTheRouteIsRegisteredAndOpenToEveryone(): void
+    {
+        require_once __DIR__ . '/../Stubs/route-registration-stubs.php';
+        ArticlesEndpoint::register();
+
+        self::assertCount(1, $GLOBALS['__bcc_routes']);
+        $route = $GLOBALS['__bcc_routes'][0];
+        self::assertSame('bcc/v1/articles', $route['namespace'] . $route['route']);
+        self::assertSame('GET', $route['args']['methods']);
+        self::assertSame('__return_true', $route['args']['permission_callback']);
+
+        // The class alone serves nothing: the plugin has to register it.
+        self::assertStringContainsString('ArticlesEndpoint::register();', GateOrder::code('app/Domain/Core/Plugin.php'));
     }
 
     public function testItReadsForWhoeverAsks(): void
