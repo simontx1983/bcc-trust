@@ -41,6 +41,8 @@ final class HotFeedDeletedPostTest extends TestCase
     {
         parent::setUp();
         \BccHotFeedCacheStore::reset();
+        require_once dirname(__DIR__) . '/Support/SuspensionWpdb.php';
+        \BCC\Trust\Tests\Support\SuspensionWpdb::install();
         PeepSoBlockRepository::$blocking  = [];
         PeepSoBlockRepository::$readFails = false;
         $this->seedCache([self::KEPT_A, self::DELETED, self::KEPT_B]);
