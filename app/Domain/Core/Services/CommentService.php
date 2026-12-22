@@ -596,7 +596,7 @@ final class CommentService
             update_post_meta(
                 $newCommentPostId,
                 CommentRepository::MEDIA_META_KEY,
-                wp_json_encode($media)
+                wp_slash((string) wp_json_encode($media))
             );
         }
 
