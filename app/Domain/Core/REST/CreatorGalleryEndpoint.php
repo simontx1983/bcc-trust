@@ -35,6 +35,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Onchain\Services\CollectionService;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
@@ -235,8 +236,10 @@ final class CreatorGalleryEndpoint
         ];
 
         $response = ApiResponse::ok($payload);
-        // Per-page-no-viewer cacheable. If we ever surface viewer-specific
-        // badges (e.g. "you hold this") tighten this to private.
+        // Shared-cacheable because the answer is the same for everyone:
+        // resolveCreatorPost() decides as for a signed-out visitor. If we
+        // ever surface viewer-specific badges (e.g. "you hold this")
+        // tighten this to private.
         $response->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
         return $response;
     }
@@ -394,24 +397,17 @@ final class CreatorGalleryEndpoint
     }
 
     /**
-     * Resolve a creator slug → the underlying peepso-page CPT post,
-     * verifying its `_bcc_page_type` meta is `nft`. Returns null when
-     * nothing resolves OR when the post exists but isn't actually a
-     * creator page (404, not 500).
+     * Resolve a creator slug or page id → the underlying peepso-page CPT
+     * post. Null, which the caller answers as "not found", unless the page
+     * passes isPublicCreatorPage().
      */
     private static function resolveCreatorPost(string $slug): ?\WP_Post
     {
-        $expected = PageTypeMap::KIND_TO_PAGE_TYPE['creator'];
-
         // Numeric slug → direct ID lookup (the route regex permits both
         // shapes per CardsEndpoint convention).
         if (ctype_digit($slug)) {
             $post = get_post((int) $slug);
-            if (!$post instanceof \WP_Post || $post->post_type !== 'peepso-page') {
-                return null;
-            }
-            $type = (string) get_post_meta($post->ID, '_bcc_page_type', true);
-            return $type === $expected ? $post : null;
+            return $post instanceof \WP_Post && self::isPublicCreatorPage($post) ? $post : null;
         }
 
         // Slug lookup against post_name on peepso-page CPT.
@@ -427,10 +423,22 @@ final class CreatorGalleryEndpoint
             return null;
         }
         $post = get_post((int) $candidates[0]);
-        if (!$post instanceof \WP_Post) {
-            return null;
-        }
-        $type = (string) get_post_meta($post->ID, '_bcc_page_type', true);
-        return $type === $expected ? $post : null;
+        return $post instanceof \WP_Post && self::isPublicCreatorPage($post) ? $post : null;
+    }
+
+    /**
+     * A published creator page (`_bcc_page_type` = `nft`) that a signed-out
+     * visitor may see.
+     *
+     * ⚠ `0, false`: the anonymous viewer and NO exemption, for everyone.
+     * The response is cached as public, so the verdict must not depend on
+     * who asks; the default would read the request's user.
+     */
+    private static function isPublicCreatorPage(\WP_Post $post): bool
+    {
+        return $post->post_type === 'peepso-page'
+            && $post->post_status === 'publish'
+            && (string) get_post_meta($post->ID, '_bcc_page_type', true) === PageTypeMap::KIND_TO_PAGE_TYPE['creator']
+            && PageAccess::viewerMaySeeId((int) $post->ID, 0, false);
     }
 }
