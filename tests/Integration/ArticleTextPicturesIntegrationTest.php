@@ -439,6 +439,23 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         self::assertNotContains('bcc_blog_post_created', $GLOBALS['__bcc_actions']);
     }
 
+    /** A lookup that failed is not "no row": the edit is saved and the article keeps the one row it has. */
+    public function testAFailedRowLookupDuringAnEditWritesNoSecondRow(): void
+    {
+        global $wpdb;
+        $article = $this->articleWithoutItsRow();
+        self::assertTrue($this->edit($article, 'a new text')['ok'] ?? false);
+        $row = $this->rowsOf($article);
+        self::assertCount(1, $row);
+
+        $wpdb->failQueriesMatching = '/SELECT act_id FROM \S*peepso_activities/';
+        self::assertTrue($this->edit($article, 'and another')['ok'] ?? false);
+        self::assertGreaterThan(0, $wpdb->injectedFailures, 'control: the lookup did fail');
+        $wpdb->clearFaultInjection();
+
+        self::assertSame($row, $this->rowsOf($article));
+    }
+
     public function testAnEditThatMovesItToDraftWritesNoRow(): void
     {
         $article = $this->articleWithoutItsRow();
