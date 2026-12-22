@@ -8,6 +8,8 @@ use BCC\Core\Permissions\Permissions;
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\PrivacySettings;
+use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\VoteContextDTO;
@@ -275,10 +277,15 @@ class DisputeController
         $voteIds = array_map(static fn(array $vote): int => (int) $vote['id'], $votes);
         $disputedVoteIds = DisputeRepository::getDisputedVoteIds($voteIds);
 
-        $response = ApiResponse::ok(array_map(function (array $vote) use ($disputedVoteIds) {
+        $names = self::visibleNames(
+            array_map(static fn(array $vote): int => (int) ($vote['voter_user_id'] ?? 0), $votes),
+            $current_user_id
+        );
+
+        $response = ApiResponse::ok(array_map(function (array $vote) use ($disputedVoteIds, $names) {
             return [
                 'id' => (int) $vote['id'],
-                'voter_name' => $vote['voter_name'] ?? 'Unknown',
+                'voter_name' => $names[(int) ($vote['voter_user_id'] ?? 0)] ?? 'Unknown',
                 'vote_type' => (int) $vote['vote_type'] > 0 ? 'upvote' : 'downvote',
                 'weight' => round((float) $vote['weight'], 2),
                 'reason' => $vote['reason'] ?? '',
@@ -316,7 +323,17 @@ class DisputeController
         $total = DisputeRepository::countByReporter($userId, $page_id);
         $rows  = DisputeRepository::getByReporterPaginated($userId, $per_page, $offset, $page_id);
 
-        $response = ApiResponse::ok(array_map([$this, 'formatDispute'], $rows));
+        $memberIds = [];
+        foreach ($rows as $row) {
+            $memberIds[] = $row->voter_id;
+            $memberIds[] = $row->reporter_id;
+        }
+        $names = self::visibleNames($memberIds, $userId);
+
+        $response = ApiResponse::ok(array_map(
+            fn (DisputeDetailDTO $row): array => $this->formatDispute($row, $names),
+            $rows
+        ));
         $response->header('X-WP-Total', (string) $total);
         $response->header('X-WP-TotalPages', (string) max(1, (int) ceil($total / $per_page)));
         return $response;
@@ -569,23 +586,61 @@ class DisputeController
      * totals, and the closed tally is served exclusively by
      * GET /disputes/{id}/vote (outcome is carried by `status`).
      *
+     * @param array<int, string> $names visibleNames() for this list
      * @return array<string, mixed>
      */
-    private function formatDispute(DisputeDetailDTO $d): array
+    private function formatDispute(DisputeDetailDTO $d, array $names): array
     {
         return [
             'id'            => $d->id,
             'vote_id'       => $d->vote_id,
             'page_id'       => $d->page_id,
             'page_title'    => $d->page_title ?? '',
-            'voter_name'    => $d->voter_name ?? 'Unknown',
-            'reporter_name' => $d->reporter_name,
+            'voter_name'    => $names[$d->voter_id] ?? 'Unknown',
+            'reporter_name' => $names[$d->reporter_id] ?? null,
             'reason'        => $d->reason,
             'evidence_url'  => $d->evidence_url ?? '',
             'status'        => $d->status,
             'created_at'    => $d->created_at,
             'resolved_at'   => $d->resolved_at,
         ];
+    }
+
+    /**
+     * The names $viewerId sees for these members
+     * (PublicIdentity::visibleName(): "Hide my real name" shows '@handle',
+     * and a stored name that is the sign-in name shows the handle). A member
+     * sees their own real name.
+     *
+     * Two reads for the whole list, whatever its length: the members, and
+     * their settings. A member who no longer exists, or could not be read,
+     * is absent; the caller says 'Unknown' or null, never the stored name.
+     *
+     * @param array<int> $memberIds
+     * @return array<int, string> member id => name
+     */
+    private static function visibleNames(array $memberIds, int $viewerId): array
+    {
+        $memberIds = array_values(array_unique(array_filter($memberIds, static fn (int $id): bool => $id > 0)));
+        if ($memberIds === []) {
+            return [];
+        }
+
+        $members = \BCC\Trust\Core\Plugin::instance()->userMiniRepository()->getRowsByIds($memberIds);
+        PrivacySettings::prime(array_keys($members));
+
+        $names = [];
+        foreach ($members as $id => $member) {
+            $names[$id] = PublicIdentity::visibleName(
+                $id,
+                $member['display_name'],
+                $member['user_login'],
+                PublicIdentity::handle($id, $member['handle']),
+                $viewerId
+            );
+        }
+
+        return $names;
     }
 
     // ── Report user ───────────────────────────────────────────────────────────
