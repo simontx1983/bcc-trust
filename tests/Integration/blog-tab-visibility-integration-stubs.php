@@ -72,6 +72,7 @@ namespace {
             public string $post_content = '';
             public string $post_name = '';
             public string $post_date_gmt = '';
+            public string $post_modified_gmt = '';
         }
     }
 
@@ -89,9 +90,9 @@ namespace {
 
             $wpdb = $GLOBALS['wpdb'];
             $row  = $wpdb->get_row($wpdb->prepare(
-                "SELECT ID, post_author, post_type, post_status, post_title,
-                        post_excerpt, post_content, post_name, post_date_gmt
-                   FROM `{$wpdb->posts}` WHERE ID = %d LIMIT 1",
+                // Every column: a suite whose table lacks one of the
+                // properties above keeps that property's default.
+                "SELECT * FROM `{$wpdb->posts}` WHERE ID = %d LIMIT 1",
                 $postId
             ));
             if ($row === null) {

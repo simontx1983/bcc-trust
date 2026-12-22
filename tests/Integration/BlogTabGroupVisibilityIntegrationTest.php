@@ -10,6 +10,7 @@ use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Services\BlogService;
 use BCC\Trust\Core\Services\PostsService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -51,6 +52,9 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
 
     private const OPEN_GROUP   = 9100;
     private const SECRET_GROUP = 9200;
+    private const CLOSED_GROUP = 9300;
+    private const OPEN_HALL    = 9400;
+    private const OLD_HALL     = 9500;
 
     /** post ids, assigned in setUp */
     private int $pNoGroup       = 0;
@@ -58,6 +62,9 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
     private int $pOpenPublic    = 0;
     private int $pSecretPublic  = 0;
     private int $pSecretMembers = 0;
+
+    /** @var list<int> groups and articles a single case added, for teardown */
+    private array $extraPostIds = [];
 
     /** @var list<int> parked drafts this case created, for teardown */
     private array $parkedDraftIds = [];
@@ -143,7 +150,9 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
             $this->pOpenPublic,
             $this->pSecretPublic,
             $this->pSecretMembers,
+            ...$this->extraPostIds,
         ]));
+        $this->extraPostIds = [];
 
         if ($postIds !== []) {
             $in = implode(',', array_map('intval', $postIds));
@@ -162,9 +171,10 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
 
         $userIds = implode(',', [self::AUTHOR, self::MEMBER, self::NON_MEMBER]);
         $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_group_members WHERE gm_user_id IN ({$userIds})");
+        $wpdb->query("DELETE FROM {$wpdb->prefix}usermeta WHERE user_id IN ({$userIds})");
 
         PeepSoGroupRepository::bustNonOpenGroupIdsCache();
-        unset($GLOBALS['__bcc_current_user']);
+        unset($GLOBALS['__bcc_current_user'], $GLOBALS['__bcc_test_caps']);
     }
 
     // ── the cases ────────────────────────────────────────────────────
@@ -350,6 +360,239 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertNotContains($this->pOpenMembers, $ids);
         self::assertNotContains($this->pOpenPublic, $ids, 'degrading closed withholds even the readable one');
         self::assertContains($this->pNoGroup, $ids, 'a blog in no group is still served');
+    }
+
+    // ── the article's own page: full text, or the summary only ────────
+
+    /**
+     * THE PARITY RULE. Someone in none of the groups gets an article in full
+     * exactly when the author's blog tab lists it for them.
+     */
+    public function testSomeoneOutsideEveryGroupReadsInFullExactlyWhatTheBlogTabLists(): void
+    {
+        $this->insertGroup(self::CLOSED_GROUP, 'closed-group', '1');
+        $closed = [];
+        foreach (['public_all', 'public_group', 'members_only', null] as $visibility) {
+            $closed[] = $this->insertExtraBlog(self::CLOSED_GROUP, $visibility);
+        }
+        $openAll = $this->insertExtraBlog(self::OPEN_GROUP, 'public_all');
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        $all = [
+            $this->pNoGroup, $this->pOpenMembers, $this->pOpenPublic,
+            $this->pSecretPublic, $this->pSecretMembers, $openAll, ...$closed,
+        ];
+        foreach ([0, self::NON_MEMBER] as $viewer) {
+            $listed = $this->blogIdsFor($viewer);
+            foreach ($all as $postId) {
+                self::assertSame(
+                    in_array($postId, $listed, true),
+                    $this->readsInFull($viewer, $postId),
+                    "viewer {$viewer}, post {$postId}"
+                );
+            }
+        }
+
+        // Both answers occur, so the loop above compared something. A closed
+        // group's article is a summary however it is marked.
+        self::assertEqualsCanonicalizing([$this->pNoGroup, $this->pOpenPublic, $openAll], $this->blogIdsFor(0));
+    }
+
+    public function testMembersOfTheGroupAndTheAuthorReadItInFull(): void
+    {
+        foreach ([self::MEMBER, self::AUTHOR] as $viewer) {
+            foreach ([$this->pOpenMembers, $this->pOpenPublic, $this->pSecretPublic, $this->pSecretMembers] as $postId) {
+                self::assertTrue($this->readsInFull($viewer, $postId), "viewer {$viewer}, post {$postId}");
+            }
+        }
+    }
+
+    public function testTheAuthorStillReadsTheirOwnAfterLeavingTheGroup(): void
+    {
+        $this->setMembership(self::AUTHOR, self::SECRET_GROUP, null);
+
+        self::assertTrue($this->readsInFull(self::AUTHOR, $this->pSecretMembers));
+    }
+
+    /** @return iterable<string, array{?string, bool}> */
+    public static function membershipStatuses(): iterable
+    {
+        yield 'left the group' => [null, false];
+        yield 'banned' => ['banned', false];
+        yield 'asked to join' => ['pending_admin', false];
+        yield 'invited' => ['pending_user', false];
+        yield 'may read but not write' => ['member_readonly', true];
+        yield 'owner' => ['member_owner', true];
+    }
+
+    #[DataProvider('membershipStatuses')]
+    public function testOnlyAnActiveMemberCounts(?string $status, bool $full): void
+    {
+        $this->setMembership(self::MEMBER, self::SECRET_GROUP, $status);
+        $this->setMembership(self::MEMBER, self::OPEN_GROUP, $status);
+
+        self::assertSame($full, $this->readsInFull(self::MEMBER, $this->pSecretPublic));
+        self::assertSame($full, $this->readsInFull(self::MEMBER, $this->pOpenMembers));
+    }
+
+    public function testAnArticleAlsoInARestrictedGroupNeedsMembershipOfBoth(): void
+    {
+        $this->insertGroup(self::CLOSED_GROUP, 'closed-group', '1');
+        $both = $this->insertExtraBlog(self::SECRET_GROUP, 'members_only');
+        $this->tagWithGroup($both, self::OPEN_GROUP);
+        $one = $this->insertExtraBlog(self::SECRET_GROUP, 'members_only');
+        $this->tagWithGroup($one, self::CLOSED_GROUP);
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        self::assertTrue($this->readsInFull(self::MEMBER, $both), 'a member of both groups');
+        self::assertFalse($this->readsInFull(self::MEMBER, $one), 'a member of the first group only');
+    }
+
+    /** An archived Hall is closed to its own members too, as in the tab. */
+    public function testAnArticleInAnArchivedHallIsASummaryForItsMembers(): void
+    {
+        global $wpdb;
+        $articles = [];
+        foreach ([self::OPEN_HALL, self::OLD_HALL] as $hall) {
+            $this->insertGroup($hall, "hall-{$hall}", '0');
+            update_post_meta($hall, '_bcc_group_kind', 'hall');
+            $this->joinGroup(self::MEMBER, $hall);
+            $articles[$hall] = $this->insertExtraBlog($hall, 'public_group');
+        }
+        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = 'private' WHERE ID = %d", self::OLD_HALL));
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+        $article = $articles[self::OLD_HALL];
+
+        // Control: the same member, the same marking, a Hall still open.
+        self::assertTrue($this->readsInFull(self::MEMBER, $articles[self::OPEN_HALL]));
+        self::assertFalse($this->readsInFull(self::MEMBER, $article));
+        self::assertFalse($this->readsInFull(0, $article));
+        self::assertTrue($this->readsInFull(self::AUTHOR, $article), 'the author keeps their own writing');
+    }
+
+    /**
+     * Blogs switched off on the profile comes before every other rule. Only
+     * the author and an exempt admin still get the full text.
+     */
+    public function testBlogsSwitchedOffLeavesOnlyTheSummary(): void
+    {
+        $this->switchBlogsOff();
+
+        foreach ([0, self::NON_MEMBER, self::MEMBER] as $viewer) {
+            foreach ([$this->pNoGroup, $this->pOpenPublic, $this->pSecretMembers] as $postId) {
+                self::assertFalse($this->readsInFull($viewer, $postId), "viewer {$viewer}, post {$postId}");
+            }
+        }
+        foreach ([$this->pNoGroup, $this->pSecretMembers] as $postId) {
+            $text = $this->pageText(self::AUTHOR, $postId);
+            self::assertSame('body', $text['full_text'] ?? null, 'the author');
+            self::assertFalse($text['open_to_everyone'] ?? null);
+        }
+    }
+
+    /**
+     * An admin's exemption is their own: it opens a switched-off article to
+     * them, and never becomes the answer for a signed-out reader.
+     */
+    public function testAnAdminsExemptionIsNotEveryonesAnswer(): void
+    {
+        $this->switchBlogsOff();
+        $GLOBALS['__bcc_test_caps'] = ['manage_options'];
+
+        $text = $this->pageText(self::NON_MEMBER, $this->pNoGroup);
+        self::assertSame('body', $text['full_text'] ?? null);
+        self::assertFalse($text['open_to_everyone'] ?? null);
+
+        // Not a way into a group: the tab doesn't list it for them either.
+        self::assertFalse($this->readsInFull(self::NON_MEMBER, $this->pSecretMembers));
+    }
+
+    /** The page follows the author's profile level inside an open group too. */
+    public function testAMembersOnlyProfileKeepsItsOpenGroupArticleFromTheSignedOut(): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare(
+            "REPLACE INTO {$wpdb->prefix}peepso_users (usr_id, usr_profile_acc) VALUES (%d, 20)",
+            self::AUTHOR
+        ));
+
+        try {
+            $member = $this->pageText(self::NON_MEMBER, $this->pOpenPublic);
+            self::assertSame('body', $member['full_text'] ?? null, 'signed in');
+            self::assertFalse($member['open_to_everyone'] ?? null, 'and it says so for everyone else');
+
+            // An admin is exempt; a signed-out reader is still not.
+            $GLOBALS['__bcc_test_caps'] = ['manage_options'];
+            self::assertFalse($this->pageText(self::NON_MEMBER, $this->pOpenPublic)['open_to_everyone'] ?? null);
+            unset($GLOBALS['__bcc_test_caps']);
+
+            self::assertFalse($this->readsInFull(0, $this->pOpenPublic));
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id = %d", self::AUTHOR));
+        }
+    }
+
+    /** What nobody could read must never be the reason someone may. */
+    public function testAnUnreadableAnswerNeverGivesTheFullText(): void
+    {
+        $page = null;
+        $ask  = function (int $viewer, int $postId) use (&$page): void {
+            PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+            $page = $this->pageText($viewer, $postId);
+        };
+
+        // The list of groups that aren't open.
+        $this->withQueriesFailing(
+            static fn (string $sql): bool => str_contains($sql, "'peepso_group_privacy'") && str_contains($sql, "'peepso-group'"),
+            fn () => $ask(0, $this->pOpenPublic)
+        );
+        self::assertSame('', $page['full_text'] ?? null, 'restricted groups unreadable');
+
+        // The reader's own memberships.
+        $this->withQueriesFailing(
+            static fn (string $sql): bool => str_contains($sql, 'peepso_group_members'),
+            fn () => $ask(self::MEMBER, $this->pSecretMembers)
+        );
+        self::assertSame('', $page['full_text'] ?? null, 'membership unreadable');
+
+        // The article's own group tags: no page at all.
+        $this->withQueriesFailing(
+            static fn (string $sql): bool => str_contains($sql, "'_bcc_post_visibility'") && str_contains($sql, 'ORDER BY meta_id'),
+            fn () => $ask(self::MEMBER, $this->pNoGroup)
+        );
+        self::assertNull($page, 'group tags unreadable');
+    }
+
+    public function testItSaysWhenTheTextLastChangedAndForWhomItIsOpen(): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->posts} SET post_modified_gmt = '2026-03-04 05:06:07' WHERE ID IN (%d, %d)",
+            $this->pNoGroup,
+            $this->pSecretMembers
+        ));
+
+        self::assertSame(
+            ['full_text' => 'body', 'updated_at' => '2026-03-04T05:06:07Z', 'open_to_everyone' => true],
+            $this->pageText(0, $this->pNoGroup)
+        );
+        self::assertSame(
+            ['full_text' => '', 'updated_at' => null, 'open_to_everyone' => false],
+            $this->pageText(0, $this->pSecretMembers)
+        );
+        self::assertSame(
+            ['full_text' => 'body', 'updated_at' => '2026-03-04T05:06:07Z', 'open_to_everyone' => false],
+            $this->pageText(self::MEMBER, $this->pSecretMembers)
+        );
+        self::assertNull($this->pageText(0, 99999999), 'no such post');
+    }
+
+    /** What every feed gets: the length, never the text. */
+    public function testAFeedsSummaryHoldsNoText(): void
+    {
+        $body = (new BlogService(new HiddenActivityRepository()))->hydrateForPostId($this->pNoGroup, false);
+
+        self::assertSame(['excerpt', '', 1], [$body['excerpt'], $body['full_text'], $body['reading_minutes']]);
     }
 
     // ── M1: a refused publish must UN-publish, not publish ungrouped ──
@@ -806,7 +1049,7 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
     }
 
     /**
-     * Run $publish with every `query()` that $fails accepts failing where
+     * Run $publish with every statement that $fails accepts failing where
      * wpdb fails, when the statement runs. Every other statement reaches the
      * real database.
      *
@@ -838,10 +1081,10 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
             {
                 $sql = $args[0] ?? '';
 
-                if ($name === 'query' && is_string($sql) && ($this->fails)($sql)) {
+                if ($name !== 'prepare' && is_string($sql) && ($this->fails)($sql)) {
                     $this->last_error = 'WordPress database error: simulated failure';
 
-                    return false;
+                    return $name === 'query' ? false : [];
                 }
 
                 $out = $this->inner->$name(...$args);
@@ -913,6 +1156,69 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         return $ids;
     }
 
+    /** @return array{full_text: string, updated_at: ?string, open_to_everyone: bool}|null */
+    private function pageText(int $sessionUserId, int $postId): ?array
+    {
+        global $wpdb;
+        $GLOBALS['__bcc_current_user'] = $sessionUserId;
+        $actId = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT act_id FROM {$wpdb->prefix}peepso_activities WHERE act_external_id = %d",
+            $postId
+        ));
+
+        return (new BlogService(new HiddenActivityRepository()))
+            ->articlePageText($postId, $actId, '2026-02-01T12:00:00Z');
+    }
+
+    private function readsInFull(int $sessionUserId, int $postId): bool
+    {
+        $text = $this->pageText($sessionUserId, $postId);
+        self::assertNotNull($text, "post {$postId} was refused");
+        self::assertContains($text['full_text'], ['', 'body']);
+
+        return $text['full_text'] === 'body';
+    }
+
+    private function insertExtraBlog(int $groupId, ?string $visibility): int
+    {
+        if (!in_array($groupId, $this->extraPostIds, true)
+            && !in_array($groupId, [self::OPEN_GROUP, self::SECRET_GROUP], true)) {
+            $this->extraPostIds[] = $groupId;
+        }
+
+        return $this->extraPostIds[] = $this->insertBlog('extra-' . count($this->extraPostIds), $groupId, $visibility);
+    }
+
+    /** One more `peepso_group_id` row, beside the first. */
+    private function tagWithGroup(int $postId, int $groupId): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) VALUES (%d, 'peepso_group_id', %s)",
+            $postId,
+            (string) $groupId
+        )), 'tag fixture: ' . $wpdb->last_error);
+    }
+
+    /** Null removes the row. */
+    private function setMembership(int $userId, int $groupId, ?string $status): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->query($status === null
+            ? $wpdb->prepare("DELETE FROM {$wpdb->prefix}peepso_group_members WHERE gm_user_id = %d AND gm_group_id = %d", $userId, $groupId)
+            : $wpdb->prepare("UPDATE {$wpdb->prefix}peepso_group_members SET gm_user_status = %s WHERE gm_user_id = %d AND gm_group_id = %d", $status, $userId, $groupId)));
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+    }
+
+    private function switchBlogsOff(): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->prefix}usermeta (user_id, meta_key, meta_value) VALUES (%d, 'bcc_show_blogs_on_profile', '0')",
+            self::AUTHOR
+        )), 'switch fixture: ' . $wpdb->last_error);
+    }
+
     /**
      * A DRAFT blog whose group target is PARKED but not attached — exactly
      * what `createBlog` leaves behind for a draft, because attaching would
@@ -954,6 +1260,7 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
             'post_content'  => 'LONGTEXT NULL',
             'post_excerpt'  => 'TEXT NULL',
             'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
+            'post_modified_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
         ];
         $existing = $wpdb->get_col($wpdb->prepare(
             'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
