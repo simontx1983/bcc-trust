@@ -55,7 +55,13 @@ namespace BCC\Core\Repositories {
         /** @return list<int> */
         public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
         {
-            return $GLOBALS['__album_reads']['claimed'];
+            $claimed = $GLOBALS['__album_reads']['claimed'];
+            if (is_array($claimed[0] ?? null)) {
+                // One answer per call.
+                return array_shift($GLOBALS['__album_reads']['claimed']);
+            }
+
+            return $claimed;
         }
     }
 }

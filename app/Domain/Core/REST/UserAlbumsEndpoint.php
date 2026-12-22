@@ -21,7 +21,8 @@
  * `photo_count` and `cover_url` cover the photos this viewer may see: a
  * photo follows the audience of the post it came from
  * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner's own list
- * counts every photo.
+ * counts every photo. When that audience cannot be read the answer is
+ * 503 `bcc_unavailable`, never a low count or a missing cover.
  *
  * Per §1: no raw $wpdb here. All DB reads route through
  * {@see PeepSoAlbumRepository::getAlbumsByOwner()}.
@@ -34,9 +35,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoAlbumRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -123,8 +126,8 @@ final class UserAlbumsEndpoint
 
         // ⚠ The row's own `photo_count` and cover columns count every photo,
         // so they are the owner's. Anyone else's come from the photos their
-        // posts let this viewer see. null = a read did not run: those photos
-        // are left out of the count and the cover, never counted on a guess.
+        // posts let this viewer see. null = a read did not run: "try
+        // again", never a count or a cover that looks complete.
         $sources   = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
         $photoRepo = new PhotoRepository();
         $counts    = $sources === null ? null : $photoRepo->countVisibleByAlbum($targetId, $sources);
@@ -133,6 +136,13 @@ final class UserAlbumsEndpoint
             $targetId,
             $sources
         );
+        if ($counts === null || $covers === null) {
+            if ($sources !== null) {
+                // An unreadable audience is logged where it is read.
+                Logger::warning('[UserAlbumsEndpoint] photo counts or covers unreadable; answering 503', ['owner_id' => $targetId]);
+            }
+            return FeedUnavailable::response('Albums are temporarily unavailable. Please try again.');
+        }
 
         foreach ($albums as $row) {
             $cover   = $covers[(int) ($row->pho_cover ?? 0)] ?? null;
@@ -143,13 +153,7 @@ final class UserAlbumsEndpoint
             );
         }
 
-        $response = $this->respond($items);
-        if ($counts === null || $covers === null) {
-            // Photos were left out by an outage: the next request asks again.
-            $response->header('Cache-Control', 'private, no-store');
-        }
-
-        return $response;
+        return $this->respond($items);
     }
 
     /**

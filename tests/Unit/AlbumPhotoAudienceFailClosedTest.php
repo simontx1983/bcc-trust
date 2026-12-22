@@ -78,14 +78,56 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         $this->sources();
     }
 
-    /** The stricter read alone runs: never "restricted from nothing". */
-    public function testAnUnprovenGroupListRunsOnlyTheStricterRead(): void
+    public function testAnUnprovenGroupListThrows(): void
     {
         $GLOBALS['__album_reads']['nonOpen'] = null;
+        $this->expectException(ActivityReadFailedException::class);
+        $this->sources();
+    }
+
+    /** The plain list answers [] on a failed read; a group the ranked list proves gives it away. */
+    public function testAPlainMembershipListThatMissesAProvenGroupThrows(): void
+    {
+        $GLOBALS['__album_reads']['active']  = [7];
+        $GLOBALS['__album_reads']['claimed'] = [];
+        $this->expectException(ActivityReadFailedException::class);
+        $this->sources();
+    }
+
+    /** The restricted list still holds a group the viewer is proven to be in: its own membership read did not run. */
+    public function testARestrictedListThatHoldsAProvenGroupThrows(): void
+    {
+        $GLOBALS['__album_reads']['active']  = [900];
+        $GLOBALS['__album_reads']['claimed'] = [[], [900]];
+        $this->expectException(ActivityReadFailedException::class);
+        $this->sources();
+    }
+
+    /** A non-open group the ranked list does not prove is restricted, whatever the plain list said each time. */
+    public function testANonOpenGroupIsLiftedByTheRankedMembershipOnly(): void
+    {
+        $GLOBALS['__album_reads']['claimed'] = [[900], []];
+        $GLOBALS['wpdb'] = new class {
+            public string $posts = 'wp_posts';
+            public string $postmeta = 'wp_postmeta';
+            public string $last_error = '';
+            /** @var list<object> */
+            public array $last_result = [];
+
+            public function prepare(string $sql, mixed ...$args): string
+            {
+                return $sql;
+            }
+
+            /** No unpublished Hall among the viewer's groups. */
+            public function query(string $sql): int
+            {
+                return 0;
+            }
+        };
         $this->sources();
 
-        self::assertCount(1, $GLOBALS['__album_feed_calls']);
-        self::assertSame([null, null, null], array_slice($GLOBALS['__album_feed_calls'][0], 13, 3));
+        self::assertSame([[900], 'viewer_access', []], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));
     }
 
     /** A group only the plain list names is not a group the viewer is in. */

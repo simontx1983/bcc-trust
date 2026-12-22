@@ -11,7 +11,8 @@
  *
  * Each photo then follows the audience of the post it came from
  * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner sees every
- * photo in their own album.
+ * photo in their own album. When that audience cannot be read the answer is
+ * 503 `bcc_unavailable`, never an empty or shorter album.
  *
  * Each photo carries:
  *   - id           → pho_id
@@ -31,9 +32,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoAlbumRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -112,14 +115,19 @@ final class UserAlbumPhotosEndpoint
             $rows = $photoRepo->findByAlbumId($albumId, $targetId);
         } else {
             // A photo follows its post's audience. ⚠ null = a read did not
-            // run: the photos are left out, never shown on a guess.
+            // run: "try again", never a short album that looks complete.
             $sources = PeepSoAlbumAccess::sourcePostIdsFor($targetId, $viewerId);
             $rows    = $sources === null
                 ? null
                 : $photoRepo->findVisibleByAlbumId($albumId, $targetId, $sources);
+            if ($rows === null) {
+                if ($sources !== null) {
+                    // An unreadable audience is logged where it is read.
+                    Logger::warning('[UserAlbumPhotosEndpoint] photo rows unreadable; answering 503', ['owner_id' => $targetId]);
+                }
+                return FeedUnavailable::response('Photos are temporarily unavailable. Please try again.');
+            }
         }
-        $unreadable = $rows === null;
-        $rows     ??= [];
 
         // One read for every source post, so composeItem()'s permalinks do not
         // load them one at a time.
@@ -142,10 +150,6 @@ final class UserAlbumPhotosEndpoint
         // on the credential too (same as UserAlbumsEndpoint).
         $response->header('Cache-Control', 'private, max-age=30');
         $response->header('Vary', 'Authorization, Cookie');
-        if ($unreadable) {
-            // Photos were left out by an outage: the next request asks again.
-            $response->header('Cache-Control', 'private, no-store');
-        }
         return $response;
     }
 

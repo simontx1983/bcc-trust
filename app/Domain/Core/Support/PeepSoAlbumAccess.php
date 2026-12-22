@@ -123,8 +123,8 @@ final class PeepSoAlbumAccess
      * {@see visibleSourcePostIds()} for the two album routes, or null when a
      * read that decides did not run.
      *
-     * ⚠ FAIL CLOSED: on null the caller leaves every photo out, of the list,
-     * the count and the cover alike, and marks the answer `no-store`.
+     * ⚠ FAIL CLOSED: on null both routes answer 503 `bcc_unavailable`
+     * (`FeedUnavailable`), as the profile's Activity and Blog tabs do.
      *
      * @return list<int>|null
      */
@@ -136,7 +136,7 @@ final class PeepSoAlbumAccess
                 Plugin::instance()->feedRankingService()->viewerExclusions($viewerId)
             );
         } catch (ActivityReadFailedException $e) {
-            Logger::warning('[PeepSoAlbumAccess] photo audience unreadable; photos left out', [
+            Logger::warning('[PeepSoAlbumAccess] photo audience unreadable; answering 503', [
                 'owner_id' => $ownerId,
                 'error'    => $e->getMessage(),
             ]);
@@ -167,9 +167,10 @@ final class PeepSoAlbumAccess
      * its one admin exemption ({@see ProfileAccess::postVisibilityArgs()}).
      *
      * ⚠ A read that did not run THROWS; it is never "no posts" or "visible"
-     * here ({@see sourcePostIdsFor()} decides what the routes do). A non-open
-     * group list that cannot be proven complete drops read 2 and leaves read
-     * 1's stricter gate, as on the Blog tab.
+     * here ({@see sourcePostIdsFor()} decides what the routes do). That
+     * includes a non-open group list that cannot be proven complete: the Blog
+     * tab then keeps only its stricter gate, but an album says how many photos
+     * it has, so a shortened one would look complete.
      *
      * Bounded: at most {@see MAX_READS} statements of {@see POSTS_PER_READ}
      * posts per gate, newest first, and one statement per gate for a member
@@ -220,30 +221,41 @@ final class PeepSoAlbumAccess
      * names and the ranked one does not is put back on the restricted list, so
      * the two cannot disagree in the permissive direction.
      *
+     * ⚠ The plain list answers [] on a failed read. So it never decides a
+     * non-open group (the ranked list does), and when it misses a group the
+     * ranked one proves, that is a read that did not run.
+     *
      * @return list<array{0: list<int>|null, 1: string|null, 2: list<int>|null}> [restricted, mode, member groups]
-     * @throws ActivityReadFailedException when the viewer's memberships could not be read
+     * @throws ActivityReadFailedException when the group list or the viewer's memberships could not be read
      */
     private static function groupGates(int $viewerId): array
     {
-        $gates = [[null, null, null]];
-
         // null = not provable: never substitute [], which would assert
         // "restricted from nothing" (RestrictedGroups::forViewerOrNull()).
         $restricted = RestrictedGroups::forViewerOrNull($viewerId);
-        if ($restricted === null) {
-            return $gates;
+        $nonOpen    = PeepSoGroupRepository::getNonOpenGroupIdsStrict();
+        if ($restricted === null || $nonOpen === null) {
+            throw new ActivityReadFailedException('[bcc-trust] PeepSoAlbumAccess: the non-open groups could not be read.');
         }
 
         $member = PeepSoGroupRepository::getActiveMemberGroupIdsOrFail($viewerId);
         if ($member === null) {
             throw new ActivityReadFailedException('[bcc-trust] PeepSoAlbumAccess: the viewer\'s groups could not be read.');
         }
-        $notActive  = array_diff(RestrictedGroups::memberGroupsForViewer($viewerId), $member);
-        $restricted = array_values(array_unique(array_merge($restricted, $notActive)));
+        $claimed = RestrictedGroups::memberGroupsForViewer($viewerId);
+        if (array_diff($member, $claimed) !== [] || array_intersect($restricted, $member) !== []) {
+            throw new ActivityReadFailedException('[bcc-trust] PeepSoAlbumAccess: the viewer\'s group lists disagree.');
+        }
+        $restricted = array_values(array_unique(array_merge(
+            $restricted,
+            array_diff($nonOpen, $member),
+            array_diff($claimed, $member)
+        )));
 
-        $gates[] = [$restricted, PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS, $member];
-
-        return $gates;
+        return [
+            [null, null, null],
+            [$restricted, PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS, $member],
+        ];
     }
 
     /**

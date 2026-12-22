@@ -369,13 +369,15 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
             'the feed read'          => [self::FEED_READ],
             'the exact block read'   => ['/WHERE \(blk_user_id = \d+ AND blk_blocked_id IN/'],
             'the ranked memberships' => ['/GROUP BY gm\.gm_group_id/'],
+            'the plain memberships'  => ['/WHERE gm_user_id     = \d+\s+AND gm_user_status LIKE .*\s+ORDER BY gm_joined/'],
+            'the non-open groups'    => ['/peepso_group_privacy/'],
             'the photo rows'         => ['/FROM wp_peepso_photos\s+WHERE .*pho_post_id IN/s'],
         ];
     }
 
-    /** The photos are left out of the list, the count and the cover, and the answer is not kept. */
+    /** "Try again" on both routes, logged and not kept: never an empty or shorter album. */
     #[DataProvider('decidingReads')]
-    public function testAReadThatDidNotRunLeavesThePhotosOut(string $statement): void
+    public function testAReadThatDidNotRunAnswersUnavailable(string $statement): void
     {
         global $wpdb;
         $this->setCover('everyone');
@@ -385,32 +387,58 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
 
         foreach (['photos' => $this->photosResponse(...), 'albums' => $this->albumsResponse(...)] as $route => $call) {
             foreach (['failQueriesMatching' => 'injectedFailures', 'failSilentlyMatching' => 'silentFailures'] as $mode => $hits) {
+                if ($mode === 'failSilentlyMatching' && str_contains($statement, 'gm_joined')) {
+                    continue; // read with get_col(), which the harness fails only with a driver error
+                }
                 $wpdb->clearFaultInjection();
                 $wpdb->{$mode} = $statement;
+                $GLOBALS['__bcc_test_object_cache'] = [];
                 $response = $call();
 
                 self::assertGreaterThan(0, $wpdb->{$hits}, "{$route}/{$mode}: precondition, the statement was failed");
-                self::assertSame(200, $response->get_status(), "{$route}/{$mode}");
-                $items = $response->get_data()['data']['items'];
-                if ($route === 'photos') {
-                    self::assertSame([], $items, "{$route}/{$mode}");
-                } else {
-                    self::assertSame([0, ''], [$items[0]['photo_count'], $items[0]['cover_url']], "{$route}/{$mode}");
-                }
-                self::assertSame('private, no-store', $response->get_headers()['Cache-Control'] ?? null);
+                self::assertSame(503, $response->get_status(), "{$route}/{$mode}");
+                self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null, "{$route}/{$mode}");
+                self::assertArrayNotHasKey('data', $response->get_data(), "{$route}/{$mode}: no items at all");
+                self::assertSame('private, no-store', $response->get_headers()['Cache-Control'] ?? null, "{$route}/{$mode}");
             }
         }
     }
 
-    /** A group list that cannot be proven keeps the stricter gate: posts outside groups still show. */
-    public function testAnUnprovenGroupListLeavesGroupPhotosOut(): void
+    /** @return array<string, array{0: string}> */
+    public static function albumListReads(): array
+    {
+        return [
+            'the count alone' => ['/SELECT pho_album_id, COUNT\(\*\) AS photo_count\s+FROM wp_peepso_photos\s+WHERE pho_owner_id/'],
+            'the cover alone' => ['/FROM wp_peepso_photos\s+WHERE pho_id IN/'],
+        ];
+    }
+
+    /** One of the two is enough: no album list with a wrong count or a missing cover. */
+    #[DataProvider('albumListReads')]
+    public function testTheAlbumListNeedsBothItsCountAndItsCover(string $statement): void
     {
         global $wpdb;
+        $this->setCover('everyone');
         $this->actAs(self::MEMBER);
-        $wpdb->failQueriesMatching = '/peepso_group_privacy/';
+        $wpdb->failQueriesMatching = $statement;
 
-        self::assertEqualsCanonicalizing(['noPost', 'everyone', 'members', 'closedShared'], $this->photoNames());
-        self::assertGreaterThan(0, $wpdb->injectedFailures, 'precondition');
+        $response = $this->albumsResponse();
+
+        self::assertSame(1, $wpdb->injectedFailures, 'precondition');
+        self::assertSame(503, $response->get_status());
+    }
+
+    /** The owner's own albums do not ask the audience, so its outage is not theirs. */
+    #[DataProvider('decidingReads')]
+    public function testTheOwnersAlbumsDoNotDependOnTheAudienceReads(string $statement): void
+    {
+        global $wpdb;
+        $this->actAs(self::AUTHOR);
+        $all = $this->photoNames();
+        $wpdb->failQueriesMatching = $statement;
+
+        self::assertSame($all, $this->photoNames());
+        self::assertSame(count($all), $this->album()['photo_count']);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
