@@ -126,10 +126,24 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame(['has_more' => false, 'next_cursor' => null], $second['pagination']);
 
         self::assertSame([40], array_column((new Service())->withoutOwner(-5, 0)['items'], 'id'), 'at least one, from the start');
+        self::group(45);
+        self::assertSame(45, (new Service())->withoutOwner(0, 2)['pagination']['next_cursor'], 'the last number of the page');
         for ($id = 100; $id < 160; $id++) {
             self::group($id);
         }
         self::assertCount(50, (new Service())->withoutOwner(0, 500)['items'], 'at most fifty');
+    }
+
+    public function testACommunityThatGetsItsOwnerWhileTheListIsReadIsLeftOut(): void
+    {
+        self::group(41, privacy: PeepSoPrivacy::Secret);
+        self::group(42);
+        World::$onListed = static function (): void {
+            World::$groups[41]['owner_id'] = self::MEMBER;
+            unset(World::$groups[42]);
+        };
+
+        self::assertSame([40, 50], array_column((new Service())->withoutOwner(0, 20)['items'], 'id'));
     }
 
     public function testAnUnfinishedAppointmentShowsForWhom(): void

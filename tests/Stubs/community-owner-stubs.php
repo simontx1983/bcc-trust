@@ -34,6 +34,8 @@ namespace {
         public static bool $attemptsLeft = true;
         /** @var list<string> */
         public static array $limitKeys = [];
+        /** Runs right after the list of communities without an owner is read: what another request did meanwhile. */
+        public static ?\Closure $onListed = null;
         /** Runs when the last lock is taken: what another request did meanwhile. */
         public static ?\Closure $onLocked = null;
         /** The writer's answer; null = it writes, as bcc-core's does. */
@@ -109,6 +111,9 @@ namespace BCC\Core\Repositories {
             }
             $ids = array_keys(array_filter(\OwnerWorld::$groups, static fn (array $g, int $id): bool => $id > $afterId && $g['owner_id'] === null && $g['status'] === 'publish', ARRAY_FILTER_USE_BOTH));
             sort($ids);
+            if (\OwnerWorld::$onListed !== null) {
+                (\OwnerWorld::$onListed)();
+            }
             return array_slice($ids, 0, $limit);
         }
 
