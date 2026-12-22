@@ -6,7 +6,8 @@
  * reached?" is the question the test asks. It writes one line to
  * reached.log per request that got here, then does what WordPress does with
  * the request as far as CORS goes: load the plugin through its own Composer
- * autoloader, run CorsHandler's preflight hook, then its response hook.
+ * autoloader, run WordPressSignInGate's ajax gate (`init`, first), then
+ * CorsHandler's preflight hook (`init`, 1), then its response hook.
  *
  * A request that is not answered as a preflight ends with a JSON body
  * describing what wp-config.php left in scope, so a site with the early line
@@ -61,8 +62,23 @@ namespace {
         return 'wp-json';
     }
 
+    function nocache_headers(): void
+    {
+    }
+
+    function get_current_user_id(): int
+    {
+        return 0;
+    }
+
+    function wp_doing_ajax(): bool
+    {
+        return false;
+    }
+
     require dirname(__DIR__, 3) . '/vendor/autoload.php';
 
+    \BCC\Trust\Core\Security\WordPressSignInGate::refuseWordPressAjax();
     \BCC\Trust\Core\Support\CorsHandler::handlePreflight();
     \BCC\Trust\Core\Support\CorsHandler::sendCorsHeaders(false);
 

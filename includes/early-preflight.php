@@ -15,13 +15,30 @@
  * BCC_FRONTEND_ORIGIN and ABSPATH are defined and directly above
  * `require_once ABSPATH . 'wp-settings.php';`:
  *
- *     if (is_file(ABSPATH . 'wp-content/plugins/bcc-trust/includes/early-preflight.php')) { include ABSPATH . 'wp-content/plugins/bcc-trust/includes/early-preflight.php'; }
+ *     try { if (is_file(ABSPATH . 'wp-content/plugins/bcc-trust/includes/early-preflight.php')) { include ABSPATH . 'wp-content/plugins/bcc-trust/includes/early-preflight.php'; } } catch (\Throwable) {}
  *
  * To switch it off, delete that line: CorsHandler answers every preflight
- * again. The line is safe when the file is absent (`is_file`), and
- * `include` rather than `require` keeps it safe if the file disappears
- * between the check and the load. EarlyPreflightTest runs the line above,
- * read from this comment, so keep it on one line.
+ * again. Every part of the line is there so that a damaged plugin cannot
+ * take the whole site down from wp-config.php:
+ *
+ *   - `is_file`: this file is absent;
+ *   - `include`, not `require`: it disappears between the check and the load;
+ *   - `try`/`catch`: it is cut short or does not parse.
+ *
+ * EarlyPreflightTest runs the line above, read from this comment, so keep
+ * it on one line.
+ *
+ * ## Is it working?
+ *
+ * Every fallback is silent and both answers are the same, so ask for the
+ * one URL they answer differently: a PeepSo ajax path, which
+ * WordPressSignInGate refuses before CorsHandler runs.
+ *
+ *     curl -s -o /dev/null -w '%{http_code}\n' -X OPTIONS -H 'Origin: https://example.com' -H 'Access-Control-Request-Method: GET' 'https://<wordpress-host>/peepsoajax/check?rest_route=/bcc/v1/ranks'
+ *
+ * 403 means WordPress answered, 204 means this file did. Run it before and
+ * after adding the line: it must change from 403 to 204. Nothing runs on
+ * the server either way.
  *
  * ## Rules
  *

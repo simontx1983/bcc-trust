@@ -34,9 +34,16 @@ final class CorsPolicy
      * Browser preflight cache window (seconds). 7200 = 2 hours, the most
      * Chromium honours; a larger value is clamped to it.
      *
-     * A cached preflight never widens access: the browser still checks
-     * `Access-Control-Allow-Origin` on every actual response, and a method
-     * or header the cached answer does not list triggers a new preflight.
+     * ⚠ Removing an origin from BCC_FRONTEND_ORIGIN is NOT an immediate
+     * cut-off. A browser that already holds a cached answer can keep SENDING
+     * requests from that origin for up to this long, and WordPress still
+     * runs them if they carry a valid token. Only READING the answer is
+     * blocked at once, because the browser checks
+     * `Access-Control-Allow-Origin` on every actual response. To stop the
+     * requests themselves, revoke the sessions.
+     *
+     * Adding is immediate: a denied preflight is not cached, and a method or
+     * header the cached answer does not list triggers a new preflight.
      */
     public const PREFLIGHT_MAX_AGE = 7200;
 

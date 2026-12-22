@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Security\WordPressSignInGate;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -78,6 +79,11 @@ final class EarlyPreflightTest extends TestCase
             self::$root . '/broken-policy/wp-content/plugins/bcc-trust/' . self::CLASS_DIR . 'CorsPolicy.php',
             '<?php final class {'
         );
+
+        // The early file itself, cut short: PHP cannot parse it.
+        self::site('cut-short', $origin . $abspath . $line, $both);
+        $early = self::$root . '/cut-short/wp-content/plugins/bcc-trust/' . self::EARLY_FILE;
+        file_put_contents($early, substr((string) file_get_contents($early), 0, -20));
 
         // The file loaded too early, before ABSPATH.
         self::site(
@@ -322,6 +328,7 @@ final class EarlyPreflightTest extends TestCase
     public static function damagedSites(): iterable
     {
         yield 'the plugin directory is gone'     => ['no-plugin'];
+        yield 'the early file is cut short'      => ['cut-short'];
         yield 'CorsPolicy.php is missing'        => ['no-policy'];
         yield 'FrontendOrigin.php is missing'    => ['no-origin-class'];
         yield 'CorsPolicy.php does not parse'    => ['broken-policy'];
@@ -337,11 +344,14 @@ final class EarlyPreflightTest extends TestCase
 
         self::assertCount(2, self::reached($site), 'both requests must reach WordPress');
         if ($site !== 'sent-output') {
-            // The fallback is a full answer, not just an absence of errors.
+            // The fallback is a full answer, not just an absence of errors,
+            // and the GET's body shows that nothing was left in scope.
             self::assertSame(
                 self::preflight('plain', self::PROD),
                 self::preflight($site, self::PROD)
             );
+            $get = ['GET', '/wp-json/bcc/v1/users', ['Origin' => self::PROD]];
+            self::assertSame(self::request('plain', ...$get), self::request($site, ...$get));
         }
     }
 
@@ -352,6 +362,25 @@ final class EarlyPreflightTest extends TestCase
         self::assertSame(204, $response['status']);
         self::assertSame('', $response['body']);
         self::assertSame([], self::reached('buffered-output'));
+    }
+
+    /**
+     * The check the early file documents for operators. Both sides answer a
+     * preflight alike, except on a PeepSo ajax path, where
+     * WordPressSignInGate refuses before CorsHandler runs.
+     */
+    public function testOperatorsCanSeeWhichSideAnswered(): void
+    {
+        $uri = '/peepsoajax/check?rest_route=/bcc/v1/ranks';
+        self::assertStringContainsString(
+            "https://<wordpress-host>{$uri}'",
+            (string) file_get_contents(dirname(__DIR__, 2) . '/' . self::EARLY_FILE)
+        );
+        self::assertLessThan(1, WordPressSignInGate::AJAX_PRIORITY, 'the gate must run before CorsHandler, at init 1');
+
+        self::assertSame(204, self::preflight('early', 'https://example.com', $uri)['status']);
+        self::assertSame(403, self::preflight('plain', 'https://example.com', $uri)['status'], 'no line');
+        self::assertSame(403, self::preflight('cut-short', 'https://example.com', $uri)['status'], 'a silent fallback');
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -471,7 +500,7 @@ final class EarlyPreflightTest extends TestCase
     private static function documentedLine(): string
     {
         $source = (string) file_get_contents(dirname(__DIR__, 2) . '/' . self::EARLY_FILE);
-        $found  = preg_match_all('/^ \*     (if \(is_file\(.+\})\r?$/m', $source, $m);
+        $found  = preg_match_all('/^ \*     (try \{ if \(is_file\(.+\})\r?$/m', $source, $m);
         self::assertSame(1, $found, 'the early file must document exactly one wp-config.php line');
 
         return $m[1][0];
