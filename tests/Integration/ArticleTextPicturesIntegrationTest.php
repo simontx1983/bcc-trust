@@ -310,6 +310,22 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $this->assertDeleted([$gone]);
     }
 
+    /** The limit counts the pictures an edit took out, not the ones that stayed. */
+    public function testThePictureTakenOutOfALongArticleGoes(): void
+    {
+        $stays = '';
+        for ($i = 0; $i < 50; $i++) {
+            $stays .= '![](' . self::FOLDER . sprintf('cover-%016x', $i) . ".jpg)\n";
+        }
+        $gone    = $this->upload('a');
+        $article = $this->article($stays . self::image('a'));
+
+        self::assertTrue($this->edit($article, $stays)['ok'] ?? false);
+
+        $this->assertDeleted([$gone]);
+        self::assertSame(0, $this->logged('the rest are kept'));
+    }
+
     public function testAnEditThatLeavesTheTextAloneRemovesNothing(): void
     {
         $this->upload('a');
@@ -430,6 +446,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         self::assertSame('draft', $this->edit($article, 'a new text', status: 'draft')['status'] ?? null);
 
         self::assertSame([], $this->rowsOf($article));
+        self::assertSame(0, $this->logged('not published'), 'the row writer is not asked about a draft');
     }
 
     /** Published without its group because the revert failed too: a row would show it outside the group. */
