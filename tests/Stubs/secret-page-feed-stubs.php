@@ -26,12 +26,16 @@
  *   blocked  => list<int>           authors mutually blocked with the viewer
  *   parents  => array<int, int>     announcement id => page id (post_parent)
  *   fail_parents => bool            the post_parent read fails
+ *   suspended => list<int>          members whose suspension is in force
+ *   fail_suspended => bool          the suspension read fails
+ *   suspension_reads => list<list<int>> the ids each suspension read asked about
  *   is_admin => bool                the REQUEST's user is an admin (Permissions::is_admin)
  *   current  => int                 the request's user (default 0: nobody, so a viewer
  *                                   is judged by their own exemption, from `admins`)
  *   admins   => list<int>           users user_can($id, 'manage_options') answers true for
  *   reads    => list<string>        "method:cursor" per ActivityFeedService read
  *   cache    => array<string, mixed> the object cache
+ *   errors   => list<string>        the error lines logged
  */
 
 declare(strict_types=1);
@@ -96,12 +100,27 @@ namespace {
     if (!function_exists('bcc_spf_parents_sql')) {
         /**
          * The `$wpdb->other` handler: answers AnnouncementRepository::pageIdsFor()
-         * from the fixture, and nothing else.
+         * and UserInfoRepository::suspendedAmongOrUnknown() from the fixture,
+         * and nothing else.
          *
          * @return list<object>
          */
         function bcc_spf_parents_sql(string $sql): array
         {
+            if (preg_match('/is_suspended = 1\s+AND user_id IN \(([\d,]+)\)/', $sql, $m) === 1) {
+                $asked = array_map('intval', explode(',', $m[1]));
+                $GLOBALS['__bcc_spf']['suspension_reads'][] = $asked;
+                if (!empty($GLOBALS['__bcc_spf']['fail_suspended'])) {
+                    $GLOBALS['wpdb']->last_error = 'MySQL server has gone away';
+
+                    return [];
+                }
+
+                return array_map(
+                    static fn (int $id): object => (object) ['user_id' => (string) $id],
+                    array_values(array_intersect($asked, $GLOBALS['__bcc_spf']['suspended'] ?? []))
+                );
+            }
             if (!str_contains($sql, 'p.post_parent AS page_id')) {
                 return [];
             }
@@ -120,6 +139,24 @@ namespace {
             }
 
             return $rows;
+        }
+    }
+}
+
+namespace BCC\Core\Log {
+    if (!class_exists(__NAMESPACE__ . '\\Logger', false)) {
+        final class Logger
+        {
+            /** @param array<string, mixed> $context */
+            public static function error(string $message, array $context = []): void
+            {
+                $GLOBALS['__bcc_spf']['errors'][] = $message;
+            }
+
+            /** @param array<int, mixed> $arguments */
+            public static function __callStatic(string $level, array $arguments): void
+            {
+            }
         }
     }
 }

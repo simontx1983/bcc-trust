@@ -55,6 +55,8 @@ final class PageClaimNotPublicTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/feed-f02-wiring-stubs.php';
         require_once __DIR__ . '/../Stubs/permalink-room-membership-stubs.php';
+        require_once dirname(__DIR__) . '/Support/SuspensionWpdb.php';
+        \BCC\Trust\Tests\Support\SuspensionWpdb::install();
         require_once CoreSibling::require('src/Contracts/ActivityReadFailedException.php');
         $GLOBALS['__bcc_f02feed'] = [
             'is_admin'   => false,
