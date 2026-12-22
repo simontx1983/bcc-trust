@@ -160,7 +160,10 @@ final class StokeEndpoint
             return $notFeedItem;
         }
 
-        $gateError = GroupInteractionGate::check($userId, $actId);
+        // A stoke of one's own can be taken back while the post's author is
+        // suspended; with none to take back the answer is addStoke()'s.
+        $ownStoke  = Plugin::instance()->stokeRepository()->viewerHasStoked($actId, $userId);
+        $gateError = GroupInteractionGate::check($userId, $actId, $ownStoke);
         if ($gateError !== null) {
             return $gateError;
         }

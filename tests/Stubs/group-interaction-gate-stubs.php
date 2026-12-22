@@ -85,6 +85,13 @@ namespace BCC\Core\Repositories {
             ];
         }
 
+        public static function getModuleIdByActId(int $actId): ?string
+        {
+            $row = $GLOBALS['__bcc_gig']['acts'][$actId] ?? null;
+
+            return $row === null ? null : (string) ($row['module'] ?? 1);
+        }
+
         /** As the real one: an unfiltered getById() for the act's author. */
         public static function getAuthorId(int $actId): int
         {
@@ -108,6 +115,62 @@ namespace BCC\Trust\Core\Tests\Stubs {
                 'parent_post_id' => $c['parent_post_id'],
                 'parent_act_id'  => $c['parent_act_id'] ?? 0,
             ];
+        }
+    }
+
+    /** The stoke and the helpful-mark tables: "act:user" in $GLOBALS['__bcc_gig']['reactions']. */
+    final class GigReactions
+    {
+        public function __construct(private string $table)
+        {
+        }
+
+        public function addStoke(int $actId, int $userId): bool
+        {
+            $GLOBALS['__bcc_gig']['reactions'][$this->table]["{$actId}:{$userId}"] = true;
+            return true;
+        }
+
+        public function removeStoke(int $actId, int $userId): bool
+        {
+            unset($GLOBALS['__bcc_gig']['reactions'][$this->table]["{$actId}:{$userId}"]);
+            return true;
+        }
+
+        public function viewerHasStoked(int $actId, int $userId): bool
+        {
+            return isset($GLOBALS['__bcc_gig']['reactions'][$this->table]["{$actId}:{$userId}"]);
+        }
+
+        public function addMark(int $actId, int $userId): int
+        {
+            return (int) $this->addStoke($actId, $userId);
+        }
+
+        public function removeMark(int $actId, int $userId): int
+        {
+            $had = $this->viewerHasStoked($actId, $userId);
+            $this->removeStoke($actId, $userId);
+            return (int) $had;
+        }
+
+        public function viewerHasMarked(int $actId, int $userId): bool
+        {
+            return $this->viewerHasStoked($actId, $userId);
+        }
+
+        public function countForActivity(int $actId): int
+        {
+            return count(array_filter(
+                array_keys($GLOBALS['__bcc_gig']['reactions'][$this->table] ?? []),
+                static fn (string $key): bool => str_starts_with($key, $actId . ':')
+            ));
+        }
+
+        /** @return array<int, int> */
+        public function heatByActIds(array $actIds): array
+        {
+            return [];
         }
     }
 
@@ -160,6 +223,16 @@ namespace BCC\Trust\Core {
         public function hiddenActivityRepository(): Repositories\HiddenActivityRepository
         {
             return new Repositories\HiddenActivityRepository();
+        }
+
+        public function stokeRepository(): Tests\Stubs\GigReactions
+        {
+            return new Tests\Stubs\GigReactions('stokes');
+        }
+
+        public function helpfulMarkRepository(): Tests\Stubs\GigReactions
+        {
+            return new Tests\Stubs\GigReactions('marks');
         }
 
         public function userInfoRepository(): \BCC\Trust\Tests\Support\SuspendedMembers

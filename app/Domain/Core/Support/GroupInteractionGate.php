@@ -59,8 +59,12 @@ final class GroupInteractionGate
      * (PeepSo module 6), a group-join stream row or any unknown module is
      * an act too, but it is not something a feed route may touch, so it
      * gets the same 404 as an act that does not exist.
+     *
+     * @param bool $takingBackOwn the viewer HAS a reaction here and is taking
+     *        it back: allowed while the post's author is suspended
+     *        ({@see hiddenBySuspension()}). Every other check still applies.
      */
-    public static function check(int $userId, int $actId): ?WP_REST_Response
+    public static function check(int $userId, int $actId, bool $takingBackOwn = false): ?WP_REST_Response
     {
         $postId = self::resolveLiveTarget($actId);
         if ($postId === null) {
@@ -76,7 +80,7 @@ final class GroupInteractionGate
 
         $postActId = self::postActId($actId);
         if (!self::audienceAllows($userId, $postActId, $postId, $groupFacts)
-            || self::hiddenBySuspension($userId, $postActId, $postId)
+            || (!$takingBackOwn && self::hiddenBySuspension($userId, $postActId, $postId))
         ) {
             return self::notFound();
         }
@@ -96,8 +100,10 @@ final class GroupInteractionGate
      * membership step is the route's own unknown-comment 404, so a removed
      * thread and a secret group's comment both read as a comment that does
      * not exist.
+     *
+     * @param bool $takingBackOwn as in {@see check()}
      */
-    public static function checkComment(int $userId, int $commentActId): ?WP_REST_Response
+    public static function checkComment(int $userId, int $commentActId, bool $takingBackOwn = false): ?WP_REST_Response
     {
         $notFound = self::notFound(self::NOT_FOUND_COMMENT);
         $meta     = $commentActId > 0
@@ -136,7 +142,7 @@ final class GroupInteractionGate
             return $notFound;
         }
 
-        if (self::hiddenBySuspension($userId, $parentActId, $parentPostId)) {
+        if (!$takingBackOwn && self::hiddenBySuspension($userId, $parentActId, $parentPostId)) {
             return $notFound;
         }
 

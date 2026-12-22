@@ -163,9 +163,13 @@ final class HelpfulMarkEndpoint
             }
         }
 
+        // A mark of one's own can be taken back while the post's author is
+        // suspended.
+        $repo      = Plugin::instance()->helpfulMarkRepository();
+        $ownMark   = !$isAdd && $repo->viewerHasMarked($actId, $userId);
         $gateError = $isComment
-            ? $this->gateComment($userId, $actId)
-            : GroupInteractionGate::check($userId, $actId);
+            ? $this->gateComment($userId, $actId, $ownMark)
+            : GroupInteractionGate::check($userId, $actId, $ownMark);
         if ($gateError !== null) {
             return $gateError;
         }
@@ -185,8 +189,6 @@ final class HelpfulMarkEndpoint
         if ($noReactions !== null) {
             return $noReactions;
         }
-
-        $repo = Plugin::instance()->helpfulMarkRepository();
 
         if ($isAdd) {
             $markId = $repo->addMark($actId, $userId);
@@ -224,8 +226,8 @@ final class HelpfulMarkEndpoint
      * (F-265) and the parent's group membership must allow it. Same gate as
      * CommentStokeEndpoint ({@see GroupInteractionGate::checkComment()}).
      */
-    private function gateComment(int $userId, int $commentActId): ?WP_REST_Response
+    private function gateComment(int $userId, int $commentActId, bool $takingBackOwn): ?WP_REST_Response
     {
-        return GroupInteractionGate::checkComment($userId, $commentActId);
+        return GroupInteractionGate::checkComment($userId, $commentActId, $takingBackOwn);
     }
 }

@@ -470,7 +470,7 @@ final class GroupInteractionGateTest extends TestCase
         foreach (['CommentStokeEndpoint.php', 'HelpfulMarkEndpoint.php'] as $file) {
             $src = (string) file_get_contents($rest . $file);
             self::assertStringContainsString(
-                'GroupInteractionGate::checkComment($userId, $commentActId)',
+                'GroupInteractionGate::checkComment($userId, $commentActId, ',
                 $src,
                 "{$file}: comment routes must gate through checkComment() (liveness + membership)"
             );
@@ -513,7 +513,7 @@ final class GroupInteractionGateTest extends TestCase
             $src = (string) file_get_contents($rest . $file);
             self::assertSame(
                 $count,
-                substr_count($src, 'GroupInteractionGate::check($userId, $actId)'),
+                substr_count($src, 'GroupInteractionGate::check($userId, $actId'),
                 "{$file}: expected {$count} call(s) to GroupInteractionGate::check"
             );
         }
@@ -737,6 +737,33 @@ final class GroupInteractionGateTest extends TestCase
         SuspendedMembers::$unreadable = true;
 
         self::assertNull((self::GATE)::$method(self::USER, $actId));
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAReactionOfOnesOwnMayBeTakenBack(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true));
+    }
+
+    /** Only the suspension rule is lifted for that. */
+    public function testTakingOneBackKeepsEveryOtherCheck(): void
+    {
+        $this->suspendThePoster();
+        foreach ([self::UNKNOWN_ACT, self::TRASH_POST_ACT, self::HIDDEN_POST_ACT, self::SECRET_POST_ACT, self::DM_ACT] as $act) {
+            self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, $act, true)), "act {$act}");
+        }
+        foreach ([self::UNKNOWN_ACT, self::TRASH_COMMENT_ACT, self::HIDDEN_COMMENT_ACT, self::SECRET_COMMENT_ACT] as $act) {
+            self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::USER, $act, true)), "comment {$act}");
+        }
+
+        $this->setMember(false);
+        self::assertSame([403, 'bcc_permission_denied'], self::statusAndCode((self::GATE)::check(self::USER, self::GROUP_POST_ACT, true)));
+
+        $GLOBALS['__bcc_gig']['f02_hidden'] = [self::PLAIN_POST_ACT];
+        self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, self::PLAIN_POST_ACT, true)));
+        self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT, true)));
     }
 
     /** Their comment under someone else's post is not their post. */
