@@ -67,6 +67,7 @@ return array(
     'BCC\\Trust\\Core\\REST\\AnnouncementCommentsEndpoint' => $baseDir . '/app/Domain/Core/REST/AnnouncementCommentsEndpoint.php',
     'BCC\\Trust\\Core\\REST\\AnnouncementWriteEndpoint' => $baseDir . '/app/Domain/Core/REST/AnnouncementWriteEndpoint.php',
     'BCC\\Trust\\Core\\REST\\AnnouncementsEndpoint' => $baseDir . '/app/Domain/Core/REST/AnnouncementsEndpoint.php',
+    'BCC\\Trust\\Core\\REST\\ArticlesEndpoint' => $baseDir . '/app/Domain/Core/REST/ArticlesEndpoint.php',
     'BCC\\Trust\\Core\\REST\\AuthEndpoint' => $baseDir . '/app/Domain/Core/REST/AuthEndpoint.php',
     'BCC\\Trust\\Core\\REST\\Auth\\AuthSupport' => $baseDir . '/app/Domain/Core/REST/Auth/AuthSupport.php',
     'BCC\\Trust\\Core\\REST\\Auth\\EmailVerificationController' => $baseDir . '/app/Domain/Core/REST/Auth/EmailVerificationController.php',

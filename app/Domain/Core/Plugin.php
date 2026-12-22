@@ -1523,6 +1523,9 @@ final class Plugin
         // the §F3 single-brain FeedRankingService.
         \BCC\Trust\Core\REST\FeedEndpoint::register();
 
+        // v1.NEXT: every member's articles in one list (GET /articles).
+        \BCC\Trust\Core\REST\ArticlesEndpoint::register();
+
         // V1 contract: trending hashtags (GET /hashtags/trending) — a
         // read-only projection over PeepSo's peepso_hashtags counter via
         // bcc-core's PeepSoHashtagRepository. Non-personalized; public cache.
