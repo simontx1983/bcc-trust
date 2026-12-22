@@ -7,6 +7,12 @@
  * re-prefixes or re-canonicalises the constant — it asks FrontendOrigin
  * whether an Origin matches and echoes what comes back.
  *
+ * The rules themselves (allowed methods and headers, max-age, route
+ * detection, the allow/deny decision) live in {@see CorsPolicy}, which has
+ * no WordPress dependency, so `includes/early-preflight.php` can answer a
+ * preflight with the same rules before WordPress loads. This class owns
+ * WHEN they apply: the hooks, the priorities and sending the headers.
+ *
  * ## The bug this closes
  *
  * WordPress core registers `rest_send_cors_headers()` on
@@ -38,7 +44,7 @@
  * frontend sets `credentials: "omit"` (bcc-frontend/src/lib/api/client.ts
  * :100,486). The `credentials: "include"` calls in that file target
  * same-origin `/api/auth/*` Next.js routes and never reach WordPress. The
- * header is on {@see self::MANAGED_HEADERS} precisely BECAUSE we never
+ * header is on {@see CorsPolicy::MANAGED_HEADERS} precisely BECAUSE we never
  * send it — core does, and stripping is the only way to be sure it is gone.
  *
  * ## Hook points
@@ -48,14 +54,15 @@
  *      requests that carry an `Origin` AND resolve to a REST route:
  *      an Origin-less OPTIONS is not a CORS preflight and is left to WP's
  *      `Allow:` handling, and an ordinary page request resolves to no
- *      route at all.
+ *      route at all. When wp-config.php loads the early file, most
+ *      preflights are answered there and never get here.
  *   2. `rest_api_init` priority 11 — core-emitter removal. Must be 11:
  *      core adds the filter at 10 on the same hook, so removing any
  *      earlier is a silent no-op.
  *   3. `rest_pre_serve_request` at PHP_INT_MAX — the response headers.
  *
  * Browsers reject duplicate `Access-Control-Allow-*` values, so the
- * strip-then-emit order in {@see self::applyPolicy()} is critical.
+ * strip-then-emit order in {@see self::emit()} is critical.
  *
  * Configuration example (wp-config.php):
  *
@@ -87,7 +94,7 @@ final class CorsHandler
      *
      * Last, deliberately. Core's emitter is already gone by then, but a
      * third-party plugin registering on the same hook is not — and running
-     * after it is what makes {@see self::MANAGED_HEADERS} stripping mean
+     * after it is what makes {@see CorsPolicy::MANAGED_HEADERS} stripping mean
      * something.
      */
     public const FINAL_AUTHORITY_PRIORITY = PHP_INT_MAX;
@@ -112,52 +119,6 @@ final class CorsHandler
      * any other priority removes nothing and returns false.
      */
     public const CORE_CORS_PRIORITY = 10;
-
-    /** Browser preflight cache window (seconds). 600 = 10 minutes. */
-    private const PREFLIGHT_MAX_AGE = 600;
-
-    /** Methods accepted across BCC routes. Mirrors what register_rest_route declares. */
-    private const ALLOWED_METHODS = 'GET, POST, PATCH, PUT, DELETE, OPTIONS';
-
-    /** Headers the frontend is allowed to send on a cross-origin request.
-     *  `Authorization` is the whole point — the chain is Bearer-only.
-     *  `Sentry-Trace` + `Baggage` are injected by `@sentry/nextjs` for
-     *  distributed tracing on requests matching `tracePropagationTargets` in
-     *  `bcc-frontend/src/instrumentation-client.ts`. They are not "simple" CORS
-     *  headers, so the browser issues a preflight and blocks the request when
-     *  they are not on the allowlist — surfacing as "Failed to fetch" with no
-     *  further detail. */
-    private const ALLOWED_HEADERS = 'Authorization, Content-Type, X-WP-Nonce, X-Requested-With, Sentry-Trace, Baggage';
-
-    /** Phase 4c: let the cross-origin frontend READ the correlation id off the
-     *  response (X-Request-Id, emitted by Envelope) so a frontend error can be
-     *  tied back to the server logs. Exposed (readable), not allowed (inbound)
-     *  — the client does not send it, avoiding a CORS preflight on otherwise-
-     *  simple anonymous GETs. */
-    private const EXPOSED_HEADERS = 'X-Request-Id';
-
-    /**
-     * Every response header this class takes ownership of on a REST route.
-     * Removed unconditionally before any decision is made, so a header
-     * emitted by core — or by a third party on an earlier priority —
-     * cannot survive into the response.
-     *
-     * `Access-Control-Expose-Headers` is on the list because
-     * `WP_REST_Server::serve_request()` emits it unconditionally, before
-     * dispatch and regardless of Origin. It is inert without an ACAO, but
-     * leaving it behind means a denied response still carries an
-     * `Access-Control-*` header — and makes the OPTIONS and GET paths
-     * disagree, since a short-circuited preflight never runs that
-     * preamble. Strip it so "denied" means literally no CORS output.
-     */
-    private const MANAGED_HEADERS = [
-        'Access-Control-Allow-Origin',
-        'Access-Control-Allow-Credentials',
-        'Access-Control-Allow-Methods',
-        'Access-Control-Allow-Headers',
-        'Access-Control-Expose-Headers',
-        'Access-Control-Max-Age',
-    ];
 
     /** Guards against double registration — two registrations would emit
      *  duplicate CORS headers, which is itself a spec violation. */
@@ -240,27 +201,14 @@ final class CorsHandler
             return;
         }
 
-        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])
-            ? $_SERVER['REQUEST_URI']
-            : '';
-        if (!self::ownsRoute(self::routeFromRequestUri($uri))) {
+        if (!CorsPolicy::ownsRoute(self::routeFromRequestUri())) {
             return;
         }
 
         // Allowed or denied, the answer is decided here — a denied
         // preflight terminates with 204 and NO Access-Control-* headers
         // rather than falling through to WP.
-        self::applyPolicy();
-
-        // Don't let edge / reverse-proxy caches (LiteSpeed, Cloudflare,
-        // Varnish) store the preflight. They cache by URL including the
-        // query string, so a single stale entry made before
-        // BCC_FRONTEND_ORIGIN was configured (or before this plugin
-        // loaded) would lock out every subsequent OPTIONS to that exact
-        // URL with a no-CORS response. Access-Control-Max-Age is the
-        // BROWSER preflight cache (different layer); this is the
-        // SERVER-side cache prevention.
-        header('Cache-Control: no-store, no-cache, must-revalidate');
+        self::emit(CorsPolicy::preflightHeaders(self::requestOrigin(), headers_list()));
 
         status_header(204);
 
@@ -288,103 +236,29 @@ final class CorsHandler
      */
     public static function sendCorsHeaders(bool $served, $result = null, $request = null): bool
     {
-        if (!self::ownsRoute(self::routeFor($result, $request))) {
+        if (!CorsPolicy::ownsRoute(self::routeFor($result, $request))) {
             return $served;
         }
 
-        self::applyPolicy();
+        self::emit(CorsPolicy::responseHeaders(self::requestOrigin(), headers_list()));
 
         return $served;
     }
 
     /**
-     * Which REST routes this handler is the CORS authority for: ALL of them.
+     * Strip every header we own, then send the decision. In that order: a
+     * header core or another plugin already set must not survive beside ours.
      *
-     * This used to be `isBccRoute()` — a substring test for the two BCC
-     * namespaces. That was wrong twice over:
-     *
-     *   1. Scope. Core's `rest_send_cors_headers` reflected ANY Origin with
-     *      credentials on EVERY REST route, so leaving `/wp-json/` and
-     *      `/wp/v2/*` to "core's behaviour" left the hole open on exactly
-     *      the routes no BCC code guarded. Verified on production
-     *      2026-08-19: `evil.example.com` was echoed back from
-     *      `/wp-json/wp/v2/types`.
-     *   2. Coupling. An earlier draft of this fix delegated the gate to
-     *      `EdgeCache::appliesTo()`, i.e. let a CACHE policy decide a
-     *      SECURITY boundary. A future narrowing of the cache exclusion
-     *      would then silently re-open CORS. The two answers coincide
-     *      today; they are not the same question, so they do not share a
-     *      predicate. This one is deliberately standalone.
-     *
-     * The empty string is the one thing out of scope, and it means "no REST
-     * route could be resolved from this request". On `rest_pre_serve_request`
-     * that never happens — `WP_REST_Request::get_route()` is populated even
-     * for 404s and for the index. On the `init` preflight hook it is how an
-     * ordinary page request looks, which is what keeps non-REST OPTIONS
-     * traffic on WordPress's own handling.
+     * @param list<string> $lines
      */
-    private static function ownsRoute(string $route): bool
+    private static function emit(array $lines): void
     {
-        return $route !== '';
-    }
-
-    /**
-     * The one CORS decision. Strip everything we own, then either emit the
-     * full allowed set for an allowlisted origin, or emit nothing.
-     *
-     * `Vary: Origin` is emitted on BOTH branches: a shared cache that
-     * stored an allowed response must not replay it to a denied origin,
-     * and vice versa.
-     */
-    private static function applyPolicy(): void
-    {
-        foreach (self::MANAGED_HEADERS as $name) {
+        foreach (CorsPolicy::MANAGED_HEADERS as $name) {
             header_remove($name);
         }
-
-        self::varyOnOrigin();
-
-        $origin = self::resolveAllowedOrigin();
-        if ($origin === null) {
-            // Denied, malformed, missing, or `null`: reflect nothing.
-            return;
+        foreach ($lines as $line) {
+            header($line);
         }
-
-        header('Access-Control-Allow-Origin: ' . $origin);
-        header('Access-Control-Allow-Methods: ' . self::ALLOWED_METHODS);
-        header('Access-Control-Allow-Headers: ' . self::ALLOWED_HEADERS);
-        header('Access-Control-Expose-Headers: ' . self::EXPOSED_HEADERS);
-        header('Access-Control-Max-Age: ' . self::PREFLIGHT_MAX_AGE);
-
-        // Access-Control-Allow-Credentials is deliberately absent. See the
-        // class docblock — the headless chain is Bearer-only and sets
-        // `credentials: "omit"`. Do not "restore" it.
-    }
-
-    /**
-     * Merge `Origin` into whatever `Vary` is already on the response
-     * instead of replacing it — core appends `Vary: Origin` as a second
-     * header line, and other layers may have added `Accept-Encoding` etc.
-     * A single collapsed header is what caches actually want.
-     */
-    private static function varyOnOrigin(): void
-    {
-        $tokens = ['origin' => 'Origin'];
-
-        foreach (headers_list() as $line) {
-            if (stripos($line, 'Vary:') !== 0) {
-                continue;
-            }
-            foreach (explode(',', substr($line, 5)) as $token) {
-                $token = trim($token);
-                if ($token === '') {
-                    continue;
-                }
-                $tokens[strtolower($token)] ??= $token;
-            }
-        }
-
-        header('Vary: ' . implode(', ', array_values($tokens)));
     }
 
     /**
@@ -412,63 +286,16 @@ final class CorsHandler
             }
         }
 
-        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])
-            ? $_SERVER['REQUEST_URI']
-            : '';
-
-        return self::routeFromRequestUri($uri);
+        return self::routeFromRequestUri();
     }
 
-    /**
-     * Recover a REST route (`/bcc/v1/…`) from a raw request URI, for the
-     * preflight path where no WP_REST_Request exists yet. Handles both
-     * addressing forms: pretty (`/wp-json/bcc/v1/x`) and plain-permalink
-     * (`/?rest_route=/bcc/v1/x`). Returns `''` when the URI is not a REST
-     * request at all.
-     *
-     * Deliberately permissive about WHERE the REST prefix sits in the path
-     * (sub-directory installs put it after the site path). The only cost of
-     * a false positive is that an OPTIONS request to a non-REST URL that
-     * happens to contain `/wp-json/` answers 204 — no data crosses. A false
-     * NEGATIVE, by contrast, is what left the namespace index on core's
-     * reflected headers, so err permissive here.
-     */
-    private static function routeFromRequestUri(string $uri): string
+    /** The REST route in the request URI, or `''` when it is not a REST request. */
+    private static function routeFromRequestUri(): string
     {
-        if ($uri === '') {
-            return '';
-        }
-
-        $query = wp_parse_url($uri, PHP_URL_QUERY);
-        if (is_string($query) && $query !== '') {
-            $params = [];
-            parse_str($query, $params);
-            $restRoute = $params['rest_route'] ?? null;
-            if (is_string($restRoute) && $restRoute !== '') {
-                return self::normalizeRoute($restRoute);
-            }
-        }
-
-        $path = wp_parse_url($uri, PHP_URL_PATH);
-        if (!is_string($path) || $path === '') {
-            return '';
-        }
-
-        $prefix = '/' . trim(rest_get_url_prefix(), '/') . '/';
-        $at     = strpos($path, $prefix);
-        if ($at === false) {
-            return '';
-        }
-
-        return self::normalizeRoute(substr($path, $at + strlen($prefix) - 1));
-    }
-
-    /** Leading slash, no trailing slash — the shape WP_REST_Request uses. */
-    private static function normalizeRoute(string $route): string
-    {
-        $route = '/' . ltrim($route, '/');
-
-        return $route === '/' ? '/' : rtrim($route, '/');
+        return CorsPolicy::routeFromRequestUri(
+            CorsPolicy::requestUri($_SERVER),
+            rest_get_url_prefix()
+        );
     }
 
     private static function requestMethod(): string
@@ -481,41 +308,6 @@ final class CorsHandler
     /** Raw `Origin` request header, or null when absent/empty. */
     private static function requestOrigin(): ?string
     {
-        if (!isset($_SERVER['HTTP_ORIGIN']) || !is_string($_SERVER['HTTP_ORIGIN'])) {
-            return null;
-        }
-        $origin = trim($_SERVER['HTTP_ORIGIN']);
-
-        return $origin === '' ? null : $origin;
-    }
-
-    /**
-     * Resolve the request's Origin against the BCC_FRONTEND_ORIGIN
-     * allowlist. Returns the matched origin to echo back, or null
-     * when no match (or no allowlist configured).
-     *
-     * The allowlist grammar (exact origins vs `regex:` patterns) and
-     * the exact-then-regex resolution order are owned by
-     * {@see FrontendOrigin} — the single parser of the constant. Do not
-     * re-implement the split here: CORS is the one consumer that may
-     * consider regex entries at all, and keeping the rules in one place
-     * is what stops it drifting from the JWT-audience and redirect
-     * consumers, which must only ever see concrete origins.
-     */
-    private static function resolveAllowedOrigin(): ?string
-    {
-        if (!FrontendOrigin::isConfigured()) {
-            return null;
-        }
-
-        $requestOrigin = self::requestOrigin();
-        if ($requestOrigin === null) {
-            return null;
-        }
-
-        // Exact-then-regex resolution lives in FrontendOrigin so CORS and
-        // the JWT/redirect consumers can never disagree about what the
-        // allowlist means — the divergence this class alone got right.
-        return FrontendOrigin::match($requestOrigin);
+        return CorsPolicy::requestOrigin($_SERVER);
     }
 }
