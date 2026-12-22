@@ -10,6 +10,10 @@
  * Body shape:
  *   { "alt": string }   // length-capped at 500; "" deletes any prior row
  *
+ * The photo id is TEXT both ways. PeepSo numbers photos from
+ * 4000000000000000000, which a JSON number does not keep exact, so the id is
+ * read from the path as digits and never passes through a float.
+ *
  * Auth: required. Self-only — only the photo owner can set its alt
  * (verified against `peepso_photos.pho_owner_id`). Errors return the
  * canonical envelope.
@@ -58,8 +62,7 @@ final class PhotoAltEndpoint
                 'args' => [
                     'pho_id' => [
                         'required'          => true,
-                        'type'              => 'integer',
-                        'sanitize_callback' => 'absint',
+                        'type'              => 'string',
                     ],
                     'alt' => [
                         'required' => true,
@@ -85,8 +88,8 @@ final class PhotoAltEndpoint
             return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403);
         }
 
-        $phoId = (int) $request->get_param('pho_id');
-        if ($phoId <= 0) {
+        $phoId = self::exactId($request->get_url_params()['pho_id'] ?? null);
+        if ($phoId === null) {
             return ApiResponse::error(
                 'bcc_invalid_request',
                 'Invalid photo id.',
@@ -159,11 +162,25 @@ final class PhotoAltEndpoint
         }
 
         $response = ApiResponse::ok([
-            'pho_id' => $phoId,
+            'pho_id' => (string) $phoId,
             'alt'    => $stored,
         ]);
         $response->header('Cache-Control', 'no-store');
         return $response;
+    }
+
+    /**
+     * The id the path names, or null when it is not one: anything but digits,
+     * zero, or a number past PHP_INT_MAX (a cast would answer a different id).
+     */
+    private static function exactId(mixed $raw): ?int
+    {
+        if (!is_string($raw) || !ctype_digit($raw)) {
+            return null;
+        }
+        $id = (int) $raw;
+
+        return (string) $id === ltrim($raw, '0') ? $id : null;
     }
 
     /**
