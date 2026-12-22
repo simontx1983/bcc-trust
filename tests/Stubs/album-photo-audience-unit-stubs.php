@@ -43,7 +43,9 @@ namespace BCC\Core\Repositories {
         /** @return list<int>|null */
         public static function getNonOpenGroupIdsStrict(int $limit = 500): ?array
         {
-            return $GLOBALS['__album_reads']['nonOpen'];
+            $answers = &$GLOBALS['__album_reads']['nonOpen'];
+
+            return count($answers) > 1 ? array_shift($answers) : $answers[0];
         }
 
         /**

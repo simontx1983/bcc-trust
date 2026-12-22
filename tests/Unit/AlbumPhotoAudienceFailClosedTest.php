@@ -41,7 +41,7 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         $GLOBALS['__album_reads']        = [
             'feed'    => [(object) ['act_id' => 1, 'act_external_id' => 70, 'act_time' => '2026-01-01 00:00:00']],
             'blocks'  => [],
-            'nonOpen' => [900],
+            'nonOpen' => [[900]],
             'members' => [[]],
         ];
     }
@@ -90,9 +90,18 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         $this->sources();
     }
 
-    public function testAnUnprovenGroupListThrows(): void
+    /** @return iterable<string, array{0: list<list<int>|null>}> */
+    public static function unprovenGroupLists(): iterable
     {
-        $GLOBALS['__album_reads']['nonOpen'] = null;
+        yield 'every read'         => [[null]];
+        yield 'its own read alone' => [[[900], null]];
+    }
+
+    /** @param list<list<int>|null> $answers */
+    #[DataProvider('unprovenGroupLists')]
+    public function testAnUnprovenGroupListThrows(array $answers): void
+    {
+        $GLOBALS['__album_reads']['nonOpen'] = $answers;
         $this->expectException(ActivityReadFailedException::class);
         $this->sources();
     }
