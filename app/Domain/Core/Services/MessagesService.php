@@ -882,29 +882,7 @@ final class MessagesService
         ];
     }
 
-    // ── Mark read / unread count ────────────────────────────────────────
-
-    /**
-     * @return array{ok: true}|array{error: string, message: string}
-     */
-    public function markRead(int $viewerId, int $rootMsgId): array
-    {
-        if ($viewerId <= 0) {
-            return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
-        }
-        $rootMsgId = PeepSoMessageRepository::findRootConversationId($rootMsgId);
-        if ($rootMsgId <= 0 || !PeepSoMessageRepository::userIsParticipant($viewerId, $rootMsgId)) {
-            return ['error' => 'bcc_not_found', 'message' => 'Conversation not found.'];
-        }
-        PeepSoMessageRepository::markConversationAsViewed($viewerId, $rootMsgId);
-
-        // Viewer's unread-message count just dropped; bump badge gen
-        // so the next poll surfaces the change. Only the viewer's
-        // count changes here — peers' counts are unchanged.
-        BadgesService::bumpForUser($viewerId);
-
-        return ['ok' => true];
-    }
+    // ── Unread count ─────────────────────────────────────────────────────
 
     /**
      * The real body of ONE message in a conversation the viewer

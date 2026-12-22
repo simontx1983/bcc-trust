@@ -1,7 +1,7 @@
 <?php
 /**
- * Shift Log Service — composes the GET /bcc/v1/users/:handle/shift-log
- * view-model per contract §4.4 (the "Shift Log" 52-week phosphor grid
+ * Shift Log Service — composes the `shift_log` block of the member profile
+ * (MemberProfileComposer) per contract §4.4 (the "Shift Log" 52-week phosphor grid
  * from glossary §6).
  *
  * Single PeepSo source: queries peepso_activities (read-only via

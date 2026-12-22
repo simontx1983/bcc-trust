@@ -199,7 +199,7 @@ final class NotificationBlockedActorTest extends TestCase
         $badge = $flat('app/Domain/Core/REST/MeBadgesEndpoint.php');
         $mail  = $flat('app/Domain/Core/Services/DigestService.php');
 
-        self::assertSame(2, substr_count($bell, 'catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {'), 'list and unread count');
+        self::assertSame(1, substr_count($bell, 'catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {'), 'the list');
         self::assertStringContainsString("ApiResponse::error('bcc_unavailable', 'Notifications are temporarily unavailable.', 503)", $bell);
         self::assertStringContainsString("catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) { // F-296", $badge);
         self::assertStringContainsString("ApiResponse::error('bcc_unavailable', 'Badges are temporarily unavailable.', 503)", $badge);

@@ -3,7 +3,6 @@
  * Users Endpoint — handles /bcc/v1/users/:handle/* routes.
  *
  * Phase 1 routes registered:
- *   - GET /users/:handle/shift-log      — 52-week activity grid (§4.4)
  *   - GET /users/:handle/blog           — §D6 long-form posts, paginated
  *   - GET /users/:handle/reviews        — §V1.5 reviews-on-file, paginated
  *   - GET /users/:handle/disputes       — §V1.5 disputes-signed, paginated
@@ -60,8 +59,6 @@ final class UsersEndpoint
      * drift.
      */
     public const HANDLE_PATTERN  = '[a-z0-9][a-z0-9-]{1,18}[a-z0-9]';
-    private const DEFAULT_WEEKS   = 52;
-    private const MAX_WEEKS       = 104;
 
     /** §D6 blog tab — same cursor cap as the Floor feed. */
     private const BLOG_DEFAULT_LIMIT = 20;
@@ -153,36 +150,6 @@ final class UsersEndpoint
                         'required'          => true,
                         'type'              => 'string',
                         'sanitize_callback' => 'sanitize_text_field',
-                    ],
-                ],
-            ]
-        );
-
-        // GET /users/:handle/shift-log — 52-week activity grid (§4.4)
-        register_rest_route(
-            self::ROUTE_NAMESPACE,
-            '/users/(?P<handle>' . self::HANDLE_PATTERN . ')/shift-log',
-            [
-                'methods'             => WP_REST_Server::READABLE,
-                'callback'            => [new self(), 'shiftLog'],
-                'permission_callback' => '__return_true',
-                'args' => [
-                    'handle' => [
-                        'required'          => true,
-                        'type'              => 'string',
-                        'sanitize_callback' => 'sanitize_text_field',
-                    ],
-                    'weeks' => [
-                        'required'          => false,
-                        'type'              => 'integer',
-                        'default'           => self::DEFAULT_WEEKS,
-                        'minimum'           => 1,
-                        'maximum'           => self::MAX_WEEKS,
-                        // ⚠ NOT absint — see BoundedIntParam. absint rewrites
-                        // invalid input into valid input, and a declared bound
-                        // beside any sanitizer does not bind at all. The handler
-                        // enforces this maximum.
-                        'sanitize_callback' => [BoundedIntParam::class, 'keepScalar'],
                     ],
                 ],
             ]
@@ -588,7 +555,7 @@ final class UsersEndpoint
         // Server-side reads from the frontend therefore arrive from one
         // address and share a single bucket between them.
         //
-        // ⛔ It does NOT match /endorsements/mine, which is where that
+        // ⛔ It does NOT match the removed /endorsements/mine, which is where that
         // claim came from. The identical three arguments ARE per-user
         // there, because that route requires `is_user_logged_in()`, so
         // `get_current_user_id()` is never 0. The same call shape means
@@ -637,7 +604,7 @@ final class UsersEndpoint
             // F-421: a read that did not run is not "hasn't vouched for any
             // pages yet". The 503 is answered `private, no-store`, never
             // under the max-age below.
-            return UserEndorsementsEndpoint::unavailable();
+            return self::endorsementsUnavailable();
         }
         $items = $service->hydrateEndorsementItems($endorsements);
 
@@ -1183,15 +1150,6 @@ final class UsersEndpoint
         );
     }
 
-    private static function badBound(string $param, int $max): WP_REST_Response
-    {
-        return ApiResponse::error(
-            'bcc_invalid_request',
-            $param . ' must be a whole number between 1 and ' . $max . '.',
-            400
-        );
-    }
-
     private static function badPagination(int $maxPerPage): WP_REST_Response
     {
         return ApiResponse::error(
@@ -1253,47 +1211,18 @@ final class UsersEndpoint
         return $response;
     }
 
-    public function shiftLog(WP_REST_Request $request): WP_REST_Response
+    /**
+     * F-421: the given-vouches read did not run.
+     *
+     * ⚠ A failed read is 503, never `items: []`: that is a real answer
+     * ("hasn't vouched for any pages yet"), so returning it would hide the
+     * fault behind a plausible page. `private, no-store`, so no cache replays
+     * the outage after the database recovers.
+     */
+    private static function endorsementsUnavailable(): WP_REST_Response
     {
-        // ⚠ `weeks` has its OWN documented cap — 104, not the 50 the other
-        // routes carry. Enforcing one shared number here would silently
-        // halve a documented two-year window.
-        $weeks = BoundedIntParam::parse($request->get_param('weeks'), 1, self::MAX_WEEKS);
-        if ($weeks === null) {
-            return self::badBound('weeks', self::MAX_WEEKS);
-        }
-
-        $handle = (string) $request->get_param('handle');
-
-        $userId = UserSlugResolver::resolve($handle);
-        if ($userId === 0) {
-            return ApiResponse::error('bcc_not_found', 'Handle not found.', 404);
-        }
-
-        // §F-02 profile-wide visibility. Runs on EVERY per-user route, not
-        // just the ones that looked risky: a "friends"/"only me" profile
-        // whose endorsements were gated but whose main payload was not is
-        // not private, it is inconsistent. See ProfileAccess for why the
-        // ladder is PeepSo's and why every uncertain path denies.
-        if (!ProfileAccess::canViewProfile($userId)) {
-            return ProfileAccess::forbidden();
-        }
-
-        $payload = Plugin::instance()->shiftLogService()->getShiftLog($userId, $weeks);
-
-        $response = ApiResponse::ok($payload);
-        // ⚠ PRIVATE, not public — viewer-dependent since §F-02 added the
-        // profile gate above. Same reasoning as endorsements(); the long
-        // 300s shared window made this the worst of the three to leave
-        // public, because a single cached 200 would have been replayed to
-        // refused viewers for five minutes.
-        //
-        // ⚠ This CHANGES a value the contract pins in §4.4, so the
-        // contract note must land with it.
-        $response->header('Cache-Control', 'private, max-age=300');
-        $response->header('Vary', 'Authorization, Cookie');
-
+        $response = ApiResponse::error('bcc_unavailable', 'Vouches are temporarily unavailable. Please try again.', 503);
+        $response->header('Cache-Control', 'private, no-store');
         return $response;
     }
-
 }

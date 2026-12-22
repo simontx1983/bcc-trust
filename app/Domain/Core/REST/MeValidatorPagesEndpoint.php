@@ -72,7 +72,7 @@ final class MeValidatorPagesEndpoint
         register_rest_route(self::ROUTE_NAMESPACE, self::ROUTE_PATH, [
             'methods'  => WP_REST_Server::READABLE,
             'callback' => [new self(), 'handle'],
-            // Auth in-handler (MeProgressionEndpoint pattern) — bearer
+            // Auth in-handler (MeAttestationsEndpoint pattern) — bearer
             // resolution happens upstream, so anonymous gets a clean 401
             // rather than a 403 from a permission_callback that cannot
             // see the resolved user.
@@ -106,7 +106,7 @@ final class MeValidatorPagesEndpoint
             'total' => count($items),
         ]);
         // The caller's own claims: never stored by any cache, like the
-        // other /me reads (MeProgressionEndpoint, MeAttestationsEndpoint).
+        // other /me reads (MeAttestationsEndpoint).
         $response->header('Cache-Control', 'private, no-store');
         return $response;
     }
