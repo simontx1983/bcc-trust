@@ -35,6 +35,8 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Repositories\ProbesReads;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -61,6 +63,8 @@ if (!defined('ABSPATH')) {
  */
 final class PhotoRepository
 {
+    use ProbesReads;
+
     private const TABLE_SUFFIX = 'peepso_photos';
 
     private const COLUMNS = 'pho_id, pho_post_id, pho_owner_id, pho_filesystem_name, pho_ext, pho_token, pho_stored';
@@ -148,6 +152,9 @@ final class PhotoRepository
      * defense-in-depth check so a stale album_id from a different user
      * can't leak rows.
      *
+     * ⚠ Every row, whatever post it came from: the OWNER's read. Anyone
+     * else's goes through {@see findVisibleByAlbumId()}.
+     *
      * Returns photos in `pho_id DESC` order — PeepSo's stored timeline
      * (no `pho_created` on this table, the ID is the only stable
      * ordering signal).
@@ -174,6 +181,124 @@ final class PhotoRepository
         /** @phpstan-var list<PhotoRow>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare($sql, $albumId, $ownerId, $limit));
         return is_array($rows) ? $rows : [];
+    }
+
+    /**
+     * {@see findByAlbumId()} for a viewer who is not the owner: only photos
+     * whose source post is in $sourcePostIds
+     * (`PeepSoAlbumAccess::visibleSourcePostIds()`).
+     *
+     * ⚠ The filter is in the WHERE, before the LIMIT, so the newest $limit
+     * VISIBLE photos come back however many others the album holds.
+     *
+     * @param list<int> $sourcePostIds 0 stands for a photo without a post
+     * @return list<object>|null null when the read failed, never "no photos"
+     * @phpstan-return list<PhotoRow>|null
+     */
+    public function findVisibleByAlbumId(int $albumId, int $ownerId, array $sourcePostIds, int $limit = 200): ?array
+    {
+        if ($albumId <= 0 || $ownerId <= 0 || $sourcePostIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $sql = 'SELECT ' . self::COLUMNS . '
+                  FROM ' . self::table() . '
+                 WHERE pho_album_id = %d
+                   AND pho_owner_id = %d
+                   AND pho_post_id IN (' . self::intPlaceholders($sourcePostIds) . ')
+                 ORDER BY pho_id DESC
+                 LIMIT %d';
+
+        /** @phpstan-var list<PhotoRow>|null $rows */
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            $sql,
+            $albumId,
+            $ownerId,
+            ...[...$sourcePostIds, max(1, min(500, $limit))]
+        ));
+
+        return $rows;
+    }
+
+    /**
+     * How many photos each of $ownerId's albums shows a viewer who may see
+     * $sourcePostIds. One aggregate for every album; an album with none is
+     * absent.
+     *
+     * @param list<int> $sourcePostIds 0 stands for a photo without a post
+     * @return array<int, int>|null album id => count; null when the read failed
+     */
+    public function countVisibleByAlbum(int $ownerId, array $sourcePostIds): ?array
+    {
+        if ($ownerId <= 0 || $sourcePostIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            'SELECT pho_album_id, COUNT(*) AS photo_count
+               FROM ' . self::table() . '
+              WHERE pho_owner_id = %d
+                AND pho_post_id IN (' . self::intPlaceholders($sourcePostIds) . ')
+              GROUP BY pho_album_id',
+            $ownerId,
+            ...$sourcePostIds
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[(int) ($row->pho_album_id ?? 0)] = (int) ($row->photo_count ?? 0);
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Of $photoIds (album covers), the ones a viewer who may see
+     * $sourcePostIds is shown.
+     *
+     * @param list<int> $photoIds
+     * @param list<int> $sourcePostIds 0 stands for a photo without a post
+     * @return array<int, object>|null pho_id => row; null when the read failed
+     * @phpstan-return array<int, PhotoRow>|null
+     */
+    public function findVisibleByIds(array $photoIds, int $ownerId, array $sourcePostIds): ?array
+    {
+        $photoIds = array_values(array_filter($photoIds, static fn (int $id): bool => $id > 0));
+        if ($photoIds === [] || $ownerId <= 0 || $sourcePostIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        /** @phpstan-var list<PhotoRow>|null $rows */
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . '
+               FROM ' . self::table() . '
+              WHERE pho_id IN (' . self::intPlaceholders($photoIds) . ')
+                AND pho_owner_id = %d
+                AND pho_post_id IN (' . self::intPlaceholders($sourcePostIds) . ')',
+            ...[...$photoIds, $ownerId, ...$sourcePostIds]
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $byId = [];
+        foreach ($rows as $row) {
+            $byId[(int) $row->pho_id] = $row;
+        }
+
+        return $byId;
+    }
+
+    /** @param non-empty-list<int> $ids */
+    private static function intPlaceholders(array $ids): string
+    {
+        return implode(',', array_fill(0, count($ids), '%d'));
     }
 
     /**
