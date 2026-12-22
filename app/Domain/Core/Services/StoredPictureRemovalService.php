@@ -3,7 +3,7 @@
  * StoredPictureRemovalService — when a picture stops existing, so do its files.
  *
  * A member deletes a photo post, a comment with a picture, a blog post with a
- * cover, or replaces or removes a page image. The item disappears from every
+ * cover or pictures in its text, or replaces or removes a page image. The item disappears from every
  * page, but its files used to stay on disk, and their addresses kept opening for
  * anyone who had them. This removes them with the item.
  *
@@ -19,14 +19,17 @@
  *     row and a later run can finish.
  *
  *  2. UPLOADED PICTURES (WordPress attachments from the shared cover upload:
- *     blog covers, page images, comment pictures). An attachment is deleted
+ *     blog covers, page images, comment pictures, pictures in an article's
+ *     text). An attachment is deleted
  *     only when ALL of this holds: it is an attachment authored by the member
  *     whose item it was; it has no parent post; its file is one of our own
  *     uploads (the `cover-` name); and nothing else uses it
  *     ({@see AttachmentUsageRepository}). Any doubt keeps it.
  *
  * A deleted item that is restored from the trash comes back WITHOUT its picture
- * (no row, no pointer), not with a broken one.
+ * (no row, no pointer), not with a broken one. A picture in an article's TEXT has
+ * no pointer to take away, so it stays until the article is PERMANENTLY deleted:
+ * neither a draft nor the trash removes it.
  *
  * Never throws into a request: a failure is logged by id and the item's own delete
  * has already succeeded. Logs carry ids and counts, never a name or a path.
@@ -39,6 +42,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Log\Logger;
 use BCC\Core\Media\MemberFileRemover;
 use BCC\Core\Media\MemberFolders;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Core\Repositories\AttachmentUsageRepository;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PhotoAltRepository;
@@ -58,6 +62,15 @@ final class StoredPictureRemovalService
 
     /** The name every picture from the shared cover upload starts with (BlogCoverImageWriter::STORED_NAME_PREFIX). */
     public const UPLOAD_NAME_PREFIX = 'cover-';
+
+    /**
+     * The part of an upload's name that every version of the file shares: BlogCoverImageWriter::neutralStoredName()
+     * without its extension. A resized version only adds to it (`-300x200`, `-scaled`).
+     */
+    private const UPLOAD_BASE_NAME = 'cover-[0-9a-f]{16}(?![0-9a-f])';
+
+    /** Pictures of one text that are looked at in one go; each one costs a search through all texts. */
+    private const MAX_TEXT_PICTURES = 50;
 
     public const RELEASED = 'released';
     public const KEPT     = 'kept';
@@ -92,6 +105,9 @@ final class StoredPictureRemovalService
     /**
      * The post's photo files and rows, and the cover of a blog post. Safe to call for any post id:
      * a post with no photo and no cover is a no-op, and calling twice is harmless.
+     *
+     * ⚠ This runs for the member's own delete too, which only moves the post to the trash. The pictures in an
+     * article's text go when the post row goes, so only inside `before_delete_post`.
      */
     public function onPostRemoved(int $postId): void
     {
@@ -108,6 +124,11 @@ final class StoredPictureRemovalService
             if ($coverId > 0) {
                 delete_post_thumbnail($postId);
                 $this->releaseAttachment($coverId, $authorId);
+            }
+
+            if (doing_action('before_delete_post') && $this->isArticle($postId)) {
+                // Its row is still there and its text still names them, so the check leaves this post out.
+                $this->releaseTextPictures($postId, self::uploadNames(self::textOf($post)), $authorId, $postId);
             }
         });
     }
@@ -152,6 +173,29 @@ final class StoredPictureRemovalService
         });
     }
 
+    /**
+     * An article's text was saved: an upload the old text named and the saved one does not may now be unused.
+     *
+     * @param string $previousText the text (body and excerpt) before the save
+     */
+    public function onArticleTextChanged(int $postId, string $previousText, int $ownerId): void
+    {
+        $this->safely('text', $postId, function () use ($postId, $previousText, $ownerId): void {
+            $before = self::uploadNames($previousText);
+            if ($before === []) {
+                return;
+            }
+            $post = get_post($postId);
+            if (!($post instanceof \WP_Post)) {
+                Logger::warning('[StoredPictureRemoval] the saved text could not be read; pictures kept', ['post_id' => $postId]);
+
+                return;
+            }
+            // The saved row, not what the caller meant to save: a name that is still in it is still in use.
+            $this->releaseTextPictures($postId, array_values(array_diff($before, self::uploadNames(self::textOf($post)))), $ownerId);
+        });
+    }
+
     /** The item's own delete has already happened: a failure here is logged by id and never thrown. */
     private function safely(string $what, int $id, callable $work): void
     {
@@ -167,11 +211,12 @@ final class StoredPictureRemovalService
     /**
      * Delete an uploaded picture, when it is proven to be the member's own, unattached and unused.
      *
+     * @param int $deletedPostId the post being permanently deleted, whose text does not count as a use; 0 = none
      * @return self::RELEASED|self::KEPT
      */
-    public function releaseAttachment(int $attachmentId, int $ownerId): string
+    public function releaseAttachment(int $attachmentId, int $ownerId, int $deletedPostId = 0): string
     {
-        $reason = $this->keepReason($attachmentId, $ownerId);
+        $reason = $this->keepReason($attachmentId, $ownerId, $deletedPostId);
         if ($reason !== null) {
             if ($reason !== 'in_use') {
                 // "In use" is the normal answer for a shared picture; anything else is worth a trace.
@@ -193,7 +238,7 @@ final class StoredPictureRemovalService
     }
 
     /** Why an attachment must stay, or null when it is proven removable. */
-    private function keepReason(int $attachmentId, int $ownerId): ?string
+    private function keepReason(int $attachmentId, int $ownerId, int $deletedPostId): ?string
     {
         if ($attachmentId <= 0 || $ownerId <= 0) {
             return 'invalid';
@@ -218,12 +263,79 @@ final class StoredPictureRemovalService
             return 'not_our_upload';
         }
 
-        // Null (unreadable) is "in use": a file kept by mistake can be removed later, the other way round cannot.
-        if ($this->usage->isUsed($attachmentId, $stem) !== false) {
-            return 'in_use';
+        // A text may name another version of the file than the one on the attachment (WordPress stores
+        // `cover-…-scaled.jpg` for a large upload), so ask for the part they share.
+        $shared = self::uploadNames($stem)[0] ?? $stem;
+
+        // Null (unreadable) keeps it too: a file kept by mistake can be removed later, the other way round cannot.
+        $used = $this->usage->isUsed($attachmentId, $shared, $deletedPostId);
+        if ($used === null) {
+            return 'usage_unreadable';
         }
 
-        return null;
+        return $used ? 'in_use' : null;
+    }
+
+    // ── Pictures in an article's text ────────────────────────────────────
+
+    /** Blog articles only. A marker that could not be read keeps the pictures. */
+    private function isArticle(int $postId): bool
+    {
+        $markers = PostMetaRepository::valuesOrUnknown([$postId], ['_bcc_activity_module']);
+        if ($markers === null) {
+            Logger::warning('[StoredPictureRemoval] the kind of post could not be read; pictures in its text kept', ['post_id' => $postId]);
+
+            return false;
+        }
+
+        return in_array('blog', $markers[$postId]['_bcc_activity_module'] ?? [], true);
+    }
+
+    private static function textOf(\WP_Post $post): string
+    {
+        return $post->post_content . "\n" . $post->post_excerpt;
+    }
+
+    /**
+     * The shared part of every upload name in a text, each once.
+     *
+     * Read from the NAME, not from the whole address: the same file is reached through more than one (a resized
+     * version, an image proxy). The name is random and the lookup asks for the member's own attachment, so a
+     * foreign address cannot point at someone's picture.
+     *
+     * @return list<string>
+     */
+    private static function uploadNames(string $text): array
+    {
+        if (!preg_match_all('/(?<![A-Za-z0-9_-])' . self::UPLOAD_BASE_NAME . '/', $text, $matches)) {
+            return [];
+        }
+
+        return array_values(array_unique($matches[0]));
+    }
+
+    /**
+     * @param list<string> $names
+     */
+    private function releaseTextPictures(int $postId, array $names, int $ownerId, int $deletedPostId = 0): void
+    {
+        if ($names === []) {
+            return;
+        }
+        if (count($names) > self::MAX_TEXT_PICTURES) {
+            Logger::warning('[StoredPictureRemoval] more pictures in one text than are handled at once; the rest are kept', ['post_id' => $postId, 'pictures' => count($names)]);
+            $names = array_slice($names, 0, self::MAX_TEXT_PICTURES);
+        }
+
+        $ids = $this->usage->ownUploadIds($ownerId, $names);
+        if ($ids === null) {
+            Logger::warning('[StoredPictureRemoval] the pictures in a text could not be looked up; kept', ['post_id' => $postId]);
+
+            return;
+        }
+        foreach ($ids as $attachmentId) {
+            $this->releaseAttachment($attachmentId, $ownerId, $deletedPostId);
+        }
     }
 
     // ── Photo files ──────────────────────────────────────────────────────

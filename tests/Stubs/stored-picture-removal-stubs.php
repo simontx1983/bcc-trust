@@ -165,6 +165,13 @@ namespace {
             return $GLOBALS['__bcc_spr']['posts'][(int) $id] ?? null;
         }
     }
+    if (!function_exists('doing_action')) {
+        /** No hook runs in this suite: every removal here is the member's own delete, not a permanent one. */
+        function doing_action($hook = null): bool
+        {
+            return false;
+        }
+    }
     if (!function_exists('get_post_meta')) {
         function get_post_meta($id, $key = '', $single = false)
         {

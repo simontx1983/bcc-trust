@@ -47,6 +47,13 @@ namespace {
         }
     }
 
+    if (!function_exists('wp_slash')) {
+        function wp_slash($value)
+        {
+            return is_array($value) ? array_map('wp_slash', $value) : (is_string($value) ? addslashes($value) : $value);
+        }
+    }
+
     if (!function_exists('is_wp_error')) {
         function is_wp_error($thing): bool
         {
