@@ -53,7 +53,7 @@ use PHPUnit\Framework\TestCase;
  *
  * Own subprocess. setUp() pulls in tests/Stubs/cors-stubs.php, which fakes
  * `header()` / `header_remove()` / `headers_list()` / `status_header()` /
- * `add_action()` / `add_filter()` / `remove_filter()` / `wp_parse_url()` /
+ * `add_action()` / `add_filter()` / `remove_filter()` /
  * `rest_get_url_prefix()` at their fully-qualified names inside
  * `BCC\Trust\Core\Support`, plus a faithful header table, a WP-ordered hook
  * registry and a reproduction of core's emitter.
