@@ -174,7 +174,11 @@ class PolkadotFetcher implements FetcherInterface
      * fetch_validator()).
      *
      * Status comes from the call's own `status`: `active` (what Asset Hub
-     * answers for an elected validator) or `waiting`/`inactive`. Any other
+     * answers for an elected validator) or `waiting`/`inactive`. `retired`
+     * (no longer a validator) is passed on as `retired`, not as a status: the
+     * enrichment write takes it only for a validator the index left out too
+     * ({@see \BCC\Trust\Onchain\Repositories\ValidatorRepository::enrichByOperator()}),
+     * so this one answer can never take a listed validator off. Any other
      * value is left out rather than guessed. Both writers of this answer keep
      * the stored status when it is absent: enrichment writes only the fields
      * present, and the wallet seed's ValidatorRepository::upsert() leaves
@@ -193,6 +197,12 @@ class PolkadotFetcher implements FetcherInterface
             $mapped['status'] = 'active';
         } elseif ($status === 'waiting' || $status === 'inactive') {
             $mapped['status'] = 'inactive';
+
+            // Not elected, so the stored stake is from the last time it was. The
+            // commission goes with it unless this answer carries one.
+            $mapped['clear'] = ['total_stake', 'self_stake', 'commission_rate'];
+        } elseif ($status === 'retired') {
+            $mapped['retired'] = true;
         }
 
         return $mapped;

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ChainRefreshService;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
+use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -53,6 +55,31 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
             'DELETE FROM `' . ValidatorRepository::table() . '` WHERE chain_id IN (%d, %d)',
             self::CHAIN,
             self::OTHER
+        ));
+        $wpdb->query($wpdb->prepare('DELETE FROM `' . ChainRepository::table() . '` WHERE id = %d', self::CHAIN));
+        ChainRepository::clearCache();
+        ValidatorStatusProjection::reset();
+    }
+
+    /** Gives CHAIN a type; without this it has no row in the chains table. */
+    private function chainIs(string $type): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert(ChainRepository::table(), [
+            'id' => self::CHAIN, 'slug' => 'retire-unlisted', 'name' => 'Retire Unlisted', 'chain_type' => $type,
+            'rpc_url' => 'https://retire-unlisted.example.test', 'is_active' => 0,
+        ]), 'chain fixture: ' . $wpdb->last_error);
+        ChainRepository::clearCache();
+    }
+
+    private function commission(string $addr): ?string
+    {
+        global $wpdb;
+
+        return $wpdb->get_var($wpdb->prepare(
+            'SELECT commission_rate FROM `' . ValidatorRepository::table() . '` WHERE chain_id = %d AND operator_address = %s',
+            self::CHAIN,
+            $addr
         ));
     }
 
@@ -238,6 +265,58 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         foreach ($dropped as $addr) {
             self::assertSame('active', $this->row($addr)['status'], $addr);
         }
+    }
+
+    /**
+     * Polkadot: validators whose own read still answers, but without a usable
+     * status, hold back the ones that no longer answer at all. Once those reads
+     * say `retired` they leave, and the rest follow at the usual pace.
+     */
+    public function testValidatorsReadAsRetiredLeaveAndNoLongerHoldBackTheUnreadOnes(): void
+    {
+        $this->chainIs('polkadot');
+        $dropped  = $this->aListThatIsNowShort(time() - 5 * DAY_IN_SECONDS);
+        $answers  = array_slice($dropped, 0, 4);
+        $silent   = array_slice($dropped, 4);
+        $read     = static fn (string $addr, array $answer): bool => ValidatorRepository::enrichByOperator(
+            ['chain_id' => self::CHAIN, 'operator_address' => $addr, 'delegator_count' => 0] + $answer
+        );
+        foreach ($answers as $addr) {
+            self::assertTrue($read($addr, []));
+        }
+
+        $this->retireAfterADayOfCleanRuns();
+        self::assertSame([], $this->retiredAmong($dropped), 'four of twenty were read lately: over the limit');
+
+        ValidatorStatusProjection::reset();
+        self::assertTrue($read('v0', ['retired' => true]));
+        self::assertSame(['active', '100.00000000'], [$this->row('v0')['status'], $this->row('v0')['total_stake']], 'the list still returns it');
+        self::assertSame('5.00', $this->commission('v0'));
+
+        foreach ($answers as $addr) {
+            self::assertTrue($read($addr, ['retired' => true]));
+        }
+        self::assertSame($answers, $this->retiredAmong($dropped));
+
+        $this->cleanRunThatRetires(time() + 60);
+        foreach ($dropped as $addr) {
+            $row = $this->row($addr);
+            self::assertSame(['inactive', null, null], [$row['status'], $row['total_stake'], $row['self_stake']], $addr);
+            self::assertNull($this->commission($addr), $addr);
+        }
+        self::assertCount(2, $silent);
+        self::assertSame([], $this->retiredAmong(array_map(static fn (int $i): string => 'v' . $i, range(0, 13))), 'every listed validator stays');
+    }
+
+    public function testAnotherChainKeepsTheCommissionOfARetiredRow(): void
+    {
+        $this->chainIs('cosmos');
+        $this->seed('gone', self::BEFORE);
+
+        self::assertSame(1, ValidatorRepository::retireUnlisted(self::CHAIN, self::CUTOFF, 100));
+
+        self::assertSame(self::RETIRED, $this->row('gone'));
+        self::assertSame('5.00', $this->commission('gone'));
     }
 
     public function testABacklogNobodyHasReadSinceClearsOverSeveralRuns(): void
