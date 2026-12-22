@@ -161,10 +161,11 @@ final class FeedRankingService
      *
      * @param list<array<string, mixed>> $items
      * @param list<int> $excludedRootAuthorIds authors whose post may not be nested as a repost's root on THIS surface (the hot feed's staff list); empty elsewhere
+     * @param bool $forSharedCache the shared hot page: it is stored WITHOUT the suspension rule, which getHotFeed() applies per request
      * @return list<array<string, mixed>>
      * @throws ActivityReadFailedException only for viewer 0, see {@see RepostReadSide}
      */
-    private function hydrateFeedItems(array $items, int $viewerId, array $excludedRootAuthorIds = []): array
+    private function hydrateFeedItems(array $items, int $viewerId, array $excludedRootAuthorIds = [], bool $forSharedCache = false): array
     {
         $items = $this->hydrationPipeline->hydrate($items, $viewerId);
 
@@ -173,11 +174,11 @@ final class FeedRankingService
         // would otherwise re-read the viewer's block, hide and caution lists.
         $exclusions = null;
 
-        return (new RepostReadSide(
+        $page = (new RepostReadSide(
             function (int $rootActId, int $forViewer) use (&$exclusions, $excludedRootAuthorIds): ?array {
                 $exclusions ??= $this->viewerExclusions($forViewer);
 
-                $root = $this->visibleActivity($rootActId, $forViewer, null, $exclusions);
+                $root = $this->visibleActivity($rootActId, $forViewer, null, $exclusions, true);
                 if ($root !== null && $excludedRootAuthorIds !== [] && in_array(self::authorIdOf($root), $excludedRootAuthorIds, true)) {
                     return null; // unreadable on this surface: a plain repost drops, a quote goes neutral
                 }
@@ -187,6 +188,14 @@ final class FeedRankingService
             fn(array $roots, int $forViewer): array => $this->hydrationPipeline->hydrate($roots, $forViewer),
             $this->repostSource ?? new PostEngagementRepostSource()
         ))->apply($items, $viewerId);
+
+        // The loader left the roots' suspension question to this line, which
+        // asks it once for the whole page instead of once per root. The
+        // items' own authors were judged before hydration, so a page without
+        // reposts has nothing left to ask.
+        $hasRoot = array_filter($page, static fn (array $item): bool => is_array($item['repost_of'] ?? null)) !== [];
+
+        return $hasRoot && !$forSharedCache ? self::keepUnsuspended($page, $viewerId) : $page;
     }
 
     /**
@@ -607,7 +616,7 @@ final class FeedRankingService
         // root loader's ladder (blocks, caution, hide list) does not know it,
         // so without this a repost by an ordinary member would carry an
         // excluded account's post into the shared payload.
-        $payload['items'] = $this->hydrateFeedItems($payload['items'], 0, $staffExcluded);
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], 0, $staffExcluded, true);
 
         if ($authoredOnly) {
             $payload = self::keepAuthoredPage($payload, $limit);
@@ -1228,11 +1237,19 @@ final class FeedRankingService
      *
      * @param bool|null $viewerIsExempt the viewer's admin exemption; null =
      *        the current user's (only when the viewer is the request's user)
+     * @param bool $callerChecksSuspension true ONLY for a caller that runs
+     *        {@see keepUnsuspended()} over its whole page afterwards
+     *        (hydrateFeedItems(), for the roots of a page's reposts)
      * @return array<string, mixed>|null
      * @throws ActivityReadFailedException when an exclusion list or the post read did not run
      */
-    private function visibleActivity(int $actId, int $viewerId, ?bool $viewerIsExempt, ?ViewerExclusions $exclusions = null): ?array
-    {
+    private function visibleActivity(
+        int $actId,
+        int $viewerId,
+        ?bool $viewerIsExempt,
+        ?ViewerExclusions $exclusions = null,
+        bool $callerChecksSuspension = false
+    ): ?array {
         // A caller's probe is reused only when it was read for THIS viewer:
         // another viewer's lists would apply their blocks and miss this one's.
         if ($exclusions === null || $exclusions->viewerId() !== $viewerId) {
@@ -1305,7 +1322,8 @@ final class FeedRankingService
         // A check here is reached only for a post that exists and passed
         // every gate above, so it answers exactly as a missing id does
         // (security, F-438).
-        if (self::dropFilteredItems([$item], $viewerId) === []) {
+        $filters = $callerChecksSuspension ? self::pageFiltersBeforeSuspension() : self::pageFilters();
+        if ((self::filterPage([$item], $viewerId, $filters) ?? []) === []) {
             return null;
         }
 
@@ -1716,10 +1734,10 @@ final class FeedRankingService
         // its own author's profile level.
         [$friendIds, $enforceF02] = ProfileAccess::postVisibilityArgs($viewerId);
 
-        $payload = $this->activityFeed->getActivityForPage(
+        $read = fn (?string $pageCursor): array => $this->activityFeed->getActivityForPage(
             $pageId,
             $viewerId,
-            $cursor,
+            $pageCursor,
             $limit,
             $excluded === [] ? null : $excluded,
             $hidden === []   ? null : $hidden,
@@ -1733,7 +1751,10 @@ final class FeedRankingService
         // filters as every other feed. A page-marked post is never an
         // announcement, so the secret-page filter has nothing to do here;
         // the endpoint already 404s a hidden page before this runs.
-        $payload['items'] = self::dropFilteredItems($payload['items'], $viewerId);
+        //
+        // A page they empty is read past (F-297): most of a page's posts are
+        // one operator's, so a suspended one can fill a whole page of it.
+        $payload = self::fetchPastBlockedPages($read, $cursor, $viewerId);
 
         $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
@@ -1926,6 +1947,21 @@ final class FeedRankingService
     private static function pageFilters(): array
     {
         return [
+            ...self::pageFiltersBeforeSuspension(),
+            // A suspended member's posts, for as long as the suspension lasts.
+            self::keepUnsuspended(...),
+        ];
+    }
+
+    /**
+     * {@see pageFilters()} without the suspension one. Only for a read whose
+     * caller applies {@see keepUnsuspended()} itself, to a whole page at once.
+     *
+     * @return list<callable(list<array<string, mixed>>, int): (list<array<string, mixed>>|null)>
+     */
+    private static function pageFiltersBeforeSuspension(): array
+    {
+        return [
             // §K1 mutual blocks, exact (F-54).
             self::keepUnblockedOrNull(...),
             // A SECRET page's announcements (§4.32.8 projection): only the
@@ -1963,8 +1999,7 @@ final class FeedRankingService
 
     /**
      * Every page filter, for a read that does not refill (the hot feed's
-     * post-cache pass, the permalink, the page feed): a page that failed
-     * closed is simply empty.
+     * post-cache pass): a page that failed closed is simply empty.
      *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
@@ -2189,6 +2224,16 @@ final class FeedRankingService
         $item['quote_count']           = null;
         $item['viewer_has_reposted']   = false;
 
+        // As RepostReadSide does for a root nobody may read: the write routes
+        // refuse it, so neither button is offered.
+        $permissions = is_array($item['permissions'] ?? null) ? $item['permissions'] : [];
+        foreach (['can_repost', 'can_quote'] as $key) {
+            if (is_array($permissions[$key] ?? null)) {
+                $permissions[$key]['allowed'] = false;
+                $item['permissions']          = $permissions;
+            }
+        }
+
         return $item;
     }
 
@@ -2255,6 +2300,68 @@ final class FeedRankingService
         foreach ($items as $item) {
             $root = $item['repost_of'] ?? null;
             if (is_array($root) && isset($blocked[self::authorIdOf($root)])) {
+                $item = self::withoutRepostRoot($item);
+                if ($item === null) {
+                    continue;
+                }
+            }
+            $kept[] = $item;
+        }
+
+        return $kept;
+    }
+
+    /**
+     * Posts by a suspended member leave every feed and the single-post page
+     * while the suspension lasts (owner's decision, 2026-12-22). A repost
+     * whose ROOT is theirs is treated as one whose root cannot be read
+     * ({@see withoutRepostRoot()}). Their comments under other members' posts
+     * are not feed items and stay.
+     *
+     * The exceptions are the profile's ({@see ProfileAccess}): the member
+     * themselves, and site admins. The exemption is $viewerId's own, never the
+     * request's user, because canView() asks for someone else.
+     *
+     * ⚠ FAILS OPEN, unlike the filters above and by the same decision as the
+     * profile (F-182): a suspension that could not be read shows the posts. The
+     * repository logs the failed read.
+     *
+     * ONE read per call, none when everyone on the page is the viewer. A page
+     * is asked twice at most: its authors, then, only when it carries reposts,
+     * again with their roots (hydrateFeedItems()). On /feed/hot it runs after
+     * the shared cache, on the request's own copy, so an exempt reader's page
+     * is never stored.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function keepUnsuspended(array $items, int $viewerId): array
+    {
+        $rootAuthorOf = static fn (array $item): int => is_array($item['repost_of'] ?? null) ? self::authorIdOf($item['repost_of']) : 0;
+
+        $ids = [];
+        foreach ($items as $item) {
+            foreach ([self::authorIdOf($item), $rootAuthorOf($item)] as $id) {
+                if ($id > 0 && $id !== $viewerId) {
+                    $ids[$id] = $id;
+                }
+            }
+        }
+        if ($ids === []) {
+            return $items;
+        }
+
+        $suspended = Plugin::instance()->userInfoRepository()->suspendedAmongOrUnknown(array_values($ids));
+        if ($suspended === null || $suspended === [] || ProfileAccess::userIsExemptFromVisibility($viewerId)) {
+            return $items;
+        }
+
+        $kept = [];
+        foreach ($items as $item) {
+            if (in_array(self::authorIdOf($item), $suspended, true)) {
+                continue;
+            }
+            if (in_array($rootAuthorOf($item), $suspended, true)) {
                 $item = self::withoutRepostRoot($item);
                 if ($item === null) {
                     continue;

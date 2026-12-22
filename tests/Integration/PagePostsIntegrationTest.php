@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\FeedEndpoint;
 use BCC\Trust\Core\REST\PagesEndpoint;
@@ -347,6 +348,62 @@ final class PagePostsIntegrationTest extends TestCase
 
         $pageFeed = $this->feed(self::PAGE_A)->get_data()['data']['items'];
         self::assertSame($expected, $pageFeed[0]['page_context']);
+    }
+
+    /** Same post, every surface, with the member's suspension on and then lifted. */
+    public function testASuspendedMembersPostLeavesEverySurfaceAndComesBack(): void
+    {
+        $actId   = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $other   = $this->postedActId(self::STRANGER);
+        $mine    = 'feed_' . $actId;
+        $rest    = 'feed_' . $other;
+        $ranking = Plugin::instance()->feedRankingService();
+        $seen    = function (int $viewerId) use ($ranking, $actId): array {
+            $GLOBALS['__bcc_current_user'] = $viewerId;
+
+            return [
+                'home'  => array_column($ranking->getFeed($viewerId, 'for_you')['items'], 'id'),
+                'hot'   => array_column($ranking->getHotFeed(null, 20, $viewerId)['items'], 'id'),
+                'wall'  => array_column($ranking->getActivityForAuthor(self::OPERATOR, $viewerId)['items'], 'id'),
+                'page'  => $this->ids($this->feed(self::PAGE_A)),
+                'single' => (new FeedEndpoint())->feedItem(new \WP_REST_Request(['id' => $actId]))->get_status(),
+            ];
+        };
+        $shown = ['home' => [$rest, $mine], 'hot' => [$rest, $mine], 'wall' => [$mine], 'page' => [$mine], 'single' => 200];
+        $gone  = ['home' => [$rest], 'hot' => [$rest], 'wall' => [], 'page' => [], 'single' => 404];
+
+        try {
+            self::assertSame($shown, $seen(self::OPERATOR_B), 'before');
+
+            $this->setSuspended(self::OPERATOR, 1);
+            self::assertSame($gone, $seen(self::OPERATOR_B), 'another member');
+            self::assertSame($gone, $seen(0), 'signed out');
+            self::assertSame($shown, $seen(self::OPERATOR), 'the member');
+
+            $this->setSuspended(self::OPERATOR, 0);
+            self::assertSame($shown, $seen(self::OPERATOR_B), 'after');
+
+            $this->setSuspended(self::OPERATOR, 1);
+            $GLOBALS['wpdb']->failQueriesMatching = '/is_suspended = 1/';
+            Logger::reset();
+            self::assertSame([$rest, $mine], array_column($ranking->getFeed(self::OPERATOR_B, 'for_you')['items'], 'id'), 'unreadable');
+            self::assertContains('[UserInfoRepository] suspended-ids read failed', array_column(Logger::$lines, 'message'));
+        } finally {
+            $GLOBALS['wpdb']->failQueriesMatching = null;
+            $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    private function setSuspended(int $userId, int $flag): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            'INSERT INTO `' . TableRegistry::userInfo() . "` (user_id, user_login, user_email, display_name, is_suspended)
+             VALUES (%d, 'op', 'op@example.invalid', 'Op', %d)
+             ON DUPLICATE KEY UPDATE is_suspended = VALUES(is_suspended)",
+            $userId,
+            $flag
+        )), (string) $wpdb->last_error);
     }
 
     public function testPlainPostCarriesANullPageContextKey(): void
