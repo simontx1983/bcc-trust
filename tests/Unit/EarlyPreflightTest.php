@@ -75,10 +75,19 @@ final class EarlyPreflightTest extends TestCase
         self::site('no-policy', $origin . $abspath . $line, ['FrontendOrigin.php']);
         self::site('no-origin-class', $origin . $abspath . $line, ['CorsPolicy.php']);
         self::site('broken-policy', $origin . $abspath . $line, $both);
-        file_put_contents(
-            self::$root . '/broken-policy/wp-content/plugins/bcc-trust/' . self::CLASS_DIR . 'CorsPolicy.php',
-            '<?php final class {'
+        // The same without the line's own try/catch: the early file has to
+        // catch this itself.
+        self::site(
+            'broken-policy-bare',
+            $origin . $abspath . "include ABSPATH . 'wp-content/plugins/bcc-trust/" . self::EARLY_FILE . "';\n",
+            $both
         );
+        foreach (['broken-policy', 'broken-policy-bare'] as $name) {
+            file_put_contents(
+                self::$root . '/' . $name . '/wp-content/plugins/bcc-trust/' . self::CLASS_DIR . 'CorsPolicy.php',
+                '<?php final class {'
+            );
+        }
 
         // The early file itself, cut short: PHP cannot parse it.
         self::site('cut-short', $origin . $abspath . $line, $both);
@@ -332,6 +341,7 @@ final class EarlyPreflightTest extends TestCase
         yield 'CorsPolicy.php is missing'        => ['no-policy'];
         yield 'FrontendOrigin.php is missing'    => ['no-origin-class'];
         yield 'CorsPolicy.php does not parse'    => ['broken-policy'];
+        yield 'the same, included without a try' => ['broken-policy-bare'];
         yield 'the line sits above ABSPATH'      => ['before-abspath'];
         yield 'the headers have already been sent' => ['sent-output'];
     }
