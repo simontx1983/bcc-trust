@@ -30,6 +30,7 @@ use BCC\Core\PeepSo\PeepSoStatusWriter;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
@@ -1093,13 +1094,14 @@ final class PostsService
 
         // ── Title: optional in PR-A (frontend enforces required) ─────
         //
-        // sanitize_text_field strips tags + newlines. We accept null
+        // Coded first, so sanitize_text_field keeps a "<" and only takes out
+        // line breaks and broken characters. We accept null
         // (legacy 3-arg callers) but also '' (empty REST string) —
         // both collapse to "no title" so the WP post gets post_title=''.
         $titleSanitized = '';
         if (is_string($title) && trim($title) !== '') {
-            $titleSanitized = sanitize_text_field($title);
-            if (mb_strlen($titleSanitized) > self::BLOG_TITLE_MAX_LENGTH) {
+            $titleSanitized = sanitize_text_field(PlainTextFields::textToStore($title));
+            if (mb_strlen(PlainTextFields::textFromStored($titleSanitized)) > self::BLOG_TITLE_MAX_LENGTH) {
                 return [
                     'error'   => 'bcc_invalid_request',
                     'message' => sprintf(
@@ -1233,8 +1235,8 @@ final class PostsService
         // ── Persistence ──────────────────────────────────────────────
         $postId = PeepSoStatusWriter::createSelfBlogPost(
             $authorId,
-            $excerpt,
-            $fullText,
+            PlainTextFields::textToStore($excerpt),
+            PlainTextFields::textToStore($fullText),
             $titleSanitized !== '' ? $titleSanitized : null,
             $status
         );
@@ -1614,7 +1616,7 @@ final class PostsService
         }
 
         // Title — three-state: null (unchanged), '' (clear), non-empty
-        // (replace). sanitize_text_field strips tags + newlines.
+        // (replace). Coded before sanitize_text_field, as in createBlog.
         $titleAction    = 'unchanged'; // 'unchanged' | 'clear' | 'set'
         $titleSanitized = '';
         if ($title !== null) {
@@ -1622,8 +1624,8 @@ final class PostsService
             if ($trimmed === '') {
                 $titleAction = 'clear';
             } else {
-                $titleSanitized = sanitize_text_field($title);
-                if (mb_strlen($titleSanitized) > self::BLOG_TITLE_MAX_LENGTH) {
+                $titleSanitized = sanitize_text_field(PlainTextFields::textToStore($title));
+                if (mb_strlen(PlainTextFields::textFromStored($titleSanitized)) > self::BLOG_TITLE_MAX_LENGTH) {
                     return [
                         'error'   => 'bcc_invalid_request',
                         'message' => sprintf(
@@ -1821,10 +1823,10 @@ final class PostsService
         // publish→draft (the activity row stays) side effects.
         $postUpdate = ['ID' => $postId];
         if ($excerptClean !== null) {
-            $postUpdate['post_excerpt'] = wp_kses_post($excerptClean);
+            $postUpdate['post_excerpt'] = wp_kses_post(PlainTextFields::textToStore($excerptClean));
         }
         if ($contentClean !== null) {
-            $postUpdate['post_content'] = wp_kses_post($contentClean);
+            $postUpdate['post_content'] = wp_kses_post(PlainTextFields::textToStore($contentClean));
         }
         if ($titleAction === 'clear') {
             $postUpdate['post_title'] = '';
