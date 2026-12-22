@@ -15,7 +15,7 @@
  *
  * Callers remove the pointer of the item being deleted BEFORE asking, so a pointer
  * that is still there belongs to something that stays. The text of a post cannot be
- * removed first, so a post that is being permanently deleted is named instead.
+ * removed first, so the post that is being deleted is named instead.
  *
  * FAIL CLOSED: a read that failed answers null, and the caller treats null as
  * "in use": a file kept by mistake is recoverable, a file deleted by mistake is
@@ -38,7 +38,7 @@ final class AttachmentUsageRepository
      * True when something else still uses the picture, false when nothing does, null when it could not be read.
      *
      * @param string $fileStem the stored file's name without its extension; empty = skip the text check (never: the caller refuses an empty stem)
-     * @param int    $exceptPostId a post whose own text does not count, because it is being permanently deleted; 0 = none
+     * @param int    $exceptPostId a post whose own text does not count, because it is being deleted; 0 = none
      */
     public function isUsed(int $attachmentId, string $fileStem, int $exceptPostId = 0): ?bool
     {

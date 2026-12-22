@@ -8,6 +8,7 @@ use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\AttachmentUsageRepository;
 use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Services\Feed\BlogStatusTransitionHandler;
 use BCC\Trust\Core\Services\PostsService;
@@ -82,6 +83,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         global $wpdb;
         $wpdb->clearFaultInjection();
         $in = implode(',', array_merge([0], $this->postIds));
+        $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_hidden_activities WHERE act_id IN (SELECT act_id FROM {$wpdb->prefix}peepso_activities WHERE act_external_id IN ({$in}))");
         $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_activities WHERE act_external_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
@@ -132,34 +134,76 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $this->assertDeleted([]);
     }
 
-    /** The member's own delete is a trash plus `bcc_post_deleted`: the cover goes, as before, and the text's pictures when the row goes. */
-    public function testTheMembersDeleteKeepsTheTextsPicturesUntilTheTrashIsEmptied(): void
+    /** The cover and the text's pictures go together, also when the cover is pasted into the text. */
+    public function testTheAuthorsOwnDeleteRemovesTheCoverAndTheTextsPicturesAtOnce(): void
+    {
+        $inText   = $this->upload('a');
+        $cover    = $this->upload('b');
+        $excerpt  = $this->upload('c');
+        $shared   = $this->upload('d');
+        $article  = $this->article(self::image('a') . self::image('b') . self::image('d'), excerpt: self::image('c'));
+        $this->article(self::image('d'), 'trash');
+        set_post_thumbnail($article, $cover);
+
+        $this->memberDelete($article, self::AUTHOR);
+
+        self::assertSame('trash', get_post($article)->post_status);
+        $this->assertDeleted([$inText, $cover, $excerpt]);
+        self::assertNotNull(get_post($shared), 'another trashed article still names it');
+
+        // Emptying the trash later finds nothing left to remove.
+        self::assertNotFalse(wp_delete_post($article, true));
+        $this->assertDeleted([$inText, $cover, $excerpt]);
+    }
+
+    /** Staff may undo it, so the text keeps its pictures until the row goes for good. The cover goes, as before. */
+    public function testADeleteByStaffKeepsTheTextsPicturesUntilTheRowGoes(): void
     {
         $inText  = $this->upload('a');
         $cover   = $this->upload('b');
         $article = $this->article(self::image('a'));
         set_post_thumbnail($article, $cover);
 
-        wp_trash_post($article);
-        do_action('bcc_post_deleted', self::AUTHOR, 1, 'owner', $article);
+        $this->memberDelete($article, self::OTHER);
         $this->assertDeleted([$cover]);
 
         wp_delete_post($article, true);
         $this->assertDeleted([$cover, $inText]);
     }
 
-    public function testACoverPastedIntoItsOwnTextGoesWithTheArticle(): void
+    /** What the moderation queue does to a reported article: the row's access, never the post. */
+    public function testAHiddenArticleKeepsItsPictures(): void
     {
-        $cover   = $this->upload('a');
+        $this->upload('a');
         $article = $this->article(self::image('a'));
-        set_post_thumbnail($article, $cover);
+        $actId   = (new PeepSoActivityWriter())->insert(self::AUTHOR, self::AUTHOR, 'blog', $article);
+        self::assertGreaterThan(0, $actId);
 
-        wp_trash_post($article);
-        do_action('bcc_post_deleted', self::AUTHOR, 1, 'owner', $article);
+        self::assertTrue((new HiddenActivityRepository())->add($actId, self::OTHER, 'admin_action', 0));
+        self::assertTrue((new HiddenActivityRepository())->exists($actId), 'control: hidden');
+
         $this->assertDeleted([]);
+    }
 
+    #[DataProvider('failingReads')]
+    public function testAFailedReadDuringTheAuthorsOwnDeleteKeepsThePicture(string $read, string $log): void
+    {
+        global $wpdb;
+        $inText  = $this->upload('a');
+        $article = $this->article(self::image('a'));
+
+        $wpdb->failQueriesMatching = $read;
+        $this->memberDelete($article, self::AUTHOR);
+        self::assertGreaterThan(0, $wpdb->injectedFailures, 'control: the read did fail');
+        $wpdb->clearFaultInjection();
+
+        self::assertSame('trash', get_post($article)->post_status);
+        $this->assertDeleted([]);
+        self::assertSame(1, $this->logged($log));
+
+        // The permanent deletion finishes it.
         wp_delete_post($article, true);
-        $this->assertDeleted([$cover]);
+        $this->assertDeleted([$inText]);
     }
 
     public function testOnlyTheAuthorsOwnUploadsGo(): void
@@ -242,6 +286,9 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $this->assertDeleted([]);
 
         wp_update_post(['ID' => $article, 'post_content' => $image]);
+        $this->memberDelete($article, self::AUTHOR);
+        $this->assertDeleted([]);
+
         wp_delete_post($article, true);
         self::assertNull(get_post($article), 'the article itself is deleted');
         $this->assertDeleted([]);
@@ -510,6 +557,15 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         return $article;
     }
 
+    /** PostsService::deletePost() after its checks: the trash, then the event, with the viewer signed in. */
+    private function memberDelete(int $article, int $viewer): void
+    {
+        $GLOBALS['__bcc_current_user'] = $viewer;
+        self::assertNotFalse(wp_trash_post($article));
+        do_action('bcc_post_deleted', $viewer, 1, $viewer === self::AUTHOR ? 'owner' : 'admin', $article);
+        $GLOBALS['__bcc_current_user'] = self::AUTHOR;
+    }
+
     /**
      * @param array<string, mixed> $disclosure
      * @param list<string>|null    $sources
@@ -621,5 +677,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
             self::assertNotFalse($wpdb->query("ALTER TABLE {$wpdb->posts} " . implode(', ', $adds)), $wpdb->last_error);
         }
         PeepSoActivitiesTable::ensure();
+        require_once dirname(__DIR__, 2) . '/includes/database/schema-hidden-activities.php';
+        bcc_trust_create_hidden_activities_table();
     }
 }

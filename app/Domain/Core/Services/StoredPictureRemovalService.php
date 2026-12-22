@@ -27,9 +27,10 @@
  *     ({@see AttachmentUsageRepository}). Any doubt keeps it.
  *
  * A deleted item that is restored from the trash comes back WITHOUT its picture
- * (no row, no pointer), not with a broken one. A picture in an article's TEXT has
- * no pointer to take away, so it stays until the article is PERMANENTLY deleted:
- * neither a draft nor the trash removes it.
+ * (no row, no pointer), not with a broken one. The pictures in an article's TEXT go
+ * too, but only when the AUTHOR deletes it or its row goes for good. A draft, a hide
+ * and a trash by staff keep them. The text itself is not rewritten, so an article
+ * restored after its author's delete still names the pictures it lost.
  *
  * Never throws into a request: a failure is logged by id and the item's own delete
  * has already succeeded. Logs carry ids and counts, never a name or a path.
@@ -106,8 +107,7 @@ final class StoredPictureRemovalService
      * The post's photo files and rows, and the cover of a blog post. Safe to call for any post id:
      * a post with no photo and no cover is a no-op, and calling twice is harmless.
      *
-     * ⚠ This runs for the member's own delete too, which only moves the post to the trash. The pictures in an
-     * article's text go when the post row goes, so only inside `before_delete_post`.
+     * The pictures in an article's text go on two occasions only, see {@see textPicturesGo()}.
      */
     public function onPostRemoved(int $postId): void
     {
@@ -126,11 +126,24 @@ final class StoredPictureRemovalService
                 $this->releaseAttachment($coverId, $authorId);
             }
 
-            if (doing_action('before_delete_post') && $this->isArticle($postId)) {
+            $names = self::textPicturesGo($authorId) ? self::uploadNames(self::textOf($post)) : [];
+            if ($names !== [] && $this->isArticle($postId)) {
                 // Its row is still there and its text still names them, so the check leaves this post out.
-                $this->releaseTextPictures($postId, self::uploadNames(self::textOf($post)), $authorId, $postId);
+                $this->releaseTextPictures($postId, $names, $authorId, $postId);
             }
         });
+    }
+
+    /**
+     * The post row goes for good, or the author deletes the post (a move to the trash plus `bcc_post_deleted`).
+     *
+     * That event also fires when staff delete a member's post, which may be undone, so the person signed in must
+     * be the author: PostsEndpoint hands exactly that id to PostsService::deletePost(), which calls it the owner.
+     */
+    private static function textPicturesGo(int $authorId): bool
+    {
+        return doing_action('before_delete_post')
+            || (doing_action('bcc_post_deleted') && $authorId > 0 && get_current_user_id() === $authorId);
     }
 
     /**
@@ -211,7 +224,7 @@ final class StoredPictureRemovalService
     /**
      * Delete an uploaded picture, when it is proven to be the member's own, unattached and unused.
      *
-     * @param int $deletedPostId the post being permanently deleted, whose text does not count as a use; 0 = none
+     * @param int $deletedPostId the post being deleted, whose own text does not count as a use; 0 = none
      * @return self::RELEASED|self::KEPT
      */
     public function releaseAttachment(int $attachmentId, int $ownerId, int $deletedPostId = 0): string
