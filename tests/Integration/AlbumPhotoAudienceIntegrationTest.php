@@ -52,6 +52,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
     private const BLOCKER    = 5306; // blocks the author
     private const BLOCKED    = 5307; // the author blocks them
     private const ADMIN      = 5308;
+    private const BANNED_ONLY = 5309; // a banned row in every group, no other
     private const ANONYMOUS  = 0;
 
     private const G_OPEN   = 95301;
@@ -97,6 +98,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
             $this->joinGroup(self::MEMBER, $g, 'member');
             $this->joinGroup(self::BANNED, $g, 'member');
             $this->joinGroup(self::BANNED, $g, 'banned');
+            $this->joinGroup(self::BANNED_ONLY, $g, 'banned');
         }
 
         $this->insert('peepso_photos_album', [
@@ -169,8 +171,11 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
                 'closedMembers', 'closedGroup', 'closedNoMarker', 'closedSharedWhenOpen',
                 'secretMembers', 'secretGroup',
             ]],
-            // The ranked membership (F-354): the ban wins, so the groups are closed to them.
-            'banned beside a member row'    => [self::BANNED, array_values(array_diff($signedIn, ['openGroup']))],
+            // The ranked membership (F-354): the ban wins, so both are no member. What
+            // is left is every non-member's: the public_group photo of the OPEN group,
+            // and nothing that needs membership of the closed or the secret one.
+            'banned, no other row'          => [self::BANNED_ONLY, $signedIn],
+            'banned beside a member row'    => [self::BANNED, $signedIn],
             'a viewer who blocks the owner' => [self::BLOCKER, []],
             'a viewer the owner blocks'     => [self::BLOCKED, []],
             // §F-02's exemption, and only that: a group they are not in stays the group's.
@@ -624,7 +629,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         $this->hiddenActIds = [];
 
         $groups = implode(',', [self::G_OPEN, self::G_CLOSED, self::G_SECRET]);
-        $users  = implode(',', [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::BANNED, self::FORMER, self::BLOCKER, self::BLOCKED, self::ADMIN]);
+        $users  = implode(',', [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::BANNED, self::FORMER, self::BLOCKER, self::BLOCKED, self::ADMIN, self::BANNED_ONLY]);
         $p      = $wpdb->prefix;
         $posts  = "SELECT ID FROM {$wpdb->posts} WHERE post_author = " . self::AUTHOR . " OR ID IN ({$groups})";
         foreach ([

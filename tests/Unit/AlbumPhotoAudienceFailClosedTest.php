@@ -36,8 +36,9 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         require_once CoreSibling::require('src/Feed/FeedItemNormalizer.php');
         require_once __DIR__ . '/../Stubs/album-photo-audience-unit-stubs.php';
 
-        $GLOBALS['__album_feed_calls'] = [];
-        $GLOBALS['__album_reads']      = [
+        $GLOBALS['__album_feed_calls']   = [];
+        $GLOBALS['__album_member_reads'] = 0;
+        $GLOBALS['__album_reads']        = [
             'feed'    => [(object) ['act_id' => 1, 'act_external_id' => 70, 'act_time' => '2026-01-01 00:00:00']],
             'blocks'  => [],
             'nonOpen' => [900],
@@ -55,6 +56,7 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
     {
         self::assertSame([PeepSoAlbumAccess::NO_SOURCE_POST, 70], $this->sources());
         self::assertCount(2, $GLOBALS['__album_feed_calls'], 'one read per tab');
+        self::assertSame(2, $GLOBALS['__album_member_reads'], 'the restricted list\'s membership read and its own');
     }
 
     public function testAFailedFeedReadThrows(): void
@@ -76,7 +78,7 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
     {
         yield 'every read'                => [[null]];
         yield 'the restricted list alone' => [[null, []]];
-        yield 'its own read alone'        => [[[], null, []]];
+        yield 'its own read alone'        => [[[], null]];
     }
 
     /** @param list<list<int>|null> $answers */
@@ -91,14 +93,6 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
     public function testAnUnprovenGroupListThrows(): void
     {
         $GLOBALS['__album_reads']['nonOpen'] = null;
-        $this->expectException(ActivityReadFailedException::class);
-        $this->sources();
-    }
-
-    /** The member list answers [] on a failed read; a group the album's own read proves gives it away. */
-    public function testAMemberListThatMissesAProvenGroupThrows(): void
-    {
-        $GLOBALS['__album_reads']['members'] = [[7], [7], null];
         $this->expectException(ActivityReadFailedException::class);
         $this->sources();
     }
@@ -138,13 +132,13 @@ final class AlbumPhotoAudienceFailClosedTest extends TestCase
         self::assertSame([[900], 'viewer_access', []], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));
     }
 
-    /** A group only the member list names is not a group the viewer is in. */
-    public function testAGroupOnlyTheMemberListNamesStaysRestricted(): void
+    /** The groups handed to the feed are the album's own read, not the one the restricted list used. */
+    public function testTheMemberGroupsAreTheAlbumsOwnRead(): void
     {
-        $GLOBALS['__album_reads']['members'] = [[7], [7], [7, 8]];
+        $GLOBALS['__album_reads']['members'] = [[], [7]];
         $this->sources();
 
-        self::assertSame([[900, 8], 'viewer_access', [7]], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));
+        self::assertSame([[900], 'viewer_access', [7]], array_slice($GLOBALS['__album_feed_calls'][1], 13, 3));
     }
 
     /** Every feed read asks for the failure, the viewer's level and the hidden list. */

@@ -48,13 +48,14 @@ namespace BCC\Core\Repositories {
 
         /**
          * 'members' holds one answer per call, in the order groupGates() asks:
-         * the restricted list's, its own, the member list's. The last one
-         * repeats.
+         * the restricted list's, then its own. The last one repeats.
+         * '__album_member_reads' counts the calls.
          *
          * @return list<int>|null
          */
         public static function getActiveMemberGroupIdsOrFail(int $userId, int $limit = 200): ?array
         {
+            $GLOBALS['__album_member_reads'] = ($GLOBALS['__album_member_reads'] ?? 0) + 1;
             $answers = &$GLOBALS['__album_reads']['members'];
 
             return count($answers) > 1 ? array_shift($answers) : $answers[0];
