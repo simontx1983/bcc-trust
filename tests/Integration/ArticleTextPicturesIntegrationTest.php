@@ -54,7 +54,6 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/article-text-pictures-stubs.php';
 
         $GLOBALS['__bcc_actions']             = [];
-        $GLOBALS['__bcc_running']             = [];
         $GLOBALS['__bcc_listeners']           = [];
         $GLOBALS['__bcc_deleted_attachments'] = [];
         $GLOBALS['__bcc_current_user']        = self::AUTHOR;
@@ -120,10 +119,11 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         return ['draft' => ['draft'], 'trash' => ['trash']];
     }
 
+    /** The trash here is the one of wp-admin: the status alone, without the app's delete event. */
     #[DataProvider('reversibleMoves')]
-    public function testADraftOrTheTrashRemovesNothing(string $status): void
+    public function testADraftOrTheTrashRemovesNothingUntilThePermanentDeletion(string $status): void
     {
-        $this->upload('a');
+        $inText  = $this->upload('a');
         $cover   = $this->upload('b');
         $article = $this->article(self::image('a'));
         set_post_thumbnail($article, $cover);
@@ -132,10 +132,20 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
 
         self::assertSame($status, get_post($article)->post_status);
         $this->assertDeleted([]);
+
+        wp_delete_post($article, true);
+        $this->assertDeleted([$inText, $cover]);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function whoDeletes(): array
+    {
+        return ['the author' => [self::AUTHOR], 'staff' => [self::OTHER]];
     }
 
     /** The cover and the text's pictures go together, also when the cover is pasted into the text. */
-    public function testTheAuthorsOwnDeleteRemovesTheCoverAndTheTextsPicturesAtOnce(): void
+    #[DataProvider('whoDeletes')]
+    public function testADeleteInTheAppRemovesTheCoverAndTheTextsPicturesAtOnce(int $viewer): void
     {
         $inText   = $this->upload('a');
         $cover    = $this->upload('b');
@@ -145,7 +155,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $this->article(self::image('d'), 'trash');
         set_post_thumbnail($article, $cover);
 
-        $this->memberDelete($article, self::AUTHOR);
+        $this->deleteInTheApp($article, $viewer);
 
         self::assertSame('trash', get_post($article)->post_status);
         $this->assertDeleted([$inText, $cover, $excerpt]);
@@ -154,21 +164,6 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         // Emptying the trash later finds nothing left to remove.
         self::assertNotFalse(wp_delete_post($article, true));
         $this->assertDeleted([$inText, $cover, $excerpt]);
-    }
-
-    /** Staff may undo it, so the text keeps its pictures until the row goes for good. The cover goes, as before. */
-    public function testADeleteByStaffKeepsTheTextsPicturesUntilTheRowGoes(): void
-    {
-        $inText  = $this->upload('a');
-        $cover   = $this->upload('b');
-        $article = $this->article(self::image('a'));
-        set_post_thumbnail($article, $cover);
-
-        $this->memberDelete($article, self::OTHER);
-        $this->assertDeleted([$cover]);
-
-        wp_delete_post($article, true);
-        $this->assertDeleted([$cover, $inText]);
     }
 
     /** What the moderation queue does to a reported article: the row's access, never the post. */
@@ -186,14 +181,14 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
     }
 
     #[DataProvider('failingReads')]
-    public function testAFailedReadDuringTheAuthorsOwnDeleteKeepsThePicture(string $read, string $log): void
+    public function testAFailedReadDuringADeleteInTheAppKeepsThePicture(string $read, string $log): void
     {
         global $wpdb;
         $inText  = $this->upload('a');
         $article = $this->article(self::image('a'));
 
         $wpdb->failQueriesMatching = $read;
-        $this->memberDelete($article, self::AUTHOR);
+        $this->deleteInTheApp($article, self::AUTHOR);
         self::assertGreaterThan(0, $wpdb->injectedFailures, 'control: the read did fail');
         $wpdb->clearFaultInjection();
 
@@ -286,7 +281,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $this->assertDeleted([]);
 
         wp_update_post(['ID' => $article, 'post_content' => $image]);
-        $this->memberDelete($article, self::AUTHOR);
+        $this->deleteInTheApp($article, self::AUTHOR);
         $this->assertDeleted([]);
 
         wp_delete_post($article, true);
@@ -558,7 +553,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
     }
 
     /** PostsService::deletePost() after its checks: the trash, then the event, with the viewer signed in. */
-    private function memberDelete(int $article, int $viewer): void
+    private function deleteInTheApp(int $article, int $viewer): void
     {
         $GLOBALS['__bcc_current_user'] = $viewer;
         self::assertNotFalse(wp_trash_post($article));

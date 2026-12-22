@@ -44,7 +44,6 @@ namespace {
     function do_action(string $hook, ...$args): void
     {
         $GLOBALS['__bcc_actions'][] = $hook;
-        $GLOBALS['__bcc_running'][] = $hook;
         $listeners = $GLOBALS['__bcc_listeners'][$hook] ?? [];
         ksort($listeners);
         foreach ($listeners as $group) {
@@ -52,12 +51,6 @@ namespace {
                 $callback(...array_slice($args, 0, $accepted));
             }
         }
-        array_pop($GLOBALS['__bcc_running']);
-    }
-
-    function doing_action(?string $hook = null): bool
-    {
-        return in_array($hook, $GLOBALS['__bcc_running'] ?? [], true);
     }
 
     // ── Posts: always the real row ───────────────────────────────────────
