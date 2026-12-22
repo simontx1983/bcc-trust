@@ -206,6 +206,37 @@ final class ProfileSectionVisibility
         return $shown === null ? true : !$shown;
     }
 
+    /**
+     * Which of these members switched $section off, asked in one read. For a
+     * PUBLIC list of many members' work: no owner or admin exemption, so the
+     * answer is the same whoever asks.
+     *
+     * NULL = the read cannot be trusted, or $section has no switch of its own
+     * here. A list must not treat that as "nobody".
+     *
+     * @param list<int> $ownerIds at most UserMetaRepository's batch bound
+     * @return list<int>|null
+     */
+    public static function switchedOffAmongOrUnknown(string $section, array $ownerIds): ?array
+    {
+        $metaKey = self::SHOW_META[$section] ?? null;
+        if ($metaKey === null) {
+            return null;
+        }
+        if ($ownerIds === []) {
+            return [];
+        }
+        if (UserMetaRepository::valuesOrUnknown($ownerIds, [$metaKey]) === null) {
+            return null;
+        }
+
+        // Answered from the memo the read above filled.
+        return array_values(array_filter(
+            $ownerIds,
+            static fn (int $id): bool => self::showFlagOrUnknown($id, $metaKey) !== true
+        ));
+    }
+
     /** The inverse of {@see hides()}, for readability at call sites. */
     public static function shows(string $section, int $ownerId, int $viewerId): bool
     {
