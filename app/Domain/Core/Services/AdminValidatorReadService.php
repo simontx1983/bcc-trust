@@ -226,9 +226,15 @@ final class AdminValidatorReadService
             'checked_at' => self::iso($health['checked_at']), 'rows_checked' => $health['rows_checked'], 'head_seq' => $health['head_seq']];
     }
 
-    /** @param list<int> $ids
-     * @return array<int,array{user_id:int,handle:string,display_name:string,avatar_url:string|null}> */
-    private static function users(array $ids): array
+    /**
+     * Members as staff see them, by account number; an account that does not
+     * exist is left out. Also used for the owner of a Hall or community.
+     *
+     * @param list<int> $ids
+     * @return array<int,array{user_id:int,handle:string,display_name:string,avatar_url:string|null}>
+     * @throws RepositoryReadFailure
+     */
+    public static function users(array $ids): array
     {
         $out = [];
         foreach (Reads::users(array_values(array_filter($ids, static fn (int $id): bool => $id > 0))) as $id => $row) {
