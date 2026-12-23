@@ -75,6 +75,11 @@ final class VoteReversalAppliedWeightIntegrationTest extends TestCase
         $GLOBALS['bcc_itest_current_user'] = self::VOTER;
         $GLOBALS['wpdb']->clearFaultInjection();
 
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $GLOBALS['wpdb']->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install(); // A downvote asks for accepted disputes first.
+
         $this->page = MemberSelfPageService::ID_BASE + self::OWNER;
 
         $wpdb = $GLOBALS['wpdb'];
@@ -256,10 +261,6 @@ final class VoteReversalAppliedWeightIntegrationTest extends TestCase
     private function storeAcceptedDispute(int $disputeId): void
     {
         $wpdb = $GLOBALS['wpdb'];
-        if (!defined('DB_NAME')) {
-            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
-        }
-        DisputeRepository::install();
         self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
             'id' => $disputeId, 'vote_id' => $this->voteId(), 'page_id' => $this->page, 'reporter_id' => self::OWNER,
             'voter_id' => self::VOTER, 'status' => 'accepted', 'adjudication_status' => 'pending',

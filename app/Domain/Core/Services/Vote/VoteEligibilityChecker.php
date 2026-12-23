@@ -15,6 +15,7 @@
  *  - Downvote reputation gate (trusted/elite only)
  *  - Activity gate (email-verified + at least one content action)
  *  - Duplicate vote check
+ *  - No new downvote after an accepted dispute (page-specific, always live)
  *  - Rate limiting
  *
  * Caching:
@@ -45,6 +46,7 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -117,11 +119,31 @@ class VoteEligibilityChecker {
 
         // --- Counters: always live, never cached ---
         if ($voteType === -1) {
+            // Before the cap: this refusal must not use up a downvote.
+            self::assertNoAcceptedDispute($voterId, $pageId, false);
             $this->enforceDownvoteCap();
         }
         $this->enforceRateLimit();
 
         return $existing;
+    }
+
+    /**
+     * After an accepted dispute about their downvote a member can't downvote
+     * that page again. Upvotes never come here.
+     *
+     * Asked twice: here for an early answer, and by VoteWriter inside the
+     * vote's transaction ($lock = true), which is the check that decides. A
+     * read that did not run throws past both, and the member is told to try
+     * again.
+     *
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
+    public static function assertNoAcceptedDispute(int $voterId, int $pageId, bool $lock): void {
+        if (DisputeRepository::acceptedAgainstVoter($voterId, $pageId, $lock)) {
+            throw new VoteEligibilityException(VoteRepository::DOWNVOTE_AFTER_DISPUTE);
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -14,6 +14,7 @@ use BCC\Trust\Core\Services\TrustScoreService;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\Services\VoteService;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -75,6 +76,11 @@ final class MemberReviewRemovalErasesTextIntegrationTest extends TestCase
         }
         $GLOBALS['bcc_itest_current_user'] = self::AUTHOR;
         $GLOBALS['wpdb']->clearFaultInjection();
+
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $GLOBALS['wpdb']->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install(); // A downvote asks for accepted disputes first.
 
         $this->page      = MemberSelfPageService::ID_BASE + self::OWNER;
         $this->otherPage = MemberSelfPageService::ID_BASE + self::OWNER + 1;

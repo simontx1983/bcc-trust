@@ -70,8 +70,10 @@ class DisputeDecisionService
      * What a staff member needs to see to decide, from the same reads that
      * decide() checks.
      *
-     * `vote` is null while members still vote. `own_case` is null when that
-     * could not be checked.
+     * `vote` is null while members still vote. It is also null for someone
+     * who is part of the case, until it is decided: they learn only that it
+     * waits for staff. `own_case` is null when that could not be checked,
+     * which hides the vote too.
      *
      * @phpstan-return StaffCase
      * @throws DisputeDecisionException not_found or unavailable
@@ -93,9 +95,14 @@ class DisputeDecisionService
                 $vote = null; // The only refusal in there: members still vote.
             }
 
+            $decision = $this->storedDecision($disputeId);
+            if ($decision === null && $ownCase !== false) {
+                $vote = null;
+            }
+
             return [
                 'dispute'       => $dispute,
-                'decision'      => $this->storedDecision($disputeId),
+                'decision'      => $decision,
                 'vote'          => $vote,
                 'downvote'      => $downvote,
                 'downvote_mark' => DisputedDownvote::mark($downvote),

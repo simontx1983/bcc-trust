@@ -163,7 +163,7 @@ class VoteRepository {
     public const STATUS_REMOVED            = 0;
     /** Live vote — the only status any score/feed reader counts. */
     public const STATUS_ACTIVE             = 1;
-    /** Removed by accepted dispute adjudication — re-vote blocked. */
+    /** Removed by an accepted dispute: a new downvote is blocked, an upvote isn't. */
     public const STATUS_DISPUTE_REMOVED    = 2;
     /**
      * Removed by moderation (admin clear, ring invalidation, account
@@ -171,6 +171,9 @@ class VoteRepository {
      * MODERATION_RESTORE_WINDOW_DAYS, then purged (F-104).
      */
     public const STATUS_MODERATION_REMOVED = 3;
+
+    /** What a member is told who tries to downvote again after an accepted dispute. */
+    public const DOWNVOTE_AFTER_DISPUTE = "You can't downvote this page again. BCC staff decided your earlier downvote was unfair.";
 
     /** How long a moderation-removed vote stays restorable before purge. */
     public const MODERATION_RESTORE_WINDOW_DAYS = 90;
@@ -1980,6 +1983,7 @@ class VoteRepository {
         // Three outcomes are handled:
         //   A. Active row   (status = 1) → idempotent update or type-change update.
         //   B. Deleted row  (status = 0) → restore as a fresh vote (was_inserted = true).
+        //      A dispute-removed row (status = 2) too, but only for an upvote.
         //   C. No row at all             → insert (was_inserted = true).
         $existing = $wpdb->get_row(
             $wpdb->prepare(
@@ -2028,12 +2032,15 @@ class VoteRepository {
         }
 
         // ── Case B1: Dispute-removed row (status = 2) ────────────────────────
-        // A previous vote was removed via accepted dispute adjudication. The
-        // voter is blocked from re-voting on this page to prevent abuse.
-        if ( $existing && (int) $existing->status === 2 ) {
-            throw new \BCC\Trust\Core\Exceptions\VoteEligibilityException(
-                'Your previous vote on this page was removed by dispute adjudication and cannot be recast.'
-            );
+        // An accepted dispute removed this member's downvote. They can't
+        // downvote the page again; VoteWriter already asked the disputes, and
+        // this is the same rule for a row whose dispute is not found. An
+        // upvote is a new vote and goes on to Case B.
+        if ( $existing
+            && (int) $existing->status === self::STATUS_DISPUTE_REMOVED
+            && (int) $voteData['vote_type'] === -1
+        ) {
+            throw new \BCC\Trust\Core\Exceptions\VoteEligibilityException( self::DOWNVOTE_AFTER_DISPUTE );
         }
 
         // ── Case B2: Moderation-removed row (status = 3) ─────────────────────
@@ -2048,11 +2055,12 @@ class VoteRepository {
             );
         }
 
-        // ── Case B: Soft-deleted row exists (status = 0) ─────────────────────
+        // ── Case B: Soft-deleted row exists (status = 0, or 2 for an upvote) ─
         // Restore it as a brand-new vote. The score delta must be applied as if
-        // this were an insertion, so was_inserted = true. The row's created_at is
+        // this were an insertion, so was_inserted = true: what the old vote added
+        // to the score was taken off when it was removed. The row's created_at is
         // reset so time-decay starts from now.
-        if ( $existing && (int) $existing->status === 0 ) {
+        if ( $existing && in_array( (int) $existing->status, [ self::STATUS_REMOVED, self::STATUS_DISPUTE_REMOVED ], true ) ) {
             $voteData['created_at'] = $now;
 
             $result = $wpdb->update(

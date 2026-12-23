@@ -25,6 +25,7 @@ namespace BCC\Trust\Tests\Integration {
     use BCC\Trust\Core\Security\RateLimiter;
     use BCC\Trust\Core\Services\MemberSelfPageService;
     use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
+    use BCC\Trust\Disputes\Repositories\DisputeRepository;
     use PHPUnit\Framework\Attributes\CoversClass;
     use PHPUnit\Framework\Attributes\Group;
     use PHPUnit\Framework\TestCase;
@@ -62,6 +63,10 @@ namespace BCC\Trust\Tests\Integration {
         protected function setUp(): void
         {
             $wpdb = $GLOBALS['wpdb'];
+            if (!defined('DB_NAME')) {
+                define('DB_NAME', (string) $GLOBALS['wpdb']->get_var('SELECT DATABASE()'));
+            }
+            DisputeRepository::install(); // A downvote asks for accepted disputes first.
             $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bcc\\_rl\\_%'");
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . 'bcc_trust_votes`');
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . 'bcc_trust_page_scores`');

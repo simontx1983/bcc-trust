@@ -310,12 +310,32 @@ final class DisputeDecisionServiceTest extends TestCase
         self::assertNull($this->service->caseFor(self::DISPUTE, self::STAFF)['vote']);
     }
 
+    /** Not known whether they are part of the case: the members' result stays hidden too. */
     public function testTheCaseSaysWhenTheConflictCheckCouldNotRun(): void
     {
         $this->vote('passed');
         $this->conflicts->ownersFail = true;
 
-        self::assertNull($this->service->caseFor(self::DISPUTE, self::STAFF)['own_case']);
+        $case = $this->service->caseFor(self::DISPUTE, self::STAFF);
+        self::assertNull($case['own_case']);
+        self::assertNull($case['vote']);
+    }
+
+    public function testSomeoneInTheCaseSeesTheMembersResultOnlyOnceItIsDecided(): void
+    {
+        $this->vote('passed');
+        $owner = $this->service->dispute->reporter_id;
+
+        $case = $this->service->caseFor(self::DISPUTE, $owner);
+        self::assertTrue($case['own_case']);
+        self::assertNull($case['vote']);
+
+        $this->service->stored = new DisputeDecisionDTO(
+            3, self::DISPUTE, 2, '2026-12-10 10:00:00', 'accepted', 'passed', 12, false, null, null, ''
+        );
+        $case = $this->service->caseFor(self::DISPUTE, $owner);
+        self::assertNotNull($case['decision']);
+        self::assertSame('passed', $case['vote']['outcome'] ?? null);
     }
 
     // ── helpers ──────────────────────────────────────────────────────

@@ -748,6 +748,44 @@ class DisputeRepository
     }
 
     /**
+     * Was a dispute about a downvote of this member on this page accepted?
+     * Then the member can't downvote the page again, also when the downvote
+     * was already gone by the time the decision was carried out.
+     *
+     * Read from the disputes, not from the vote row: a downvote the member
+     * took back carries no mark, and its row is deleted after a while.
+     *
+     * $lock = true is the check that decides, inside the transaction that
+     * writes the vote and BEFORE it locks the vote row. That is the order the
+     * decision takes its locks in, so the two run one after the other: either
+     * this read sees "accepted", or the decision finds the new downvote and
+     * removes it.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function acceptedAgainstVoter(int $voterId, int $pageId, bool $lock): bool
+    {
+        if ($lock && !\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('DisputeRepository::acceptedAgainstVoter() locks only inside TransactionManager::run().');
+        }
+
+        global $wpdb;
+        $table = self::disputes_table();
+
+        // LOCK IN SHARE MODE, not FOR SHARE: MariaDB has only the first.
+        $row = self::runReadRow((string) $wpdb->prepare(
+            "SELECT id FROM {$table}
+              WHERE page_id = %d AND voter_id = %d AND status = %s
+              LIMIT 1" . ($lock ? ' LOCK IN SHARE MODE' : ''),
+            $pageId,
+            $voterId,
+            DisputeStatus::ACCEPTED
+        ), __FUNCTION__, true);
+
+        return $row !== null;
+    }
+
+    /**
      * SQL condition on a dispute `d`: there was still a downvote to remove or
      * keep when the staff decision was carried out. Also true for a dispute
      * that ended before staff confirmed results, which has no decision row.
