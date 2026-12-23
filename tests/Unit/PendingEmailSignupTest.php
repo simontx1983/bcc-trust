@@ -513,6 +513,15 @@ final class PendingEmailSignupTest extends TestCase
         self::assertSame('1', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_WELCOME_DUE] ?? null);
     }
 
+    public function testAnAccountMadeWithoutAPasswordIsNeverTreatedAsARetry(): void
+    {
+        self::signup('dana', 'dana@example.test');
+        $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
+        $GLOBALS['__bcc_ph']['meta'][$id][AccountRecoveryService::META_HAS_PASSWORD] = '0';
+
+        self::assertSame(409, self::signup('dana', 'dana@example.test')['status']);
+    }
+
     public function testADifferentPasswordIsADifferentSignup(): void
     {
         self::signup('dana', 'dana@example.test');
