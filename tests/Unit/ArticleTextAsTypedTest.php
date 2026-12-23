@@ -122,6 +122,14 @@ final class ArticleTextAsTypedTest extends TestCase
         self::assertSame($title . '!', $this->opened($id)['title'], 'after an edit');
     }
 
+    /** The common case stays readable in the database. */
+    public function testAnOrdinaryPercentageInATitleIsStoredAsItIs(): void
+    {
+        $made = $this->posts()->createBlog(self::AUTHOR, $this->excerpt('x'), 'text', '100% sure, 5 % and 7%', status: 'draft');
+
+        self::assertSame('100% sure, 5 % and 7%', $this->stored((int) $made['post_id'])['title']);
+    }
+
     /** Control: the cleaning alone changes these texts, so the tests above can fail. */
     public function testTheCleaningAloneChangesThem(): void
     {
