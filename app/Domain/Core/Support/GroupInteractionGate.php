@@ -19,6 +19,7 @@
 namespace BCC\Trust\Core\Support;
 
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use WP_REST_Response;
@@ -60,9 +61,13 @@ final class GroupInteractionGate
      * an act too, but it is not something a feed route may touch, so it
      * gets the same 404 as an act that does not exist.
      *
+     * A post, or a comment, by a member blocked either way takes no
+     * reaction: {@see unlessBlocked()}, asked last.
+     *
      * @param bool $takingBackOwn the viewer HAS a reaction here and is taking
      *        it back: allowed while the post's author is suspended
-     *        ({@see hiddenBySuspension()}). Every other check still applies.
+     *        ({@see hiddenBySuspension()}) and whatever the blocks. Every
+     *        other check still applies.
      */
     public static function check(int $userId, int $actId, bool $takingBackOwn = false): ?WP_REST_Response
     {
@@ -78,14 +83,29 @@ final class GroupInteractionGate
             return self::notFound();
         }
 
-        $postActId = self::postActId($actId);
-        if (!self::audienceAllows($userId, $postActId, $postId, $groupFacts)
-            || (!$takingBackOwn && self::hiddenBySuspension($userId, $postActId, $postId))
-        ) {
+        // The POST behind the act: its own act, or, for a comment, the
+        // parent's (0 when that has no activity row).
+        $comment   = Plugin::instance()->commentRepository()->getCommentMeta($actId);
+        $postActId = $comment !== null ? (int) ($comment->parent_act_id ?? 0) : $actId;
+        if (!self::audienceAllows($userId, $postActId, $postId, $groupFacts)) {
+            return self::notFound();
+        }
+        if ($takingBackOwn) {
+            return self::checkPost($userId, $postId, self::NOT_FOUND_POST, $groupFacts);
+        }
+
+        $postAuthorId = self::postAuthorId($postActId, $postId);
+        if (self::hiddenBySuspension($userId, $postAuthorId)) {
             return self::notFound();
         }
 
-        return self::checkPost($userId, $postId, self::NOT_FOUND_POST, $groupFacts);
+        return self::unlessBlocked(
+            self::checkPost($userId, $postId, self::NOT_FOUND_POST, $groupFacts),
+            $userId,
+            $postAuthorId,
+            $comment !== null ? (int) $comment->author_id : 0,
+            self::NOT_FOUND_POST
+        );
     }
 
     /**
@@ -96,7 +116,8 @@ final class GroupInteractionGate
      * Order: the act must be a published comment; then it must be LIVE
      * (F-265: not hidden itself, and its parent post published and not
      * moderation-hidden, via {@see resolveLiveTarget()}); then the parent
-     * post's membership gate ({@see checkPost()}). Every refusal before the
+     * post's membership gate ({@see checkPost()}); then the blocks
+     * ({@see unlessBlocked()}). Every refusal before the
      * membership step is the route's own unknown-comment 404, so a removed
      * thread and a secret group's comment both read as a comment that does
      * not exist.
@@ -142,11 +163,22 @@ final class GroupInteractionGate
             return $notFound;
         }
 
-        if (!$takingBackOwn && self::hiddenBySuspension($userId, $parentActId, $parentPostId)) {
+        if ($takingBackOwn) {
+            return self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts);
+        }
+
+        $postAuthorId = self::postAuthorId($parentActId, $parentPostId);
+        if (self::hiddenBySuspension($userId, $postAuthorId)) {
             return $notFound;
         }
 
-        return self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts);
+        return self::unlessBlocked(
+            self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts),
+            $userId,
+            $postAuthorId,
+            (int) $meta->author_id,
+            self::NOT_FOUND_COMMENT
+        );
     }
 
     private const NOT_FOUND_COMMENT = 'Comment not found.';
@@ -156,30 +188,80 @@ final class GroupInteractionGate
      * lasts, and neither do the comments under it. The rule, its exceptions
      * and its fail-open posture are
      * {@see ProfileAccess::suspendedAuthorsHiddenFrom()}.
-     *
-     * The author is the ACTIVITY's, as in the feeds. A comment whose parent
-     * post has no activity row to ask ($postActId 0) falls back to the post's
-     * own author.
      */
-    private static function hiddenBySuspension(int $userId, int $postActId, int $postId): bool
+    private static function hiddenBySuspension(int $userId, int $postAuthorId): bool
     {
-        $authorId = $postActId > 0 ? PeepSoActivityRepository::getAuthorId($postActId) : 0;
-        if ($authorId <= 0) {
-            $authorId = (int) get_post_field('post_author', $postId);
-        }
-
-        return ProfileAccess::suspendedAuthorsHiddenFrom([$authorId], $userId) !== [];
+        return ProfileAccess::suspendedAuthorsHiddenFrom([$postAuthorId], $userId) !== [];
     }
 
     /**
-     * The activity id of the POST behind `$actId`: its own, or, for a
-     * comment, the parent's (0 when that has no activity row).
+     * The post's author: the ACTIVITY's, as in the feeds. A comment whose
+     * parent post has no activity row to ask ($postActId 0) falls back to the
+     * post's own author.
      */
-    private static function postActId(int $actId): int
+    private static function postAuthorId(int $postActId, int $postId): int
     {
-        $comment = Plugin::instance()->commentRepository()->getCommentMeta($actId);
+        $authorId = $postActId > 0 ? PeepSoActivityRepository::getAuthorId($postActId) : 0;
 
-        return $comment !== null ? (int) ($comment->parent_act_id ?? 0) : $actId;
+        return $authorId > 0 ? $authorId : (int) get_post_field('post_author', $postId);
+    }
+
+    /**
+     * Does a block, in either direction, keep this content from $userId? The
+     * one rule for a thread: reading it, writing in it, reacting to it.
+     *
+     *   $postAuthorId     for EVERY viewer, as on the post's own page, which
+     *                     has no exception for admins either.
+     *   $commentAuthorId  not for a site admin, who reads the whole thread
+     *                     (CommentService::listByFeedId() shows it to them).
+     *
+     * 0 for either means there is nobody to ask about. One read for both, and
+     * none when signed out or when the viewer wrote the content themselves.
+     *
+     * Reporting does not ask this: a member can report someone they blocked.
+     *
+     * @return bool|null null = the blocks could not be read. That is not
+     *         "no": a caller about to allow something answers a retryable
+     *         503, and one already refusing keeps its refusal.
+     */
+    public static function blockedFrom(int $userId, int $postAuthorId, int $commentAuthorId = 0): ?bool
+    {
+        if ($commentAuthorId > 0 && ProfileAccess::userIsExemptFromVisibility($userId)) {
+            $commentAuthorId = 0;
+        }
+        $blocked = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($userId, [$postAuthorId, $commentAuthorId]);
+
+        return $blocked === null ? null : $blocked !== [];
+    }
+
+    /**
+     * The gate's last step. $refusal is what every other check answered.
+     *
+     * A block answers the caller's own not-found, over a "join the group" too:
+     * that sentence would confirm the post. Blocks that cannot be read never
+     * replace a refusal; they are a retryable 503 only where the reaction
+     * would otherwise have been allowed.
+     */
+    private static function unlessBlocked(
+        ?WP_REST_Response $refusal,
+        int $userId,
+        int $postAuthorId,
+        int $commentAuthorId,
+        string $notFoundMessage
+    ): ?WP_REST_Response {
+        if ($refusal !== null && $refusal->get_status() === 404) {
+            return $refusal;
+        }
+
+        $blocked = self::blockedFrom($userId, $postAuthorId, $commentAuthorId);
+        if ($blocked === true) {
+            return self::notFound($notFoundMessage);
+        }
+        if ($refusal === null && $blocked === null) {
+            return ApiResponse::error('bcc_unavailable', 'We could not complete this right now. Please try again.', 503);
+        }
+
+        return $refusal;
     }
 
     /**
@@ -296,7 +378,7 @@ final class GroupInteractionGate
      * is the price of asking bcc-core's predicate instead of restating it;
      * restating it is what §11 forbids and what drifts.
      *
-     * @param int $postActId {@see postActId()}
+     * @param int $postActId the POST's act (a comment's parent's), 0 when it has none
      * @phpstan-param PostGroupFacts $groupFacts `$postId`'s facts, as check() read them
      */
     private static function audienceAllows(int $userId, int $postActId, int $postId, array $groupFacts): bool

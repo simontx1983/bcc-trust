@@ -29,11 +29,23 @@
  *   comment  => object|null               what AnnouncementCommentRepository::findOne returns
  *   fail     => bool                      every announcement read throws
  *   calls    => list<string>              "method:pageId" per repository read
+ *   hides_for => list<int>                whose blocks each thread read applied (0 = nobody's)
+ * $GLOBALS['__bcc_admins'] lists the user_can('manage_options') ids. Blocks:
+ * tests/Support/BlockedPairs.php.
  */
 
 declare(strict_types=1);
 
 namespace {
+    require_once __DIR__ . '/blocked-pairs-stubs.php';
+
+    if (!function_exists('user_can')) {
+        function user_can(int $userId, string $capability): bool
+        {
+            return $capability === 'manage_options' && in_array($userId, $GLOBALS['__bcc_admins'] ?? [], true);
+        }
+    }
+
     if (!class_exists('WP_Post', false)) {
         final class WP_Post
         {
@@ -234,8 +246,9 @@ namespace BCC\Trust\Core\Repositories {
         final class AnnouncementCommentRepository
         {
             /** @return array{rows: list<object>, has_more: bool} */
-            public function listForAnnouncement(int $announcementId, int $limit, ?string $cursor): array
+            public function listForAnnouncement(int $announcementId, int $limit, ?string $cursor, int $hideBlockedFor): array
             {
+                $GLOBALS['__bcc_ann']['hides_for'][] = $hideBlockedFor;
                 $GLOBALS['__bcc_ann']['calls'][] = 'listForAnnouncement:' . $announcementId;
 
                 return ['rows' => [], 'has_more' => false];
@@ -246,6 +259,14 @@ namespace BCC\Trust\Core\Repositories {
                 $comment = $GLOBALS['__bcc_ann']['comment'] ?? null;
 
                 return $comment instanceof \stdClass ? $comment : null;
+            }
+
+            public function markRemoved(int $commentId, string $actorType, string $nowUtc): bool
+            {
+                $GLOBALS['__bcc_ann']['comment']->removed_at    = $nowUtc;
+                $GLOBALS['__bcc_ann']['comment']->removed_actor = $actorType;
+
+                return true;
             }
 
             public function commentsEnabled(int $announcementId, string $metaKey): bool

@@ -21,6 +21,7 @@ declare(strict_types=1);
 
 namespace {
     require_once dirname(__DIR__) . '/Support/SuspendedMembers.php';
+    require_once __DIR__ . '/blocked-pairs-stubs.php';
 
     if (!function_exists('user_can')) {
         function user_can(int $userId, string $capability): bool
@@ -215,6 +216,12 @@ namespace BCC\Trust\Tests\Stubs {
          */
         public static array $listReads = [];
 
+        /** @var list<int> whose blocks each of those reads applied (0 = nobody's) */
+        public static array $listHidesFor = [];
+
+        /** The comment list cannot be read. */
+        public static bool $listUnreadable = false;
+
         public static function reset(): void
         {
             self::$actions      = [];
@@ -222,6 +229,7 @@ namespace BCC\Trust\Tests\Stubs {
             self::$writerResult = true;
             self::$newCommentPostId = 0;
             \BCC\Trust\Tests\Support\SuspendedMembers::reset();
+            \BCC\Trust\Tests\Support\BlockedPairs::reset();
             self::$activities   = [];
             self::$postMeta     = [];
             self::$memberships  = [];
@@ -232,6 +240,8 @@ namespace BCC\Trust\Tests\Stubs {
             self::$getByIdCalls = [];
             self::$isAdmin      = false;
             self::$listReads    = [];
+            self::$listHidesFor = [];
+            self::$listUnreadable = false;
             self::$commentActs  = [];
 
             // F-461: the comment gate reads a post's group facts from the
@@ -381,9 +391,14 @@ namespace BCC\Trust\Core\Repositories {
                 string $sort,
                 ?string $cursorKey,
                 ?int $cursorActId,
-                int $limit
+                int $limit,
+                int $hideBlockedFor
             ): array {
-                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[] = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[]    = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listHidesFor[] = $hideBlockedFor;
+                if (\BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listUnreadable) {
+                    throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'gone');
+                }
 
                 return [];
             }

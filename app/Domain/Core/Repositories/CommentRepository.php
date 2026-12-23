@@ -21,9 +21,10 @@
  * timestamps doesn't drop or duplicate items.
  *
  * Defensive posture: when peepso_activities is absent (fresh install,
- * PeepSo deactivated), every read returns empty / zero. The feed
- * card's comment_count chip falls back to "💬" with no number;
- * the drawer renders an empty list. The page MUST render either way.
+ * PeepSo deactivated), the counts and lookups return empty / zero and the
+ * feed card's comment_count chip falls back to "💬" with no number. The
+ * thread itself is the exception: listByParentPostId() throws when its read
+ * did not run, so a failure is never shown as an empty discussion.
  *
  * @package BCC\Trust\Core\Repositories
  * @since v1.5 (2026-05, hybrid PeepSo-proxy comments)
@@ -33,6 +34,8 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Core\PeepSo\PeepSoCommentWriter;
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -61,6 +64,8 @@ if (!defined('ABSPATH')) {
  */
 final class CommentRepository
 {
+    use GuardsReadFailures;
+
     private const ACTIVITIES_TABLE_SUFFIX = 'peepso_activities';
 
     /**
@@ -166,6 +171,38 @@ final class CommentRepository
         return '(SELECT COUNT(*) FROM ' . TableRegistry::stokes() . ' st WHERE st.act_id = a.act_id)';
     }
 
+    /**
+     * A WHERE condition leaving out rows written by a member $viewerId has
+     * blocked, or who has blocked $viewerId. Used by every comment list
+     * (this one and AnnouncementCommentRepository's).
+     *
+     * Inside the statement, before LIMIT, so a page stays full and its cursor
+     * right, and the block read costs no statement of its own. Two conditions
+     * rather than one OR: each is a lookup on one whole index of
+     * peepso_blocks, (blk_user_id, blk_blocked_id) and its reverse.
+     *
+     * @param string $authorColumn a column of the caller's own SQL, never input
+     * @param int    $viewerId     0 = nothing is left out (signed out, or a
+     *                             reader the caller shows the whole thread)
+     * @return array{0: string, 1: list<int>} ['', []] or [condition, its params]
+     */
+    public static function withoutBlockedSql(string $authorColumn, int $viewerId): array
+    {
+        if ($viewerId <= 0) {
+            return ['', []];
+        }
+        global $wpdb;
+        $blocks = $wpdb->prefix . 'peepso_blocks';
+
+        return [
+            "NOT EXISTS (SELECT 1 FROM {$blocks} b_by
+                          WHERE b_by.blk_user_id = %d AND b_by.blk_blocked_id = {$authorColumn})
+             AND NOT EXISTS (SELECT 1 FROM {$blocks} b_of
+                              WHERE b_of.blk_user_id = {$authorColumn} AND b_of.blk_blocked_id = %d)",
+            [$viewerId, $viewerId],
+        ];
+    }
+
     /** Decimal places the relevance score is rounded to — see relevanceScoreExpr. */
     private const RELEVANCE_PRECISION = 6;
 
@@ -211,14 +248,18 @@ final class CommentRepository
      * peepso_activities.act_comment_object_id stores for every
      * comment on that parent.
      *
+     * @param int $hideBlockedFor {@see withoutBlockedSql()}: the viewer, or 0
+     *        to leave nothing out. Required, so a caller has to decide.
      * @phpstan-return list<CommentRow>
+     * @throws RepositoryReadFailure when the read did not run
      */
     public function listByParentPostId(
         int $parentPostId,
         string $sort,
         ?string $cursorKey,
         ?int $cursorActId,
-        int $limit
+        int $limit,
+        int $hideBlockedFor
     ): array {
         if ($parentPostId <= 0) {
             return [];
@@ -235,6 +276,12 @@ final class CommentRepository
             "p.post_status = 'publish'",
         ];
         $params = [$parentPostId];
+
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor);
+        if ($notBlocked !== '') {
+            $where[] = $notBlocked;
+            array_push($params, ...$blockParams);
+        }
 
         $hasCursor = $cursorKey !== null && $cursorActId !== null && $cursorActId > 0;
 
@@ -295,9 +342,9 @@ final class CommentRepository
                  ORDER BY ' . $orderBy . '
                  LIMIT %d';
 
-        /** @phpstan-var list<CommentRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params));
-        return $rows ? array_map([self::class, 'normalizeBody'], $rows) : [];
+        /** @phpstan-var list<CommentRow> $rows */
+        $rows = self::runRead($wpdb->prepare($sql, ...$params), __FUNCTION__, true);
+        return array_map([self::class, 'normalizeBody'], $rows);
     }
 
     /**
@@ -532,10 +579,13 @@ final class CommentRepository
      * drives the frontend's "Follow the thread" drill control once a
      * branch passes the visual-indent cap.
      *
+     * Counts what the thread shows: $hideBlockedFor leaves out the same
+     * replies as listByParentPostId() does for that viewer.
+     *
      * @param list<int> $parentActIds
      * @return array<int, int> parent_comment_act_id => direct reply count
      */
-    public function replyCountsByParentActIds(array $parentActIds): array
+    public function replyCountsByParentActIds(array $parentActIds, int $hideBlockedFor): array
     {
         if ($parentActIds === []) {
             return [];
@@ -559,6 +609,10 @@ final class CommentRepository
         $params       = $ids;
         $params[]     = self::PARENT_META_KEY;
 
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('rp.post_author', $hideBlockedFor);
+        $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
+        array_push($params, ...$blockParams);
+
         // meta_value holds the parent's act_id as a digit string; the %d
         // IN-list compares fine via MySQL's implicit cast, and the meta_key
         // predicate keeps the scan bounded. The reply's own wp_post must be
@@ -569,7 +623,7 @@ final class CommentRepository
                      ON rp.ID = pm.post_id
                     AND rp.post_status = 'publish'
                  WHERE pm.meta_value IN ({$placeholders})
-                   AND pm.meta_key = %s
+                   AND pm.meta_key = %s{$andNotBlocked}
                  GROUP BY pm.meta_value";
 
         /** @phpstan-var list<object{parent_act_id: int|numeric-string, cnt: int|numeric-string}>|null $rows */
