@@ -79,7 +79,17 @@ if (!defined('ABSPATH')) {
 final class GatedGroupProvisioningService {
 
     private const DEFAULT_MIN_BALANCE = 1;
-    private const TITLE_PREFIX        = 'Holders: ';
+
+    /**
+     * What stood in front of every NFT community's name until the name became
+     * the collection's own (owner decision, 2026-12-23). Still used for the
+     * web address of a new community, and by NftCommunityRename to find the
+     * names written before.
+     */
+    public const OLD_NAME_PREFIX = 'Holders: ';
+
+    /** The description a new community gets; %s is the collection's name. */
+    public const DESCRIPTION = 'On-chain verified holders of %s. Auto-managed.';
 
     /** Audit actions. All three fit VARCHAR(50). */
     public const AUDIT_PROVISIONED  = 'admin_vc_community_provisioned';
@@ -1422,15 +1432,13 @@ final class GatedGroupProvisioningService {
      * ensures member_owner assignment + peepso_action_group_create.
      */
     private function createPeepSoGroup(int $ownerId, string $collectionName): int {
-        $title = self::TITLE_PREFIX . $collectionName;
-
         $data = [
             'owner_id'    => $ownerId,
-            'name'        => $title,
-            'description' => sprintf(
-                'On-chain verified holders of %s. Auto-managed.',
-                $collectionName
-            ),
+            'name'        => $collectionName,
+            // Without it WordPress would take the address from the name. The
+            // address keeps the shape every NFT community has.
+            'slug'        => sanitize_title(self::OLD_NAME_PREFIX . $collectionName),
+            'description' => sprintf(self::DESCRIPTION, $collectionName),
             'meta' => [
                 'privacy'                     => 1, // PeepSoGroupPrivacy::PRIVACY_CLOSED
                 'is_joinable'                 => true,

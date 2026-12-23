@@ -18,6 +18,14 @@ declare(strict_types=1);
  * it was removed again, and that its owner membership went with it.
  */
 
+if (!function_exists('sanitize_title')) {
+    /** WordPress's shape for plain text; the real one also strips accents and tags. */
+    function sanitize_title(string $title): string
+    {
+        return trim((string) preg_replace('/[^a-z0-9%]+/', '-', strtolower($title)), '-');
+    }
+}
+
 if (!class_exists('PeepSoGroup')) {
     final class PeepSoGroup
     {
@@ -28,6 +36,7 @@ if (!class_exists('PeepSoGroup')) {
         {
             if ($id === null && is_array($data)) {
                 BccPeepSoSpy::$created++;
+                BccPeepSoSpy::$lastData    = $data;
                 BccPeepSoSpy::$lastOwnerId = (int) ($data['owner_id'] ?? 0);
 
                 // ⚠ A THROW, not a 0-id return. The real constructor reaches
