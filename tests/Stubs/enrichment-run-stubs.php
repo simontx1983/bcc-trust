@@ -39,17 +39,24 @@ namespace {
         public static array $logosRefreshed = [];
         /** How many times the published-logo batch ran. */
         public static int $logoBatches = 0;
+        /** Another run holds the lock. */
+        public static bool $lockHeld = false;
+        /** Called after each read. */
+        public static ?\Closure $onRead = null;
     }
 
-    function wp_cache_incr(string $k, int $by, string $g): bool { return false; }
-    function wp_cache_set(string $k, mixed $v, string $g, int $ttl): bool { return true; }
-    function wp_cache_get(string $k, string $g): bool { return false; }
+    // No shared cache, unless the test loaded one before this file.
+    if (!function_exists('wp_cache_incr')) {
+        function wp_cache_incr(string $k, int $by, string $g): bool { return false; }
+        function wp_cache_set(string $k, mixed $v, string $g, int $ttl): bool { return true; }
+        function wp_cache_get(string $k, string $g): bool { return false; }
+    }
 }
 
 namespace BCC\Core\DB {
     final class AdvisoryLock
     {
-        public static function acquire(string $k, int $t): bool { return true; }
+        public static function acquire(string $k, int $t): bool { return !\EnrichmentRun::$lockHeld; }
         public static function release(string $k): void {}
     }
 }
@@ -105,6 +112,9 @@ namespace BCC\Trust\Onchain\Factories {
                 public function enrich_validator(string $address, ?object $row = null): array
                 {
                     \EnrichmentRun::$read[] = $address;
+                    if (\EnrichmentRun::$onRead !== null) {
+                        (\EnrichmentRun::$onRead)();
+                    }
                     if (in_array($address, \EnrichmentRun::$restAfter, true)) {
                         \EnrichmentRun::$chains[$this->id]['resting'] = true;
                     }
