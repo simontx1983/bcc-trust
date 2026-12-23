@@ -91,6 +91,37 @@ final class ArticleTextAsTypedTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function titlesWithAPercentSign(): iterable
+    {
+        yield 'before letters' => ['a 5%fee'];
+        yield 'before digits' => ['Up 20%20 today'];
+        yield 'capitals' => ['100%FAir'];
+        yield 'one inside another' => ['50%2%200 off'];
+        yield 'two in a row' => ['5%%ab'];
+        yield 'an address' => ['read example.com/a%2Fb'];
+        yield 'with a bracket and an ampersand' => ['5%ab < 6%cd & 7%'];
+        yield 'an entity typed as text' => ['write &#37;ab or &amp;#37;ab'];
+        yield 'an ordinary percentage' => ['100% sure, 5 % and 7%'];
+    }
+
+    /** WordPress's one-line cleaning takes out "%" with two characters of 0-9 and a-f behind it. */
+    #[DataProvider('titlesWithAPercentSign')]
+    public function testATitleKeepsItsPercentSigns(string $title): void
+    {
+        $made = $this->posts()->createBlog(self::AUTHOR, $this->excerpt('x'), 'text', $title, status: 'draft');
+        self::assertTrue($made['ok'] ?? false);
+        $id = (int) $made['post_id'];
+        self::assertSame($title, $this->opened($id)['title'], 'after creating');
+        $first = $this->stored($id);
+
+        $this->saveAsOpened($id);
+        self::assertSame($first, $this->stored($id), 'opened and saved again');
+
+        self::assertTrue($this->edit($id, $title . '!', null, null)['ok'] ?? false);
+        self::assertSame($title . '!', $this->opened($id)['title'], 'after an edit');
+    }
+
     /** Control: the cleaning alone changes these texts, so the tests above can fail. */
     public function testTheCleaningAloneChangesThem(): void
     {
@@ -108,6 +139,7 @@ final class ArticleTextAsTypedTest extends TestCase
         yield 'an ampersand' => ['AT&amp;T and `a &amp;&amp; b`', 'AT&T and `a && b`'];
         yield 'a less' => ['5 &lt; 6', '5 < 6'];
         yield 'allowed HTML' => ['<b>bold</b>', '<b>bold</b>'];
+        yield 'a quote sign typed as an entity' => ['say &quot;hi&quot; &#039;x&#039;', 'say &quot;hi&quot; &#039;x&#039;'];
         yield 'nothing special' => ['Plain words.', 'Plain words.'];
     }
 

@@ -908,6 +908,10 @@ final class PostsEndpoint
         if ($viewerId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
+        // The shared per-account write budget, taken before any work.
+        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $viewerId)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        }
 
         $postId = (int) $request->get_param('id');
         if ($postId <= 0) {
