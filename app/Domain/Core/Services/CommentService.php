@@ -39,6 +39,7 @@ use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
@@ -240,7 +241,10 @@ final class CommentService
             // gate's own refusal below says more than this rule allows.
             // That is what this block is for, and why the secret page's
             // announcement sits in it too.
-            || PageClaimVisibility::hiddenFromRow($parent, $viewerId)) {
+            || PageClaimVisibility::hiddenFromRow($parent, $viewerId)
+            // A suspended member's post, while the suspension lasts: gone
+            // from the feeds and its permalink, so its thread too.
+            || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $viewerId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId = (int) $parent->act_external_id;
@@ -457,7 +461,10 @@ final class CommentService
             // 404 as the thread above. Without it, the WRITE path would
             // confirm the post exists (and would let a stranger comment on
             // a claim they cannot read), while the read path answered 404.
-            || PageClaimVisibility::hiddenFromRow($parent, $authorId)) {
+            || PageClaimVisibility::hiddenFromRow($parent, $authorId)
+            // A suspended member's post takes no comments while the
+            // suspension lasts: the same 404 as the thread above.
+            || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $authorId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId   = (int) $parent->act_external_id;
@@ -589,7 +596,7 @@ final class CommentService
             update_post_meta(
                 $newCommentPostId,
                 CommentRepository::MEDIA_META_KEY,
-                wp_json_encode($media)
+                wp_slash((string) wp_json_encode($media))
             );
         }
 

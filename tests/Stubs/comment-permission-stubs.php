@@ -7,7 +7,8 @@
  *     (true = allowed) and records each call;
  *   - BCC\Core\Security\Throttle::allow(): records each call and DENIES, so a
  *     request that gets past the permanent-refusal check stops at the burst
- *     seatbelt (bcc_rate_limited) before any write;
+ *     seatbelt (bcc_rate_limited) before any write, unless a test sets
+ *     $GLOBALS['__bcc_cpr']['throttle'] to true;
  *   - BCC\Core\Permissions\Permissions::is_not_suspended(): not suspended.
  *
  * Load only from #[RunTestsInSeparateProcesses] classes.
@@ -39,7 +40,7 @@ namespace BCC\Core\Security {
             {
                 $GLOBALS['__bcc_cpr']['throttle_calls'][] = $key;
 
-                return false;
+                return (bool) ($GLOBALS['__bcc_cpr']['throttle'] ?? false);
             }
         }
     }
