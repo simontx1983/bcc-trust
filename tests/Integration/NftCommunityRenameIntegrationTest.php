@@ -221,6 +221,18 @@ final class NftCommunityRenameIntegrationTest extends TestCase
         self::assertSame([[$member, '']], array_map(static fn (array $o): array => [$o['id'], $o['kind']], $plan['renames'][0]['same_name']));
     }
 
+    public function testASecondSavedRowOfOneCommunityIsNotASecondEntry(): void
+    {
+        $id = self::community('Holders: Sample Cats', 'holders', 'Sample Cats');
+        self::applied();
+        self::meta($id, NftCommunityNameRepository::SAVED_META, '{"first":"Other","last":"Sample Cats"}');
+
+        $plan = NftCommunityRename::planUndo();
+        self::assertNotNull($plan);
+        self::assertSame([[$id, 'Holders: Sample Cats']], array_map(static fn (array $r): array => [$r['id'], $r['to']], $plan['renames']));
+        self::assertSame([], $plan['left']);
+    }
+
     public function testMoreCommunitiesThanOneBatch(): void
     {
         global $wpdb;

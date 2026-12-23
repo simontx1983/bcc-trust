@@ -116,7 +116,13 @@ final class NftCommunityRename
 
         $renames = [];
         $left    = [];
+        $seen    = [];
         foreach ($rows as $row) {
+            if (isset($seen[$row['id']])) {
+                continue; // a second saved row of the same community
+            }
+            $seen[$row['id']] = true;
+
             $saved = self::decodeSaved($row['saved']);
             if ($saved === null || $saved['last'] !== $row['name']) {
                 $left[] = ['id' => $row['id'], 'slug' => $row['slug'], 'name' => $row['name'], 'reason' => self::LEFT_CHANGED_SINCE];
@@ -266,8 +272,8 @@ final class NftCommunityRename
     }
 
     /**
-     * Every row, batch by batch, once per community. A read that failed or did
-     * not reach the end gives no plan.
+     * Every row, batch by batch. A read that failed or did not reach the end
+     * gives no plan.
      *
      * @template T of array{id: int, ...}
      * @param callable(int, int): (list<T>|null) $read
@@ -283,10 +289,8 @@ final class NftCommunityRename
                 return null;
             }
             foreach ($rows as $row) {
-                if ($row['id'] !== $after) {
-                    $all[] = $row;
-                    $after = $row['id'];
-                }
+                $all[] = $row;
+                $after = $row['id'];
             }
             if (count($rows) < Names::PAGE_MAX) {
                 return $all;
