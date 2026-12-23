@@ -23,6 +23,7 @@ final class V1FetchFailureWindowTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/litespeed-object-cache-stubs.php';
+        require_once __DIR__ . '/../Stubs/onchain-clock-and-options-stubs.php';
         \LiteSpeedLikeCache::reset(self::START);
     }
 

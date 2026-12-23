@@ -26,6 +26,7 @@ final class EnrichmentChainLimitWindowTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/litespeed-object-cache-stubs.php';
+        require_once __DIR__ . '/../Stubs/onchain-clock-and-options-stubs.php';
         require_once __DIR__ . '/../Stubs/enrichment-run-stubs.php';
         \LiteSpeedLikeCache::reset(self::START);
         \EnrichmentRun::$chains = [1 => ['features' => ['validator']]];
