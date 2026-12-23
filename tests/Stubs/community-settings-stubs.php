@@ -29,8 +29,9 @@ namespace {
         public static array $doors = [];
         /** @var array<string, mixed>|null the door's answer; null = it writes */
         public static ?array $answer = null;
-        /** Runs before the door writes: what somebody else did while this edit waited for the lock. */
-        public static ?\Closure $onWrite = null;
+        /** What somebody else did while the door waited for the lock, and right after it. */
+        public static ?\Closure $waited = null;
+        public static ?\Closure $after  = null;
         /** @var list<array{string, int|null, array<string, mixed>, string|null, int|null}> */
         public static array $audits = [];
         public static int $feedResets = 0;
@@ -165,9 +166,11 @@ namespace BCC\Core\PeepSo {
         public const OUTCOME_REFUSED            = 'refused';
         public const OUTCOME_UNAVAILABLE        = 'unavailable';
         public const UNCHANGED                  = 'unchanged';
+        public const UNCONFIRMED                = 'unconfirmed';
         public const REASON_BAD_VALUE           = 'bad_value';
         public const REASON_NO_GROUP            = 'no_such_group';
         public const REASON_NOT_ORDINARY        = 'not_ordinary';
+        public const REASON_SECRET              = 'is_secret';
         public const REASON_PRIVACY_CANNOT_OPEN = 'privacy_cannot_open';
 
         /**
@@ -177,13 +180,15 @@ namespace BCC\Core\PeepSo {
         public static function updatePlainGroup(int $groupId, array $changes): array
         {
             \SettingsWorld::$doors[] = ['edit', $groupId, $changes];
-            if (\SettingsWorld::$onWrite !== null) {
-                (\SettingsWorld::$onWrite)();
+            $stop = self::stop($groupId);
+            if ($stop !== null) {
+                return $stop + ['changed' => [], 'privacy_from' => null];
             }
-            if (\SettingsWorld::$answer !== null) {
-                return \SettingsWorld::$answer + ['reason' => null, 'changed' => []];
+            $g    = &\SettingsWorld::$groups[$groupId];
+            $from = $g['privacy'];
+            if (($changes['privacy'] ?? $from) < $from) {
+                return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_PRIVACY_CANNOT_OPEN, 'changed' => [], 'privacy_from' => null];
             }
-            $g       = &\SettingsWorld::$groups[$groupId];
             $changed = [];
             foreach (['name' => 'name', 'description' => 'text', 'privacy' => 'privacy'] as $field => $column) {
                 if (isset($changes[$field]) && $changes[$field] !== $g[$column]) {
@@ -191,15 +196,36 @@ namespace BCC\Core\PeepSo {
                     $changed[]  = $field;
                 }
             }
-            return ['outcome' => $changed === [] ? self::UNCHANGED : self::OUTCOME_DONE, 'reason' => null, 'changed' => $changed];
+            unset($g);
+            if (\SettingsWorld::$after !== null) {
+                (\SettingsWorld::$after)();
+            }
+            return ['outcome' => $changed === [] ? self::UNCHANGED : self::OUTCOME_DONE, 'reason' => null, 'changed' => $changed, 'privacy_from' => $from];
+        }
+
+        /** @return array<string, mixed>|null what stops both doors under the lock */
+        private static function stop(int $groupId): ?array
+        {
+            if (\SettingsWorld::$waited !== null) {
+                (\SettingsWorld::$waited)();
+            }
+            if (\SettingsWorld::$answer !== null) {
+                return \SettingsWorld::$answer + ['reason' => null];
+            }
+            return match (\SettingsWorld::$groups[$groupId]['privacy']) {
+                2       => ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_SECRET],
+                null    => ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null],
+                default => null,
+            };
         }
 
         /** @return array<string, mixed> */
         public static function removeGroupCover(int $groupId): array
         {
             \SettingsWorld::$doors[] = ['cover', $groupId, null];
-            if (\SettingsWorld::$answer !== null) {
-                return \SettingsWorld::$answer + ['reason' => null];
+            $stop = self::stop($groupId);
+            if ($stop !== null) {
+                return $stop;
             }
             $had = isset(\SettingsWorld::$meta[$groupId]['group_cover_photo']);
             unset(\SettingsWorld::$meta[$groupId]['group_cover_photo']);

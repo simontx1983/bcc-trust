@@ -14,8 +14,9 @@
  * also to an administrator who is a member of it.
  *
  * Privacy only becomes stricter (owner ruling, 2026-12-23): people wrote under
- * the old promise. bcc-core's door holds that rule under the community's owner
- * lock; it is asked here first for a clear answer.
+ * the old promise. bcc-core's doors hold that rule, and the ones about secret
+ * and ordinary communities, under the community's owner lock; they are asked
+ * here first for a clear answer.
  *
  * This class holds the rules; PeepSoGroupWriter::updatePlainGroup() and
  * removeGroupCover() do the write.
@@ -73,9 +74,8 @@ final class CommunitySettingsService
     public const AUDIT_EDITED        = 'admin_community_edited';
     public const AUDIT_COVER_REMOVED = 'admin_community_cover_removed';
     /**
-     * bcc-core could not confirm the change. That is all it says: the community
-     * may have been busy, so that nothing was written, or part or all of the
-     * change may be stored. `changed` lists what was seen to be stored.
+     * The write ran, and bcc-core could not confirm it: part or all of it may
+     * be stored. `changed` lists what was seen to be stored.
      */
     public const AUDIT_EDIT_UNCONFIRMED  = 'admin_community_edit_unconfirmed';
     public const AUDIT_COVER_UNCONFIRMED = 'admin_community_cover_unconfirmed';
@@ -150,7 +150,7 @@ final class CommunitySettingsService
      *
      * A community that is secret afterwards, or whose privacy can't be read,
      * is hidden from staff: no settings, `now_hidden` true. That can also be a
-     * colleague's change of the same moment. After a change to secret, a
+     * colleague's change right after this one. After a change to secret, a
      * request to join that landed at that moment waits for the community's
      * owner, and is counted.
      *
@@ -208,19 +208,17 @@ final class CommunitySettingsService
             return ['error' => 'bcc_invalid_request', 'message' => 'Send a name, a description or a privacy.', 'data' => ['reason' => 'nothing_sent']];
         }
 
-        ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed] = PeepSoGroupWriter::updatePlainGroup($groupId, $changes);
+        ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed, 'privacy_from' => $from] = PeepSoGroupWriter::updatePlainGroup($groupId, $changes);
         if ($outcome === PeepSoGroupWriter::OUTCOME_REFUSED) {
-            return match (true) {
-                $reason !== PeepSoGroupWriter::REASON_PRIVACY_CANNOT_OPEN => self::refused($reason),
-                // A colleague made it stricter meanwhile; if secret, it is out of reach.
-                PeepSoPrivacy::fromGroupPostId($groupId) === PeepSoPrivacy::Secret => self::notFound(),
-                default => self::privacyRefusal('privacy_cannot_open'),
-            };
+            return self::refused($reason);
+        }
+        if ($outcome === PeepSoGroupWriter::OUTCOME_UNAVAILABLE) {
+            return self::nothingWritten();
         }
 
         $meta = ['group_id' => $groupId, 'changed' => $changed];
         if ($privacy !== null) {
-            $meta += ['privacy_from' => $context->privacy->value, 'privacy_to' => $privacy->value];
+            $meta += ['privacy_from' => $from === null ? null : PeepSoPrivacy::fromStoredValue($from)->value, 'privacy_to' => $privacy->value];
         }
         if (!in_array($outcome, [PeepSoGroupWriter::OUTCOME_DONE, PeepSoGroupWriter::UNCHANGED], true)) {
             // Something may be stored, so the shared feed goes too.
@@ -238,7 +236,7 @@ final class CommunitySettingsService
             $audited = self::audit(self::AUDIT_EDITED, $groupId, $meta, $actorId);
         }
         // Not $context, nor what was sent: a colleague may have made the
-        // community stricter while this edit waited for its turn.
+        // community stricter before or after this edit had its turn.
         $now    = PeepSoPrivacy::fromGroupPostId($groupId);
         $hidden = $now === PeepSoPrivacy::Secret;
 
@@ -278,6 +276,9 @@ final class CommunitySettingsService
         }
         if ($outcome === PeepSoGroupWriter::OUTCOME_REFUSED) {
             return self::refused($reason);
+        }
+        if ($outcome === PeepSoGroupWriter::OUTCOME_UNAVAILABLE) {
+            return self::nothingWritten();
         }
         if ($outcome !== PeepSoGroupWriter::OUTCOME_DONE) {
             self::audit(self::AUDIT_COVER_UNCONFIRMED, $groupId, ['group_id' => $groupId], $actorId);
@@ -390,11 +391,7 @@ final class CommunitySettingsService
 
     /**
      * Who, which community, what, and the old and new privacy. Never a text.
-     *
-     * ⚠ `privacy_from` was read before the community's lock. When two staff
-     * change the privacy at the same moment it can be out of date: only
-     * bcc-core's door sees the true old value, and it doesn't return it yet.
-     * Whether this edit changed the privacy at all is in `changed`.
+     * The old privacy is the one bcc-core read under the community's lock.
      *
      * @param array<string, mixed> $meta
      * @return bool false = the audit row could not be written; the change stands and says so
@@ -427,18 +424,31 @@ final class CommunitySettingsService
     }
 
     /**
-     * The door refused, though the checks here had passed: the community was
-     * deleted at that moment, or what WordPress would store is empty.
+     * The door refused, though the checks here had passed: a colleague deleted
+     * the community or made it stricter at that moment, or what WordPress
+     * would store is empty. Secret by now = a missing one, as in community().
      *
      * @return SettingsError
      */
     private static function refused(?string $reason): array
     {
         return match ($reason) {
-            PeepSoGroupWriter::REASON_NO_GROUP     => self::notFound(),
-            PeepSoGroupWriter::REASON_NOT_ORDINARY => self::notOrdinary(),
-            default                                => self::invalid("That name can't be used.", 'name', 'format'),
+            PeepSoGroupWriter::REASON_NO_GROUP,
+            PeepSoGroupWriter::REASON_SECRET              => self::notFound(),
+            PeepSoGroupWriter::REASON_NOT_ORDINARY        => self::notOrdinary(),
+            PeepSoGroupWriter::REASON_PRIVACY_CANNOT_OPEN => self::privacyRefusal('privacy_cannot_open'),
+            default                                       => self::invalid("That name can't be used.", 'name', 'format'),
         };
+    }
+
+    /**
+     * The community was busy, or a read before the write failed.
+     *
+     * @return SettingsError
+     */
+    private static function nothingWritten(): array
+    {
+        return self::unavailable("This community couldn't be changed just now. Nothing was saved; try again.");
     }
 
     /**

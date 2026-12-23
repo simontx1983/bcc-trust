@@ -136,7 +136,7 @@ final class CommunitySettingsEndpointTest extends TestCase
         self::assertSame([409, 'bcc_conflict', 'no-store'], self::parts(self::call('patchSettings', ['privacy' => 'secret'])));
         self::assertSame([404, 'bcc_not_found', 'no-store'], self::parts(self::call('getSettings', ['id' => 999])));
 
-        World::$answer = ['outcome' => 'unavailable', 'changed' => ['name']];
+        World::$answer = ['outcome' => 'unconfirmed', 'changed' => ['name']];
         $lost          = self::call('patchSettings', ['name' => 'New name', 'privacy' => 'closed']);
         self::assertSame([503, 'bcc_unavailable', 'no-store'], self::parts($lost));
         self::assertSame(['reason' => 'unconfirmed', 'changed' => ['name']], $lost->get_data()['error']['data'] ?? null);
