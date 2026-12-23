@@ -121,6 +121,17 @@ final class CommunitySettingsServiceTest extends TestCase
         self::assertSame([], World::$audits);
     }
 
+    /** The context may come from a cache. Whether the community is published is read from the table. */
+    public function testACommunityThatWentOfflineIsNotFoundWhateverTheCacheSays(): void
+    {
+        self::assertNotNull(Plugin::instance()->groupContextResolver()->forGroup(self::GROUP));
+        World::$groups[self::GROUP]['status'] = 'unpublish';
+        foreach (self::all() as $result) {
+            self::assertSame(self::NOT_FOUND, $result);
+        }
+        self::assertSame([], World::$doors);
+    }
+
     public function testOnlyAnOrdinaryCommunityCanBeEdited(): void
     {
         foreach (GroupType::cases() as $kind) {

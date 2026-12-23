@@ -9,9 +9,10 @@
  * method here checks it again.
  *
  * Which communities: exactly GroupType::User. Not "plain", which includes
- * system groups. A secret community, one whose privacy or kind can't be read
- * and one that does not exist all give the same 404 (owner ruling, 2026-12-22),
- * also to an administrator who is a member of it.
+ * system groups. A secret community, one that is not published, one whose
+ * privacy or kind can't be read and one that does not exist all give the same
+ * 404 (owner ruling, 2026-12-22), also to an administrator who is a member of
+ * it or owns it.
  *
  * Privacy only becomes stricter (owner ruling, 2026-12-23): people wrote under
  * the old promise. bcc-core's doors hold that rule, and the ones about secret
@@ -442,7 +443,8 @@ final class CommunitySettingsService
     }
 
     /**
-     * The community was busy, or a read before the write failed.
+     * The community was busy, a read before the write failed, or the write
+     * itself failed and everything reads as before.
      *
      * @return SettingsError
      */

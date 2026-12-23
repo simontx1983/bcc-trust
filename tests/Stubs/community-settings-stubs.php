@@ -277,7 +277,7 @@ namespace BCC\Trust\Core\Services {
     use BCC\Trust\Core\ValueObjects\GroupContext;
     use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 
-    /** As the real one: no context without a readable kind, secret when the privacy is unreadable, one answer per request. */
+    /** As the real one: no context when it is not published or without a readable kind, secret when the privacy is unreadable, one answer per request. */
     final class GroupContextResolver
     {
         /** @var array<int, GroupContext|null> */
@@ -287,7 +287,7 @@ namespace BCC\Trust\Core\Services {
         {
             if (!array_key_exists($groupId, $this->cache)) {
                 $g = \SettingsWorld::$groups[$groupId] ?? null;
-                $this->cache[$groupId] = $g === null || $g['kind'] === null ? null
+                $this->cache[$groupId] = $g === null || $g['status'] !== 'publish' || $g['kind'] === null ? null
                     : new GroupContext($groupId, $g['kind'], $g['privacy'] === null ? PeepSoPrivacy::Secret : PeepSoPrivacy::cases()[$g['privacy']], false, null, null, null);
             }
             return $this->cache[$groupId];
