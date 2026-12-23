@@ -243,6 +243,66 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertContains($this->pSecretPublic, $this->blogIdsFor(self::MEMBER));
     }
 
+    /** @return iterable<string, array{0: bool}> which of the pair's two rows is the older one */
+    public static function rowOrders(): iterable
+    {
+        yield 'the member row is older' => [true];
+        yield 'the banned row is older' => [false];
+    }
+
+    /**
+     * Membership is the pair's RANKED status, as in the group feeds: beside a
+     * banned row, a member row counts for nothing, in an open group too.
+     */
+    #[DataProvider('rowOrders')]
+    public function testAMemberRowBesideABannedRowIsNoMembership(bool $memberFirst): void
+    {
+        foreach ([self::OPEN_GROUP, self::SECRET_GROUP] as $group) {
+            foreach ($memberFirst ? ['member', 'banned'] : ['banned', 'member'] as $status) {
+                $this->joinGroup(self::NON_MEMBER, $group, $status);
+            }
+        }
+
+        self::assertEqualsCanonicalizing([$this->pNoGroup, $this->pOpenPublic], $this->blogIdsFor(self::NON_MEMBER));
+    }
+
+    /** A group that is not published gives nobody a membership. */
+    public function testAMemberOfAnUnpublishedGroupReadsAsANonMember(): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = 'trash' WHERE ID = %d", self::SECRET_GROUP));
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        $asMember = $this->blogIdsFor(self::MEMBER);
+
+        self::assertNotContains($this->pSecretPublic, $asMember);
+        self::assertNotContains($this->pSecretMembers, $asMember);
+        self::assertContains($this->pOpenMembers, $asMember, 'the published group is unaffected');
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function membershipReads(): iterable
+    {
+        yield 'the candidate groups' => ['/GROUP BY gm\.gm_group_id/'];
+        yield 'their statuses'       => ['/SELECT gm_group_id, gm_user_status\s+FROM/'];
+    }
+
+    /** The tab then keeps the stricter gate: only articles outside every group. */
+    #[DataProvider('membershipReads')]
+    public function testUnreadableMembershipsShowNoGroupArticle(string $statement): void
+    {
+        global $wpdb;
+        $wpdb->failQueriesMatching = $statement;
+        try {
+            $ids = $this->blogIdsFor(self::MEMBER);
+            self::assertGreaterThan(0, $wpdb->injectedFailures, 'precondition: the statement was failed');
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+
+        self::assertSame([$this->pNoGroup], $ids);
+    }
+
     /**
      * THE LEAVING CASE. The author keeps their own writing. After leaving
      * the secret group the group is restricted FOR them, and their own post
@@ -1369,16 +1429,17 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         update_post_meta($groupId, 'peepso_group_privacy', $privacy);
     }
 
-    private function joinGroup(int $userId, int $groupId): void
+    private function joinGroup(int $userId, int $groupId, string $status = 'member'): void
     {
         global $wpdb;
 
         self::assertNotFalse($wpdb->query($wpdb->prepare(
             "INSERT INTO {$wpdb->prefix}peepso_group_members
                 (gm_group_id, gm_user_id, gm_user_status, gm_joined)
-             VALUES (%d, %d, 'member', '2026-01-01 00:00:00')",
+             VALUES (%d, %d, %s, '2026-01-01 00:00:00')",
             $groupId,
-            $userId
+            $userId,
+            $status
         )), 'membership fixture: ' . $wpdb->last_error);
     }
 

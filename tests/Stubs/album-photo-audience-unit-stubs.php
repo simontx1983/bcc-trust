@@ -43,25 +43,24 @@ namespace BCC\Core\Repositories {
         /** @return list<int>|null */
         public static function getNonOpenGroupIdsStrict(int $limit = 500): ?array
         {
-            return $GLOBALS['__album_reads']['nonOpen'];
+            $answers = &$GLOBALS['__album_reads']['nonOpen'];
+
+            return count($answers) > 1 ? array_shift($answers) : $answers[0];
         }
 
-        /** @return list<int>|null */
+        /**
+         * 'members' holds one answer per call, in the order groupGates() asks:
+         * the restricted list's, then its own. The last one repeats.
+         * '__album_member_reads' counts the calls.
+         *
+         * @return list<int>|null
+         */
         public static function getActiveMemberGroupIdsOrFail(int $userId, int $limit = 200): ?array
         {
-            return $GLOBALS['__album_reads']['active'];
-        }
+            $GLOBALS['__album_member_reads'] = ($GLOBALS['__album_member_reads'] ?? 0) + 1;
+            $answers = &$GLOBALS['__album_reads']['members'];
 
-        /** @return list<int> */
-        public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
-        {
-            $claimed = $GLOBALS['__album_reads']['claimed'];
-            if (is_array($claimed[0] ?? null)) {
-                // One answer per call.
-                return array_shift($GLOBALS['__album_reads']['claimed']);
-            }
-
-            return $claimed;
+            return count($answers) > 1 ? array_shift($answers) : $answers[0];
         }
     }
 }
