@@ -56,6 +56,18 @@ final class DisputeDecisionPanel
             return;
         }
 
+        if ($case['decision'] === null && $case['own_case'] !== false) {
+            // Part of the case, or not known: only that it waits for staff.
+            self::notice('warning', DisputeDecisionException::messageFor(
+                $case['own_case'] === true ? DisputeDecisionException::OWN_CASE : DisputeDecisionException::UNAVAILABLE
+            ));
+            echo '<table class="widefat striped" style="border:none;">';
+            self::waitingSince($dispute->id);
+            echo '</table>';
+            self::close();
+            return;
+        }
+
         self::vote($case);
         self::earlierDisputes($dispute);
         if ($case['decision'] !== null) {
@@ -154,10 +166,8 @@ final class DisputeDecisionPanel
         if ($downvote !== null) {
             self::row(__('Its text now', 'bcc-disputes'), trim(($downvote->reason ?? '') . "\n" . ($downvote->explanation ?? '')) ?: '—');
         }
-        $since = $case['decision'] === null ? DisputeAdminRepository::getAwaitingStaffAt($case['dispute']->id) : null;
-        $since = $since !== null ? strtotime($since . ' UTC') : false;
-        if ($since !== false) {
-            self::row(__('Waiting for staff', 'bcc-disputes'), human_time_diff($since));
+        if ($case['decision'] === null) {
+            self::waitingSince($case['dispute']->id);
         }
         echo '</table>';
 
@@ -170,6 +180,15 @@ final class DisputeDecisionPanel
         }
         if ($downvote === null && $case['decision'] === null) {
             self::notice('warning', __('There is no downvote left to remove or keep. The dispute still needs a decision to be closed, but nobody gets a penalty.', 'bcc-disputes'));
+        }
+    }
+
+    private static function waitingSince(int $disputeId): void
+    {
+        $since = DisputeAdminRepository::getAwaitingStaffAt($disputeId);
+        $since = $since !== null ? strtotime($since . ' UTC') : false;
+        if ($since !== false) {
+            self::row(__('Waiting for staff', 'bcc-disputes'), human_time_diff($since));
         }
     }
 
@@ -225,14 +244,9 @@ final class DisputeDecisionPanel
     /** @phpstan-param StaffCase $case */
     private static function form(DisputeDetailDTO $dispute, array $case): void
     {
-        $vote    = $case['vote'];
-        $refusal = match (true) {
-            $case['own_case'] === true => DisputeDecisionException::OWN_CASE,
-            $case['own_case'] === null => DisputeDecisionException::UNAVAILABLE,
-            default                    => DisputeDecisionException::VOTE_STILL_OPEN,
-        };
-        if ($case['own_case'] !== false || $vote === null) {
-            self::notice('warning', DisputeDecisionException::messageFor($refusal));
+        $vote = $case['vote'];
+        if ($vote === null) {
+            self::notice('warning', DisputeDecisionException::messageFor(DisputeDecisionException::VOTE_STILL_OPEN));
             return;
         }
 

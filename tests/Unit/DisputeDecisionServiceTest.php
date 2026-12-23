@@ -288,6 +288,19 @@ final class DisputeDecisionServiceTest extends TestCase
         $this->assertRefused(DisputeDecisionException::UNAVAILABLE, fn () => $this->decide('accepted', 'x'));
     }
 
+    /** Both are needed: enough voters and enough weight. */
+    public function testEnoughWeightFromTooFewVotersIsNoQuorum(): void
+    {
+        $this->vote('inconclusive', for: 9, weight: 1.5);
+        self::assertFalse($this->service->caseFor(self::DISPUTE, self::STAFF)['vote']['quorum_met'] ?? null);
+
+        $this->vote('inconclusive', for: 10, weight: 0.5);
+        self::assertFalse($this->service->caseFor(self::DISPUTE, self::STAFF)['vote']['quorum_met'] ?? null);
+
+        $this->vote('inconclusive', for: 10, weight: 0.75);
+        self::assertTrue($this->service->caseFor(self::DISPUTE, self::STAFF)['vote']['quorum_met'] ?? null);
+    }
+
     // ── what the staff page gets ─────────────────────────────────────
 
     public function testTheCaseShowsTheSameFacts(): void
@@ -310,12 +323,32 @@ final class DisputeDecisionServiceTest extends TestCase
         self::assertNull($this->service->caseFor(self::DISPUTE, self::STAFF)['vote']);
     }
 
+    /** Not known whether they are part of the case: the members' result stays hidden too. */
     public function testTheCaseSaysWhenTheConflictCheckCouldNotRun(): void
     {
         $this->vote('passed');
         $this->conflicts->ownersFail = true;
 
-        self::assertNull($this->service->caseFor(self::DISPUTE, self::STAFF)['own_case']);
+        $case = $this->service->caseFor(self::DISPUTE, self::STAFF);
+        self::assertNull($case['own_case']);
+        self::assertNull($case['vote']);
+    }
+
+    public function testSomeoneInTheCaseSeesTheMembersResultOnlyOnceItIsDecided(): void
+    {
+        $this->vote('passed');
+        $owner = $this->service->dispute->reporter_id;
+
+        $case = $this->service->caseFor(self::DISPUTE, $owner);
+        self::assertTrue($case['own_case']);
+        self::assertNull($case['vote']);
+
+        $this->service->stored = new DisputeDecisionDTO(
+            3, self::DISPUTE, 2, '2026-12-10 10:00:00', 'accepted', 'passed', 12, false, null, null, ''
+        );
+        $case = $this->service->caseFor(self::DISPUTE, $owner);
+        self::assertNotNull($case['decision']);
+        self::assertSame('passed', $case['vote']['outcome'] ?? null);
     }
 
     // ── helpers ──────────────────────────────────────────────────────
@@ -348,7 +381,7 @@ final class DisputeDecisionServiceTest extends TestCase
     }
 
     /** A closed poll with one ballot of weight 1 per voter. */
-    private function vote(string $outcome, int $for = 0, int $against = 0, int $notCounted = 0): void
+    private function vote(string $outcome, int $for = 0, int $against = 0, int $notCounted = 0, float $weight = 1.0): void
     {
         $pollId = $this->polls->create('dispute', 'dispute', self::DISPUTE, '2026-12-01 00:00:00', '2026-12-08 00:00:00', '2027-03-01 00:00:00');
         $voter  = 500;
@@ -363,7 +396,7 @@ final class DisputeDecisionServiceTest extends TestCase
                     'fraud_discount'   => 1.0,
                     'effective_weight' => 1.0,
                 ], 0, '2026-12-02 00:00:00', '2026-12-02 00:00:00');
-                $this->ballots->recordClosureAudit($pollId, $id, null, null, $counted ? 1.0 : 0.0, $counted);
+                $this->ballots->recordClosureAudit($pollId, $id, null, null, $counted ? $weight : 0.0, $counted);
             }
         }
         $this->polls->close($pollId, $outcome, '2026-12-09 00:00:00');

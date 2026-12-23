@@ -9,12 +9,11 @@ if (!defined('ABSPATH')) {
 /**
  * Dispute status — string-backed validator (not a PHP enum).
  *
- * Only these four values may appear in the bcc_disputes.status column.
+ * Only these values may appear in the bcc_disputes.status column.
  *
  * Since Rank Phase 6 (Wave 3) the dispute's vote runs on the generic
- * poll engine; poll outcomes map onto these terminal values in
- * DisputeVoteService (passed → accepted, failed → rejected,
- * inconclusive → timeout_no_quorum).
+ * poll engine. A closed poll only moves the dispute to AWAITING_STAFF; the
+ * terminal value is what staff decided.
  */
 final class DisputeStatus
 {

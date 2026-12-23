@@ -249,6 +249,17 @@ final class DisputeResolverTest extends TestCase
         $this->assertCallNotLogged('setAdjudicationStatus');
     }
 
+    /** The database took the status back: the dispute still waits, and the sweep picks it up. */
+    public function testAFailedCommitCarriesNothingOut(): void
+    {
+        \BCC\Trust\Disputes\Repositories\DisputeRepository::$commitResult = false;
+
+        self::assertFalse($this->carryOut('accepted'));
+        self::assertSame([], $this->adjudicator->calls);
+        self::assertSame([], $this->mails());
+        $this->assertCallNotLogged('setAdjudicationStatus');
+    }
+
     public function testWithoutAStoredDecisionNothingHappens(): void
     {
         self::assertFalse($this->resolver()->carryOut(self::DECISION_ID));
