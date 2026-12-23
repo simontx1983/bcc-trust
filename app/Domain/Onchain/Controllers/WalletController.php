@@ -208,19 +208,16 @@ class WalletController
             return ApiResponse::error('bcc_invalid_request', 'Wallet id is required.', 400);
         }
 
-        // When this session began, read before the removal can end it (F-253,
-        // see the fresh token below).
-        $sessionStart = JwtToken::presentedSessionStartedAt($userId);
+        // When this session began (F-253, see the fresh token below). With the
+        // switch ON the removal ends it, so that is read first.
+        $endSessions  = (bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false);
+        $sessionStart = $endSessions ? JwtToken::presentedSessionStartedAt($userId) : null;
 
         // The removal itself, one at a time per member: the check that the
         // member keeps a way to sign in, the revoke of the wallet's claims,
         // with the switch ON the end of every session, and the delete
         // (WalletLinkWriteService::removeOwnWallet).
-        $result = WalletLinkWriteService::removeOwnWallet(
-            $userId,
-            $walletLinkId,
-            (bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false)
-        );
+        $result = WalletLinkWriteService::removeOwnWallet($userId, $walletLinkId, $endSessions);
 
         if ($result['outcome'] === WalletLinkWriteService::LAST_WAY_IN) {
             return ApiResponse::error(
@@ -288,7 +285,7 @@ class WalletController
             do_action('bcc_wallet_disconnected', $userId, $chainSlug, $walletAddress);
 
             // Sessions: with the switch ON, every Bearer token minted before
-            // this unlink was revoked right before the delete — so a
+            // this unlink was revoked with the removal itself — so a
             // wallet-login session for the removed wallet dies with the link
             // (a NEW wallet-login cannot reach this account either:
             // findUserIdByAddress no longer finds the row). The fresh token
@@ -298,6 +295,7 @@ class WalletController
             // (F-253): an unlink is not a sign-in, so it must not move
             // auth_time forward (else a wallet linked mid-session would count
             // as linked before it).
+            $sessionStart ??= JwtToken::presentedSessionStartedAt($userId);
             $freshToken = JwtToken::encodeContinuation(
                 $userId,
                 (string) get_user_meta($userId, HandleService::META_HANDLE, true),

@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Controllers\WalletController;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -216,6 +217,40 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertTrue(self::unlink(501)['removed'], 'after signing in again it can be removed');
     }
 
+    /** A session that began between the end of the sessions and the delete ends with the wallet too. */
+    public function testWithTheSwitchOnASessionThatBeganDuringTheRemovalEndsToo(): void
+    {
+        self::switchOn();
+        $begun = '';
+        $GLOBALS['__bcc_wu']['during_delete'] = static function () use (&$begun): void {
+            $begun = JwtToken::encodeNewSession(self::OWNER, 'handle' . self::OWNER);
+            self::assertNull(self::decodeError($begun), 'control: valid when it began');
+        };
+
+        $data = self::unlink(501);
+
+        self::assertTrue($data['removed']);
+        self::assertSame(JwtToken::ERR_REVOKED, self::decodeError($begun));
+        self::assertNull(self::decodeError((string) $data['token']), "the caller's fresh token works");
+    }
+
+    /** The wallet is gone by then, so the answer is still "removed". */
+    public function testWithTheSwitchOnAFailedSecondEndDoesNotUndoTheRemoval(): void
+    {
+        self::switchOn();
+        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
+        $GLOBALS['__bcc_wu']['during_delete'] = static function (): void {
+            $GLOBALS['__bcc_ph']['fail_update'][JwtToken::TOKEN_VERSION_META_KEY] = true;
+        };
+
+        $data = self::unlink(501);
+
+        self::assertTrue($data['removed']);
+        self::assertSame(JwtToken::ERR_REVOKED, self::decodeError($session));
+        self::assertNull(self::decodeError((string) $data['token']));
+        self::assertNotEmpty($GLOBALS['__bcc_ph']['log_errors'] ?? [], 'logged');
+    }
+
     /** Two devices remove two wallets: the one that waited was signed out meanwhile. */
     public function testWithTheSwitchOnARequestSignedOutWhileItWaitedChangesNothing(): void
     {
@@ -236,9 +271,13 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertContains('delete:501', $effects, 'control');
     }
 
-    public function testWithTheSwitchOnTheMembersOwnSessionGoesOn(): void
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testTheMembersOwnSessionGoesOnWhateverTheSwitch(bool $on): void
     {
-        self::switchOn();
+        if ($on) {
+            self::switchOn();
+        }
         $start = time() - 3600;
         self::present($start);
 
@@ -273,6 +312,20 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertTrue($data['removed']);
         self::assertNull(self::decodeError((string) ($data['token'] ?? '')));
         self::assertNotContains(JwtToken::TOKEN_VERSION_META_KEY, $GLOBALS['__bcc_ph']['updates'] ?? []);
+    }
+
+    /** Off, the start of the session is read after the removal, as it always was. */
+    public function testWithTheSwitchOffASessionThatEndedMeanwhileHasNoStartToKeep(): void
+    {
+        self::present(time() - 3600);
+        $GLOBALS['__bcc_wu']['during_delete'] = static function (): void {
+            JwtToken::revokeAllForUser(self::OWNER);
+        };
+
+        $fresh = JwtToken::decode((string) self::unlink(501)['token']);
+
+        self::assertTrue($fresh['ok']);
+        self::assertSame(0, $fresh['payload']['auth_time']);
     }
 
     public function testAForeignWalletRemovesNothingRevokesNothingAndReturnsNoToken(): void
