@@ -1271,6 +1271,11 @@ final class PostsService
         // null/[] when absent. Storing absent fields would be wasteful
         // and would make backfill of pre-PR-A blog posts visible as
         // "real null" vs "field never set" inconsistency.
+        //
+        // wp_slash() on the disclosure and the sources, here and in
+        // updateBlog(): update_post_meta() unslashes, and JSON writes a quote,
+        // an accent and a line break with a backslash. Tags and category
+        // cannot hold one.
         if ($category !== null) {
             update_post_meta($postId, '_bcc_blog_category', $category->value);
         }
@@ -1283,13 +1288,13 @@ final class PostsService
         if ($disclosureClean !== null) {
             $discJson = wp_json_encode($disclosureClean);
             if (is_string($discJson)) {
-                update_post_meta($postId, '_bcc_blog_disclosure', $discJson);
+                update_post_meta($postId, '_bcc_blog_disclosure', wp_slash($discJson));
             }
         }
         if ($sourcesClean !== []) {
             $srcJson = wp_json_encode(array_values($sourcesClean));
             if (is_string($srcJson)) {
-                update_post_meta($postId, '_bcc_blog_sources', $srcJson);
+                update_post_meta($postId, '_bcc_blog_sources', wp_slash($srcJson));
             }
         }
         if ($coverImageId !== null && $coverImageId > 0) {
@@ -1813,7 +1818,7 @@ final class PostsService
         // fires AUTOMATICALLY when post_status differs from the
         // stored value; BlogStatusTransitionHandler handles the
         // draft→publish (fires bcc_blog_post_created) and
-        // publish→draft (removes peepso_activities row) side effects.
+        // publish→draft (the activity row stays) side effects.
         $postUpdate = ['ID' => $postId];
         if ($excerptClean !== null) {
             $postUpdate['post_excerpt'] = wp_kses_post($excerptClean);
@@ -1835,10 +1840,13 @@ final class PostsService
         // to bump the wp_post row. (Skipping the call also avoids a
         // no-op revision insert when only sidecar meta changes.)
         if (count($postUpdate) > 1) {
+            // wp_slash(): wp_update_post() unslashes what it is given, and a
+            // backslash in a code sample was lost. The REST body arrives
+            // unslashed, so this is the only slashing.
             // F-361 — pinned: this is the member's own edit request.
             $result = PeepSoAddPostGuard::pinOnly(
                 [], // a blog edit drives nothing through the request
-                static fn () => wp_update_post($postUpdate, true)
+                static fn () => wp_update_post(wp_slash($postUpdate), true)
             );
             if (is_wp_error($result) || (int) $result <= 0) {
                 $errMsg = is_wp_error($result) ? $result->get_error_message() : 'wp_update_post returned non-positive id';
@@ -1873,7 +1881,7 @@ final class PostsService
         } elseif ($disclosureAction === 'replace' && $disclosureClean !== null) {
             $discJson = wp_json_encode($disclosureClean);
             if (is_string($discJson)) {
-                update_post_meta($postId, '_bcc_blog_disclosure', $discJson);
+                update_post_meta($postId, '_bcc_blog_disclosure', wp_slash($discJson));
             }
         }
         if ($sourcesAction === 'clear') {
@@ -1881,7 +1889,7 @@ final class PostsService
         } elseif ($sourcesAction === 'replace') {
             $srcJson = wp_json_encode(array_values($sourcesClean));
             if (is_string($srcJson)) {
-                update_post_meta($postId, '_bcc_blog_sources', $srcJson);
+                update_post_meta($postId, '_bcc_blog_sources', wp_slash($srcJson));
             }
         }
 
@@ -1898,6 +1906,16 @@ final class PostsService
                 $postId,
                 $previousCoverId,
                 (int) get_post_field('post_author', $postId)
+            );
+        }
+
+        // ── Pictures the edit took out of the text ───────────────────
+        // $post is the article as it was before the save.
+        if ($contentClean !== null || $excerptClean !== null) {
+            Plugin::instance()->storedPictureRemovalService()->onArticleTextChanged(
+                $postId,
+                $post->post_content . "\n" . $post->post_excerpt,
+                $authorId
             );
         }
 
@@ -1953,11 +1971,46 @@ final class PostsService
             }
         }
 
+        // Published before the edit and after it: no publish event fired.
+        if ($isPublished && $finalStatus === 'publish') {
+            self::writeMissingActivityRow($postId, $authorId);
+        }
+
         return [
             'ok'      => true,
             'post_id' => $postId,
             'status'  => $finalStatus,
         ];
+    }
+
+    /**
+     * Give a published article the activity row its publish could not write.
+     * Without a row it is on no feed, and nothing else would ever add one.
+     *
+     * Calls the row's writer directly, NOT `bcc_blog_post_created`: that event
+     * also credits rank evidence and runs the first-action listeners, which
+     * already ran at the publish. An article that has its row keeps it.
+     *
+     * ⚠ Only for an article whose publish event DID fire. A group blog that
+     * could be neither attached nor put back to draft is published without
+     * its group and has no row on purpose; a row would show it outside the
+     * group. The writer's own marker, which it sets before the row, tells the
+     * two apart, and a parked group rules the article out too.
+     */
+    private static function writeMissingActivityRow(int $postId, int $authorId): void
+    {
+        $read = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown(
+            [$postId],
+            ['_bcc_activity_sidecar_id', self::BLOG_PENDING_GROUP_META]
+        );
+        if ($read === null) {
+            return;
+        }
+        $wasAnnounced = ($read[$postId]['_bcc_activity_sidecar_id'] ?? []) !== [];
+        $isParked     = ($read[$postId][self::BLOG_PENDING_GROUP_META] ?? []) !== [];
+        if ($wasAnnounced && !$isParked) {
+            Plugin::instance()->activityStreamWriter()->handleBlogPostCreated($authorId, $postId);
+        }
     }
 
     /**
@@ -2645,9 +2698,9 @@ final class PostsService
         // the leak, not withholding it from the group.
         //
         // The sidecar is KEPT, so the author's intent survives and they can
-        // fix their membership and publish again. Reverting also drives the
-        // handler's publish→draft branch, which removes the activity row, so
-        // the post leaves every surface rather than lingering on one.
+        // fix their membership and publish again. A draft is on no surface:
+        // every one that shows posts asks for a published one, whether or
+        // not the article has an activity row.
         $gateError = self::gateGroupPost($authorId, $parked, $visibility, self::HALL_FEED_MAIN);
         if ($gateError !== null) {
             Logger::warning('[PostsService] parked blog group refused at publish; reverting to draft', [
