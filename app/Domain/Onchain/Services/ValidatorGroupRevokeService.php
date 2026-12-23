@@ -40,7 +40,8 @@
  *
  * A tick also ends by itself: no new member is started RUN_SECONDS after it
  * began, and the place is saved with every member, so a tick that is stopped
- * from outside goes on behind the member it was busy with.
+ * from outside goes on behind the member it was busy with. Who that was is
+ * remembered: {@see $cutOff}.
  *
  * The walk is a keyset on group id, so every group is eventually reached
  * however many exist. The saved cursor means "resume at the first group with
@@ -86,8 +87,15 @@ final class ValidatorGroupRevokeService
      */
     public const RUN_SECONDS = 20;
 
+    /** Cut off this many times in a row, a member is passed over for one rotation. */
+    private const CUT_OFF_LIMIT = 2;
+
+    /** Cut-off members remembered at once; the oldest go first. */
+    private const CUT_OFF_MAX = 20;
+
     /** Option storing the rotation cursor across ticks (own cursor —
-     *  never shared with the NFT sweep's). */
+     *  never shared with the NFT sweep's), who is being checked right now
+     *  ('checking') and {@see $cutOff} ('cut_off'). */
     private const CURSOR_OPTION = 'bcc_validator_group_revoke_cursor';
 
     /** Member-read page size per group (PeepSoGroupRepository caps at 100). */
@@ -103,6 +111,19 @@ final class ValidatorGroupRevokeService
      * sweep runs first on the same cron hook and must not block this one.
      */
     public const SWEEP_LOCK = 'bcc_validator_group_revoke_sweep';
+
+    /**
+     * Members whose check never came to an end, "group:user" => how many times
+     * in a row. A member with very many wallets can outlast every tick, and
+     * each rotation would lose the rest of one tick to them.
+     *
+     * ⚠ This only ever leads to passing somebody over. It is no verdict: who is
+     * passed over stays a member, and a removal still needs a check that came
+     * to its end in the same tick. They are tried again a rotation later.
+     *
+     * @var array<string, int>
+     */
+    private array $cutOff = [];
 
     public function __construct(
         private readonly DelegationEligibilityService $eligibility,
@@ -120,10 +141,12 @@ final class ValidatorGroupRevokeService
      * primitive itself is missing it also does nothing (fail closed: an
      * unserialized sweep is the bug) and logs an error.
      *
+     * `skipped_cut_off` counts members passed over ({@see $cutOff}).
+     *
      * `stopped_early` says the tick ended on its member budget or its time
      * with members left to check.
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, skipped_cut_off: int, held_no_wallet: int, wallet_counts_failed: int}
      */
     public function sweep(): array
     {
@@ -147,17 +170,17 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, skipped_cut_off: int, held_no_wallet: int, wallet_counts_failed: int}
      */
     private static function emptyStats(bool $skippedOverlap): array
     {
-        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap, 'held_no_wallet' => 0, 'wallet_counts_failed' => 0];
+        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap, 'skipped_cut_off' => 0, 'held_no_wallet' => 0, 'wallet_counts_failed' => 0];
     }
 
     /**
      * The tick itself; only ever called under SWEEP_LOCK by sweep().
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, skipped_cut_off: int, held_no_wallet: int, wallet_counts_failed: int}
      */
     private function runSweep(MissingWalletStop $stop): array
     {
@@ -169,7 +192,8 @@ final class ValidatorGroupRevokeService
         $stats  = self::emptyStats(false);
         $stopAt = $this->now() + self::RUN_SECONDS;
 
-        $cursor  = $this->readCursor();
+        $cursor       = $this->readCursor();
+        $this->cutOff = $this->readCutOff();
         $startId = $cursor['group_id'];
 
         $processed = 0;
@@ -248,7 +272,7 @@ final class ValidatorGroupRevokeService
      * the same member, end the same way, and never reach anyone behind them.
      * So a member whose check was cut off waits for the next rotation.
      *
-     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int} $stats
+     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, skipped_cut_off: int, held_no_wallet: int, wallet_counts_failed: int} $stats
      */
     private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, float $stopAt, int &$processed, MissingWalletStop $stop, array &$stats): bool
     {
@@ -286,6 +310,15 @@ final class ValidatorGroupRevokeService
                     continue;
                 }
 
+                $key = $groupId . ':' . $userId;
+                if (($this->cutOff[$key] ?? 0) >= self::CUT_OFF_LIMIT) {
+                    // One less, so the next rotation tries them again.
+                    $this->cutOff[$key] = self::CUT_OFF_LIMIT - 1;
+                    $stats['skipped_cut_off']++;
+                    $offset++;
+                    continue;
+                }
+
                 if ($processed > 0 && $this->now() >= $stopAt) {
                     // Out of time: resume at this member next tick.
                     $this->writeCursor(['group_id' => $groupId, 'offset' => $offset]);
@@ -296,13 +329,14 @@ final class ValidatorGroupRevokeService
                 }
 
                 $offset++;
-                $this->writeCursor(['group_id' => $groupId, 'offset' => $offset]);
+                $this->writeCursor(['group_id' => $groupId, 'offset' => $offset], $userId);
 
                 $touchedThisGroup = true;
                 $stats['checked']++;
                 $processed++;
 
                 $verdict = $this->verdictForMember($userId, $config);
+                unset($this->cutOff[$key]); // It came to an end, whatever it says.
 
                 if ($verdict->isUnknown()) {
                     // LCD couldn't verify — FAIL OPEN on revoke:
@@ -457,13 +491,60 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * @param array{group_id: int, offset: int} $cursor
+     * The remembered members, and the one the last tick was busy with if it
+     * never got further: 'checking' is written with their place, and every
+     * later write, the one at the end of a tick included, leaves it out.
+     *
+     * Whoever left, or whose community is no longer a delegator community, is
+     * dropped here. A read that fails drops them too; that only forgets.
+     *
+     * @return array<string, int>
      */
-    private function writeCursor(array $cursor): void
+    private function readCutOff(): array
     {
-        update_option(self::CURSOR_OPTION, [
+        $raw = get_option(self::CURSOR_OPTION, []);
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $found = is_array($raw['cut_off'] ?? null) ? $raw['cut_off'] : [];
+        if ((int) ($raw['checking'] ?? 0) > 0) {
+            $key = (int) ($raw['group_id'] ?? 0) . ':' . (int) $raw['checking'];
+            $n   = (int) ($found[$key] ?? 0) + 1;
+            unset($found[$key]);
+            $found[$key] = $n; // the newest, so last
+        }
+
+        $kept = [];
+        foreach (array_slice($found, -self::CUT_OFF_MAX, null, true) as $key => $n) {
+            [$groupId, $userId] = array_map('intval', explode(':', (string) $key, 2)) + [0, 0];
+            if ((int) $n > 0
+                && str_starts_with((string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId), 'member')
+                && ValidatorGroupRepository::getGateConfig($groupId) !== null
+            ) {
+                $kept[$groupId . ':' . $userId] = min((int) $n, self::CUT_OFF_LIMIT);
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * @param array{group_id: int, offset: int} $cursor
+     * @param int $checking the member whose check starts now, 0 for nobody
+     */
+    private function writeCursor(array $cursor, int $checking = 0): void
+    {
+        $value = [
             'group_id' => (int) $cursor['group_id'],
             'offset'   => max(0, (int) $cursor['offset']),
-        ], false);
+        ];
+        if ($checking > 0) {
+            $value['checking'] = $checking;
+        }
+        if ($this->cutOff !== []) {
+            $value['cut_off'] = $this->cutOff;
+        }
+        update_option(self::CURSOR_OPTION, $value, false);
     }
 }

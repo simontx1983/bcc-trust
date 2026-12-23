@@ -12,6 +12,7 @@
  *   no_wallet  list<int>              members without a wallet on the chain
  *   refused    list<int>              members whose leave() is refused
  *   checked    list<int>              every member checked, in order
+ *   no_gate    list<int>              groups that are no delegator community any more
  *   on_check   (\Closure(int): void)|null   runs during one member's check
  *   guard      list<bool>             the "ours" mark at each leave()
  *   options    array<string, mixed>   the options table
@@ -224,6 +225,9 @@ namespace BCC\Trust\Onchain\Repositories {
 
             public static function getGateConfig(int $groupId): ?\BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig
             {
+                if (in_array($groupId, $GLOBALS['__bcc_vsweep']['no_gate'] ?? [], true)) {
+                    return null;
+                }
                 return new \BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig($groupId, 8, 4242, 'cosmosvaloper1fixture', 1.0);
             }
         }
