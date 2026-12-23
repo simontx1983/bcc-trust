@@ -366,6 +366,18 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         self::assertSame(['group_id' => self::GROUP, 'offset' => 2], $GLOBALS['__bcc_vsweep']['options'][self::OPTION]);
     }
 
+    /** The other way a tick ends by itself: its member budget is used up. */
+    public function testATickThatUsedUpItsMemberBudgetRemembersNobody(): void
+    {
+        self::group(self::GROUP, [11, 12, 13]);
+        $GLOBALS['__bcc_vsweep']['filters']['bcc_validator_group_revoke_batch_size'] = 2;
+
+        $this->sweep();
+
+        self::assertSame([11, 12], $GLOBALS['__bcc_vsweep']['checked']);
+        self::assertSame(['group_id' => self::GROUP, 'offset' => 3], $GLOBALS['__bcc_vsweep']['options'][self::OPTION]);
+    }
+
     public function testNobodyIsRememberedWhoLeftOrWhoseCommunityIsGone(): void
     {
         self::group(self::GROUP, [11, 12]);
