@@ -230,7 +230,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     public function testTheAnswerSaysWhetherAnythingWillComeOfIt(): void
     {
         global $wpdb;
-        $this->row(self::OLDER, self::OWNER, 54.0, 7.0);
+        $this->row(self::OLDER, self::OWNER, 57.0, 7.0);
         self::assertSame(self::OLDER, $this->scores->getPageIdForOwnerOrThrow(self::OWNER));
         self::assertSame(0, $this->scores->getPageIdForOwnerOrThrow(self::OTHER), 'read, and there is none');
 
