@@ -294,9 +294,12 @@ final class ActivityStreamWriter
         // request-reading listeners above run again here. An update is not a
         // quieter write than an insert as far as they are concerned, and this
         // one is reached straight from a member posting a reply.
+        //
+        // wp_slash(): wp_update_post() unslashes what it is given, and a
+        // reply's own backslashes must survive that.
         $updated = PeepSoAddPostGuard::pinOnly(
             [],
-            static fn() => wp_update_post(['ID' => $postId, 'post_content' => $body], true)
+            static fn() => wp_update_post(wp_slash(['ID' => $postId, 'post_content' => $body]), true)
         );
         if (is_wp_error($updated) || (int) $updated <= 0) {
             wp_delete_post($postId, true);

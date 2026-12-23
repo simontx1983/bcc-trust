@@ -37,8 +37,30 @@ namespace {
         /** @var list<?int> the viewerId argument of every getParticipantUserIds call */
         public static array $participantReads = [];
 
+        /** @var array<int, list<int>> participants per conversation; $participants where one is not listed */
+        public static array $participantsOf = [];
+        /** @var list<array<string, mixed>> what the inbox read answers */
+        public static array $inboxRows = [];
+        /** @var list<array<string, mixed>> what the thread read answers */
+        public static array $threadRows = [];
+        /** @var list<int>|null conversations with a deleted member; null = the read failed */
+        public static ?array $deletedPeerRoots = [];
+        /** @var list<list<int>> every list that read was asked for */
+        public static array $deletedPeerAsks = [];
+        /** @var array<int, true> users whose account is gone */
+        public static array $noAccount = [];
+        /** The viewer's own blocks cannot be read. */
+        public static bool $blockSetFails = false;
+
         public static function reset(): void
         {
+            self::$participantsOf   = [];
+            self::$inboxRows        = [];
+            self::$threadRows       = [];
+            self::$deletedPeerRoots = [];
+            self::$deletedPeerAsks  = [];
+            self::$noAccount        = [];
+            self::$blockSetFails    = false;
             self::$readFails        = false;
             self::$participants     = [];
             self::$hiddenFromViewer = [];
@@ -66,7 +88,7 @@ namespace {
         /** @return object|false */
         function get_userdata(int $userId)
         {
-            return $userId > 0 ? (object) ['ID' => $userId] : false;
+            return $userId > 0 && !isset(DmWorld::$noAccount[$userId]) ? (object) ['ID' => $userId] : false;
         }
     }
 }
@@ -144,7 +166,7 @@ namespace BCC\Core\Repositories {
             /** @return array<int, true>|null */
             public static function getBlockedSetOrUnknown(int $blockerId, array $candidateIds): ?array
             {
-                return [];
+                return \DmWorld::$blockSetFails ? null : [];
             }
         }
     }
@@ -166,11 +188,12 @@ namespace BCC\Core\Repositories {
             public static function getParticipantUserIds(int $rootMsgId, ?int $viewerId = null): array
             {
                 \DmWorld::$participantReads[] = $viewerId;
+                $all = \DmWorld::$participantsOf[$rootMsgId] ?? \DmWorld::$participants;
                 if ($viewerId === null) {
-                    return \DmWorld::$participants;
+                    return $all;
                 }
                 return array_values(array_filter(
-                    \DmWorld::$participants,
+                    $all,
                     static fn (int $u): bool => !isset(\DmWorld::$hiddenFromViewer[$u])
                 ));
             }
@@ -178,13 +201,34 @@ namespace BCC\Core\Repositories {
             /** @return list<array<string, mixed>>|null */
             public static function findConversationsForUserOrUnknown(int $userId, int $limit, int $offset): ?array
             {
-                return \DmWorld::$readFails ? null : [];
+                return \DmWorld::$readFails ? null : \DmWorld::$inboxRows;
             }
 
             /** @return list<array<string, mixed>>|null */
             public static function findMessagesInConversationOrUnknown(int $rootMsgId, int $userId, int $limit, int $offset): ?array
             {
-                return \DmWorld::$readFails ? null : [];
+                return \DmWorld::$readFails ? null : \DmWorld::$threadRows;
+            }
+
+            /**
+             * @param list<int> $rootIds
+             * @return list<int>|null
+             */
+            public static function conversationsWithDeletedPeerOrUnknown(array $rootIds): ?array
+            {
+                \DmWorld::$deletedPeerAsks[] = $rootIds;
+                return \DmWorld::$deletedPeerRoots === null
+                    ? null
+                    : array_values(array_intersect($rootIds, \DmWorld::$deletedPeerRoots));
+            }
+
+            /**
+             * @param list<int> $rootIds
+             * @return array<int, int>
+             */
+            public static function getUnreadCountsByConversation(int $userId, array $rootIds): array
+            {
+                return [];
             }
 
             public static function countConversationsForUser(int $userId): int

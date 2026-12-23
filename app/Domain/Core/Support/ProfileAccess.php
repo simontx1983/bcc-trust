@@ -1141,6 +1141,43 @@ final class ProfileAccess
     }
 
     /**
+     * Of $authorIds, the members whose POSTS are withheld from $viewerId
+     * because they are suspended: the feeds' rule
+     * ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}), for what
+     * hangs off a post (its comment thread, new comments, reactions).
+     *
+     * The same exceptions as the profile's, {@see hiddenBySuspension()}: the
+     * member themselves, and site admins. ⚠ They are $viewerId's own, never
+     * the request's user.
+     *
+     * ⚠ FAILS OPEN, as the feeds and the profile do: a suspension that could
+     * not be read withholds nothing. The repository logs the failed read.
+     *
+     * ONE read per call however many ids, none when there is nobody but the
+     * viewer to ask about.
+     *
+     * @param list<int> $authorIds
+     * @return list<int>
+     */
+    public static function suspendedAuthorsHiddenFrom(array $authorIds, int $viewerId): array
+    {
+        $others = array_values(array_filter(
+            $authorIds,
+            static fn (int $id): bool => $id > 0 && $id !== $viewerId
+        ));
+        if ($others === []) {
+            return [];
+        }
+
+        $suspended = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->suspendedAmongOrUnknown($others);
+        if ($suspended === null || $suspended === [] || self::userIsExemptFromVisibility($viewerId)) {
+            return [];
+        }
+
+        return $suspended;
+    }
+
+    /**
      * §F-182 — hook the suspension exclusion into PeepSo-driven user
      * listings. Called once at plugin boot.
      *

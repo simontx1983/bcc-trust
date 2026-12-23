@@ -33,12 +33,12 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoCommentWriter;
 use BCC\Core\Repositories\PeepSoActivityRepository;
-use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
@@ -70,7 +70,7 @@ final class CommentService
      * Group-membership statuses that allow a viewer to read content
      * (posts and their comments) on a gated post. Mirrors the
      * semantics PeepSo's own activity stream applies (see
-     * PeepSoGroupRepository::getMembershipStatus for the full enum
+     * bcc-core's PeepSoGroupRepository::getMembershipStatus for the full enum
      * list).
      *
      * Public so cross-class consumers inside bcc-trust (notably
@@ -86,20 +86,6 @@ final class CommentService
         'member_manager',
         'member_moderator',
         'member_readonly',
-    ];
-
-    /**
-     * Subset of READ_ALLOWED_STATUSES that can also write comments.
-     * `member_readonly` is excluded — read but not contribute, per
-     * PeepSo's semantics for muted/quiet members.
-     *
-     * @var list<string>
-     */
-    private const WRITE_ALLOWED_STATUSES = [
-        'member',
-        'member_owner',
-        'member_manager',
-        'member_moderator',
     ];
 
     public function __construct(
@@ -240,7 +226,10 @@ final class CommentService
             // gate's own refusal below says more than this rule allows.
             // That is what this block is for, and why the secret page's
             // announcement sits in it too.
-            || PageClaimVisibility::hiddenFromRow($parent, $viewerId)) {
+            || PageClaimVisibility::hiddenFromRow($parent, $viewerId)
+            // A suspended member's post, while the suspension lasts: gone
+            // from the feeds and its permalink, so its thread too.
+            || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $viewerId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId = (int) $parent->act_external_id;
@@ -457,7 +446,10 @@ final class CommentService
             // 404 as the thread above. Without it, the WRITE path would
             // confirm the post exists (and would let a stranger comment on
             // a claim they cannot read), while the read path answered 404.
-            || PageClaimVisibility::hiddenFromRow($parent, $authorId)) {
+            || PageClaimVisibility::hiddenFromRow($parent, $authorId)
+            // A suspended member's post takes no comments while the
+            // suspension lasts: the same 404 as the thread above.
+            || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $authorId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $parentPostId   = (int) $parent->act_external_id;
@@ -589,7 +581,7 @@ final class CommentService
             update_post_meta(
                 $newCommentPostId,
                 CommentRepository::MEDIA_META_KEY,
-                wp_json_encode($media)
+                wp_slash((string) wp_json_encode($media))
             );
         }
 
@@ -704,8 +696,10 @@ final class CommentService
      * the ACT's `act_access`, and a default would have let a new caller
      * silently opt out of the gate.
      *
-     * Gated posts → viewer must be a member. `member_readonly` can
-     * read but not create; banned / pending / non-member cannot read.
+     * Gated posts → the community must be published and the viewer a
+     * member. `member_readonly` can read but not create; banned / pending /
+     * non-member cannot read. One membership read per call: GroupsService
+     * answers both questions from it.
      *
      * @return array{can_read: bool, can_create: bool}
      */
@@ -742,20 +736,25 @@ final class CommentService
             ];
         }
 
-        // Gated — read membership status. Anonymous viewers always
-        // fail the gate on gated content.
+        // Gated. Anonymous viewers always fail the gate on gated content.
         if ($viewerId <= 0) {
             return ['can_read' => false, 'can_create' => false];
         }
 
-        $status = PeepSoGroupRepository::getMembershipStatus($viewerId, $groupId);
-        if ($status === null) {
+        // The community before the membership, as GroupInteractionGate::
+        // checkPost() asks it: a community that is not published (an archived
+        // Hall is one), is missing or can't be read has no context, and then
+        // its members neither read nor write. refuseParent() turns that into
+        // the unknown post's 404, because canSee() asks the same rule.
+        $groups = \BCC\Trust\Core\Plugin::instance()->groupsService();
+        $access = $groups->resolveGroupAccess($viewerId, $groupId);
+        if ($access === null || !$access['isMember']) {
             return ['can_read' => false, 'can_create' => false];
         }
 
         return [
-            'can_read'   => in_array($status, self::READ_ALLOWED_STATUSES, true),
-            'can_create' => in_array($status, self::WRITE_ALLOWED_STATUSES, true),
+            'can_read'   => true,
+            'can_create' => $groups->viewerCanAuthorInGroup($viewerId, $groupId),
         ];
     }
 

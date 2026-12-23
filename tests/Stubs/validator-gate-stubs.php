@@ -11,6 +11,7 @@
  * Fixture shape ($GLOBALS['__bcc_valgate_fixture']):
  *   config        ValidatorGatedGroupConfig|null  what the repo returns
  *   opted_out     bool                            opt-out map answer
+ *   published     bool|null                       the group is published (default); null = unreadable
  *   is_member     bool                            existing membership row
  *   chain_type    string|null                     null → chain row missing
  *   verdict       DelegationVerdict|null          eligibility answer
@@ -137,6 +138,14 @@ namespace BCC\Trust\Onchain\Services {
             public function clearOptOut(int $userId, int $groupId): void
             {
                 $GLOBALS['__bcc_valgate_fixture']['cleared'][] = [$userId, $groupId];
+            }
+
+            /** Fixture `published`: null = the group could not be read. */
+            public function publishedState(int $groupId): ?bool
+            {
+                return array_key_exists('published', $GLOBALS['__bcc_valgate_fixture'])
+                    ? $GLOBALS['__bcc_valgate_fixture']['published']
+                    : true;
             }
 
             /** Fixture `banned`: a PeepSo gm_user_status='banned' row (F-271). */

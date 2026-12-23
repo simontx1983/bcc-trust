@@ -72,6 +72,12 @@
  *   refusing the write tells the blocked user they are blocked and costs
  *   the other participants a message.
  *
+ * Deleted members: bcc-core's account eraser empties the messages of a
+ * deleted member and sets their author to 0, and puts participant 0 in
+ * their place in a 1-on-1. Those two zeros are the ONLY signs read here
+ * (`is_deleted`, `peer_deleted`). A name that could not be looked up is
+ * never one: it stays a null `author` / `peer`.
+ *
  * Recipient-facing gates 3–5 are applied by the ONE policy evaluator
  * (`evaluatePolicy`) under a named MessagingPolicy context — the
  * conversation-start path and the reply peer re-check both consume it,
@@ -165,6 +171,12 @@ final class MessagesService
      * No count, no elapsed time, no suggestion to reconsider.
      */
     private const BLOCKED_PREVIEW_PLACEHOLDER = 'Message from someone you have blocked';
+
+    /**
+     * What the inbox preview, the thread body and the reveal say for a
+     * message whose author deleted their account. Its own text is erased.
+     */
+    private const DELETED_MESSAGE_PLACEHOLDER = 'Message deleted';
 
     public function __construct(
         private readonly UserMiniRepository $userMiniRepo
@@ -269,17 +281,31 @@ final class MessagesService
         $blockedSet = PeepSoBlockRepository::getBlockedSetOrUnknown($viewerId, array_keys($lastAuthorIds))
             ?? self::withholdAllExceptViewer($lastAuthorIds, $viewerId);
 
+        // Only a 1-on-1 that shows nobody else can be one with a deleted
+        // member, so an ordinary page asks nothing here.
+        $peerIds   = [];
+        $peerless  = [];
+        foreach ($rows as $r) {
+            $rootId           = (int) $r['root_msg_id'];
+            $peerIds[$rootId] = self::resolvePeerId($participantMap[$rootId], $viewerId, (bool) $r['is_group']);
+            if ($peerIds[$rootId] === null && !$r['is_group']) {
+                $peerless[] = $rootId;
+            }
+        }
+        $deletedPeerRoots = self::rootsWithDeletedPeer($peerless);
+
         $items = [];
         foreach ($rows as $r) {
             $rootId       = (int) $r['root_msg_id'];
-            $participants = $participantMap[$rootId] ?? [];
-            $peerId       = self::resolvePeerId($participants, $viewerId, (bool) $r['is_group']);
+            $participants = $participantMap[$rootId];
+            $peerId       = $peerIds[$rootId];
 
             $items[] = [
                 'id'             => $rootId,
                 'is_group'       => (bool) $r['is_group'],
                 'participants'   => self::resolveUserMinis($participants, $userViews),
                 'peer'           => $peerId !== null ? ($userViews[$peerId] ?? null) : null,
+                'peer_deleted'   => isset($deletedPeerRoots[$rootId]),
                 'last_message'   => self::shapeInboxLastMessage($r, $userViews, $blockedSet),
                 'unread_count'   => $unreadByRoot[$rootId] ?? 0,
                 'last_activity'  => $r['last_activity'] !== null
@@ -479,6 +505,10 @@ final class MessagesService
             count($participants) > 2
         );
 
+        $peerDeleted = $peerId === null
+            && count($participants) <= 2
+            && isset(self::rootsWithDeletedPeer([$rootMsgId])[$rootMsgId]);
+
         $items = [];
         foreach ($rows as $r) {
             $items[] = self::shapeThreadMessageRow($r, $userViews, $blockedSet);
@@ -501,6 +531,7 @@ final class MessagesService
                 'is_group'     => count($participants) > 2,
                 'participants' => self::resolveUserMinis($participants, $userViews),
                 'peer'         => $peerId !== null ? ($userViews[$peerId] ?? null) : null,
+                'peer_deleted' => $peerDeleted,
                 // F-246: the reply composer learns "can't reply" (and the
                 // right copy) up front instead of from a failed POST.
                 'can_reply'    => self::canReply($viewerId, $rootMsgId),
@@ -924,7 +955,7 @@ final class MessagesService
      * on the block would leak block state through a status code and
      * would break the moment the viewer unblocked someone.
      *
-     * @return array{id: int, body: string}|array{error: string, message: string}
+     * @return array{id: int, body: string, is_deleted: bool}|array{error: string, message: string}
      */
     public function revealMessageBody(int $viewerId, int $rootMsgId, int $messageId): array
     {
@@ -981,9 +1012,12 @@ final class MessagesService
             return $notFound;
         }
 
+        $deleted = self::isDeletedAuthor((int) $post->post_author);
+
         return [
-            'id'   => (int) $post->ID,
-            'body' => (string) $post->post_content,
+            'id'         => (int) $post->ID,
+            'body'       => $deleted ? self::DELETED_MESSAGE_PLACEHOLDER : (string) $post->post_content,
+            'is_deleted' => $deleted,
         ];
     }
 
@@ -1615,22 +1649,30 @@ final class MessagesService
      *     body: string,
      *     posted_at: string,
      *     is_inline_notice: bool,
-     *     sender_blocked_by_viewer: bool
+     *     sender_blocked_by_viewer: bool,
+     *     is_deleted: bool
      * }
      */
     private static function shapeThreadMessageRow(array $r, array $userViews, array $blockedSet): array
     {
         $authorId = (int) $r['author_id'];
+        $deleted  = self::isDeletedAuthor($authorId);
+        // Deleted wins: the set used when the block read FAILS holds every
+        // author on the page, 0 included.
+        $blocked  = !$deleted && isset($blockedSet[$authorId]);
 
         return [
             'id'                       => (int) $r['id'],
             'author'                   => $userViews[$authorId] ?? null,
-            'body'                     => isset($blockedSet[$authorId])
-                ? self::BLOCKED_PREVIEW_PLACEHOLDER
-                : (string) $r['body'],
+            'body'                     => match (true) {
+                $deleted => self::DELETED_MESSAGE_PLACEHOLDER,
+                $blocked => self::BLOCKED_PREVIEW_PLACEHOLDER,
+                default  => (string) $r['body'],
+            },
             'posted_at'                => self::isoFromMysql((string) $r['posted_at']),
             'is_inline_notice'         => $r['post_type'] === 'peepso-message-notic',
-            'sender_blocked_by_viewer' => isset($blockedSet[$authorId]),
+            'sender_blocked_by_viewer' => $blocked,
+            'is_deleted'               => $deleted,
         ];
     }
 
@@ -1651,23 +1693,55 @@ final class MessagesService
      *     author: UserMini|null,
      *     preview: string,
      *     posted_at: string,
-     *     sender_blocked_by_viewer: bool
+     *     sender_blocked_by_viewer: bool,
+     *     is_deleted: bool
      * }
      */
     private static function shapeInboxLastMessage(array $r, array $userViews, array $blockedSet): array
     {
         $authorId = (int) $r['last_msg_author_id'];
-        $blocked  = isset($blockedSet[$authorId]);
+        $deleted  = self::isDeletedAuthor($authorId);
+        // Deleted wins, as in shapeThreadMessageRow().
+        $blocked  = !$deleted && isset($blockedSet[$authorId]);
 
         return [
             'id'                       => (int) $r['last_msg_id'],
             'author'                   => $userViews[$authorId] ?? null,
-            'preview'                  => $blocked
-                ? self::BLOCKED_PREVIEW_PLACEHOLDER
-                : self::previewBody((string) $r['last_msg_content']),
+            'preview'                  => match (true) {
+                $deleted => self::DELETED_MESSAGE_PLACEHOLDER,
+                $blocked => self::BLOCKED_PREVIEW_PLACEHOLDER,
+                default  => self::previewBody((string) $r['last_msg_content']),
+            },
             'posted_at'                => self::isoFromMysql((string) $r['last_msg_posted_at']),
             'sender_blocked_by_viewer' => $blocked,
+            'is_deleted'               => $deleted,
         ];
+    }
+
+    /** Author 0 is what the account eraser leaves; WordPress never writes it for a sender. */
+    private static function isDeletedAuthor(int $authorId): bool
+    {
+        return $authorId === 0;
+    }
+
+    /**
+     * Which of these conversations are 1-on-1 with a deleted member. A
+     * failed read, or a bcc-core that does not have it yet, answers "none":
+     * the peer is then simply unknown.
+     *
+     * @param list<int> $rootIds
+     * @return array<int, true>
+     */
+    private static function rootsWithDeletedPeer(array $rootIds): array
+    {
+        if ($rootIds === []) {
+            return [];
+        }
+        // @phpstan-ignore function.alreadyNarrowedType (an older bcc-core may be deployed alongside)
+        if (!method_exists(PeepSoMessageRepository::class, 'conversationsWithDeletedPeerOrUnknown')) {
+            return [];
+        }
+        return array_fill_keys(PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown($rootIds) ?? [], true);
     }
 
     /**
@@ -1860,6 +1934,11 @@ final class MessagesService
      * gate. Returns the evaluator's payload, or null when the send may
      * proceed.
      *
+     * A conversation with nobody left to read the answer refuses, whether
+     * bcc-core's eraser took the others out or their account was removed
+     * before it existed. Its copy names no reason: get_userdata() is also
+     * false when its read failed.
+     *
      * ⚠ The peer is resolved from the UNFILTERED participant list. PeepSo's
      * viewer-filtered list drops a blocked peer, which would make a blocked
      * pair pass. `$participants` lets the POST path reuse the list it has
@@ -1874,9 +1953,31 @@ final class MessagesService
     private static function existingConversationGate(int $viewerId, int $rootMsgId, ?array $participants = null): ?array
     {
         $participants ??= PeepSoMessageRepository::getParticipantUserIds($rootMsgId);
-        $peerId = self::resolvePeerId($participants, $viewerId, count($participants) > 2);
-        if ($peerId === null) {
+        if ($participants === []) {
+            // Both callers have checked that the viewer takes part, so an
+            // empty list is a read that failed.
+            return [
+                'error'       => 'bcc_unavailable',
+                'message'     => 'Messaging is temporarily unavailable. Please try again.',
+                'gate'        => 'participants_read_failed',
+                'reason_code' => 'unavailable',
+                'unlock_hint' => null,
+            ];
+        }
+
+        $isGroup = count($participants) > 2;
+        $peerId  = self::resolvePeerId($participants, $viewerId, $isGroup);
+        if ($isGroup) {
             return null;
+        }
+        if ($peerId === null || !self::userExists($peerId)) {
+            return [
+                'error'       => 'bcc_forbidden',
+                'message'     => 'This conversation can\'t receive new messages.',
+                'gate'        => 'nobody_left',
+                'reason_code' => 'messaging_unavailable',
+                'unlock_hint' => null,
+            ];
         }
         return self::evaluatePolicy(
             MessagingPolicy::NORMAL_DM,

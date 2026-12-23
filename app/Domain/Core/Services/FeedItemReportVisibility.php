@@ -635,15 +635,18 @@ class FeedItemReportVisibility
      *
      * ⚠ MIRROR of the syndication tail of bcc-core
      * `ActivityFeedService::isVisibleGlobally()`, which is private — keep
-     * the two in lockstep. The rule: a post deliberately made `public_all`
-     * while its group was ALREADY non-open stays public whatever the group
-     * does later; otherwise the group must still be open now.
+     * the two in lockstep. The rule: the post's group must be published, and
+     * it must be open now, unless the post was deliberately made
+     * `public_all` while the group was ALREADY non-open. While the group is
+     * not published nothing it holds is shown outside it (owner decision,
+     * 2026-12-23).
      *
      * ⚠ FAIL-CLOSED. `getNonOpenGroupIdsStrict()` answers `null` when it
      * cannot prove a complete list (query error, or over its cap), and
      * {@see GroupSyndicationGate::allows()} then admits only the posts
      * recorded as made while non-open. That is deliberately the strict
-     * direction: an unreadable deny-list must not widen what is public.
+     * direction: an unreadable deny-list must not widen what is public. A
+     * group status that cannot be read counts as not published.
      *
      * Reads the MULTI-VALUE form of `peepso_group_id`, as bcc-core does —
      * a post can carry more than one group id, and the single-value read
@@ -664,20 +667,14 @@ class FeedItemReportVisibility
 
         $privacyAtPost = $groupFacts['privacy_at_post'];
         if (GroupSyndicationGate::madeWhileNonOpen($privacyAtPost)) {
-            // A deliberate non-open syndication passes whatever the
-            // group's state is now.
+            // A deliberate non-open syndication: allows() does not need the
+            // deny list for it, so it is not read. It still asks whether
+            // the group is published (one read per group and request). ⚠
+            // Never answer `true` here: that skips the status.
             //
-            // This branch is an OPTIMIZATION, not a rule: allows() checks
-            // madeWhileNonOpen() itself, so removing it changes no answer
-            // - only whether getNonOpenGroupIdsStrict() is read. Kept
-            // because that read is a cache/DB round trip on a permalink
-            // path, and because isVisibleGlobally() has the same early
-            // return and the two are maintained in lockstep.
-            //
-            // Consequence worth knowing: a mutation that deletes this is
-            // EQUIVALENT and survives by construction. That is not a
-            // coverage gap.
-            return true;
+            // Consequence worth knowing: a mutation that deletes this
+            // branch is EQUIVALENT (it only reads the deny list as well).
+            return GroupSyndicationGate::allows($groupIds, $privacyAtPost, null);
         }
 
         return GroupSyndicationGate::allows(

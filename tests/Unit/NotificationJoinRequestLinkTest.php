@@ -18,8 +18,8 @@ use ReflectionMethod;
  * Stream; the request is decided on the Members tab's "Requests &
  * invitations" block. It now links `/communities/<slug>/members#requests`
  * (the frontend's `id="requests"` anchor). The fallback for a group that no
- * longer resolves stays the bare directory, and the approved / invited rows
- * keep linking the group page.
+ * longer resolves stays the bare directory. The approved, invited and
+ * new-owner rows link the group page.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -62,9 +62,9 @@ final class NotificationJoinRequestLinkTest extends TestCase
         self::assertSame('/communities', self::resolve(NotificationType::GROUP_JOIN_REQUESTED, 0));
     }
 
-    public function testApprovedAndInvitedRowsStillOpenTheGroupPage(): void
+    public function testApprovedInvitedAndNewOwnerRowsOpenTheGroupPage(): void
     {
-        foreach ([NotificationType::GROUP_JOIN_APPROVED, NotificationType::GROUP_INVITED] as $type) {
+        foreach ([NotificationType::GROUP_JOIN_APPROVED, NotificationType::GROUP_INVITED, NotificationType::COMMUNITY_OWNER_APPOINTED] as $type) {
             self::assertSame('/communities/anvil-guild', self::resolve($type, self::GROUP_ID), $type);
             self::assertSame('/communities', self::resolve($type, 999), "{$type} for a gone group");
         }

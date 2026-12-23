@@ -56,6 +56,9 @@ final class PostReachCascadeIntegrationTest extends TestCase
         require_once $base . 'schema-post-view-dedupe.php';
         bcc_trust_create_post_reach_daily_table();
         bcc_trust_create_post_view_dedupe_table();
+        // The recorder asks whether the post is hidden; an unreadable list counts as hidden.
+        require_once $base . 'schema-hidden-activities.php';
+        bcc_trust_create_hidden_activities_table();
     }
 
     protected function setUp(): void
@@ -351,6 +354,31 @@ final class PostReachCascadeIntegrationTest extends TestCase
         } finally {
             unset($GLOBALS['__bcc_test_object_cache_write_fails']);
         }
+    }
+
+    /** A post that is on no feed has no reach, whoever opens it; published again, it counts again. */
+    public function testAViewOfAnUnpublishedOrHiddenPostIsNotCounted(): void
+    {
+        global $wpdb;
+        $reader = self::AUTHOR + 38;
+        $hidden = new \BCC\Trust\Core\Repositories\HiddenActivityRepository();
+
+        foreach (['draft', 'trash'] as $status) {
+            $wpdb->update($wpdb->posts, ['post_status' => $status], ['ID' => self::WP_POST]);
+            self::assertSame('ignored_unknown_post', \BCC\Trust\Core\Services\PostViewRecorder::record(self::ACT_ID, 'feed', $reader), $status);
+            self::assertSame('ignored_unknown_post', \BCC\Trust\Core\Services\PostViewRecorder::recordProfileVisit(self::ACT_ID, 'feed', $reader), $status);
+        }
+        $wpdb->update($wpdb->posts, ['post_status' => 'publish'], ['ID' => self::WP_POST]);
+
+        self::assertTrue($hidden->add(self::ACT_ID, $reader, 'spam'));
+        try {
+            self::assertSame('ignored_unknown_post', \BCC\Trust\Core\Services\PostViewRecorder::record(self::ACT_ID, 'feed', $reader), 'hidden');
+        } finally {
+            $hidden->remove(self::ACT_ID);
+        }
+        self::assertSame(0, $this->rowCount(self::ACT_ID));
+
+        self::assertSame('counted_unique', \BCC\Trust\Core\Services\PostViewRecorder::record(self::ACT_ID, 'feed', $reader));
     }
 
     /** The author's own view is never reach, window or no window. */

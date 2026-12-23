@@ -13,6 +13,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+
 /**
  * §4.7.7 `card` on GET /groups/{id}/members: each roster item carries the
  * member Card the /members directory shows, built for the viewer by the
@@ -33,6 +35,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(GroupMembersService::class)]
 final class GroupRosterCardsIntegrationTest extends TestCase
 {
+    use PeepSoBlocksTableFixture;
+
     private const OWNER  = 956801;
     private const VIEWER = 956802; // a plain member of every fixture group
     private const HIDDEN = 956803; // a member the viewer may not see (PeepSo's privacy SQL leaves them out)
@@ -83,6 +87,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
 
         bcc_trust_create_trust_attestations_table();
         $this->ensureMembersTable();
+        $this->ensurePeepSoBlocksTable();
         $this->purge();
 
         $this->group(self::G_CLOSED, 1);
@@ -106,6 +111,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->removePeepSoBlocksTable();
         if ($this->membersWasOurs) {
             global $wpdb;
             $wpdb->query("DROP TABLE IF EXISTS `{$wpdb->prefix}peepso_group_members`");
@@ -172,6 +178,33 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         self::assertArrayHasKey(self::HIDDEN, $byId, "the group's owner sees every tile");
         self::assertNull($byId[self::HIDDEN]['card']);
         self::assertSame('member', $byId[self::VIEWER]['card']['card_kind'] ?? null);
+    }
+
+    /**
+     * `can_review` on a card says what POST /posts would answer for that
+     * member: a block in either direction closes it, whatever the viewer's own
+     * standing is, and no other card on the page changes. The viewer who may
+     * review nobody yet still reads their own requirement on the others.
+     */
+    public function testACardDoesNotOfferAReviewOfAMemberTheViewerHasABlockWith(): void
+    {
+        $blocked = self::MEMBER_BASE + 1;
+        $reasons = function (): array {
+            $out = [];
+            foreach ($this->roster(self::VIEWER, self::G_CLOSED) as $item) {
+                if (is_array($item['card'])) {
+                    $out[(int) $item['id']] = $item['card']['permissions']['can_review']['reason_code'];
+                }
+            }
+            return $out;
+        };
+        $before = $reasons();
+        self::assertNotSame('review_unavailable', $before[$blocked]);
+        self::assertSame('self_action_blocked', $before[self::VIEWER]);
+
+        $this->seedBlock($blocked, self::VIEWER);
+
+        self::assertSame(array_replace($before, [$blocked => 'review_unavailable']), $reasons());
     }
 
     /**

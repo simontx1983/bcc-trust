@@ -373,6 +373,7 @@ final class CommentExistenceOracleTest extends TestCase
     {
         $this->putThePostInTheGroupInTheDatabase();
         CommentDeleteFakes::$memberships[self::VIEWER][self::GROUP_ID] = 'member';
+        CommentDeleteFakes::$publishedGroups = [self::GROUP_ID];
 
         $result = self::service([self::PARENT_ACT])
             ->listByFeedId('feed_' . self::PARENT_ACT, self::VIEWER, 'oldest', null, 20);

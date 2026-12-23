@@ -11,6 +11,8 @@
  *
  *   [ <id> => ['post_type' => 'peepso-group', 'meta' => [<key> => <value>]] ]
  *
+ * An optional 'post_status' (default 'publish') is the post's status.
+ *
  * All definitions are guarded so PHP's autoloader / a second require
  * leaves them alone.
  */
@@ -24,8 +26,8 @@ namespace {
             public int $ID = 0;
             public string $post_type = 'peepso-group';
             public string $post_title = '';
-            // WordPress's own default. The resolver gives an unpublished
-            // Hall no context (topic Halls 3b), so the field must exist.
+            // WordPress's own default. The resolver gives a group that is not
+            // published no context, so the field must exist.
             public string $post_status = 'publish';
         }
     }
@@ -43,6 +45,7 @@ namespace BCC\Trust\Core\Services {
             $post->ID = (int) $id;
             $post->post_type = (string) ($fixture['post_type'] ?? 'peepso-group');
             $post->post_title = (string) ($fixture['title'] ?? '');
+            $post->post_status = (string) ($fixture['post_status'] ?? 'publish');
             return $post;
         }
     }

@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\PeepSo\OrphanedPostRepair;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Services\BlogService;
 use BCC\Trust\Core\Services\PostsService;
@@ -278,6 +279,100 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertNotContains($this->pSecretPublic, $asMember);
         self::assertNotContains($this->pSecretMembers, $asMember);
         self::assertContains($this->pOpenMembers, $asMember, 'the published group is unaffected');
+    }
+
+    /** @return iterable<string, array{0: int, 1: string}> */
+    public static function groupsNotPublished(): iterable
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        foreach (['unpublish', 'trash', 'private', 'draft'] as $status) {
+            yield "an open group, {$status}"   => [self::OPEN_GROUP, $status];
+            yield "a secret group, {$status}"  => [self::SECRET_GROUP, $status];
+        }
+    }
+
+    /**
+     * ⭐ While a group is not published, its articles are on this tab for
+     * their author alone: not for a member, a non-member or a signed-out
+     * reader. The other group's articles are untouched, and publishing the
+     * group again gives everyone exactly what they had. The list cached
+     * before each change is dropped by bcc-core's own status listener.
+     */
+    #[DataProvider('groupsNotPublished')]
+    public function testArticlesOfAGroupThatIsNotPublishedAreShownOnlyToTheirAuthor(int $groupId, string $status): void
+    {
+        $shared = $this->insertExtraBlog(self::OPEN_GROUP, 'public_all');
+        $inGroup = $groupId === self::OPEN_GROUP
+            ? [$this->pOpenMembers, $this->pOpenPublic, $shared]
+            : [$this->pSecretMembers, $this->pSecretPublic];
+        $viewers = [self::AUTHOR, self::MEMBER, self::NON_MEMBER, 0];
+
+        $before = [];
+        foreach ($viewers as $viewer) {
+            $before[$viewer] = $this->blogIdsFor($viewer);
+        }
+        self::assertSame([], array_diff($inGroup, $before[self::MEMBER]), 'control: a member reads them all');
+        if ($groupId === self::OPEN_GROUP) {
+            self::assertContains($shared, $before[0], 'control: shared with everyone');
+        }
+
+        $this->setGroupStatus($groupId, $status);
+
+        self::assertSame($before[self::AUTHOR], $this->blogIdsFor(self::AUTHOR), 'the author keeps their own tab');
+        foreach ([self::MEMBER, self::NON_MEMBER, 0] as $viewer) {
+            self::assertSame(array_values(array_diff($before[$viewer], $inGroup)), $this->blogIdsFor($viewer), "viewer {$viewer}");
+            foreach ($inGroup as $postId) {
+                self::assertFalse($this->readsInFull($viewer, $postId), "viewer {$viewer}, post {$postId}, its own page");
+            }
+        }
+        foreach ($inGroup as $postId) {
+            self::assertTrue($this->readsInFull(self::AUTHOR, $postId), "the author, post {$postId}, its own page");
+        }
+
+        $this->setGroupStatus($groupId, 'publish');
+
+        foreach ($viewers as $viewer) {
+            self::assertSame($before[$viewer], $this->blogIdsFor($viewer), "viewer {$viewer}, published again");
+        }
+        foreach ($inGroup as $postId) {
+            self::assertTrue($this->readsInFull(self::MEMBER, $postId), "a member, post {$postId}, its own page, published again");
+        }
+    }
+
+    /** @return iterable<string, array{0: int}> */
+    public static function groupsToDelete(): iterable
+    {
+        yield 'an open group'  => [self::OPEN_GROUP];
+        yield 'a secret group' => [self::SECRET_GROUP];
+    }
+
+    /**
+     * A group that no longer exists shows its articles to nobody else, whatever
+     * it was, except one its author shared with everyone. The author keeps all.
+     */
+    #[DataProvider('groupsToDelete')]
+    public function testADeletedGroupsArticlesStayOnlyWhenSharedWithEveryone(int $group): void
+    {
+        global $wpdb;
+        $this->parkedDraftIds = [ // for teardown
+            $members  = $this->insertBlog('gone-members', $group, 'members_only'),
+            $public   = $this->insertBlog('gone-public', $group, 'public_group'),
+            $noMark   = $this->insertBlog('gone-no-mark', $group, null),
+            $everyone = $this->insertBlog('gone-everyone', $group, 'public_all'),
+        ];
+        $gone = [$members, $public, $noMark, $everyone];
+        self::assertContains($public, $this->blogIdsFor(self::MEMBER), 'control: the group is there');
+
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID = %d", $group));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d", $group));
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        foreach (['a former member' => self::MEMBER, 'a non-member' => self::NON_MEMBER, 'signed out' => 0] as $who => $viewer) {
+            $listed = $this->blogIdsFor($viewer);
+            self::assertSame([$everyone], array_values(array_intersect($gone, $listed)), $who);
+            self::assertContains($this->pNoGroup, $listed, "{$who}: an article in no group is unaffected");
+        }
+        self::assertEqualsCanonicalizing($gone, array_intersect($gone, $this->blogIdsFor(self::AUTHOR)), 'the author');
     }
 
     /** @return iterable<string, array{0: string}> */
@@ -1253,6 +1348,22 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         }
 
         return $this->extraPostIds[] = $this->insertBlog('extra-' . count($this->extraPostIds), $groupId, $visibility);
+    }
+
+    /**
+     * The status write, then what WordPress runs on it: bcc-core's listener.
+     * The reads after it are a new request: the plugin's group resolver
+     * remembers a group for one request, so it starts empty again.
+     */
+    private function setGroupStatus(int $groupId, string $status): void
+    {
+        global $wpdb;
+        $post = get_post($groupId);
+        self::assertInstanceOf(\WP_Post::class, $post);
+        $old = (string) $post->post_status;
+        self::assertSame(1, $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = %s WHERE ID = %d", $status, $groupId)));
+        PeepSoGroupRepository::bustOnGroupStatusChange($status, $old, get_post($groupId));
+        (new \ReflectionProperty(Plugin::class, 'instance'))->setValue(null, null);
     }
 
     /** One more `peepso_group_id` row, beside the first. */

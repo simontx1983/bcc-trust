@@ -41,7 +41,8 @@
  *                    → `/communities/<slug>/members#requests` (F-389: the
  *                       Members tab's requests block, where the owner or
  *                       manager decides); `/communities` if the group has
- *                       since gone. GROUP_JOIN_APPROVED + GROUP_INVITED
+ *                       since gone. GROUP_JOIN_APPROVED, GROUP_INVITED +
+ *                       COMMUNITY_OWNER_APPOINTED
  *                       → `/communities/<slug>`, same fallback.
  *
  * Rows whose type is unrecognized (e.g. a future migration or a
@@ -508,7 +509,8 @@ final class NotificationViewService
             // that block).
             NotificationType::GROUP_JOIN_REQUESTED => self::resolveCommunityLink($externalId, '/members#requests'),
             NotificationType::GROUP_JOIN_APPROVED,
-            NotificationType::GROUP_INVITED => self::resolveCommunityLink($externalId),
+            NotificationType::GROUP_INVITED,
+            NotificationType::COMMUNITY_OWNER_APPOINTED => self::resolveCommunityLink($externalId),
             // F-307: a taken-down notice 404s for everyone but its owner's
             // manage view, so neither notice deep-links to it.
             NotificationType::ANNOUNCEMENT_HIDDEN   => '/',
