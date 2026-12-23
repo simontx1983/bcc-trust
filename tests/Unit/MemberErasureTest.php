@@ -205,6 +205,27 @@ final class MemberErasureTest extends TestCase
         self::assertSame([], \ErasureWorld::$locks);
     }
 
+    /** The check itself fails: nothing more goes until the job has looked again. */
+    public function testAnAccountThatCannotBeCheckedKeepsItsDataUntilTheJobHasLooked(): void
+    {
+        add_action('delete_user', static function (): void {
+            \ErasureWorld::$lookupFails = true;
+        }, 99);
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE), 'WordPress removed it, as far as we know');
+
+        self::assertNotContains('memberInfo:10', \ErasureWorld::$events);
+        self::assertArrayHasKey('member_info', \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertSame([['user_id' => self::ALICE, 'known' => false]], self::errors());
+
+        \ErasureWorld::$lookupFails = false;
+        \ErasureWorld::$now        += 300;
+        MemberErasureJob::run();
+
+        self::assertContains('memberInfo:10', \ErasureWorld::$events);
+        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+    }
+
     /** Five minutes later the job finds the living account and takes back what was done. */
     public function testTheJobUndoesADeletionThatDidNotGoThrough(): void
     {
@@ -425,6 +446,13 @@ final class MemberErasureTest extends TestCase
         self::assertSame(['soonest'], \ErasureWorld::$queries);
         self::assertSame([], \ErasureWorld::$metrics);
         self::assertSame([], \ErasureWorld::$log);
+
+        // The same while rows wait for their time.
+        self::due(110, ['push' => 'failed'], 1);
+        \ErasureWorld::$rows[110]['next_run_at'] = self::at(1);
+        \ErasureWorld::$queries                    = [];
+        MemberErasureJob::run();
+        self::assertSame(['soonest'], \ErasureWorld::$queries);
     }
 
     public function testAMemberWhoseStepsKeepFailingDoesNotKeepTheNextWaiting(): void

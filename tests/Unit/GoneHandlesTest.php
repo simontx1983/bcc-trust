@@ -338,12 +338,12 @@ final class GoneHandlesTest extends TestCase
     {
         GoneHandles::remember(self::ALICE);
 
-        self::db()->failMeta = true;
-        self::assertFalse(GoneHandles::forget(self::ALICE), 'the handles could not all be read');
-        self::db()->failMeta = false;
-
         self::db()->failDeletes = true;
         self::assertFalse(GoneHandles::forget(self::ALICE), 'they could not be taken off');
         self::assertTrue(GoneHandles::isTaken('alice'));
+        self::db()->failDeletes = false;
+
+        self::db()->failMeta = true;
+        self::assertFalse(GoneHandles::forget(self::ALICE), 'the handles could not all be read');
     }
 }
