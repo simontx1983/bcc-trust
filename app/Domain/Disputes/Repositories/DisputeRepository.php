@@ -8,6 +8,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\DisputeResolutionCandidateDTO;
 use BCC\Trust\Disputes\DTO\OrphanedDisputeDTO;
@@ -447,7 +448,9 @@ class DisputeRepository
      * direction itself (the load-bearing `rejected` ⇒ the target's negative
      * mark was UPHELD ⇒ a NEGATIVE outcome for whoever backed them; accepted ⇒
      * the target was VINDICATED; dismissed / timeout_no_quorum ⇒ nobody
-     * decided, so the dispute is ignored).
+     * decided, so the dispute is ignored). A dispute whose downvote was
+     * already gone when the decision was carried out counts for or against
+     * nobody either, so it is left out here ({@see countsForSomeoneSql()}).
      *
      * Bounded: caller-paginated IN-list + a defensive LIMIT (a page's lifetime
      * dispute count is realistically single digits — BCC_DISPUTES_MAX_PER_PAGE
@@ -475,8 +478,9 @@ class DisputeRepository
         $ph    = implode(',', array_fill(0, count($ids), '%d'));
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT page_id, status, resolved_at FROM {$table}
-              WHERE page_id IN ({$ph}) AND resolved_at IS NOT NULL
+            "SELECT d.page_id, d.status, d.resolved_at FROM {$table} d
+              WHERE d.page_id IN ({$ph}) AND d.resolved_at IS NOT NULL
+                AND " . self::countsForSomeoneSql() . "
               LIMIT 5000",
             ...array_keys($ids)
         ));
@@ -744,7 +748,22 @@ class DisputeRepository
     }
 
     /**
+     * SQL condition on a dispute `d`: there was still a downvote to remove or
+     * keep when the staff decision was carried out. Also true for a dispute
+     * that ended before staff confirmed results, which has no decision row.
+     */
+    private static function countsForSomeoneSql(): string
+    {
+        return 'NOT EXISTS (SELECT 1 FROM ' . DisputeDecisionRepository::decisions_table()
+            . " x WHERE x.dispute_id = d.id AND x.downvote_result = '" . DisputeDecisionDTO::DOWNVOTE_GONE . "')";
+    }
+
+    /**
      * Return vote IDs (from a given set) that have an open or accepted dispute.
+     *
+     * An accepted dispute whose downvote was already gone doesn't count: the
+     * row is used again when the member gives the downvote again, and nothing
+     * was decided about that one.
      *
      * @param int[] $voteIds
      * @return array<int, true>  vote_id => true for disputed votes.
@@ -782,10 +801,11 @@ class DisputeRepository
 
         $placeholders = implode(',', array_fill(0, count($uncached), '%d'));
         $sql = $wpdb->prepare(
-            "SELECT DISTINCT vote_id
-             FROM {$table}
-             WHERE vote_id IN ({$placeholders})
-               AND status IN (" . DisputeStatus::OPEN_SQL . ",'accepted')",
+            "SELECT DISTINCT d.vote_id
+             FROM {$table} d
+             WHERE d.vote_id IN ({$placeholders})
+               AND (d.status IN (" . DisputeStatus::OPEN_SQL . ")
+                    OR (d.status = 'accepted' AND " . self::countsForSomeoneSql() . "))",
             ...$uncached
         );
 
@@ -948,7 +968,8 @@ class DisputeRepository
      * against a page, so a REJECTED dispute means the contest FAILED and the
      * negative mark STANDS — bad for the page. ACCEPTED means the page was
      * vindicated; DISMISSED and TIMEOUT_NO_QUORUM mean nobody decided, which
-     * counts for or against nobody. Filtering on
+     * counts for or against nobody. Nor does a dispute whose downvote was
+     * already gone ({@see countsForSomeoneSql()}). Filtering on
      * 'accepted' here, or inventing an 'upheld' literal, inverts the gate and
      * blocks exactly the wrong population. Canonical statement of this
      * direction: AttestationOutcomeClassifier::disputeOutcomeFor().
@@ -978,11 +999,12 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT COUNT(*) AS upheld FROM {$table}
-              WHERE page_id = %d
-                AND status = %s
-                AND resolved_at IS NOT NULL
-                AND resolved_at >= %s
+            "SELECT COUNT(*) AS upheld FROM {$table} d
+              WHERE d.page_id = %d
+                AND d.status = %s
+                AND d.resolved_at IS NOT NULL
+                AND d.resolved_at >= %s
+                AND " . self::countsForSomeoneSql() . "
               LIMIT 5000",
             $pageId,
             DisputeStatus::REJECTED,

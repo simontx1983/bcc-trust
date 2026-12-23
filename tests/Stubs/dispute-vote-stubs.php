@@ -111,6 +111,9 @@ namespace BCC\Trust\Tests\Stubs {
 
         public bool $statusReadFails = false;
 
+        /** Had the writer already taken the downvote back? null = unreadable. */
+        public ?bool $downvoteGone = false;
+
         protected function getDispute(int $disputeId): ?DisputeCoreDTO
         {
             return $this->disputes[$disputeId] ?? null;
@@ -166,6 +169,12 @@ namespace BCC\Trust\Tests\Stubs {
                 throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
             }
             return $this->databaseStatus;
+        }
+
+        protected function downvoteWasGone(int $disputeId): bool
+        {
+            return $this->downvoteGone
+                ?? throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
         }
 
         protected function moveToAwaitingStaff(int $disputeId): bool

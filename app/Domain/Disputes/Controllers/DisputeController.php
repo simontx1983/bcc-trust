@@ -15,6 +15,7 @@ use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\VoteContextDTO;
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeDecisionException;
@@ -336,9 +337,10 @@ class DisputeController
             $memberIds[] = $row->reporter_id;
         }
         $names = self::visibleNames($memberIds, $userId);
+        $gone  = DisputeDecisionRepository::downvoteGoneAmong($rows);
 
         $response = ApiResponse::ok(array_map(
-            fn (DisputeDetailDTO $row): array => $this->formatDispute($row, $names),
+            fn (DisputeDetailDTO $row): array => $this->formatDispute($row, $names, isset($gone[$row->id])),
             $rows
         ));
         $response->header('X-WP-Total', (string) $total);
@@ -541,7 +543,7 @@ class DisputeController
      * @param array<int, string> $names visibleNames() for this list
      * @return array<string, mixed>
      */
-    private function formatDispute(DisputeDetailDTO $d, array $names): array
+    private function formatDispute(DisputeDetailDTO $d, array $names, bool $downvoteGone): array
     {
         return [
             'id'            => $d->id,
@@ -556,6 +558,7 @@ class DisputeController
             // client that knows only the older words still works.
             'status'        => $d->status === DisputeStatus::AWAITING_STAFF ? DisputeStatus::REVIEWING : $d->status,
             'awaiting_staff' => $d->status === DisputeStatus::AWAITING_STAFF,
+            'downvote_gone'  => $downvoteGone,
             'created_at'    => $d->created_at,
             'resolved_at'   => $d->resolved_at,
         ];

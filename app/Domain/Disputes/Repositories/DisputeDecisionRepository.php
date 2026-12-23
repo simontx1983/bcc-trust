@@ -4,7 +4,9 @@ namespace BCC\Trust\Disputes\Repositories;
 
 use BCC\Core\DB\DB;
 use BCC\Core\DTO\RowAssert;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
+use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -23,8 +25,8 @@ if (!defined('ABSPATH')) {
  * It is a table of its own, not an activity-log entry, because activity-log
  * rows are deleted after 90 days.
  *
- * Every read here throws when it did not run: "no decision" is an answer the
- * callers act on. There is no method to change a decision; penalty_applied_at
+ * Every read a decision depends on throws when it did not run: "no decision"
+ * is an answer the callers act on. There is no method to change a decision; penalty_applied_at
  * and downvote_result record what was really carried out.
  */
 final class DisputeDecisionRepository
@@ -138,6 +140,52 @@ final class DisputeDecisionRepository
         ), __FUNCTION__, true);
 
         return array_map(static fn (object $row): int => (int) ($row->id ?? 0), $rows);
+    }
+
+    /**
+     * Which of these disputes ended with nothing left to remove or keep: the
+     * downvote's writer had already taken it back or changed it. One read for
+     * a whole list, and none when no dispute on it is finished.
+     *
+     * The only read here that answers a failure with "none" (logged): it adds
+     * a detail to a list that shows the staff decision either way.
+     *
+     * @param list<DisputeDetailDTO> $disputes
+     * @return array<int, true> dispute id => true
+     */
+    public static function downvoteGoneAmong(array $disputes): array
+    {
+        $ids = [];
+        foreach ($disputes as $dispute) {
+            if (in_array($dispute->status, DisputeStatus::STAFF_DECISIONS, true)) {
+                $ids[] = $dispute->id;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $table        = self::decisions_table();
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        try {
+            $rows = self::runRead((string) $wpdb->prepare(
+                "SELECT dispute_id FROM {$table}
+                  WHERE dispute_id IN ({$placeholders}) AND downvote_result = %s
+                  LIMIT %d",
+                ...[...$ids, DisputeDecisionDTO::DOWNVOTE_GONE, count($ids)]
+            ), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+
+        $gone = [];
+        foreach ($rows as $row) {
+            $gone[(int) ($row->dispute_id ?? 0)] = true;
+        }
+
+        return $gone;
     }
 
     /** The penalty was carried out. Runs in the penalty's own transaction. */

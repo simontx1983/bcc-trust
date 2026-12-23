@@ -466,7 +466,22 @@ final class DisputePanelRetirementTest extends TestCase
 
         self::assertFalse($state['awaiting_staff']);
         self::assertSame($shown, $state['outcome']);
+        self::assertFalse($state['downvote_gone']);
         self::assertSame(['counted_voters', 'weight_uphold', 'weight_reject'], array_keys($state['tally']));
+    }
+
+    public function testTheAnswerSaysWhenTheDownvoteWasAlreadyGone(): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->service->databaseStatus = 'accepted';
+        $this->service->downvoteGone   = true;
+
+        self::assertTrue($this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID)['downvote_gone']);
+
+        // Not known: then no result either, rather than a wrong one.
+        $this->service->downvoteGone = null;
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+        self::assertSame([], array_intersect(['outcome', 'tally', 'downvote_gone'], array_keys($state)));
     }
 
     public function testADismissedDisputeShowsNoResult(): void

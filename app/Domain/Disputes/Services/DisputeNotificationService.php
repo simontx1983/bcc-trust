@@ -253,8 +253,10 @@ class DisputeNotificationService
      * vocabulary; carries NO tallies. Courtesy-only path (see
      * emailVoterDisputeOpened for the no-claim rationale).
      *
-     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure before
-     *         anything was sent, so the job can run again
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *         decision can't be read. Nothing was sent, and nothing sends it
+     *         later: the job shows as failed, and only the owner's mail is
+     *         found again by the sweep.
      */
     public static function emailVoterResult(int $dispute_id, int $voter_id, string $outcome): void
     {

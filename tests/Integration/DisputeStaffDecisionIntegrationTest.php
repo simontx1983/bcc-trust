@@ -15,6 +15,8 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\TrustScoreService;
+use BCC\Trust\Core\Services\UserDisputesService;
+use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Services\DisputeConflictCheck;
@@ -384,6 +386,92 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
             DisputeRepository::getPendingReporterResultEmails('2099-01-01 00:00:00'),
             'the mail sweep says the same'
         );
+
+        // And so do both lists: the owner's own and the profile's.
+        $rows = DisputeRepository::getByReporterPaginated(self::OWNER, 10, 0);
+        self::assertSame([$id => true], DisputeDecisionRepository::downvoteGoneAmong($rows));
+        self::assertSame('CLOSED', $this->profileLabel());
+
+        $wpdb->failQueriesMatching = '/^SELECT dispute_id FROM/';
+        self::assertSame([], DisputeDecisionRepository::downvoteGoneAmong($rows), 'not known is not "gone"');
+    }
+
+    public function testAnOrdinaryResultIsNotShownAsClosed(): void
+    {
+        $id = $this->waitingDispute('passed');
+        self::assertSame('OPEN', $this->profileLabel());
+
+        $before = $GLOBALS['wpdb']->queryCount;
+        self::assertSame([], DisputeDecisionRepository::downvoteGoneAmong(DisputeRepository::getByReporterPaginated(self::OWNER, 20, 0)));
+        self::assertSame($before, $GLOBALS['wpdb']->queryCount, 'no read while nothing on the list is finished');
+
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($id, 'accepted')));
+        self::assertSame('ACCEPTED', $this->profileLabel());
+    }
+
+    /** What the Elite check and the backers' record read: nothing was left to judge. */
+    #[DataProvider('decisions')]
+    public function testADisputeWhoseDownvoteWasGoneCountsForOrAgainstNobody(string $voteOutcome, string $decision): void
+    {
+        $id         = $this->waitingDispute($voteOutcome);
+        $decisionId = $this->decide($id, $decision, 'Reason.');
+        $this->takeDownvoteBack();
+
+        self::assertTrue((new DisputeResolver())->carryOut($decisionId));
+
+        self::assertSame('gone', $this->decisionRow($id)->downvote_result);
+        self::assertSame(0, DisputeRepository::countUpheldSince($this->page, '2000-01-01 00:00:00'));
+        self::assertSame([], DisputeRepository::listResolvedForPages([$this->page]));
+    }
+
+    public function testADisputeAboutADownvoteThatWasThereCountsAsBefore(): void
+    {
+        $rejected = $this->waitingDispute('failed');
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($rejected, 'rejected')));
+        self::assertSame(1, DisputeRepository::countUpheldSince($this->page, '2000-01-01 00:00:00'));
+
+        $accepted = $this->waitingDispute('passed');
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($accepted, 'accepted')));
+        $this->oldResult('rejected'); // From before staff confirmed results: no decision row.
+
+        self::assertSame(2, DisputeRepository::countUpheldSince($this->page, '2000-01-01 00:00:00'));
+        $statuses = array_column(DisputeRepository::listResolvedForPages([$this->page])[$this->page] ?? [], 'status');
+        sort($statuses);
+        self::assertSame(['accepted', 'rejected', 'rejected'], $statuses);
+    }
+
+    /** The member's row is used again, so the finished dispute is about the same vote id. */
+    public function testADownvoteGivenAgainAfterItWasGoneCanBeDisputedAgain(): void
+    {
+        $id         = $this->waitingDispute('passed');
+        $decisionId = $this->decide($id, 'accepted');
+        self::assertSame([$this->voteId => true], DisputeRepository::getDisputedVoteIds([$this->voteId]), 'cached as disputed');
+        $this->takeDownvoteBack();
+        self::assertTrue((new DisputeResolver())->carryOut($decisionId));
+        $GLOBALS['wpdb']->query('UPDATE `' . TableRegistry::votes() . "` SET status = 1 WHERE id = {$this->voteId}");
+
+        self::assertSame([], DisputeRepository::getDisputedVoteIds([$this->voteId]), 'the choice is offered again');
+        $again = DisputeRepository::createDispute([
+            'vote_id' => $this->voteId, 'page_id' => $this->page, 'reporter_id' => self::OWNER, 'voter_id' => self::VOTER,
+            'reason' => 'The same downvote, given again', 'evidence_url' => '', 'status' => 'reviewing',
+        ]);
+        self::assertNotNull($again['id'], (string) $again['db_error']);
+        self::assertSame([$this->voteId => true], DisputeRepository::getDisputedVoteIds([$this->voteId]));
+
+        self::assertSame(
+            [[$id, true]],
+            array_map(static fn (array $other): array => [$other['id'], $other['downvote_gone']], DisputeAdminRepository::listOtherDisputesOnVote($this->voteId, $again['id'])),
+            'staff see what happened to the first one'
+        );
+    }
+
+    public function testARemovedDownvoteStaysDisputed(): void
+    {
+        $id = $this->waitingDispute('passed');
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($id, 'accepted')));
+
+        self::assertSame([$this->voteId => true], DisputeRepository::getDisputedVoteIds([$this->voteId]));
+        self::assertFalse(DisputeAdminRepository::listOtherDisputesOnVote($this->voteId, 0)[0]['downvote_gone']);
     }
 
     // ── never without a decision ─────────────────────────────────────────
@@ -600,6 +688,12 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
 
     // ── helpers ──────────────────────────────────────────────────────────
 
+    /** The first dispute's label in the owner's profile tab. */
+    private function profileLabel(): string
+    {
+        return (new UserDisputesService())->getDisputes(self::OWNER, self::OWNER)['items'][0]['status_label'];
+    }
+
     private function service(): DisputeDecisionService
     {
         $owners = new class implements PageOwnerResolverInterface {
@@ -765,6 +859,11 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
     private function ageDecision(int $disputeId): void
     {
         $GLOBALS['wpdb']->query('UPDATE `' . DisputeDecisionRepository::decisions_table() . "` SET decided_at = '2026-01-02 00:00:00' WHERE dispute_id = {$disputeId}");
+    }
+
+    private function takeDownvoteBack(): void
+    {
+        $GLOBALS['wpdb']->query('UPDATE `' . TableRegistry::votes() . "` SET status = 0 WHERE id = {$this->voteId}");
     }
 
     private function voteStatus(): int

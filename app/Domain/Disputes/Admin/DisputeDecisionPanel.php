@@ -183,11 +183,12 @@ final class DisputeDecisionPanel
         echo '<h3>' . esc_html__('Other disputes about the same downvote', 'bcc-disputes') . '</h3><ul style="list-style:disc;margin-left:20px;">';
         foreach ($others as $other) {
             printf(
-                '<li><a href="%s">#%d</a> %s (%s)</li>',
+                '<li><a href="%s">#%d</a> %s (%s)%s</li>',
                 esc_url(add_query_arg(['page' => 'bcc-disputes', 'dispute_id' => $other['id']], admin_url('admin.php'))),
                 (int) $other['id'],
                 esc_html(DisputeAdmin::statusLabel($other['status'])),
-                esc_html($other['resolved_at'] ?? $other['created_at'])
+                esc_html($other['resolved_at'] ?? $other['created_at']),
+                $other['downvote_gone'] ? esc_html__(', the downvote was already gone', 'bcc-disputes') : ''
             );
         }
         echo '</ul>';

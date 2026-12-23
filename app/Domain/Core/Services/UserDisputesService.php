@@ -31,6 +31,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) {
@@ -55,6 +56,8 @@ final class UserDisputesService
      *   - rejected          → resolved  · "REJECTED"    (downvote upheld)
      *   - timeout_no_quorum → resolved  · "NOT DECIDED" (no penalty)
      *   - dismissed         → dismissed · "DISMISSED"
+     * A finished dispute whose downvote was already gone reads "CLOSED":
+     * nothing was left to accept or reject.
      * Unknown values fall back to "open" so a row never renders empty.
      *
      * @var array<string, array{status: 'open'|'resolved'|'dismissed', label: string}>
@@ -130,10 +133,11 @@ final class UserDisputesService
 
         $rows = DisputeRepository::getByReporterPaginated($userId, $perPage, $offset, null, $hiddenPageIds);
 
+        $gone  = DisputeDecisionRepository::downvoteGoneAmong($rows);
         $items = [];
         $now   = time();
         foreach ($rows as $row) {
-            $items[] = self::shapeDispute($row, $now);
+            $items[] = self::shapeDispute($row, isset($gone[$row->id]), $now);
         }
 
         return [
@@ -159,7 +163,7 @@ final class UserDisputesService
      *   posted_at_label: string
      * }
      */
-    private static function shapeDispute(DisputeDetailDTO $row, int $now): array
+    private static function shapeDispute(DisputeDetailDTO $row, bool $downvoteGone, int $now): array
     {
         $mapped = self::STATUS_MAP[$row->status] ?? self::STATUS_MAP[DisputeStatus::REVIEWING];
 
@@ -168,7 +172,7 @@ final class UserDisputesService
         return [
             'id'              => $row->id,
             'status'          => $mapped['status'],
-            'status_label'    => $mapped['label'],
+            'status_label'    => $downvoteGone ? 'CLOSED' : $mapped['label'],
             'subject'         => $subjectTitle !== '' ? $subjectTitle : 'Page removed',
             'body'            => $row->reason,
             // Disputes are always page-scoped (they contest a vote on a

@@ -38,6 +38,8 @@ namespace BCC\Trust\Disputes\Services;
 
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Rank\Repositories\PollRepository;
 use BCC\Trust\Rank\Services\PollService;
@@ -57,6 +59,7 @@ if (!defined('ABSPATH')) {
  *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool},
  *     awaiting_staff?: bool,
  *     outcome?: string|null,
+ *     downvote_gone?: bool,
  *     closed_at?: string|null,
  *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}
  * }
@@ -409,11 +412,11 @@ class DisputeVoteService
     /**
      * What a closed vote shows. The dispute's own status in the database
      * decides, never the poll's outcome and never the cached dispute: until
-     * a staff decision is carried out, and also when the status could not be
+     * a staff decision is carried out, and also when the state could not be
      * read, neither a result nor the counts are sent.
      *
      * @param array{closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}} $state
-     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
+     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
      */
     private function closedVoteView(int $disputeId, array $state): array
     {
@@ -421,6 +424,7 @@ class DisputeVoteService
 
         try {
             $status = $this->currentStatusOrFail($disputeId);
+            $gone   = isset(self::DECISION_TO_VIEW[$status ?? '']) && $this->downvoteWasGone($disputeId);
         } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
             return $view; // Logged by the read.
         }
@@ -430,6 +434,7 @@ class DisputeVoteService
 
         $view['outcome'] = self::DECISION_TO_VIEW[$status ?? ''] ?? null;
         if ($view['outcome'] !== null) {
+            $view['downvote_gone'] = $gone;
             $tally         = $state['tally'] ?? ['counted_voters' => 0, 'weight_for' => 0.0, 'weight_against' => 0.0];
             $view['tally'] = [
                 'counted_voters' => $tally['counted_voters'],
@@ -545,6 +550,16 @@ class DisputeVoteService
     protected function currentStatusOrFail(int $disputeId): ?string
     {
         return DisputeRepository::currentStatusOrFail($disputeId);
+    }
+
+    /**
+     * Had the writer already taken the downvote back or changed it?
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    protected function downvoteWasGone(int $disputeId): bool
+    {
+        return DisputeDecisionRepository::findForDispute($disputeId)?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE;
     }
 
     protected function moveToAwaitingStaff(int $disputeId): bool
