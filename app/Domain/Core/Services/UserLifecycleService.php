@@ -307,6 +307,11 @@ class UserLifecycleService
 
     public function onUserDelete(int $userId): void
     {
+        // Before anything else goes: from here on nobody can take the
+        // member's handles. A list that can't be written doesn't stop the
+        // deletion; it is logged.
+        GoneHandles::remember($userId);
+
         $plugin = Plugin::instance();
 
         // Capture the public handle while usermeta still exists — the
