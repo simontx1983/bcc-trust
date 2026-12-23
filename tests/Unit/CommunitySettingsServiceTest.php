@@ -281,6 +281,66 @@ final class CommunitySettingsServiceTest extends TestCase
         self::assertSame(self::NOT_FOUND, self::edit(['privacy' => 'closed']), 'there is no way back');
     }
 
+    /** Two staff at once: the answer shows the community as it is now, not as it was before the lock. */
+    public function testTheAnswerKnowsWhatAColleagueDidMeanwhile(): void
+    {
+        World::$onWrite = static fn () => World::$groups[self::GROUP]['privacy'] = 1;
+        $result         = self::edit(['name' => 'New name']);
+        self::assertSame(['closed', ['secret']], [$result['settings']['privacy'], array_column($result['settings']['privacy_options'], 'value')]);
+        self::assertSame([['name'], false, 0], [$result['changed'], $result['now_hidden'], $result['open_requests_left']]);
+    }
+
+    /** @return array<string, array{array<string, mixed>, list<string>}> */
+    public static function editsOfAHiddenCommunity(): array
+    {
+        return [
+            'a new name'           => [['name' => 'New name'], ['name']],
+            'the name it had'      => [['name' => 'Old name'], []],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @param list<string>         $changed
+     */
+    #[DataProvider('editsOfAHiddenCommunity')]
+    public function testACommunityAColleagueMadeSecretIsNotShown(array $input, array $changed): void
+    {
+        World::$requests[self::GROUP] = 3;
+        World::$onWrite               = static fn () => World::$groups[self::GROUP]['privacy'] = 2;
+        self::assertSame(
+            ['group_id' => 40, 'changed' => $changed, 'settings' => null, 'now_hidden' => true, 'open_requests_left' => null, 'audit_degraded' => false],
+            self::edit($input)
+        );
+    }
+
+    public function testAPrivacyThatCannotBeReadAfterwardsHidesTheText(): void
+    {
+        World::$fails = ['privacyForGroup'];
+        $result       = self::edit(['name' => 'New name', 'privacy' => 'closed']);
+        self::assertSame([['name', 'privacy'], null, true, null], [$result['changed'], $result['settings'], $result['now_hidden'], $result['open_requests_left']]);
+    }
+
+    /** The door refuses "closed" for a community that is secret by now. To staff it is a missing one. */
+    public function testARefusalDoesNotShowThatACommunityIsSecretByNow(): void
+    {
+        World::$answer  = ['outcome' => 'refused', 'reason' => 'privacy_cannot_open'];
+        World::$onWrite = static fn () => World::$groups[self::GROUP]['privacy'] = 2;
+        self::assertSame(self::NOT_FOUND, self::edit(['privacy' => 'closed']));
+    }
+
+    /** B's form is older than A's edit. Sending only the description must not bring the old name back. */
+    public function testAFieldThatIsNotSentKeepsAColleaguesEdit(): void
+    {
+        World::$admins = [self::ADMIN, 2];
+        self::assertSame('Old name', (new Service())->settings(2, self::GROUP)['name'] ?? null);
+        self::edit(['name' => 'Clean name']);
+        self::edit(['description' => 'New text'], 2);
+
+        self::assertSame(['Clean name', 'New text'], [World::$groups[self::GROUP]['name'], World::$groups[self::GROUP]['text']]);
+        self::assertSame(['description' => 'New text'], World::$doors[1][2], 'the door is not even given the name');
+    }
+
     public function testRequestsThatCannotBeCountedAfterwardsAreUnknown(): void
     {
         World::$fails = ['countPendingMembers#2'];
@@ -363,11 +423,13 @@ final class CommunitySettingsServiceTest extends TestCase
         ]], World::$audits);
     }
 
-    public function testAConflictIsNotASuccess(): void
+    /** bcc-core's two doors don't answer "conflict" today. If they ever do, it is not a success. */
+    public function testAnAnswerThatIsNotExpectedIsNotASuccess(): void
     {
         World::$answer = ['outcome' => 'conflict'];
-        self::assertSame(['bcc_conflict', 'changed_meanwhile'], [self::edit(['name' => 'New name'])['error'] ?? null, self::edit(['name' => 'New name'])['data']['reason'] ?? null]);
-        self::assertSame('bcc_conflict', (new Service())->removeCover(self::ADMIN, self::GROUP)['error'] ?? null);
+        foreach ([self::edit(['name' => 'New name']), (new Service())->removeCover(self::ADMIN, self::GROUP)] as $result) {
+            self::assertSame(['bcc_unavailable', 'unconfirmed'], [$result['error'] ?? null, $result['data']['reason'] ?? null]);
+        }
     }
 
     public function testAMissingRecordIsSaid(): void

@@ -29,7 +29,7 @@ namespace {
         public static array $doors = [];
         /** @var array<string, mixed>|null the door's answer; null = it writes */
         public static ?array $answer = null;
-        /** Runs while the door writes: what somebody else did at that moment. */
+        /** Runs before the door writes: what somebody else did while this edit waited for the lock. */
         public static ?\Closure $onWrite = null;
         /** @var list<array{string, int|null, array<string, mixed>, string|null, int|null}> */
         public static array $audits = [];
@@ -118,6 +118,19 @@ namespace BCC\Core\Repositories {
                 throw new \LogicException($status);
             }
             return \SettingsWorld::fails('countPendingMembers') ? null : (\SettingsWorld::$requests[$groupId] ?? 0);
+        }
+    }
+
+    /** Past every cache, unlike the resolver below. */
+    final class PeepSoGroupPrivacy
+    {
+        public const OPEN   = 0;
+        public const CLOSED = 1;
+        public const SECRET = 2;
+
+        public static function privacyForGroup(int $groupId): ?int
+        {
+            return \SettingsWorld::fails('privacyForGroup') ? null : (\SettingsWorld::$groups[$groupId]['privacy'] ?? null);
         }
     }
 

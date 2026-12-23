@@ -72,7 +72,11 @@ final class CommunitySettingsService
     /** Audit actions. Each fits VARCHAR(50). */
     public const AUDIT_EDITED        = 'admin_community_edited';
     public const AUDIT_COVER_REMOVED = 'admin_community_cover_removed';
-    /** The write began, and could not be confirmed. Part of it may be stored. */
+    /**
+     * bcc-core could not confirm the change. That is all it says: the community
+     * may have been busy, so that nothing was written, or part or all of the
+     * change may be stored. `changed` lists what was seen to be stored.
+     */
     public const AUDIT_EDIT_UNCONFIRMED  = 'admin_community_edit_unconfirmed';
     public const AUDIT_COVER_UNCONFIRMED = 'admin_community_cover_unconfirmed';
 
@@ -140,11 +144,15 @@ final class CommunitySettingsService
 
     /**
      * Change what is sent, and only that. `$input` is the request's raw value
-     * per field; null = not sent. The address never changes.
+     * per field; null = not sent. The address never changes. For one field the
+     * last edit wins: a form that also sends what the person did not touch
+     * puts an old text back.
      *
-     * After a change to secret the community is hidden from staff: no
-     * settings, `now_hidden` true. A request to join that landed at that
-     * moment waits for the community's owner, and is counted.
+     * A community that is secret afterwards, or whose privacy can't be read,
+     * is hidden from staff: no settings, `now_hidden` true. That can also be a
+     * colleague's change of the same moment. After a change to secret, a
+     * request to join that landed at that moment waits for the community's
+     * owner, and is counted.
      *
      * @param array{name?: mixed, description?: mixed, privacy?: mixed} $input
      * @return Edited|SettingsError
@@ -202,9 +210,12 @@ final class CommunitySettingsService
 
         ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed] = PeepSoGroupWriter::updatePlainGroup($groupId, $changes);
         if ($outcome === PeepSoGroupWriter::OUTCOME_REFUSED) {
-            return $reason === PeepSoGroupWriter::REASON_PRIVACY_CANNOT_OPEN
-                ? self::privacyRefusal('privacy_cannot_open')
-                : self::refused($reason);
+            return match (true) {
+                $reason !== PeepSoGroupWriter::REASON_PRIVACY_CANNOT_OPEN => self::refused($reason),
+                // A colleague made it stricter meanwhile; if secret, it is out of reach.
+                PeepSoPrivacy::fromGroupPostId($groupId) === PeepSoPrivacy::Secret => self::notFound(),
+                default => self::privacyRefusal('privacy_cannot_open'),
+            };
         }
 
         $meta = ['group_id' => $groupId, 'changed' => $changed];
@@ -212,11 +223,11 @@ final class CommunitySettingsService
             $meta += ['privacy_from' => $context->privacy->value, 'privacy_to' => $privacy->value];
         }
         if (!in_array($outcome, [PeepSoGroupWriter::OUTCOME_DONE, PeepSoGroupWriter::UNCHANGED], true)) {
-            // Not certain what is stored, so the shared pages go too.
+            // Something may be stored, so the shared feed goes too.
             Plugin::instance()->feedRankingService()->forgetHotFeed();
             self::audit(self::AUDIT_EDIT_UNCONFIRMED, $groupId, $meta + ['requested' => array_keys($changes)], $actorId);
 
-            return self::unconfirmed($outcome, $changed);
+            return self::unconfirmed($changed);
         }
 
         $audited = true;
@@ -226,14 +237,21 @@ final class CommunitySettingsService
             Plugin::instance()->feedRankingService()->forgetHotFeed();
             $audited = self::audit(self::AUDIT_EDITED, $groupId, $meta, $actorId);
         }
-        $hidden = $privacy === PeepSoPrivacy::Secret;
+        // Not $context, nor what was sent: a colleague may have made the
+        // community stricter while this edit waited for its turn.
+        $now    = PeepSoPrivacy::fromGroupPostId($groupId);
+        $hidden = $now === PeepSoPrivacy::Secret;
 
         return [
             'group_id'           => $groupId,
             'changed'            => $changed,
-            'settings'           => $hidden ? null : $this->read($groupId, $privacy ?? $context->privacy),
+            'settings'           => $hidden ? null : $this->read($groupId, $now),
             'now_hidden'         => $hidden,
-            'open_requests_left' => $hidden ? PeepSoGroupRepository::countPendingMembers($groupId, PeepSoGroupRepository::PENDING_REQUEST) : 0,
+            'open_requests_left' => match (true) {
+                !$hidden                           => 0,
+                $privacy === PeepSoPrivacy::Secret => PeepSoGroupRepository::countPendingMembers($groupId, PeepSoGroupRepository::PENDING_REQUEST),
+                default                            => null, // hidden by somebody else: not counted
+            },
             'audit_degraded'     => !$audited,
         ];
     }
@@ -264,7 +282,7 @@ final class CommunitySettingsService
         if ($outcome !== PeepSoGroupWriter::OUTCOME_DONE) {
             self::audit(self::AUDIT_COVER_UNCONFIRMED, $groupId, ['group_id' => $groupId], $actorId);
 
-            return self::unconfirmed($outcome, []);
+            return self::unconfirmed([]);
         }
 
         return ['group_id' => $groupId, 'removed' => true, 'audit_degraded' => !self::audit(self::AUDIT_COVER_REMOVED, $groupId, ['group_id' => $groupId], $actorId)];
@@ -373,6 +391,11 @@ final class CommunitySettingsService
     /**
      * Who, which community, what, and the old and new privacy. Never a text.
      *
+     * ⚠ `privacy_from` was read before the community's lock. When two staff
+     * change the privacy at the same moment it can be out of date: only
+     * bcc-core's door sees the true old value, and it doesn't return it yet.
+     * Whether this edit changed the privacy at all is in `changed`.
+     *
      * @param array<string, mixed> $meta
      * @return bool false = the audit row could not be written; the change stands and says so
      */
@@ -422,11 +445,9 @@ final class CommunitySettingsService
      * @param list<string> $changed what was seen to be stored all the same
      * @return SettingsError
      */
-    private static function unconfirmed(string $outcome, array $changed): array
+    private static function unconfirmed(array $changed): array
     {
-        return $outcome === PeepSoGroupWriter::OUTCOME_CONFLICT
-            ? ['error' => 'bcc_conflict', 'message' => 'This community changed at the same moment. Reload it, then try again.', 'data' => ['reason' => 'changed_meanwhile']]
-            : ['error' => 'bcc_unavailable', 'message' => "We couldn't confirm the change. Reload to see what was saved, then try again.", 'data' => ['reason' => 'unconfirmed', 'changed' => $changed]];
+        return ['error' => 'bcc_unavailable', 'message' => "We couldn't confirm the change. Reload to see what was saved, then try again.", 'data' => ['reason' => 'unconfirmed', 'changed' => $changed]];
     }
 
     /** @return SettingsError */
