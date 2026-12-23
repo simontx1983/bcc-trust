@@ -30,6 +30,7 @@ namespace {
             public int|string $post_author = 0;
             public int|string $post_parent = 0;
             public string $post_content = '';
+            public string $post_excerpt = '';
         }
     }
 

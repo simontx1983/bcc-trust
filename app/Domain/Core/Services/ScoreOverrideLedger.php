@@ -18,6 +18,11 @@
  *
  * ⚠ Undo is possible only for the last MAX_ENTRIES overrides per user.
  *
+ * ⚠ A stored value that cannot be read is never replaced: push() refuses, so
+ * the admin hears that the override cannot be undone and the value stays for
+ * someone to look at. Until it is repaired or removed, no further override of
+ * that member can be undone.
+ *
  * @package BCC\Trust\Core\Services
  */
 
@@ -41,7 +46,8 @@ class ScoreOverrideLedger
     public const MAX_ENTRIES = 20;
 
     /**
-     * Record an override. Returns the entry id, or '' when the write failed
+     * Record an override. Returns the entry id, or '' when it was not recorded:
+     * the write failed, or the member's stored ledger exists but cannot be read
      * (the caller must then tell the admin that this override is NOT undoable).
      *
      * @param array<int, array{delta: float, prev_pin: array{admin_id: int, granted_at: string}|null}> $pages
@@ -52,7 +58,13 @@ class ScoreOverrideLedger
             return '';
         }
         $entries = $this->entries($userId);
-        $id      = bin2hex(random_bytes(8));
+        if ($entries === null) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] score override not recorded: the stored undo ledger cannot be read and was left as it is', [
+                'user_id' => $userId,
+            ]);
+            return '';
+        }
+        $id = bin2hex(random_bytes(8));
 
         $stored = [];
         foreach ($pages as $pageId => $page) {
@@ -80,7 +92,7 @@ class ScoreOverrideLedger
      */
     public function latestUndoable(int $userId): ?array
     {
-        $entries = $this->entries($userId);
+        $entries = $this->entries($userId) ?? [];
         for ($i = count($entries) - 1; $i >= 0; $i--) {
             if (!$entries[$i]['undone']) {
                 return $entries[$i];
@@ -92,7 +104,7 @@ class ScoreOverrideLedger
     /** Mark an entry undone. False when it is missing or already undone. */
     public function markUndone(int $userId, string $id): bool
     {
-        $entries = $this->entries($userId);
+        $entries = $this->entries($userId) ?? [];
         foreach ($entries as $i => $entry) {
             if ($entry['id'] === $id) {
                 if ($entry['undone']) {
@@ -106,18 +118,24 @@ class ScoreOverrideLedger
     }
 
     /**
-     * @return list<array<string, mixed>>
-     * @phpstan-return list<LedgerEntry>
+     * The stored entries: [] when nothing is stored, null when something is
+     * stored but is not a ledger.
+     *
+     * @return list<array<string, mixed>>|null
+     * @phpstan-return list<LedgerEntry>|null
      */
-    private function entries(int $userId): array
+    private function entries(int $userId): ?array
     {
         if ($userId <= 0) {
             return [];
         }
         $raw = $this->readMeta($userId);
-        $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+        if ($raw === '') {
+            return []; // what get_user_meta() answers for a key that is not there
+        }
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
         if (!is_array($decoded)) {
-            return [];
+            return null;
         }
         $out = [];
         foreach ($decoded as $e) {
@@ -147,11 +165,22 @@ class ScoreOverrideLedger
         return $out;
     }
 
-    /** @param list<array<string, mixed>> $entries */
+    /**
+     * True only when the value read back is the value written. The write's own
+     * answer is not enough: it says the row changed, not that it holds this
+     * JSON (and it is false for an unchanged value).
+     *
+     * @param list<array<string, mixed>> $entries
+     */
     private function write(int $userId, array $entries): bool
     {
-        $json = (string) wp_json_encode($entries);
-        return $this->writeMeta($userId, $json) || $this->readMeta($userId) === $json;
+        $json = wp_json_encode($entries);
+        if (!is_string($json)) {
+            return false;
+        }
+        $this->writeMeta($userId, $json);
+
+        return $this->readMeta($userId) === $json;
     }
 
     // ── collaborator hooks (unit seam) ─────────────────────────────────
@@ -163,6 +192,8 @@ class ScoreOverrideLedger
 
     protected function writeMeta(int $userId, string $json): bool
     {
-        return update_user_meta($userId, self::META, $json) !== false;
+        // wp_slash(): update_user_meta() unslashes what it is given, and JSON
+        // writes a quote, a line break, a backslash and an accent with one.
+        return update_user_meta($userId, self::META, wp_slash($json)) !== false;
     }
 }

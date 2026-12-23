@@ -10,14 +10,16 @@
  *   - a comment's picture (`CommentRepository::MEDIA_META_KEY`, a JSON blob);
  *   - an operator profile's logo (`bcc_operator_profiles.logo_attachment_id`);
  *   - the text of any post or comment that spells the file's name (a picture
- *     pasted into a body by its address).
+ *     pasted into a body or an excerpt by its address). Every status counts: a
+ *     draft and a trashed post can come back.
  *
  * Callers remove the pointer of the item being deleted BEFORE asking, so a pointer
- * that is still there belongs to something that stays.
+ * that is still there belongs to something that stays. The text of a post cannot be
+ * removed first, so the post that is being deleted is named instead.
  *
  * FAIL CLOSED: a read that failed answers null, and the caller treats null as
  * "in use": a file kept by mistake is recoverable, a file deleted by mistake is
- * not. Every query is bounded (LIMIT 1).
+ * not. Every query is bounded.
  *
  * @package BCC\Trust\Core\Repositories
  */
@@ -36,8 +38,9 @@ final class AttachmentUsageRepository
      * True when something else still uses the picture, false when nothing does, null when it could not be read.
      *
      * @param string $fileStem the stored file's name without its extension; empty = skip the text check (never: the caller refuses an empty stem)
+     * @param int    $exceptPostId a post whose own text does not count, because it is being deleted; 0 = none
      */
-    public function isUsed(int $attachmentId, string $fileStem): ?bool
+    public function isUsed(int $attachmentId, string $fileStem, int $exceptPostId = 0): ?bool
     {
         if ($attachmentId <= 0 || $fileStem === '') {
             return null;
@@ -64,9 +67,16 @@ final class AttachmentUsageRepository
         );
 
         // The text of a post or comment that spells the file's name.
+        $named     = '%' . $wpdb->esc_like($fileStem) . '%';
         $queries[] = $wpdb->prepare(
-            "SELECT ID FROM {$posts} WHERE post_type NOT IN ('attachment', 'revision') AND post_content LIKE %s LIMIT 1",
-            '%' . $wpdb->esc_like($fileStem) . '%'
+            "SELECT ID FROM {$posts}
+              WHERE post_type NOT IN ('attachment', 'revision')
+                AND ID <> %d
+                AND (post_content LIKE %s OR post_excerpt LIKE %s)
+              LIMIT 1",
+            $exceptPostId,
+            $named,
+            $named
         );
 
         // An operator profile's logo. (No table-exists probe: a missing table makes the read fail, and a failed read keeps the picture.)
@@ -79,7 +89,7 @@ final class AttachmentUsageRepository
         foreach ($queries as $sql) {
             $wpdb->last_error = '';
             $found = $wpdb->get_var($sql);
-            if (self::lastError($wpdb) !== '') {
+            if (self::lastError() !== '') {
                 return null;
             }
             if ($found !== null && $found !== '') {
@@ -90,9 +100,47 @@ final class AttachmentUsageRepository
         return false;
     }
 
-    /** Read apart from the reset above, so the answer is what the query left behind. */
-    private static function lastError(\wpdb $db): string
+    /**
+     * The member's own uploads with these names (the stored name without extension or size, which WordPress keeps
+     * as the attachment's slug). One indexed read for all of them.
+     *
+     * @param list<string> $names
+     * @return list<int>|null null when it could not be read
+     */
+    public function ownUploadIds(int $ownerId, array $names): ?array
     {
-        return (string) $db->last_error;
+        if ($ownerId <= 0) {
+            return null;
+        }
+        if ($names === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $marks = implode(', ', array_fill(0, count($names), '%s'));
+
+        $wpdb->last_error = '';
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID FROM {$wpdb->posts}
+              WHERE post_name IN ({$marks})
+                AND post_type = 'attachment'
+                AND post_author = %d
+              ORDER BY ID ASC
+              LIMIT %d",
+            ...[...$names, $ownerId, count($names)]
+        ));
+        if (!is_array($rows) || self::lastError() !== '') {
+            return null;
+        }
+
+        return array_values(array_map(static fn (object $row): int => (int) ($row->ID ?? 0), $rows));
+    }
+
+    /** Read apart from the reset above, so the answer is what the query left behind. */
+    private static function lastError(): string
+    {
+        global $wpdb;
+
+        return (string) $wpdb->last_error;
     }
 }

@@ -389,7 +389,17 @@ final class PasswordAuthController
         }
     }
 
-    /** isPendingEmailSignup(), registered more than ABANDONED_SIGNUP_SECONDS ago (F-285). */
+    /**
+     * May the clean-up delete this account (F-285)? Only a sign-up that was
+     * never finished, more than ABANDONED_SIGNUP_SECONDS old:
+     *   - it still carries the sign-up marker (META_WELCOME_DUE). Only the
+     *     creation of an account writes it, and it goes for good when the
+     *     address is confirmed or changed. An account without it, whatever
+     *     its email state, is not a sign-up in progress and stays;
+     *   - isPendingEmailSignup(): no other way in;
+     *   - it may not manage the site. Deletion is permanent, so this holds
+     *     whatever the account's records say.
+     */
     private static function isAbandonedEmailSignup(int $userId): bool
     {
         $user = get_userdata($userId);
@@ -401,7 +411,9 @@ final class PasswordAuthController
         if ($registered === false || $registered > time() - self::ABANDONED_SIGNUP_SECONDS) {
             return false;
         }
-        return self::isPendingEmailSignup($userId);
+        return (string) get_user_meta($userId, AuthSupport::META_WELCOME_DUE, true) === '1'
+            && self::isPendingEmailSignup($userId)
+            && !BearerAuth::userIsAdmin($userId);
     }
 
     /**
@@ -409,7 +421,8 @@ final class PasswordAuthController
      * its current handle or its u_<handle> login — or this email, so the
      * sign-up in progress can take them. Hard delete (user-approved): the
      * account never signed in, so nothing references it. Audited by user id
-     * only. A live account is never touched; the 409 below still applies.
+     * only. Any other account is never touched (isAbandonedEmailSignup());
+     * the 409 below still applies.
      */
     private static function reclaimAbandonedSignups(string $handle, string $email): void
     {

@@ -25,9 +25,8 @@ use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
-use BCC\Trust\Core\REST\AccountCredentialCheck;
 use BCC\Trust\Core\Security\AuditLogger;
-use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Support\AdminPasswordCheck;
 use BCC\Trust\Onchain\OnchainPlugin;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\HallRepository;
@@ -50,6 +49,7 @@ if (!defined('ABSPATH')) {
  *   member_count: int,
  *   editable: array{name: bool, description: bool, topic_label: bool},
  *   archived: bool,
+ *   owner: array{state: 'ok'|'none'|'unknown', user: array{user_id: int, handle: string, display_name: string, avatar_url: string|null}|null},
  *   can_archive: array{allowed: bool, reason_code: 'already_archived'|'not_published'|'chain_active'|'chain_unknown'|'unavailable'|null},
  *   links: array{self: string}
  * }
@@ -64,10 +64,6 @@ final class AdminHallsService
 
     /** The list's `status` filter. */
     public const STATUSES = ['active', 'archived'];
-
-    /** Archive's password re-check: attempts per admin per window (the validator step-up's numbers). */
-    public const PASSWORD_LIMIT  = 10;
-    public const PASSWORD_WINDOW = 900;
 
     /** The one status a live Hall has. */
     private const PUBLISHED = 'publish';
@@ -305,7 +301,7 @@ final class AdminHallsService
      *   4. the admin's current password (`current_password`), as the
      *      validator step-up checks it: 403 `bcc_step_up_failed` (an account
      *      with no password, none sent, or a wrong one), 429 past
-     *      PASSWORD_LIMIT attempts in PASSWORD_WINDOW;
+     *      AdminPasswordCheck's limit;
      *   5. the write, read back before it is reported.
      *
      * @param \WP_REST_Request<array<string, mixed>> $request carries `current_password`
@@ -324,7 +320,7 @@ final class AdminHallsService
             return self::conflict('not_published', 'Only a published Hall can be archived.');
         }
 
-        $refused = self::chainRefusal($groupId, $current['kind']) ?? self::passwordRefusal($request, $adminId);
+        $refused = self::chainRefusal($groupId, $current['kind']) ?? AdminPasswordCheck::refusal($request, $adminId, 'hall_archive_password', 'Confirm with your current password to archive a Hall.');
         if ($refused !== null) {
             return $refused;
         }
@@ -419,46 +415,6 @@ final class AdminHallsService
         }
         if ((int) $chain->is_active !== 0) {
             return self::conflict('chain_active', 'A chain Hall can be archived only once its chain is retired.');
-        }
-
-        return null;
-    }
-
-    /**
-     * The admin's current password, re-asked before an archive. Same checks,
-     * in the same order, as the validator step-up's password leg: an account
-     * known to have a password and a non-empty `current_password`, then the
-     * per-admin rate limit, then the password itself.
-     *
-     * @param \WP_REST_Request<array<string, mixed>> $request
-     * @return AdminError|null
-     */
-    private static function passwordRefusal(\WP_REST_Request $request, int $adminId): ?array
-    {
-        $refused = [
-            'error'   => 'bcc_step_up_failed',
-            'message' => 'Confirm with your current password to archive a Hall.',
-            'data'    => ['reason' => 'password'],
-        ];
-
-        $password = $request->get_param('current_password');
-        if (AccountRecoveryService::hasPassword($adminId) !== true || !is_string($password) || $password === '') {
-            return $refused;
-        }
-
-        $key = 'hall_archive_password:' . $adminId;
-        if (!RateLimiter::allowByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW)) {
-            return [
-                'error'   => 'bcc_rate_limited',
-                'message' => 'Too many attempts. Try again later.',
-                'data'    => ['retry_after' => max(1, RateLimiter::retryAfterByKey($key, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW))],
-            ];
-        }
-
-        // 'verify' / 'password': AccountCredentialCheck::PURPOSE_VERIFY and
-        // BY_PASSWORD, spelled as ValidatorStepUpService spells them.
-        if (AccountCredentialCheck::confirm($request, $adminId, 'verify') !== 'password') {
-            return $refused;
         }
 
         return null;
@@ -609,9 +565,10 @@ final class AdminHallsService
 
     /**
      * The admin view of each Hall, in the order given, in any post status.
-     * Four bounded reads for the whole list; a Hall that no longer exists is
-     * left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
-     * then only the description is editable. Null when the status read
+     * Seven bounded reads for the whole list, three of them for the owners;
+     * a Hall that no longer exists is left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
+     * then only the description is editable; an owner that could not be read
+     * is `unknown`, never `none`. Null when the status read
      * cannot be verified: `archived` is never a guess.
      *
      * @param list<int> $groupIds
@@ -633,6 +590,8 @@ final class AdminHallsService
         $chains = ChainRepository::resolveSlugsForGroups($groupIds);
         $active = array_flip(array_map(static fn (object $c): string => (string) $c->slug, ChainRepository::getActive()));
 
+        $owners = self::owners($groupIds);
+
         $out = [];
         foreach ($groupIds as $id) {
             $row    = $rows[$id] ?? null;
@@ -653,9 +612,41 @@ final class AdminHallsService
                 'member_count' => (int) $row->member_count,
                 'editable'     => self::editable($kind),
                 'archived'     => $status === HallRepository::STATUS_ARCHIVED,
+                'owner'        => $owners[$id] ?? ['state' => 'unknown', 'user' => null],
                 'can_archive'  => self::canArchive($status, $facts !== null, $kind, $chain === null ? null : isset($active[$chain])),
                 'links'        => ['self' => '/communities/' . $row->post_name],
             ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Who owns each Hall, by PeepSo's owner pointer: `ok` with the member,
+     * `none` when that account does not exist (staff can appoint an owner:
+     * {@see CommunityOwnerAppointmentService}). A Hall missing from the
+     * answer could not be read.
+     *
+     * @param list<int> $groupIds
+     * @return array<int, array{state: 'ok'|'none', user: array{user_id: int, handle: string, display_name: string, avatar_url: string|null}|null}>
+     */
+    private static function owners(array $groupIds): array
+    {
+        $out = [];
+        foreach (array_chunk($groupIds, PeepSoGroupRepository::OWNERS_BATCH_MAX) as $chunk) {
+            $owners = PeepSoGroupRepository::ownersOrUnknown($chunk) ?? [];
+            try {
+                $users = AdminValidatorReadService::users(array_values(array_filter(array_column($owners, 'owner_id'))));
+            } catch (RepositoryReadFailure) {
+                $users = [];
+            }
+            foreach ($owners as $id => $owner) {
+                if ($owner['owner_id'] === null) {
+                    $out[$id] = ['state' => 'none', 'user' => null];
+                } elseif (isset($users[$owner['owner_id']])) {
+                    $out[$id] = ['state' => 'ok', 'user' => $users[$owner['owner_id']]];
+                }
+            }
         }
 
         return $out;
