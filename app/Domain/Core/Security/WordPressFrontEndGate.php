@@ -69,8 +69,8 @@ if (!defined('ABSPATH')) {
  *   7. The app is the only front end. EVERY front-end request is sent to
  *      the app's front page with a 302, whoever asks, administrators
  *      included: pages, posts, archives, the front page, search, feeds,
- *      404s, whatever they are built from. Only robots.txt still reaches
- *      core.
+ *      404s, whatever they are built from. Only robots.txt is still
+ *      core's: the gate has core write it, and the request ends there.
  *      - PeepSo's external-cron GET triggers (`?peepso_process_*`, handled
  *        by PeepSo's own `wp` handler) are redirected like any other
  *        request: no PeepSo job runs from a public URL. PeepSo's jobs run
@@ -220,14 +220,20 @@ final class WordPressFrontEndGate
     /**
      * `wp`, first: a front-end request goes to the app's front page (302,
      * no-cache), or answers a bare 403 if home is this same host, whoever
-     * asks. Only robots.txt is left to core; every GET parameter, PeepSo's
-     * external-cron triggers included, gets the same answer. wp-admin's own
-     * requests are not the front end and pass.
+     * asks. For robots.txt core writes its file (`do_robots`, as core's
+     * template loader fires it) and the request ends. Every GET parameter,
+     * PeepSo's external-cron triggers included, gets the same answer.
+     * wp-admin's own requests are not the front end and pass.
      */
     public static function sendFrontEndToTheApp(): void
     {
-        if (is_admin() || is_robots() || self::isAdminPeepSoAjax()) {
+        if (is_admin() || self::isAdminPeepSoAjax()) {
             return;
+        }
+
+        if (is_robots()) {
+            do_action('do_robots');
+            exit;
         }
 
         $target     = home_url('/');

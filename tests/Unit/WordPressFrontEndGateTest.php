@@ -506,10 +506,9 @@ final class WordPressFrontEndGateTest extends TestCase
     // ── The app is the only front end, for every caller ──────────────────
 
     /** One front-end request at this host by this user (0 = signed out). */
-    private static function frontEndRequest(string $host = 'cms.bcc-origin.test', int $user = 0, bool $robots = false, string $path = '/'): void
+    private static function frontEndRequest(string $host = 'cms.bcc-origin.test', int $user = 0, string $path = '/'): void
     {
         $GLOBALS['__bcc_sig']['current'] = $user;
-        $GLOBALS['__bcc_sig']['robots']  = $robots;
         $_SERVER['HTTP_HOST']            = $host;
         $_SERVER['REQUEST_URI']          = $path;
     }
@@ -566,7 +565,7 @@ final class WordPressFrontEndGateTest extends TestCase
     #[DataProvider('frontEndRequests')]
     public function testEveryFrontEndRequestGoesToTheApp(int $user, string $path, bool $feed): void
     {
-        self::frontEndRequest('cms.bcc-origin.test', $user, false, $path);
+        self::frontEndRequest('cms.bcc-origin.test', $user, $path);
         $GLOBALS['__bcc_sig']['feed']      = $feed;
         $GLOBALS['__bcc_sig']['logged_in'] = $user > 0;
 
@@ -581,14 +580,75 @@ final class WordPressFrontEndGateTest extends TestCase
         self::assertTrue($GLOBALS['__bcc_sig']['nocache'] ?? false, 'no-cache headers on the redirect');
     }
 
-    #[DataProvider('callers')]
-    public function testRobotsTxtIsStillServed(int $user): void
+    /** @return iterable<string, array{0: int, 1: string}> */
+    public static function robotsRequests(): iterable
     {
-        self::frontEndRequest('cms.bcc-origin.test', $user, true, '/robots.txt');
+        foreach (self::callers() as $who => [$user]) {
+            yield $who . ', robots.txt'       => [$user, '/robots.txt'];
+            yield $who . ', with a parameter' => [$user, '/robots.txt?x=1'];
+            yield $who . ', the query form'   => [$user, '/groups/some-group/?robots=1'];
+        }
+    }
 
-        self::fireWp();
+    /**
+     * Core writes robots.txt (`do_robots`) and the request ends there: no
+     * redirect, no status, and no later `wp` handler runs. Fired in a PHP
+     * process of its own, because the gate really exits.
+     */
+    #[DataProvider('robotsRequests')]
+    public function testCoreWritesRobotsTxtAndTheRequestEnds(int $user, string $uri): void
+    {
+        self::assertSame(
+            ['output' => '[do_robots]', 'redirect' => null, 'status' => null],
+            self::wpInItsOwnProcess($user, $uri)
+        );
+    }
 
-        self::assertNothingAnswered();
+    /**
+     * Fires `wp` in a separate PHP process, for a robots.txt request: the
+     * gate's registered callbacks and one later handler at -1, by priority.
+     * Every action the gate fires prints its name.
+     *
+     * @return array{output: string, redirect: mixed, status: mixed}
+     */
+    private static function wpInItsOwnProcess(int $user, string $uri): array
+    {
+        $code = '<?php
+            function do_action(string $hook, ...$args): void { echo "[" . $hook . "]"; }
+            require ' . var_export(dirname(__DIR__) . '/bootstrap.php', true) . ';
+            foreach (["envelope-meta", "account-prehijack", "wp-signin-gate", "wp-front-end"] as $stubs) {
+                require ' . var_export(dirname(__DIR__) . '/Stubs/', true) . ' . $stubs . "-stubs.php";
+            }
+            $GLOBALS["__bcc_sig"] = ["admins" => [1], "current" => ' . $user . ', "ajax" => false, "hooks" => [], "removed" => [], "robots" => true];
+            $_SERVER["HTTP_HOST"]   = "cms.bcc-origin.test";
+            $_SERVER["REQUEST_URI"] = ' . var_export($uri, true) . ';
+            register_shutdown_function(static function (): void {
+                echo "\n" . json_encode([$GLOBALS["__bcc_sig"]["redirect"] ?? null, $GLOBALS["__bcc_sig"]["status"] ?? null]);
+            });
+            ' . '\\' . WordPressFrontEndGate::class . '::register();
+            $handlers = [[static function (): void { echo "[later handler]"; }, -1]];
+            foreach ($GLOBALS["__bcc_sig"]["hooks"] as [$hook, $callback, $priority]) {
+                if ($hook === "wp") {
+                    $handlers[] = [$callback, $priority];
+                }
+            }
+            usort($handlers, static fn(array $a, array $b): int => $a[1] <=> $b[1]);
+            foreach ($handlers as [$handler]) {
+                $handler();
+            }';
+
+        $process = proc_open([PHP_BINARY, '-d', 'display_errors=1'], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        fwrite($pipes[0], $code);
+        fclose($pipes[0]);
+        $lines = explode("\n", (string) stream_get_contents($pipes[1]));
+        stream_get_contents($pipes[2]);
+        proc_close($process);
+
+        $answer = json_decode((string) array_pop($lines), true);
+        self::assertIsArray($answer, implode("\n", $lines));
+
+        return ['output' => implode("\n", $lines), 'redirect' => $answer[0], 'status' => $answer[1]];
     }
 
     /** @return iterable<string, array{0: string}> */
@@ -604,7 +664,7 @@ final class WordPressFrontEndGateTest extends TestCase
     #[DataProvider('wpAdminRequests')]
     public function testWpAdminIsLeftAlone(string $path): void
     {
-        self::frontEndRequest('cms.bcc-origin.test', 1, false, $path);
+        self::frontEndRequest('cms.bcc-origin.test', 1, $path);
         $GLOBALS['__bcc_sig']['is_admin'] = true;
 
         self::fireWp();
@@ -625,7 +685,7 @@ final class WordPressFrontEndGateTest extends TestCase
     #[DataProvider('peepSoAjaxCalls')]
     public function testAnAdministratorsPeepSoAjaxCallReachesPeepSo(string $path): void
     {
-        self::frontEndRequest('cms.bcc-origin.test', 1, false, $path);
+        self::frontEndRequest('cms.bcc-origin.test', 1, $path);
 
         self::fireWp();
 
@@ -638,7 +698,7 @@ final class WordPressFrontEndGateTest extends TestCase
     {
         foreach ([0, 7] as $user) {
             $GLOBALS['__bcc_sig'] = ['admins' => [1], 'current' => 0, 'ajax' => false, 'hooks' => [], 'removed' => [], 'feed' => false];
-            self::frontEndRequest('cms.bcc-origin.test', $user, false, $path);
+            self::frontEndRequest('cms.bcc-origin.test', $user, $path);
 
             try {
                 self::fireWp();

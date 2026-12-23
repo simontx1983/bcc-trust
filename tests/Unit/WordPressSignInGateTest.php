@@ -99,8 +99,9 @@ final class WordPressSignInGateTest extends TestCase
         self::assertSame([[WordPressSignInGate::class, 'noNativeSignUp'], PHP_INT_MAX, 1], $hooks['pre_option_users_can_register']);
         self::assertSame([[WordPressSignInGate::class, 'peepsoSignUpDisabled'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_site_registration_disabled']);
         self::assertSame([[WordPressSignInGate::class, 'peepsoDataExportOff'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_gdpr_enable']);
-        self::assertSame([[WordPressSignInGate::class, 'peepsoMarkdownOff'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_md_post']);
-        self::assertSame([[WordPressSignInGate::class, 'peepsoMarkdownOff'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_md_comment']);
+        foreach (self::peepSoMarkdownOptions() as [$option]) {
+            self::assertSame([[WordPressSignInGate::class, 'peepsoMarkdownOff'], PHP_INT_MAX, 1], $hooks[$option] ?? null, $option);
+        }
     }
 
     /**
@@ -210,8 +211,13 @@ final class WordPressSignInGateTest extends TestCase
     /** @return iterable<string, array{0: string}> */
     public static function peepSoMarkdownOptions(): iterable
     {
-        yield 'posts'    => ['peepso_filter_get_option_md_post'];
-        yield 'comments' => ['peepso_filter_get_option_md_comment'];
+        // Written out, not read from the class, so a dropped option fails.
+        yield 'posts'       => ['peepso_filter_get_option_md_post'];
+        yield 'comments'    => ['peepso_filter_get_option_md_comment'];
+        yield 'group about' => ['peepso_filter_get_option_md_groups_about'];
+        yield 'group rules' => ['peepso_filter_get_option_md_groups_rules'];
+        yield 'page about'  => ['peepso_filter_get_option_md_pages_about'];
+        yield 'page rules'  => ['peepso_filter_get_option_md_pages_rules'];
     }
 
     /** PeepSo's Markdown output is not used, whatever the stored setting or a filter at any lower priority says. */
