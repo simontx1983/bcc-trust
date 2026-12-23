@@ -1,8 +1,9 @@
 <?php
 /**
  * AnnouncementBlockedCommentsTest: secret-page-announcement-stubs.php has no
- * operator. This one answers from $GLOBALS['__bcc_operators'] (page => user),
- * and must be loaded FIRST, so that file's own double is skipped. The audit
+ * operator. This one answers from $GLOBALS['__bcc_operators'] (page => user;
+ * 'throws' => true: it cannot be read), records who asked in
+ * $GLOBALS['__bcc_operator_asked'], and must be loaded FIRST, so that file's own double is skipped. The audit
  * log is silent.
  */
 
@@ -30,6 +31,10 @@ namespace BCC\Trust\Onchain\Services {
             /** @return array{decision: string, reason: string|null, operator_user_id: int|null} */
             public static function decide(int $pageId, int $viewerId): array
             {
+                $GLOBALS['__bcc_operator_asked'][] = $viewerId;
+                if (!empty($GLOBALS['__bcc_operators']['throws'])) {
+                    throw new \RuntimeException('claims unreadable');
+                }
                 $operator = $GLOBALS['__bcc_operators'][$pageId] ?? null;
 
                 return $viewerId > 0 && $viewerId === $operator

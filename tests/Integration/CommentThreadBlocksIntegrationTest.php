@@ -18,8 +18,9 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
 
 /**
  * The whole read of a comment thread for a member with blocks: the real
- * service, repositories and rows. The list and its reply counts leave out the
- * same comments, and the number of statements does not grow with the page.
+ * service, repositories and rows. The list, its reply counts and the post's
+ * comment count leave out the same comments, and the number of statements does
+ * not grow with the page. No reader's count enters the shared hot page.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -68,6 +69,42 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
 
         self::assertSame(['comment_979610' => 2, 'comment_979611' => 0, 'comment_979612' => 0], $this->replyCounts(self::OTHER), 'control: without a block');
         self::assertSame(['comment_979610' => 1, 'comment_979611' => 0], $this->replyCounts(self::VIEWER));
+    }
+
+    public function testThePostsCountIsTheNumberOfCommentsItsReaderGets(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::BLOCKED);
+        $this->comment(2, self::VIEWER);
+
+        foreach ([self::VIEWER => 2, self::OTHER => 3, 0 => 3] as $viewer => $expected) {
+            self::assertCount($expected, $this->replyCounts($viewer), "the thread, viewer {$viewer}");
+            $post = Plugin::instance()->feedRankingService()->getActivityById(self::POST, $viewer);
+            self::assertSame($expected, $post['comment_count'] ?? null, "the post, viewer {$viewer}");
+        }
+    }
+
+    /** It is built signed out, whoever asks first. */
+    public function testTheSharedHotPageHoldsTheSignedOutCount(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::BLOCKED);
+
+        foreach ([self::VIEWER, 0] as $viewer) {
+            $GLOBALS['__bcc_test_object_cache'] = [];
+            $GLOBALS['__bcc_current_user']      = $viewer;
+            Plugin::instance()->feedRankingService()->getFeed($viewer, 'for_you', null, 20);
+            Plugin::instance()->feedRankingService()->getHotFeed(null, 20, $viewer);
+
+            $stored = [];
+            array_walk_recursive($GLOBALS['__bcc_test_object_cache'], static function ($value, $key) use (&$stored): void {
+                if ($key === 'comment_count') {
+                    $stored[] = $value;
+                }
+            });
+            self::assertContains(2, $stored, "control: the page is stored with its count, first asked by {$viewer}");
+            self::assertNotContains(1, $stored, "and never with the reader's");
+        }
     }
 
     public function testALongerThreadCostsNoMoreStatements(): void

@@ -30,6 +30,7 @@
  *   fail     => bool                      every announcement read throws
  *   calls    => list<string>              "method:pageId" per repository read
  *   hides_for => list<int>                whose blocks each thread read applied (0 = nobody's)
+ *   counts_hide_for => list<int>          the same, for each read of the comment counts
  * $GLOBALS['__bcc_admins'] lists the user_can('manage_options') ids. Blocks:
  * tests/Support/BlockedPairs.php.
  */
@@ -202,9 +203,21 @@ namespace BCC\Trust\Core\Repositories {
              * @param list<int> $announcementIds
              * @return array<int, int>
              */
-            public function commentCountsFor(array $announcementIds): array
+            public function commentCountsFor(array $announcementIds, int $hideBlockedFor): array
             {
+                $GLOBALS['__bcc_ann']['counts_hide_for'][] = $hideBlockedFor;
+
                 return [];
+            }
+
+            /**
+             * @param array<string, mixed> $decision
+             * @param list<string>         $statuses
+             * @return array{rows: list<object>, has_more: bool}
+             */
+            public function listForOwner(int $pageId, array $decision, array $statuses, int $limit, ?string $cursor): array
+            {
+                return ['rows' => self::rowsFor('listForOwner', $pageId), 'has_more' => false];
             }
 
             /** @return list<object> */

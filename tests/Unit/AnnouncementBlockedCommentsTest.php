@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\REST\AnnouncementsEndpoint;
 use BCC\Trust\Core\Services\AnnouncementCommentService;
 use BCC\Trust\Tests\Support\BlockedPairs;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -15,8 +16,9 @@ require_once dirname(__DIR__) . '/Support/BlockedPairs.php'; // the data provide
 
 /**
  * Under an announcement, a reader does not get the comments of members
- * blocked either way. The page's operator and a site admin get every comment,
- * whatever they blocked themselves, so that they can moderate.
+ * blocked either way, and the comment count says what they get. The page's
+ * operator and a site admin get every comment, whatever they blocked
+ * themselves, so that they can moderate.
  *
  * Whoever may remove a comment still can. Which rows the list leaves out is
  * AnnouncementCommentRepositoryIntegrationTest's.
@@ -41,6 +43,7 @@ final class AnnouncementBlockedCommentsTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/secret-page-announcement-stubs.php';
 
         BlockedPairs::reset();
+        $GLOBALS['__bcc_operator_asked'] = [];
         $GLOBALS['__bcc_admins']       = [self::ADMIN];
         $GLOBALS['__bcc_operators']    = [self::PAGE => self::OPERATOR];
         $GLOBALS['__bcc_options']      = ['bcc_announcements_enabled' => '1'];
@@ -50,11 +53,12 @@ final class AnnouncementBlockedCommentsTest extends TestCase
             self::ANN  => \bcc_ann_post(self::ANN, 'bcc_announcement', 70, self::PAGE),
         ];
         $GLOBALS['__bcc_ann'] = [
-            'rows'       => [],
+            'rows'       => [self::PAGE => [\bcc_ann_row(self::ANN, 'notice')]],
             'public'     => [self::PAGE . ':' . self::ANN => \bcc_ann_row(self::ANN, 'notice')],
             'secret'     => [],
             'calls'      => [],
             'hides_for'  => [],
+            'counts_hide_for' => [],
             'comment'    => self::comment(),
         ];
     }
@@ -64,6 +68,7 @@ final class AnnouncementBlockedCommentsTest extends TestCase
         unset(
             $GLOBALS['__bcc_admins'],
             $GLOBALS['__bcc_operators'],
+            $GLOBALS['__bcc_operator_asked'],
             $GLOBALS['__bcc_options'],
             $GLOBALS['__bcc_current_user'],
             $GLOBALS['__bcc_posts'],
@@ -84,6 +89,65 @@ final class AnnouncementBlockedCommentsTest extends TestCase
         }
 
         self::assertSame([self::VIEWER, 0, 0, 0], $GLOBALS['__bcc_ann']['hides_for'], 'nothing for the operator, an admin, nor signed out');
+    }
+
+    /** @return iterable<string, array{0: string, 1: array<string, int|string>}> */
+    public static function publicReads(): iterable
+    {
+        yield 'active list' => ['publicList', []];
+        yield 'archived list' => ['publicList', ['state' => 'archived']];
+        yield 'rotator' => ['rotator', []];
+        yield 'detail' => ['detail', ['id' => self::ANN]];
+    }
+
+    /** @param array<string, int|string> $extra */
+    #[DataProvider('publicReads')]
+    public function testTheCountIsWhatTheReadersThreadShows(string $handler, array $extra): void
+    {
+        foreach ([self::VIEWER, self::OPERATOR, self::ADMIN, 0] as $viewer) {
+            self::assertSame(200, $this->read($handler, $viewer, $extra)->get_status());
+            (new AnnouncementCommentService())->listThread(self::ANN, 20, null, $viewer);
+        }
+
+        self::assertSame([self::VIEWER, 0, 0, 0], $GLOBALS['__bcc_ann']['counts_hide_for']);
+        self::assertSame($GLOBALS['__bcc_ann']['hides_for'], $GLOBALS['__bcc_ann']['counts_hide_for'], 'the same as the thread');
+    }
+
+    /** @param array<string, int|string> $extra */
+    #[DataProvider('publicReads')]
+    public function testACountIsNeverStoredForAnotherReader(string $handler, array $extra): void
+    {
+        $headers = $this->read($handler, self::VIEWER, $extra)->get_headers();
+
+        self::assertStringContainsString('no-store', $headers['Cache-Control'] ?? '');
+        self::assertSame('Authorization, Cookie', $headers['Vary'] ?? null);
+    }
+
+    public function testTheOperatorsOwnListCountsEverything(): void
+    {
+        self::assertSame(200, $this->read('ownerList', self::OPERATOR)->get_status());
+        self::assertSame([0], $GLOBALS['__bcc_ann']['counts_hide_for']);
+    }
+
+    /** Who the operator is, is asked once per page, and only where it can matter. */
+    public function testThePublicListAsksForTheOperatorOnce(): void
+    {
+        $GLOBALS['__bcc_ann']['rows'][self::PAGE][] = \bcc_ann_row(self::ANN + 1, 'another');
+        foreach ([self::VIEWER, self::ADMIN, 0] as $viewer) {
+            $this->read('publicList', $viewer);
+        }
+        $GLOBALS['__bcc_ann']['rows'] = [];
+        $this->read('publicList', self::VIEWER);
+
+        self::assertSame([self::VIEWER], $GLOBALS['__bcc_operator_asked']);
+    }
+
+    public function testAnUnreadableOperatorIsNotTheOperator(): void
+    {
+        $GLOBALS['__bcc_operators']['throws'] = true;
+
+        self::assertSame(200, $this->read('publicList', self::OPERATOR)->get_status());
+        self::assertSame([self::OPERATOR], $GLOBALS['__bcc_ann']['counts_hide_for']);
     }
 
     /** @param array{0: int, 1: int} $block */
@@ -140,6 +204,17 @@ final class AnnouncementBlockedCommentsTest extends TestCase
         self::assertSame(403, $before['status'] ?? null);
         self::assertSame($before, $this->remove(self::ADMIN));
         self::assertTrue((new AnnouncementCommentService())->adminOriginal(self::COMMENT)['ok'] ?? false, 'the admin view by id');
+    }
+
+    /** @param array<string, int|string> $extra */
+    private function read(string $handler, int $viewerId, array $extra = []): \WP_REST_Response
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+
+        /** @var \WP_REST_Response $response */
+        $response = (new AnnouncementsEndpoint())->{$handler}(new \WP_REST_Request(['pageId' => self::PAGE] + $extra));
+
+        return $response;
     }
 
     /** @return array<string, mixed> */

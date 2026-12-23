@@ -235,6 +235,18 @@ final class GroupInteractionGate
     }
 
     /**
+     * Whose blocks a comment list, or a comment count, applies: the
+     * $hideBlockedFor of the repositories. 0 = nobody's, so everything is
+     * shown: signed out, a site admin, or $seesAll (an announcement page's
+     * operator, who moderates the thread). One rule for the list and the
+     * count, so that a count says what its reader can open.
+     */
+    public static function hideBlockedFor(int $viewerId, bool $seesAll = false): int
+    {
+        return $seesAll || $viewerId <= 0 || ProfileAccess::userIsExemptFromVisibility($viewerId) ? 0 : $viewerId;
+    }
+
+    /**
      * The gate's last step. $refusal is what every other check answered.
      *
      * A block answers the caller's own not-found, over a "join the group" too:

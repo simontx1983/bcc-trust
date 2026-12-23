@@ -43,7 +43,6 @@ use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageAccess;
-use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
 
 if (!defined('ABSPATH')) {
@@ -119,10 +118,9 @@ final class AnnouncementCommentService
         }
 
         $isOperator = $this->isOperatorOf($row, $viewerId);
-        $seesAll    = $isOperator || ProfileAccess::userIsExemptFromVisibility($viewerId);
 
         try {
-            $page = $this->comments->listForAnnouncement($announcementId, (int) $limit, $cursor, $seesAll ? 0 : $viewerId);
+            $page = $this->comments->listForAnnouncement($announcementId, (int) $limit, $cursor, GroupInteractionGate::hideBlockedFor($viewerId, $isOperator));
         } catch (RepositoryException $e) {
             // ⚠ 503, never a 200 with an empty list: an empty discussion looks
             // entirely normal, so a read failure would be invisible.

@@ -268,7 +268,7 @@ final class CommentService
         if ($blocked === null) {
             return self::THREAD_UNAVAILABLE;
         }
-        $hideBlockedFor = ProfileAccess::userIsExemptFromVisibility($viewerId) ? 0 : $viewerId;
+        $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
 
         [$cursorKey, $cursorActId] = self::decodeCursor($cursor ?? '', $sort);
 

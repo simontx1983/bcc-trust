@@ -20,8 +20,8 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
  * statement: a page is full while there is more, and its cursor continues
  * where it ended.
  *
- * The post's own comment count is the same for everyone, so it is not
- * filtered; a reply to a comment that is left out stays.
+ * The post's comment count is the number of comments its reader is shown. A
+ * reply to a comment that is left out stays.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -139,18 +139,35 @@ final class CommentBlockFilterIntegrationTest extends TestCase
         self::assertSame([$parent => 3, $hidden => 1], $this->counts([$parent, $hidden], 0));
         self::assertSame([$parent => 1, $hidden => 1], $this->counts([$parent, $hidden], self::VIEWER));
 
-        self::assertSame(
-            [self::PARENT => count(self::AUTHORS)],
-            $this->repo->countsByParentPostIds([self::PARENT]),
-            'the post\'s own count is everyone\'s'
-        );
-
         $reply = array_values(array_filter(
             $this->page(CommentRepository::SORT_NEW, self::VIEWER, 50),
             static fn (object $row): bool => (int) $row->act_id === self::FIRST + 5
         ));
         self::assertCount(1, $reply, 'a reply to a comment that is left out stays');
         self::assertSame($hidden, (int) $reply[0]->parent_act_id);
+    }
+
+    public function testAPostsCountIsWhatItsThreadShows(): void
+    {
+        global $wpdb;
+
+        foreach ([0 => 12, self::OTHER => 12, self::VIEWER => 6, self::BLOCKED => 11, self::BLOCKER => 11] as $viewer => $expected) {
+            self::assertCount($expected, $this->page(CommentRepository::SORT_NEW, $viewer, 50), "the thread, viewer {$viewer}");
+            $wpdb->resetQueryCount();
+            self::assertSame([self::PARENT => $expected], $this->repo->countsByParentPostIds([self::PARENT, self::PARENT + 1], $viewer), "the count, viewer {$viewer}");
+            self::assertSame(1, $wpdb->queryCount);
+        }
+        self::assertSame([self::PARENT => 12], $this->repo->countsByParentPostIds([self::PARENT]), 'nobody\'s blocks unless asked for');
+    }
+
+    /** Blocks that cannot be read: no number, never one the thread would not show. */
+    public function testACountThatCannotBeReadIsNoCount(): void
+    {
+        global $wpdb;
+        $wpdb->failQueriesMatching = '/peepso_blocks/';
+
+        self::assertSame([], $this->repo->countsByParentPostIds([self::PARENT], self::VIEWER));
+        self::assertSame([self::PARENT => 12], $this->repo->countsByParentPostIds([self::PARENT], 0), 'control: only the blocks failed');
     }
 
     public function testTheFilterIsNoStatementOfItsOwn(): void

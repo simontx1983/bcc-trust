@@ -173,8 +173,9 @@ final class CommentRepository
 
     /**
      * A WHERE condition leaving out rows written by a member $viewerId has
-     * blocked, or who has blocked $viewerId. Used by every comment list
-     * (this one and AnnouncementCommentRepository's).
+     * blocked, or who has blocked $viewerId. Used by every comment list and
+     * every comment count shown to a reader (here and in the two announcement
+     * repositories).
      *
      * Inside the statement, before LIMIT, so a page stays full and its cursor
      * right, and the block read costs no statement of its own. Two conditions
@@ -356,10 +357,16 @@ final class CommentRepository
      * caller pre-fills its own zero map; this returns only non-zero
      * counts.
      *
+     * Counts what listByParentPostId() lists for the same $hideBlockedFor.
+     * ⚠ Such a count is one reader's: a payload shared between readers must
+     * be built with 0.
+     *
      * @param list<int> $parentPostIds
+     * @param int $hideBlockedFor {@see withoutBlockedSql()}; 0 = every comment
+     *        (a post's analytics, and everything built for nobody)
      * @return array<int, int> parent_post_id => count
      */
-    public function countsByParentPostIds(array $parentPostIds): array
+    public function countsByParentPostIds(array $parentPostIds, int $hideBlockedFor = 0): array
     {
         if ($parentPostIds === []) {
             return [];
@@ -382,15 +389,18 @@ final class CommentRepository
         $activities = self::activitiesTable();
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
 
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor);
+        $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
+
         $sql = "SELECT a.act_comment_object_id AS parent_id, COUNT(*) AS cnt
                   FROM {$activities} a
                   INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
                  WHERE a.act_comment_object_id IN ({$placeholders})
-                   AND p.post_status = 'publish'
+                   AND p.post_status = 'publish'{$andNotBlocked}
                  GROUP BY a.act_comment_object_id";
 
         /** @phpstan-var list<object{parent_id: int|numeric-string, cnt: int|numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$ids));
+        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$ids, ...$blockParams));
         if (!is_array($rows)) {
             return [];
         }
