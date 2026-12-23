@@ -280,6 +280,42 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         self::assertContains($this->pOpenMembers, $asMember, 'the published group is unaffected');
     }
 
+    /** @return iterable<string, array{0: int}> */
+    public static function groupsToDelete(): iterable
+    {
+        yield 'an open group'  => [self::OPEN_GROUP];
+        yield 'a secret group' => [self::SECRET_GROUP];
+    }
+
+    /**
+     * A group that no longer exists shows its articles to nobody else, whatever
+     * it was, except one its author shared with everyone. The author keeps all.
+     */
+    #[DataProvider('groupsToDelete')]
+    public function testADeletedGroupsArticlesStayOnlyWhenSharedWithEveryone(int $group): void
+    {
+        global $wpdb;
+        $this->parkedDraftIds = [ // for teardown
+            $members  = $this->insertBlog('gone-members', $group, 'members_only'),
+            $public   = $this->insertBlog('gone-public', $group, 'public_group'),
+            $noMark   = $this->insertBlog('gone-no-mark', $group, null),
+            $everyone = $this->insertBlog('gone-everyone', $group, 'public_all'),
+        ];
+        $gone = [$members, $public, $noMark, $everyone];
+        self::assertContains($public, $this->blogIdsFor(self::MEMBER), 'control: the group is there');
+
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->posts} WHERE ID = %d", $group));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d", $group));
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        foreach (['a former member' => self::MEMBER, 'a non-member' => self::NON_MEMBER, 'signed out' => 0] as $who => $viewer) {
+            $listed = $this->blogIdsFor($viewer);
+            self::assertSame([$everyone], array_values(array_intersect($gone, $listed)), $who);
+            self::assertContains($this->pNoGroup, $listed, "{$who}: an article in no group is unaffected");
+        }
+        self::assertEqualsCanonicalizing($gone, array_intersect($gone, $this->blogIdsFor(self::AUTHOR)), 'the author');
+    }
+
     /** @return iterable<string, array{0: string}> */
     public static function membershipReads(): iterable
     {
