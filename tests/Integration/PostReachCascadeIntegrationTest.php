@@ -360,7 +360,7 @@ final class PostReachCascadeIntegrationTest extends TestCase
     public function testAViewOfAnUnpublishedOrHiddenPostIsNotCounted(): void
     {
         global $wpdb;
-        $reader = self::AUTHOR + 37;
+        $reader = self::AUTHOR + 38;
         $hidden = new \BCC\Trust\Core\Repositories\HiddenActivityRepository();
 
         foreach (['draft', 'trash'] as $status) {
