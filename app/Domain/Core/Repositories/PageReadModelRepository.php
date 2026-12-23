@@ -936,18 +936,4 @@ class PageReadModelRepository
         wp_cache_delete('rm_has_data', self::CACHE_GROUP);
         wp_cache_delete('rm_bulk_' . $pageId, self::CACHE_GROUP);
     }
-
-    /**
-     * Hard-delete rows across multiple tables for a deleted user.
-     *
-     * @param int $userId
-     * @param array<string,string> $tableColumnMap  table => column name
-     */
-    public static function deleteUserData(int $userId, array $tableColumnMap): void
-    {
-        global $wpdb;
-        foreach ($tableColumnMap as $table => $column) {
-            $wpdb->delete($table, [$column => $userId], ['%d']);
-        }
-    }
 }

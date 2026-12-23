@@ -83,6 +83,7 @@ require_once __DIR__ . '/schema-ballots.php';
 require_once __DIR__ . '/schema-community-ownership-log.php';
 // Handles of deleted accounts, as fingerprints; nobody else can take one.
 require_once __DIR__ . '/schema-gone-handles.php';
+require_once __DIR__ . '/schema-member-erasures.php';
 // Validator relationships — hash-chained, append-only history of owner
 // links, revokes, cancels and team changes.
 require_once __DIR__ . '/schema-validator-relationship-log.php';
@@ -283,6 +284,10 @@ function bcc_trust_create_tables() {
         bcc_trust_create_gone_handles_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Gone handles table created', []);
     }
+    if (function_exists('bcc_trust_create_member_erasures_table')) {
+        bcc_trust_create_member_erasures_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Member erasures table created', []);
+    }
     if (function_exists('bcc_trust_create_validator_relationship_log_table')) {
         bcc_trust_create_validator_relationship_log_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Validator relationship log table created', []);
@@ -426,6 +431,8 @@ function bcc_trust_verify_all_tables() {
         'bcc_trust_community_ownership_log',
         // Handles of deleted accounts
         'bcc_gone_handles',
+        // What is left to remove after a deleted account
+        'bcc_member_erasures',
         // Rank redesign Phase 8 misconduct findings + decisions
         'bcc_trust_findings',
         'bcc_trust_finding_decisions',

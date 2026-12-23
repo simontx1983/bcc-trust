@@ -467,21 +467,14 @@ final class MyAccountEndpoint
             return $confirmedBy;
         }
 
-        // wp_delete_user lives in wp-admin/includes/user.php — REST
-        // requests don't have it auto-loaded.
-        if (!function_exists('wp_delete_user')) {
-            require_once ABSPATH . 'wp-admin/includes/user.php';
-        }
-
-        // Capture the email + display name BEFORE wp_delete_user so the
+        // Capture the email + display name BEFORE the deletion so the
         // side-channel security email can still be sent — after deletion
         // the wp_users row is gone and get_userdata() returns false.
         $deletingUser = get_userdata($userId);
         $deletingEmail = $deletingUser instanceof \WP_User ? (string) $deletingUser->user_email : '';
         $deletingName  = $deletingUser instanceof \WP_User ? (string) $deletingUser->display_name : '';
 
-        $deleted = wp_delete_user($userId);
-        if ($deleted !== true) {
+        if (!\BCC\Trust\Core\Services\MemberErasure::deleteAccount($userId)) {
             return ApiResponse::error(
                 'bcc_internal_error',
                 'Could not delete account. Please try again.',

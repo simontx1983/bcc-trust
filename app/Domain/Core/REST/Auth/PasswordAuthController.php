@@ -428,10 +428,7 @@ final class PasswordAuthController
             if (!self::isAbandonedEmailSignup($userId)) {
                 continue;
             }
-            if (!function_exists('wp_delete_user')) {
-                require_once ABSPATH . 'wp-admin/includes/user.php';
-            }
-            if (wp_delete_user($userId)) {
+            if (\BCC\Trust\Core\Services\MemberErasure::discardSignup($userId)) {
                 AuditLogger::log('abandoned_signup_reclaimed', $userId, [], 'user', $userId);
             }
         }

@@ -289,6 +289,7 @@ namespace {
             return $id;
         }
     }
+    require_once __DIR__ . '/member-erasure-caller-stubs.php';
     if (!function_exists('wp_delete_user')) {
         function wp_delete_user(int $id): bool
         {

@@ -8,7 +8,6 @@ use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\GoneHandles;
 use BCC\Trust\Core\Services\HandleService;
-use BCC\Trust\Core\Services\UserLifecycleService;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -17,11 +16,10 @@ use PHPUnit\Framework\TestCase;
 /**
  * The handles of a deleted account stay taken, for everyone and for good.
  *
- * Real code: GoneHandles, GoneHandleRepository, HandleService::isAvailable(),
- * AuthSupport::isUnfinishedSignup() and the start of
- * UserLifecycleService::onUserDelete(), over an in-memory table and user
- * meta (gone-handles-stubs.php). GoneHandleRepositoryIntegrationTest runs
- * the statements on a real database.
+ * Real code: GoneHandles, GoneHandleRepository, HandleService::isAvailable()
+ * and AuthSupport::isUnfinishedSignup(), over an in-memory table and user
+ * meta (gone-handles-stubs.php). When a deletion uses it: MemberErasureTest.
+ * GoneHandleRepositoryIntegrationTest runs the statements on a real database.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -320,19 +318,32 @@ final class GoneHandlesTest extends TestCase
         self::assertSame(['user_id' => self::ALICE], $errors[count($errors) - 1][2]);
     }
 
-    /** The first step of a deletion: whatever comes after it, the handles are already safe. */
-    public function testTheDeletionStartsWithTheList(): void
+    // ── the account was not deleted after all ───────────────────────────
+
+    public function testTheHandlesOfALivingAccountComeOffAgain(): void
     {
-        $service = (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor();
+        GoneHandles::remember(self::ALICE);
+        GoneHandles::remember(self::CAROL);
+        self::assertTrue(GoneHandles::isTaken('alice'));
 
-        try {
-            $service->onUserDelete(self::ALICE);
-        } catch (\Throwable) {
-            // This world has nothing for the later steps.
-        }
+        self::assertTrue(GoneHandles::forget(self::ALICE));
 
-        self::assertArrayHasKey(GoneHandles::fingerprint('alice'), (array) self::db()->gone);
-        self::assertStringContainsString('FROM wp_usermeta', self::db()->statements[0]);
-        self::assertStringStartsWith('INSERT IGNORE INTO wp_bcc_gone_handles', self::db()->statements[1]);
+        self::assertFalse(GoneHandles::isTaken('alice'));
+        self::assertTrue(GoneHandles::isTaken('carol'), 'nobody else\'s');
+        self::assertFalse(GoneHandles::forget(0));
+    }
+
+    /** The caller tries again as long as this is false. */
+    public function testAHandleThatMayStillBeOnTheListIsReported(): void
+    {
+        GoneHandles::remember(self::ALICE);
+
+        self::db()->failMeta = true;
+        self::assertFalse(GoneHandles::forget(self::ALICE), 'the handles could not all be read');
+        self::db()->failMeta = false;
+
+        self::db()->failDeletes = true;
+        self::assertFalse(GoneHandles::forget(self::ALICE), 'they could not be taken off');
+        self::assertTrue(GoneHandles::isTaken('alice'));
     }
 }

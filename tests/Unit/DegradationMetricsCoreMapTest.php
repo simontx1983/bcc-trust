@@ -61,6 +61,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'elite_eligibility',
         'gated_group_provision',
         'helius_dedup',
+        'member_erasure',
         'moderation_hidden_ids',
         'nft_indexer',
         'page_privacy',

@@ -1,0 +1,405 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Integration;
+
+use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Services\HandleService;
+use BCC\Trust\Core\Services\MemberErasure;
+use BCC\Trust\Core\Services\MemberErasureJob;
+use BCC\Trust\Core\Services\MemberErasureSteps;
+use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\UserLifecycleService;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The deletion of an account on a real database: every table a step empties
+ * holds a row of two members, one of them is deleted, and all tables are
+ * compared before and after. MemberErasureTest covers the order, the limits
+ * and what happens when something fails.
+ */
+#[Group('integration')]
+#[Group('mariadb')]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class MemberErasureIntegrationTest extends TestCase
+{
+    private const ALICE = 986701;
+    private const BOB   = 986702;
+    /** The other side of a row about two members. No account. */
+    private const OTHER = 986799;
+
+    private static int $counter = 5000;
+
+    protected function setUp(): void
+    {
+        require_once __DIR__ . '/member-erasure-integration-stubs.php';
+        global $wpdb;
+        $wpdb->clearFaultInjection();
+        $GLOBALS['__erasure_hooks']    = [];
+        $GLOBALS['__bcc_current_user'] = self::ALICE;
+        self::installMissingTables();
+
+        foreach ([self::ALICE => 'alice', self::BOB => 'bob'] as $id => $handle) {
+            self::insert($wpdb->users, ['ID' => $id, 'user_login' => 'u_' . $handle]);
+            self::insert($wpdb->usermeta, ['user_id' => $id, 'meta_key' => HandleService::META_HANDLE, 'meta_value' => $handle]);
+        }
+
+        // Only the two events of a deletion: the rest of register() is not this test's.
+        $service = (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor();
+        \add_action('delete_user', [$service, 'onUserDelete']);
+        \add_action('deleted_user', [$service, 'onUserDeleted']);
+    }
+
+    // ── one deletion, all tables ────────────────────────────────────────
+
+    /** @return iterable<string, array{bool}> */
+    public static function ways(): iterable
+    {
+        yield 'through our own code'            => [true];
+        yield 'WordPress directly, as wp-admin' => [false];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('ways')]
+    public function testADeletionRemovesTheMembersRowsAndNobodyElses(bool $ourCode): void
+    {
+        foreach ([self::ALICE, self::BOB] as $id) {
+            $this->fillEverything($id);
+        }
+        $before = self::rowsPerTable();
+        $bob    = self::rowsOf(self::BOB);
+        foreach (MemberErasureSteps::places() as [$table, $column]) {
+            self::assertGreaterThan(0, self::count($table, $column, self::ALICE), "{$table}.{$column} was not filled");
+        }
+
+        self::assertTrue($ourCode ? MemberErasure::deleteAccount(self::ALICE) : \wp_delete_user(self::ALICE));
+
+        foreach (MemberErasureSteps::places() as [$table, $column]) {
+            self::assertSame(0, self::count($table, $column, self::ALICE), "{$table}.{$column}");
+        }
+        self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
+        self::assertSame($bob, self::rowsOf(self::BOB), "another member's rows are unchanged");
+
+        // Which tables lost rows, and how many: the same as before there was a list.
+        $lost = [];
+        foreach (self::rowsPerTable() as $table => $rows) {
+            if ($rows < $before[$table]) {
+                $lost[$table] = $before[$table] - $rows;
+            }
+        }
+        ksort($lost);
+        $expected = [
+            $GLOBALS['wpdb']->users             => 1,
+            $GLOBALS['wpdb']->usermeta          => 1,
+            NftHoldingsRepository::table()      => 1,
+            TableRegistry::scores()         => 1, // their self-page
+        ];
+        foreach (MemberErasureSteps::places() as [$table]) {
+            $expected[$table] = ($expected[$table] ?? 0) + 1;
+        }
+        $expected[TableRegistry::trustAttestations()]++; // cast against their profile
+        ksort($expected);
+        self::assertSame($expected, $lost);
+    }
+
+    public function testTheirVotesStopCountingAndTheirOpenDisputesAreClosed(): void
+    {
+        $this->fillEverything(self::ALICE);
+        $this->fillEverything(self::BOB);
+
+        \wp_delete_user(self::ALICE);
+
+        global $wpdb;
+        $votes = TableRegistry::votes();
+        self::assertSame('0', $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM `{$votes}` WHERE voter_user_id = %d AND status = 1", self::ALICE)));
+        self::assertSame('1', $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM `{$votes}` WHERE voter_user_id = %d AND status = 1", self::BOB)));
+
+        $disputes = DisputeRepository::disputes_table();
+        $statuses = static fn (int $id): array => $wpdb->get_col($wpdb->prepare("SELECT status FROM `{$disputes}` WHERE reporter_id = %d OR voter_id = %d", $id, $id));
+        self::assertSame(['dismissed', 'dismissed'], $statuses(self::ALICE));
+        self::assertSame(['reviewing', 'reviewing'], $statuses(self::BOB));
+    }
+
+    /** Each delete made to fail once: the others finish, and the job finishes this one. */
+    public function testATableThatRefusesIsDoneByTheJob(): void
+    {
+        global $wpdb;
+        $this->fillEverything(self::ALICE);
+        $patterns                   = TableRegistry::patterns();
+        $wpdb->failQueriesMatching = '/^DELETE FROM `' . $patterns . '`/';
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame(1, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        $row = (new MemberErasureRepository())->find(self::ALICE);
+        self::assertSame(['patterns' => 'failed'], $row['open_steps'] ?? null);
+        self::assertSame(1, self::count($patterns, 'user_id', self::ALICE));
+
+        $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
+        MemberErasureJob::run();
+
+        self::assertSame(0, self::count($patterns, 'user_id', self::ALICE));
+        self::assertNull((new MemberErasureRepository())->find(self::ALICE)['next_run_at'] ?? null);
+    }
+
+    /** An update that fails used to be committed with the others; now nothing is, and it runs again. */
+    public function testDisputesAndReportsAreClosedAllOrNotAtAll(): void
+    {
+        global $wpdb;
+        $this->fillEverything(self::ALICE);
+        $disputes = DisputeRepository::disputes_table();
+        $reports  = UserReportRepository::user_reports_table();
+        $open     = static fn (): string => (string) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM `{$disputes}` WHERE (reporter_id = %d OR voter_id = %d) AND status = 'reviewing'", self::ALICE, self::ALICE));
+
+        $wpdb->failQueriesMatching = '/^\s*UPDATE ' . $reports . '/';
+        self::assertFalse(DisputeRepository::cleanupForDeletedUser(self::ALICE)['committed']);
+        self::assertSame('2', $open());
+
+        $wpdb->failQueriesMatching = '/^DELETE FROM `' . $reports . '` WHERE `reported_id`/';
+        self::assertFalse(DisputeRepository::deleteForUser(self::ALICE));
+        $wpdb->clearFaultInjection();
+        self::assertSame(1, self::count($reports, 'reporter_id', self::ALICE), 'the first delete was taken back');
+
+        self::assertTrue(DisputeRepository::cleanupForDeletedUser(self::ALICE)['committed']);
+        self::assertTrue(DisputeRepository::deleteForUser(self::ALICE));
+        self::assertSame('0', $open());
+    }
+
+    // ── the to-do table ─────────────────────────────────────────────────
+
+    public function testARowIsWrittenTakenOverStoredAndRemoved(): void
+    {
+        $repository = new MemberErasureRepository();
+        self::assertNull($repository->find(self::ALICE));
+
+        self::assertTrue($repository->open(self::ALICE, '2026-12-24 08:00:00', 'member', false, ['votes' => 'open'], '2026-12-24 08:05:00'));
+        self::assertTrue($repository->save(self::ALICE, ['votes' => 'failed'], 3, '2026-12-24 14:00:00'));
+        self::assertSame([
+            'user_id' => self::ALICE, 'requested_at' => '2026-12-24 08:00:00', 'started_by' => 'member', 'was_staff' => false,
+            'open_steps' => ['votes' => 'failed'], 'tries' => 3, 'next_run_at' => '2026-12-24 14:00:00',
+        ], $repository->find(self::ALICE));
+
+        self::assertTrue($repository->open(self::ALICE, '2026-12-25 08:00:00', 'staff', true, ['push' => 'open'], '2026-12-25 08:05:00'));
+        self::assertSame([
+            'user_id' => self::ALICE, 'requested_at' => '2026-12-25 08:00:00', 'started_by' => 'staff', 'was_staff' => true,
+            'open_steps' => ['push' => 'open'], 'tries' => 0, 'next_run_at' => '2026-12-25 08:05:00',
+        ], $repository->find(self::ALICE));
+
+        self::assertTrue($repository->save(self::ALICE, [], 0, null));
+        self::assertNull($repository->find(self::ALICE)['next_run_at'] ?? null);
+        self::assertSame([], $repository->soonest(20), 'a finished row is not in the list');
+        self::assertTrue($repository->remove(self::ALICE));
+        self::assertNull($repository->find(self::ALICE));
+    }
+
+    /** One index range, also when the table is mostly finished rows. */
+    public function testTheJobsQueryIsServedByItsIndex(): void
+    {
+        global $wpdb;
+        $repository = new MemberErasureRepository();
+        for ($i = 1; $i <= 300; $i++) {
+            $repository->open(970000 + $i, '2026-12-01 00:00:00', 'member', false, ['push' => 'open'], sprintf('2026-12-24 08:%02d:00', $i % 60));
+            if ($i > 3) {
+                $repository->save(970000 + $i, [], 0, null);
+            }
+        }
+        $wpdb->query('ANALYZE TABLE ' . TableRegistry::memberErasures());
+
+        self::assertSame([970001, 970002, 970003], array_column($repository->soonest(20), 'user_id'));
+        $plan = $wpdb->get_row(
+            'EXPLAIN SELECT user_id, requested_at, started_by, was_staff, open_steps, tries, next_run_at
+               FROM ' . TableRegistry::memberErasures() . '
+              WHERE next_run_at IS NOT NULL
+              ORDER BY next_run_at ASC
+              LIMIT 20'
+        );
+        self::assertSame('idx_next_run', $plan->key ?? null, (string) json_encode($plan));
+        self::assertSame('range', $plan->type ?? null);
+        self::assertStringNotContainsString('filesort', (string) ($plan->Extra ?? ''));
+        self::assertSame(['open' => 3, 'failing' => 0, 'overdue' => 3], $repository->counters(5, '2026-12-02 00:00:00'));
+    }
+
+    public function testAMissingTableIsCreatedAndAFailedReadIsNeverAnAnswer(): void
+    {
+        global $wpdb;
+        $wpdb->query('DROP TABLE ' . TableRegistry::memberErasures());
+        self::assertTrue((new MemberErasureRepository())->open(self::ALICE, '2026-12-24 08:00:00', 'member', false, [], '2026-12-24 08:05:00'));
+
+        foreach ([
+            'soonest'       => static fn (MemberErasureRepository $r): array => $r->soonest(20),
+            'find'          => static fn (MemberErasureRepository $r): ?array => $r->find(self::ALICE),
+            'accountExists' => static fn (MemberErasureRepository $r): bool => $r->accountExists(self::ALICE),
+            'countRows'     => static fn (MemberErasureRepository $r): int => $r->countRows(TableRegistry::patterns(), 'user_id', self::ALICE),
+        ] as $name => $read) {
+            $wpdb->failQueriesMatching = '/^\s*SELECT/';
+            try {
+                $read(new MemberErasureRepository());
+                self::fail($name . ' answered');
+            } catch (RepositoryReadFailure) {
+                $this->addToAssertionCount(1);
+            } finally {
+                $wpdb->clearFaultInjection();
+            }
+        }
+        self::assertTrue((new MemberErasureRepository())->accountExists(self::ALICE));
+        self::assertFalse((new MemberErasureRepository())->accountExists(self::OTHER));
+    }
+
+    public function testADeleteGoesInBatches(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            self::insert(TableRegistry::patterns(), ['user_id' => self::ALICE]);
+        }
+        self::insert(TableRegistry::patterns(), ['user_id' => self::BOB]);
+        $repository = new MemberErasureRepository();
+
+        self::assertSame([2, 2, 1, 0], array_map(
+            static fn (): ?int => $repository->deleteBatch(TableRegistry::patterns(), 'user_id', self::ALICE, 2),
+            range(1, 4)
+        ));
+        self::assertSame(1, self::count(TableRegistry::patterns(), 'user_id', self::BOB));
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    /** One row of the member in every place a step empties, and what the special steps look for. */
+    private function fillEverything(int $userId): void
+    {
+        foreach (MemberErasureSteps::places() as [$table, $column]) {
+            $row = [$column => $userId];
+            foreach ([['source_user_id', 'target_user_id'], ['reporter_id', 'reported_id']] as $pair) {
+                if (in_array($column, $pair, true)) {
+                    $row[$pair[0] === $column ? $pair[1] : $pair[0]] = self::OTHER;
+                }
+            }
+            self::insert($table, $row);
+        }
+
+        global $wpdb;
+        self::insert(NftHoldingsRepository::table(), [
+            'wallet_link_id' => (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM ' . WalletRepository::table() . ' WHERE user_id = %d', $userId)),
+        ]);
+        self::insert(TableRegistry::trustAttestations(), ['attestor_user_id' => self::OTHER, 'target_kind' => 'user_profile', 'target_id' => $userId]);
+        self::insert(TableRegistry::scores(), [
+            'page_id' => MemberSelfPageService::selfPageId($userId), 'category_id' => 0, 'page_owner_id' => $userId,
+        ]);
+        self::insert(TableRegistry::votes(), [
+            'voter_user_id' => $userId, 'page_id' => MemberSelfPageService::selfPageId(self::OTHER), 'vote_type' => 1, 'status' => 1,
+        ]);
+        foreach (['reporter_id' => 'voter_id', 'voter_id' => 'reporter_id'] as $mine => $theirs) {
+            self::insert(DisputeRepository::disputes_table(), [$mine => $userId, $theirs => self::OTHER, 'status' => 'reviewing']);
+        }
+    }
+
+    /**
+     * Insert a row; every column that needs a value and has none gets one
+     * that fits its type.
+     *
+     * @param array<string, int|string> $values
+     */
+    private static function insert(string $table, array $values): void
+    {
+        global $wpdb;
+        $columns = $wpdb->get_results($wpdb->prepare(
+            "SELECT COLUMN_NAME AS name, DATA_TYPE AS type, COLUMN_TYPE AS full_type, CHARACTER_MAXIMUM_LENGTH AS size
+               FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s
+                AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL
+                AND EXTRA NOT LIKE '%%auto_increment%%' AND EXTRA NOT LIKE '%%GENERATED%%'",
+            $table
+        ));
+        foreach ((array) $columns as $column) {
+            if (array_key_exists($column->name, $values)) {
+                continue;
+            }
+            $n                       = ++self::$counter;
+            $values[$column->name] = match (true) {
+                $column->type === 'enum'                                          => explode("'", (string) $column->full_type)[1],
+                str_contains((string) $column->type, 'int')                     => $column->type === 'tinyint' ? 1 : $n,
+                in_array($column->type, ['decimal', 'float', 'double'], true)   => 1,
+                in_array($column->type, ['datetime', 'timestamp'], true)        => gmdate('Y-m-d H:i:s'),
+                $column->type === 'date'                                          => gmdate('Y-m-d'),
+                default                                                           => substr('t' . $n, 0, (int) ($column->size ?: 20)),
+            };
+        }
+        self::assertNotFalse($wpdb->insert($table, $values), $table . ': ' . $wpdb->last_error);
+    }
+
+    private static function count(string $table, string $column, int $userId): int
+    {
+        return (new MemberErasureRepository())->countRows($table, $column, $userId);
+    }
+
+    /** @return array<string, int> every table of the database */
+    private static function rowsPerTable(): array
+    {
+        global $wpdb;
+        $rows = [];
+        foreach ($wpdb->get_col("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'") as $table) {
+            $rows[(string) $table] = (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`");
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, mixed> a member's rows, whole, in every place a step empties */
+    private static function rowsOf(int $userId): array
+    {
+        global $wpdb;
+        $rows = [];
+        foreach (MemberErasureSteps::places() as [$table, $column]) {
+            $rows["{$table}.{$column}"] = json_encode($wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `{$column}` = %d", $userId)));
+        }
+
+        return $rows;
+    }
+
+    private static function installMissingTables(): void
+    {
+        global $wpdb;
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        $schema  = static function (string $file, string $function): void {
+            require_once dirname(__DIR__, 2) . "/includes/database/schema-{$file}.php";
+            $function();
+        };
+        foreach ([
+            [TableRegistry::memberErasures(), static fn () => $schema('member-erasures', 'bcc_trust_create_member_erasures_table')],
+            [TableRegistry::userVerifications(), static fn () => $schema('user-verifications', 'bcc_trust_create_user_verifications_table')],
+            [TableRegistry::trustAttestations(), static fn () => $schema('trust-attestations', 'bcc_trust_create_trust_attestations_table')],
+            [TableRegistry::pushSubscriptions(), static fn () => $schema('push-subscriptions', 'bcc_trust_create_push_subscriptions_table')],
+            [TableRegistry::scoreEvents(), static fn () => $schema('score-events', 'bcc_trust_create_score_events_table')],
+            [TableRegistry::pageFlags(), static fn () => $schema('page-flags', 'bcc_trust_create_page_flags_table')],
+            [TableRegistry::questLog(), static fn () => $schema('quest-log', 'bcc_trust_create_quest_log_table')],
+            [DisputeRepository::disputes_table(), static fn () => DisputeRepository::install()],
+            [SignalRepository::table(), static fn () => SignalRepository::install_own_table()],
+        ] as [$table, $install]) {
+            if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
+                $install();
+            }
+            self::assertSame($table, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)), "{$table} must exist");
+        }
+        foreach (array_unique(array_merge(
+            array_column(MemberErasureSteps::places(), 0),
+            [TableRegistry::memberErasures(), TableRegistry::goneHandles(), NftHoldingsRepository::table(), TableRegistry::scores(), TableRegistry::votes(), DisputeRepository::disputes_table()]
+        )) as $table) {
+            $wpdb->query("DELETE FROM `{$table}`");
+        }
+        foreach ([$wpdb->users => 'ID', $wpdb->usermeta => 'user_id'] as $table => $column) {
+            $wpdb->query("DELETE FROM `{$table}` WHERE {$column} BETWEEN 986700 AND 986799");
+        }
+    }
+}

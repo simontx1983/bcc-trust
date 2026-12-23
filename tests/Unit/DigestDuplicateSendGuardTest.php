@@ -552,17 +552,17 @@ final class DigestDuplicateSendGuardTest extends TestCase
         // The schema docblock promises the row goes with the member on
         // erasure. Nothing deleted it: the TTL only aged it out, up to two
         // windows later. Pinned on the PROPERTY (the table appears in the
-        // purge map, mapped to a column) and not on the literal line, so a
-        // reformat of the map does not fail this while a REMOVAL still
+        // list of steps, with its column) and not on the literal line, so a
+        // reformat of the list does not fail this while a REMOVAL still
         // does. The column pair itself is exercised against a real
         // database by DigestDuplicateSendIntegrationTest.
         $source = (string) file_get_contents(
-            dirname(__DIR__, 2) . '/app/Domain/Core/Services/UserLifecycleService.php'
+            dirname(__DIR__, 2) . '/app/Domain/Core/Services/MemberErasureSteps.php'
         );
         $flat = (string) preg_replace('/\s+/', ' ', $source);
 
         self::assertMatchesRegularExpression(
-            '/PageReadModelRepository::deleteUserData\([^;]*TableRegistry::digestSends\(\)\s*=>\s*.user_id./',
+            '/TableRegistry::digestSends\(\)\s*,\s*.user_id./',
             $flat,
             'the digest send ledger must be purged with the member, not left to the TTL'
         );

@@ -1,0 +1,301 @@
+<?php
+/**
+ * What a deleted account leaves in our tables, step by step. The ONE list:
+ * a delete that belongs to an account's deletion goes here, not on a hook of
+ * its own.
+ *
+ * It is for deleted accounts only. Every step may run again after it is done
+ * or was stopped halfway, and answers whether it is finished: a database
+ * error is an answer, never "nothing left".
+ *
+ * @package BCC\Trust\Core\Services
+ */
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Core\Services;
+
+use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Repositories\PostReachRepository;
+use BCC\Trust\Core\Repositories\PushSubscriptionRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
+use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\ClaimService;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class MemberErasureSteps
+{
+    /** Not tried yet. */
+    public const OPEN = 'open';
+    public const DONE = 'done';
+    /** A part is done and the time was up. */
+    public const MORE   = 'more';
+    public const FAILED = 'failed';
+
+    /** These run while the account still exists: the pages they give back or recalculate may ask about it. */
+    public const WHILE_IT_EXISTS = ['votes', 'wallets'];
+
+    /** These run once the account is gone. */
+    private const ONCE_IT_IS_GONE = [
+        'member_info',
+        'self_page',
+        'fingerprints',
+        'fraud_analysis',
+        'edges',
+        'quest_log',
+        'patterns',
+        'suspensions',
+        'page_flags',
+        'score_events',
+        'digest_sends',
+        'verifications',
+        'push',
+        'attestations',
+        'disputes',
+        'reports',
+    ];
+
+    private const BATCH = 1000;
+
+    /** @return list<string> every step, in the order they run */
+    public static function all(): array
+    {
+        return array_merge(self::WHILE_IT_EXISTS, self::ONCE_IT_IS_GONE);
+    }
+
+    /**
+     * Run one step.
+     *
+     * @param string $startedBy 'member', 'staff' or 'system'
+     * @param float  $deadline  microtime(true) after which no new batch starts
+     */
+    public static function run(string $step, int $userId, string $startedBy, float $deadline): string
+    {
+        if ($userId <= 0) {
+            return self::FAILED;
+        }
+
+        try {
+            $answer = self::perform($step, $userId, $startedBy, $deadline);
+        } catch (\Throwable $e) {
+            $answer = self::FAILED;
+            $error  = $e->getMessage();
+        }
+
+        if ($answer === self::FAILED) {
+            Logger::error('[bcc-trust] a step of a member\'s erasure failed; it will be tried again', [
+                'user_id' => $userId,
+                'step'    => $step,
+                'error'   => $error ?? 'the database refused it',
+            ]);
+        }
+
+        return $answer;
+    }
+
+    /**
+     * The view counts of a member's posts. Not a step that can be repeated:
+     * they are found through the posts, which go with the account. Batched,
+     * so that a prolific member can't cause one long lock.
+     */
+    public static function removePostViews(int $userId): void
+    {
+        for ($batch = 0; $batch < 50; $batch++) {
+            $purged = PostReachRepository::deleteForAuthor($userId);
+            if ($purged === null) {
+                Logger::error('[bcc-trust] post-reach purge failed on user delete', [
+                    'user_id' => $userId,
+                    'batches' => $batch,
+                ]);
+
+                return;
+            }
+            if ($purged === 0) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Every place the steps empty, for the read-only check.
+     *
+     * @return list<array{0: string, 1: string}> table and column
+     */
+    public static function places(): array
+    {
+        return array_merge(array_merge(...array_values(self::tables())), [
+            [TableRegistry::userInfo(), 'user_id'],
+            [TableRegistry::pushSubscriptions(), 'user_id'],
+            [TableRegistry::trustAttestations(), 'attestor_user_id'],
+            [UserReportRepository::user_reports_table(), 'reporter_id'],
+            [UserReportRepository::user_reports_table(), 'reported_id'],
+        ], self::walletPlaces());
+    }
+
+    private static function perform(string $step, int $userId, string $startedBy, float $deadline): string
+    {
+        $tables = self::tables();
+        if (isset($tables[$step])) {
+            return self::emptyTables($tables[$step], $userId, $deadline);
+        }
+
+        return match ($step) {
+            'votes'        => self::votes($userId),
+            'wallets'      => self::answer(self::removeWallets($userId, $startedBy)),
+            'member_info'  => self::answer(Plugin::instance()->userInfoRepository()->deleteByUserId($userId) !== false),
+            'self_page'    => self::selfPage($userId),
+            'push'         => self::answer((new PushSubscriptionRepository())->deleteAllForUser($userId) !== null),
+            'attestations' => self::answer(Plugin::instance()->userLifecycleService()->purgeAttestationsFor($userId)),
+            'disputes'     => self::answer(self::closeDisputes($userId)),
+            'reports'      => self::answer(DisputeRepository::deleteForUser($userId)),
+            // A name an older version wrote: nothing to do for it any more.
+            default        => self::DONE,
+        };
+    }
+
+    /**
+     * Steps that are nothing but rows with the member's number in a column.
+     *
+     * @return array<string, list<array{0: string, 1: string}>> step => table and column
+     */
+    private static function tables(): array
+    {
+        return [
+            'fingerprints'   => [[TableRegistry::fingerprints(), 'user_id']],
+            'fraud_analysis' => [[TableRegistry::fraudAnalysis(), 'user_id']],
+            'edges'          => [
+                [TableRegistry::edges(), 'source_user_id'],
+                [TableRegistry::edges(), 'target_user_id'],
+            ],
+            'quest_log'      => [[TableRegistry::questLog(), 'user_id']],
+            'patterns'       => [[TableRegistry::patterns(), 'user_id']],
+            'suspensions'    => [[TableRegistry::suspensions(), 'user_id']],
+            'page_flags'     => [[TableRegistry::pageFlags(), 'user_id']],
+            'score_events'   => [[TableRegistry::scoreEvents(), 'actor_user_id']],
+            'digest_sends'   => [[TableRegistry::digestSends(), 'user_id']],
+            // Identity verifications (github / x / wallet).
+            'verifications'  => [[TableRegistry::userVerifications(), 'user_id']],
+        ];
+    }
+
+    /** @param list<array{0: string, 1: string}> $places */
+    private static function emptyTables(array $places, int $userId, float $deadline): string
+    {
+        $repository = new MemberErasureRepository();
+        $failed     = false;
+
+        foreach ($places as [$table, $column]) {
+            do {
+                $deleted = $repository->deleteBatch($table, $column, $userId, self::BATCH);
+                if ($deleted === null) {
+                    // A table this site doesn't have holds nothing.
+                    $failed = $failed || TableRegistry::existsOrUnknown($table) !== false;
+                } elseif ($deleted === self::BATCH && microtime(true) >= $deadline) {
+                    return self::MORE;
+                }
+            } while ($deleted === self::BATCH);
+        }
+
+        return self::answer(!$failed);
+    }
+
+    /**
+     * Their active votes go through the single removal path, so the pages
+     * they voted on are recalculated and the vote ids are audited (F-81).
+     * Dispute-removed votes keep their status.
+     */
+    private static function votes(int $userId): string
+    {
+        Plugin::instance()->voteRemovalService()->removeVotesCastBy([$userId], 'user_deleted_votes', get_current_user_id());
+
+        return self::DONE;
+    }
+
+    /** Architecture A: a member's trust lives on their self-page score row. */
+    private static function selfPage(int $userId): string
+    {
+        Plugin::instance()->scoreRepository()->deleteSelfPage(MemberSelfPageService::selfPageId($userId));
+
+        return self::DONE;
+    }
+
+    /**
+     * Everything that hangs on their wallet links, as one step: a shared
+     * clean-up of a wallet link can take the place of this method.
+     *
+     * NFT holdings have no user_id of their own: they are found through the
+     * wallet links, so they go BEFORE the links. Each verified claim is
+     * revoked first, audited, and its page released (F-521).
+     *
+     * @return bool false when rows are left
+     */
+    private static function removeWallets(int $userId, string $startedBy): bool
+    {
+        NftHoldingsRepository::deleteForUser($userId);
+        NftSelectionRepository::deleteForUser($userId);
+
+        // Whoever started the deletion ends the claims, also when the job
+        // finishes it later.
+        $actorId = match ($startedBy) {
+            'member' => $userId,
+            'staff'  => get_current_user_id() ?: null,
+            default  => null,
+        };
+        ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
+        WalletRepository::deleteForUser($userId);
+        SignalRepository::deleteForUser($userId);
+
+        // These deletes don't say whether they ran, so look.
+        $repository = new MemberErasureRepository();
+        foreach (self::walletPlaces() as [$table, $column]) {
+            if ($repository->countRows($table, $column, $userId) > 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @return list<array{0: string, 1: string}> table and column */
+    private static function walletPlaces(): array
+    {
+        return [
+            [NftSelectionRepository::table(), 'user_id'],
+            [ClaimRepository::table(), 'user_id'],
+            [WalletRepository::table(), 'user_id'],
+            [SignalRepository::table(), 'user_id'],
+        ];
+    }
+
+    /** Open disputes and reports by or against them are dismissed. */
+    private static function closeDisputes(int $userId): bool
+    {
+        $result = DisputeRepository::cleanupForDeletedUser($userId);
+        if (!$result['committed']) {
+            return false;
+        }
+
+        foreach ($result['affected_dispute_ids'] as $disputeId) {
+            DisputeRepository::invalidateDispute((int) $disputeId);
+        }
+        wp_cache_delete('report_status_counts', 'bcc_disputes');
+
+        return true;
+    }
+
+    private static function answer(bool $done): string
+    {
+        return $done ? self::DONE : self::FAILED;
+    }
+}
