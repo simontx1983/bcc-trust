@@ -7,9 +7,15 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
+use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\REST\UserAlbumPhotosEndpoint;
 use BCC\Trust\Core\REST\UserAlbumsEndpoint;
+use BCC\Trust\Core\Services\FeedItemReportVisibility;
+use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Core\Services\GroupsService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -224,6 +230,75 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
                 "viewer {$viewer}"
             );
         }
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notPublished(): array
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        return ['unpublish' => ['unpublish'], 'trash' => ['trash'], 'private' => ['private'], 'draft' => ['draft']];
+    }
+
+    /**
+     * ⭐ While the groups are not published, their photos are in the album for
+     * the owner alone, their posts leave the owner's Activity tab, and no
+     * viewer opens one by its link, the author included. The one that stays
+     * was shared with everyone while its group was closed. Published again,
+     * everyone has exactly what they had. bcc-core's own status listener
+     * drops the list cached before each change.
+     */
+    #[DataProvider('notPublished')]
+    public function testPhotosOfGroupsThatAreNotPublishedAreShownOnlyToTheirOwner(string $status): void
+    {
+        $this->photoPost('openShared', self::G_OPEN, 'public_all', privacyAtPost: '0');
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->joinGroup(self::AUTHOR, $g, 'member_owner');
+        }
+        $names   = ['openShared', 'openGroup', 'openMembers', 'closedShared', 'closedGroup', 'closedMembers', 'closedSharedWhenOpen', 'secretGroup', 'secretMembers'];
+        $viewers = [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::ANONYMOUS];
+        $seen    = function () use ($viewers, $names): array {
+            $out = [];
+            foreach ($viewers as $viewer) {
+                $this->actAs($viewer);
+                $out[$viewer] = [
+                    'album'  => $this->photoNames(),
+                    'count'  => $this->album()['photo_count'],
+                    'wall'   => $this->wallNames($viewer),
+                    'direct' => $this->directlyVisible($viewer, $names),
+                ];
+            }
+
+            return $out;
+        };
+
+        $before = $seen();
+        self::assertContains('openShared', $before[self::ANONYMOUS]['album'], 'control');
+        self::assertContains('openShared', $before[self::ANONYMOUS]['wall'], 'control');
+        self::assertSame($names, $before[self::MEMBER]['direct'], 'control: a member opens them all');
+        self::assertSame($names, $before[self::AUTHOR]['direct'], 'control: so does their author');
+
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->setGroupStatus($g, $status);
+        }
+        $offline = $seen();
+
+        self::assertSame($before[self::AUTHOR]['album'], $offline[self::AUTHOR]['album'], 'the owner keeps their own album');
+        self::assertSame($before[self::AUTHOR]['count'], $offline[self::AUTHOR]['count']);
+        self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared'], $offline[self::ANONYMOUS]['album']);
+        foreach ([self::OUTSIDER, self::MEMBER] as $viewer) {
+            self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared', 'members'], $offline[$viewer]['album'], "viewer {$viewer}");
+            self::assertSame(4, $offline[$viewer]['count'], "viewer {$viewer}");
+        }
+        foreach ($viewers as $viewer) {
+            self::assertSame(['closedShared'], array_values(array_intersect($names, $offline[$viewer]['wall'])), "viewer {$viewer}, Activity tab");
+            self::assertSame(['closedShared'], $offline[$viewer]['direct'], "viewer {$viewer}, direct link");
+        }
+
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->setGroupStatus($g, 'publish');
+        }
+
+        self::assertSame($before, $seen(), 'published again');
     }
 
     /** Membership is read now, not as it was when the photo was posted. */
@@ -485,6 +560,46 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         self::assertCount(1, $items, 'fixture: one album');
 
         return $items[0];
+    }
+
+    /** @return list<string> the fixture posts on the owner's Activity tab, as $viewer sees it */
+    private function wallNames(int $viewer): array
+    {
+        $names = array_flip($this->post);
+        $items = Plugin::instance()->feedRankingService()->getActivityForAuthor(self::AUTHOR, $viewer, null, 50)['items'];
+
+        return array_values(array_map(static fn (array $item): string => $names[(int) $item['external_id']] ?? 'unnamed', $items));
+    }
+
+    /**
+     * Which of these posts $viewer may open by link. A new resolver each
+     * time: it remembers a group for one request, and each call is one.
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private function directlyVisible(int $viewer, array $names): array
+    {
+        $rule = new FeedItemReportVisibility(
+            new GroupsService(new ReputationRepository(), new GroupContextResolver()),
+            new HiddenActivityRepository(),
+            null,
+            new CommentRepository()
+        );
+
+        return array_values(array_filter(
+            $names,
+            fn (string $name): bool => $rule->canSeeHydratedItem($viewer, ['external_id' => $this->post[$name]])
+        ));
+    }
+
+    /** The status write, then what WordPress runs on it: bcc-core's listener. */
+    private function setGroupStatus(int $groupId, string $status): void
+    {
+        global $wpdb;
+        $old = (string) get_post($groupId)?->post_status;
+        $this->statement($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = %s WHERE ID = %d", $status, $groupId));
+        PeepSoGroupRepository::bustOnGroupStatusChange($status, $old, get_post($groupId));
     }
 
     private function queriesOf(callable $call): int
