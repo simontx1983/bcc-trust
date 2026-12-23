@@ -2263,7 +2263,8 @@ final class NotificationDispatcher
             if ($authorId <= 0) {
                 return;
             }
-            $title = trim((string) $post->post_title);
+            // As typed, and before the cut, which would otherwise split a stored code.
+            $title = trim(\BCC\Trust\Core\Support\PlainTextFields::textFromStored((string) $post->post_title));
             $name  = $title !== '' ? mb_strimwidth($title, 0, 80, '…', 'UTF-8') : '';
             $this->dispatch(
                 $authorId,

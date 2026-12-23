@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\Services\AnnouncementViewService;
 use BCC\Trust\Core\Services\AnnouncementWriteService;
+use BCC\Trust\Core\Services\ModerationQueueService;
+use BCC\Trust\Core\Services\NotificationDispatcher;
+use BCC\Trust\Core\Support\KeysetCursor;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -13,9 +17,10 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * An announcement's title, summary and body are stored so that the text its
- * author typed can be read back, in the one stored form articles have
- * ({@see PlainTextFields}). Written through the real create() and edit().
+ * An announcement comes back exactly as its author typed it, wherever its text
+ * is shown, and what is stored holds no HTML: the one stored form articles have
+ * ({@see PlainTextFields}). Written through the real create() and edit(), read
+ * through the real view models, staff report queue and takedown bell.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -31,6 +36,7 @@ final class AnnouncementTextAsTypedTest extends TestCase
         require_once __DIR__ . '/../Stubs/peepso-add-post-guard-real.php';
         $GLOBALS['__bcc_rows'] = [];
         $GLOBALS['__bcc_meta'] = [];
+        $GLOBALS['__bcc_mna']  = ['meta' => [], 'bells' => [], 'logs' => []];
         $GLOBALS['wpdb']       = new \AnnouncementTextWpdb();
     }
 
@@ -51,7 +57,7 @@ final class AnnouncementTextAsTypedTest extends TestCase
     }
 
     #[DataProvider('texts')]
-    public function testTheTextCanBeReadBackAsTypedAndASecondSaveChangesNothing(string $typed): void
+    public function testItComesBackAsTypedAndASecondSaveChangesNothing(string $typed): void
     {
         $id    = $this->create($typed);
         $asSet = ['title' => self::oneLine($typed), 'summary' => self::oneLine($typed), 'body' => $typed];
@@ -133,6 +139,73 @@ final class AnnouncementTextAsTypedTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_rows'], 'nothing was written');
     }
 
+    #[DataProvider('texts')]
+    public function testEveryListShowsTheTitleAndSummaryAsTyped(string $typed): void
+    {
+        $id = $this->create($typed);
+
+        self::assertListsShow(self::oneLine($typed), self::oneLine($typed), $id);
+    }
+
+    /** The staff report queue: title and text in one line of 240 characters at most. */
+    #[DataProvider('texts')]
+    public function testTheReportQueueShowsTheTextAsTyped(string $typed): void
+    {
+        self::assertSame(self::oneLine($typed) . ' — ' . $typed, self::reported($this->create($typed)));
+    }
+
+    public function testTheReportQueueCutsWhatWasTypedNotTheStoredForm(): void
+    {
+        $made = $this->make(['title' => 'A < B', 'body' => str_repeat('<', 300)]);
+
+        self::assertSame('A < B — ' . str_repeat('<', 231) . '…', self::reported((int) $made['id']));
+    }
+
+    /** @return iterable<string, array{string, string}> typed title, title in the bell */
+    public static function bellTitles(): iterable
+    {
+        yield 'short' => ['Fees < 5%ab & rising > 3', 'Fees < 5%ab & rising > 3'];
+        yield 'exactly 80' => [str_repeat('<', 80), str_repeat('<', 80)];
+        yield 'a bracket as the last one that fits' => [str_repeat('a', 78) . '<bcd', str_repeat('a', 78) . '<…'];
+        yield 'an ampersand at the cut' => [str_repeat('a', 79) . '&bcd', str_repeat('a', 79) . '…'];
+        yield 'a percent sign at the cut' => [str_repeat('a', 78) . '%abc', str_repeat('a', 78) . '%…'];
+        yield 'an accent at the cut' => [str_repeat('a', 78) . 'éèê', str_repeat('a', 78) . 'é…'];
+        yield 'an entity typed as text, across the cut' => [str_repeat('a', 77) . '&lt;b', str_repeat('a', 77) . '&l…'];
+        yield 'placeholders of the message itself' => ['50%s or %d < 100%', '50%s or %d < 100%'];
+    }
+
+    /** The author's notice of a takedown or a restore, with the title as typed, cut after 80 characters. */
+    #[DataProvider('bellTitles')]
+    public function testTheTakedownBellNamesTheTitleAsTyped(string $typed, string $shown): void
+    {
+        $made = $this->make(['title' => $typed]);
+        self::assertOk($made);
+        $dispatcher = (new \ReflectionClass(NotificationDispatcher::class))->newInstanceWithoutConstructor();
+
+        $dispatcher->onAnnouncementModerated((int) $made['id'], true);
+        $dispatcher->onAnnouncementModerated((int) $made['id'], false);
+
+        self::assertSame([
+            'A moderator hid your announcement "' . $shown . '" because it breaks a site rule. It is no longer visible to others.',
+            'Your announcement "' . $shown . '" was reviewed and restored.',
+        ], array_column($GLOBALS['__bcc_mna']['bells'], 'message'));
+        self::assertSame([self::ACTOR, self::ACTOR], array_column($GLOBALS['__bcc_mna']['bells'], 'to'), 'the author only');
+    }
+
+    /** One saved before the coding: its row stays, and the codes the cleaning left read as characters. */
+    public function testOneSavedBeforeIsReadLikeAnOldArticle(): void
+    {
+        $id  = $this->create('x');
+        $row = $GLOBALS['__bcc_rows'][$id];
+        [$row->post_title, $row->post_excerpt, $row->post_content] = ['Q&A &quot;fees&quot;', 'AT&amp;T', '5 &lt; 6 <b>x</b>'];
+        $before = self::stored($id);
+
+        self::assertSame(['title' => 'Q&A &quot;fees&quot;', 'summary' => 'AT&T', 'body' => '5 < 6 <b>x</b>'], self::read($id));
+        self::assertListsShow('Q&A &quot;fees&quot;', 'AT&T', $id);
+        self::assertSame('Q&A &quot;fees&quot; — 5 < 6 x', self::reported($id));
+        self::assertSame($before, self::stored($id));
+    }
+
     /** An edit writes the fields it was sent, so one saved before keeps the rest as it stands. */
     public function testAnEditOfOneFieldSendsOnlyThatField(): void
     {
@@ -162,10 +235,37 @@ final class AnnouncementTextAsTypedTest extends TestCase
         return ['post_title' => $stored['title'], 'post_excerpt' => $stored['summary'], 'post_content' => $stored['body']];
     }
 
-    /** @return array<string, string> */
+    /** @return array<string, string> the detail answer, which also fills the edit form */
     private static function read(int $id): array
     {
-        return array_map(PlainTextFields::textFromStored(...), self::stored($id));
+        $detail = AnnouncementViewService::detail(self::row($id), [], self::operator(), [], true, 'a-node');
+
+        return ['title' => $detail['title'], 'summary' => $detail['summary'], 'body' => $detail['body']];
+    }
+
+    private static function row(int $id): object
+    {
+        return (object) get_object_vars($GLOBALS['__bcc_rows'][$id]);
+    }
+
+    private static function assertListsShow(string $title, string $summary, int $id): void
+    {
+        $rows  = [self::row($id)];
+        $lists = [
+            'public list' => AnnouncementViewService::publicPage($rows, false, [], KeysetCursor::SURFACE_ANNOUNCEMENTS_ACTIVE, 'a-node'),
+            'rotator'     => AnnouncementViewService::rotatorPage($rows, [], 'a-node'),
+            'own list'    => AnnouncementViewService::ownerPage($rows, false, [], self::operator(), [], true, 'a-node'),
+        ];
+        foreach ($lists as $name => $list) {
+            self::assertSame([$title, $summary], [$list['items'][0]['title'], $list['items'][0]['summary']], $name);
+        }
+    }
+
+    private static function reported(int $id): string
+    {
+        $target = (new \ReflectionMethod(ModerationQueueService::class, 'shapeAnnouncementTarget'))->invoke(null, $id);
+
+        return (string) $target['preview'];
     }
 
     /** A title and a summary are one line. */

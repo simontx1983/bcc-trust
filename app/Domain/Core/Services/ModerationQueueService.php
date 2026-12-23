@@ -1545,8 +1545,9 @@ final class ModerationQueueService
         if (!$post instanceof \WP_Post) {
             return $base;
         }
-        $title = trim(wp_strip_all_tags((string) $post->post_title));
-        $text  = trim(wp_strip_all_tags((string) $post->post_content));
+        // As typed, after the tags an older notice may still hold are gone.
+        $title = trim(PlainTextFields::textFromStored(wp_strip_all_tags((string) $post->post_title)));
+        $text  = trim(PlainTextFields::textFromStored(wp_strip_all_tags((string) $post->post_content)));
         $page  = $post->post_parent > 0 ? get_post((int) $post->post_parent) : null;
         $slug  = $page instanceof \WP_Post ? (string) $page->post_name : '';
 
