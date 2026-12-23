@@ -24,6 +24,14 @@ final class DisputeStaffRoutesTest extends TestCase
         );
     }
 
+    public function testTheFormTokenIsForOneDispute(): void
+    {
+        self::assertStringContainsString(
+            "'bcc_dispute_decide_' . " . '$disputeId',
+            GateOrder::body(GateOrder::code('app/Domain/Disputes/Admin/DisputeDecisionPanel.php'), 'nonceAction')
+        );
+    }
+
     public function testTheRestRouteOnlyDecides(): void
     {
         $body = GateOrder::body(GateOrder::code('app/Domain/Disputes/Controllers/DisputeController.php'), 'force_resolve');

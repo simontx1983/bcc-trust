@@ -294,11 +294,11 @@ class DisputeScheduler
      *   - a staff decision exists and the status is its result
      *   - adjudication_status is 'pending' or 'failed' (never completed)
      *   - resolved_at is > 2 minutes ago (grace period for in-flight)
-     *   - reopen_count < 3 (circuit breaker)
+     *   - reopen_count below BCC_DISPUTES_MAX_REOPEN_ATTEMPTS (circuit breaker)
      *
      * For each orphan, we retry the adjudication call. If it fails again,
-     * we increment reopen_count. After 3 failures, we leave it for manual
-     * admin review.
+     * we increment reopen_count. At the limit we leave it for manual admin
+     * review.
      */
     public static function reconcileOrphanedDisputes(): void
     {
