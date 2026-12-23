@@ -360,7 +360,8 @@ final class PasswordAuthController
      * (_bcc_email_verified exactly '0'), and NO other way in — no OAuth
      * link, no connection bound as a sign-in method, and no linked wallet. Such an account can never have signed in:
      * the password sign-in gate refuses '0' and there is no other
-     * credential. Shared by F-285 (reclaim) and F-287 (a reset confirms it).
+     * credential. Used by an identical retry (F-294) and by F-287 (a reset
+     * confirms it); the clean-up asks isAbandonedEmailSignup().
      *
      * Fails closed: an unreadable wallet list counts as "has a wallet".
      */
@@ -375,11 +376,11 @@ final class PasswordAuthController
     /**
      * May the clean-up delete this account (F-285)? Only a sign-up that was
      * never finished, more than ABANDONED_SIGNUP_SECONDS old:
-     *   - it still carries the sign-up marker (META_WELCOME_DUE). Only the
-     *     creation of an account writes it, and it goes for good when the
-     *     address is confirmed or changed. An account without it, whatever
-     *     its email state, is not a sign-up in progress and stays;
-     *   - isPendingEmailSignup(): no other way in;
+     *   - AuthSupport::isUnfinishedSignup(): it still carries the sign-up
+     *     marker, wasn't created with a wallet, and has no other way in. An
+     *     account without the marker, whatever its email state, is not a
+     *     sign-up in progress and stays;
+     *   - it was made with a password, so by the email sign-up;
      *   - it may not manage the site. Deletion is permanent, so this holds
      *     whatever the account's records say.
      */
@@ -394,8 +395,8 @@ final class PasswordAuthController
         if ($registered === false || $registered > time() - self::ABANDONED_SIGNUP_SECONDS) {
             return false;
         }
-        return (string) get_user_meta($userId, AuthSupport::META_WELCOME_DUE, true) === '1'
-            && self::isPendingEmailSignup($userId)
+        return AuthSupport::isUnfinishedSignup($userId)
+            && \BCC\Trust\Core\Services\AccountRecoveryService::hasPassword($userId) === true
             && !BearerAuth::userIsAdmin($userId);
     }
 

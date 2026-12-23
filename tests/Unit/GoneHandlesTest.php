@@ -172,7 +172,7 @@ final class GoneHandlesTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function inUse(): iterable
     {
-        foreach (['confirmed', 'no sign-up marker', 'an address that changed', 'a wallet', 'a sign-in link', 'a bound connection', 'an unreadable wallet list'] as $case) {
+        foreach (['confirmed', 'no sign-up marker', 'an address that changed', 'a wallet', 'created with a wallet', 'a sign-in link', 'a bound connection', 'an unreadable wallet list'] as $case) {
             yield $case => [$case];
         }
     }
@@ -194,6 +194,9 @@ final class GoneHandlesTest extends TestCase
                 break;
             case 'a wallet':
                 $GLOBALS['__bcc_ph']['wallets'][30] = [(object) ['id' => 1]];
+                break;
+            case 'created with a wallet':
+                $meta[AccountRecoveryService::META_SIGNUP_WALLET_LINK] = '7';
                 break;
             case 'a sign-in link':
                 $meta[AuthSupport::META_OAUTH_PREFIX . 'twitter'] = '99';

@@ -274,6 +274,17 @@ final class PendingEmailSignupTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
     }
 
+    /** Its sign-up was finished when the wallet was linked, whatever its other records say. */
+    public function testAnAccountCreatedWithAWalletIsNeverReclaimed(): void
+    {
+        self::pending(self::STALE, 'alice', 'typo@example.test', 400 * self::DAY);
+        $GLOBALS['__bcc_ph']['meta'][self::STALE][AccountRecoveryService::META_SIGNUP_WALLET_LINK] = '7';
+
+        self::assertSame(409, self::signup('alice', 'alice@example.test')['status']);
+        self::assertSame(409, self::signup('someone', 'typo@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
     /** Whatever its records say: a deletion is permanent. */
     public function testAnAccountThatMayManageTheSiteIsNeverReclaimed(): void
     {

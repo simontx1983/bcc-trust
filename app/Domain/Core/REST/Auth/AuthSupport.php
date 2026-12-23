@@ -1074,13 +1074,19 @@ final class AuthSupport
 
     /**
      * Did this account never finish signing up? It still carries the sign-up
-     * marker, its address was never confirmed, and it has no other way in.
+     * marker (META_WELCOME_DUE: only the creation of an account writes it,
+     * and it goes for good when the address is confirmed or changed), its
+     * address was never confirmed, and it has no other way in.
+     *
+     * An account created with a wallet finished its sign-up when that wallet
+     * was linked (META_SIGNUP_WALLET_LINK), whatever became of the wallet.
      */
     public static function isUnfinishedSignup(int $userId): bool
     {
         return $userId > 0
             && (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
             && (string) get_user_meta($userId, self::META_EMAIL_VERIFIED, true) === '0'
+            && (string) get_user_meta($userId, AccountRecoveryService::META_SIGNUP_WALLET_LINK, true) === ''
             && self::hasNoOtherWayIn($userId);
     }
 
