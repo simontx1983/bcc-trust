@@ -151,7 +151,7 @@ final class WalletRemovalCleanupIntegrationTest extends TestCase
         ));
     }
 
-    private function count(string $table, int $link): int
+    private function rowsOf(string $table, int $link): int
     {
         return (int) $this->db->get_var("SELECT COUNT(*) FROM `{$table}` WHERE wallet_link_id = {$link}");
     }
@@ -170,7 +170,7 @@ final class WalletRemovalCleanupIntegrationTest extends TestCase
     /** @return list<int> rows under this link id: holdings, selections, delegations, collections, validators */
     private function left(int $link): array
     {
-        return array_map(fn (string $table): int => $this->count($table, $link), [
+        return array_map(fn (string $table): int => $this->rowsOf($table, $link), [
             NftHoldingsRepository::table(), NftSelectionRepository::table(), DelegationRepository::table(),
             CollectionRepository::table(), ValidatorRepository::table(),
         ]);
@@ -287,7 +287,7 @@ final class WalletRemovalCleanupIntegrationTest extends TestCase
             WalletRemovalCleanup::run(self::FIRST, self::GONE, [], 0);
             self::assertGreaterThan(0, $this->db->injectedFailures, $table);
             $this->db->clearFaultInjection();
-            self::assertSame(1, $this->count($table, self::GONE), $table);
+            self::assertSame(1, $this->rowsOf($table, self::GONE), $table);
             self::assertSame([], $GLOBALS['__ended'], $table . ': still there, so it comes back');
 
             WalletRemovalCleanup::run(self::FIRST, self::GONE, [], 1);
