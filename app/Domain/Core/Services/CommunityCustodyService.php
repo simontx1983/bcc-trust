@@ -368,9 +368,11 @@ class CommunityCustodyService
 
     /**
      * Per-user advisory-lock key namespacing the custody critical section.
-     * Well under MySQL's 64-char GET_LOCK name limit.
+     * Well under MySQL's 64-char GET_LOCK name limit. Shared, with the
+     * per-GROUP key, by {@see CommunityOwnerAppointmentService}: the same
+     * two locks in the same order.
      */
-    private static function custodyLockKey(int $userId): string
+    public static function custodyLockKey(int $userId): string
     {
         return 'bcc_community_custody_' . $userId;
     }
@@ -381,7 +383,7 @@ class CommunityCustodyService
      * the per-user key so a group id can never collide with a user id.
      * Well under MySQL's 64-char GET_LOCK name limit.
      */
-    private static function custodyGroupLockKey(int $groupId): string
+    public static function custodyGroupLockKey(int $groupId): string
     {
         return 'bcc_community_custody_group_' . $groupId;
     }

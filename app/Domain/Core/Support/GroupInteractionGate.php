@@ -59,8 +59,12 @@ final class GroupInteractionGate
      * (PeepSo module 6), a group-join stream row or any unknown module is
      * an act too, but it is not something a feed route may touch, so it
      * gets the same 404 as an act that does not exist.
+     *
+     * @param bool $takingBackOwn the viewer HAS a reaction here and is taking
+     *        it back: allowed while the post's author is suspended
+     *        ({@see hiddenBySuspension()}). Every other check still applies.
      */
-    public static function check(int $userId, int $actId): ?WP_REST_Response
+    public static function check(int $userId, int $actId, bool $takingBackOwn = false): ?WP_REST_Response
     {
         $postId = self::resolveLiveTarget($actId);
         if ($postId === null) {
@@ -74,7 +78,10 @@ final class GroupInteractionGate
             return self::notFound();
         }
 
-        if (!self::audienceAllows($userId, $actId, $postId, $groupFacts)) {
+        $postActId = self::postActId($actId);
+        if (!self::audienceAllows($userId, $postActId, $postId, $groupFacts)
+            || (!$takingBackOwn && self::hiddenBySuspension($userId, $postActId, $postId))
+        ) {
             return self::notFound();
         }
 
@@ -93,8 +100,10 @@ final class GroupInteractionGate
      * membership step is the route's own unknown-comment 404, so a removed
      * thread and a secret group's comment both read as a comment that does
      * not exist.
+     *
+     * @param bool $takingBackOwn as in {@see check()}
      */
-    public static function checkComment(int $userId, int $commentActId): ?WP_REST_Response
+    public static function checkComment(int $userId, int $commentActId, bool $takingBackOwn = false): ?WP_REST_Response
     {
         $notFound = self::notFound(self::NOT_FOUND_COMMENT);
         $meta     = $commentActId > 0
@@ -133,10 +142,45 @@ final class GroupInteractionGate
             return $notFound;
         }
 
+        if (!$takingBackOwn && self::hiddenBySuspension($userId, $parentActId, $parentPostId)) {
+            return $notFound;
+        }
+
         return self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts);
     }
 
     private const NOT_FOUND_COMMENT = 'Comment not found.';
+
+    /**
+     * A suspended member's post takes no reactions while the suspension
+     * lasts, and neither do the comments under it. The rule, its exceptions
+     * and its fail-open posture are
+     * {@see ProfileAccess::suspendedAuthorsHiddenFrom()}.
+     *
+     * The author is the ACTIVITY's, as in the feeds. A comment whose parent
+     * post has no activity row to ask ($postActId 0) falls back to the post's
+     * own author.
+     */
+    private static function hiddenBySuspension(int $userId, int $postActId, int $postId): bool
+    {
+        $authorId = $postActId > 0 ? PeepSoActivityRepository::getAuthorId($postActId) : 0;
+        if ($authorId <= 0) {
+            $authorId = (int) get_post_field('post_author', $postId);
+        }
+
+        return ProfileAccess::suspendedAuthorsHiddenFrom([$authorId], $userId) !== [];
+    }
+
+    /**
+     * The activity id of the POST behind `$actId`: its own, or, for a
+     * comment, the parent's (0 when that has no activity row).
+     */
+    private static function postActId(int $actId): int
+    {
+        $comment = Plugin::instance()->commentRepository()->getCommentMeta($actId);
+
+        return $comment !== null ? (int) ($comment->parent_act_id ?? 0) : $actId;
+    }
 
     /**
      * The wp_post that gates an interaction with `$actId`, or NULL when the
@@ -252,28 +296,18 @@ final class GroupInteractionGate
      * is the price of asking bcc-core's predicate instead of restating it;
      * restating it is what §11 forbids and what drifts.
      *
+     * @param int $postActId {@see postActId()}
      * @phpstan-param PostGroupFacts $groupFacts `$postId`'s facts, as check() read them
      */
-    private static function audienceAllows(int $userId, int $actId, int $postId, array $groupFacts): bool
+    private static function audienceAllows(int $userId, int $postActId, int $postId, array $groupFacts): bool
     {
-        $comment = Plugin::instance()->commentRepository()->getCommentMeta($actId);
-        if ($comment !== null) {
-            $parentActId = (int) ($comment->parent_act_id ?? 0);
-            if ($parentActId <= 0) {
-                return true; // cannot ask; see the docblock
-            }
-
-            return \BCC\Trust\Core\Services\FeedItemReportVisibility::audienceAllows(
-                $userId,
-                $parentActId,
-                $postId,
-                $groupFacts
-            );
+        if ($postActId <= 0) {
+            return true; // cannot ask; see the docblock
         }
 
         return \BCC\Trust\Core\Services\FeedItemReportVisibility::audienceAllows(
             $userId,
-            $actId,
+            $postActId,
             $postId,
             $groupFacts
         );

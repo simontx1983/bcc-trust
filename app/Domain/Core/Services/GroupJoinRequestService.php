@@ -34,6 +34,7 @@ use BCC\Core\PeepSo\PeepSoGroupWriter;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Support\AdminRecipients;
 use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\GroupType;
@@ -82,20 +83,32 @@ final class GroupJoinRequestService
             return self::error('bcc_permission_denied', "You can't ask to join this community again yet.", 403);
         }
 
+        // Who owns the group: the account the owner pointer names, and every
+        // living account with an owner row. A read that failed refuses,
+        // retryably; only a read that ran may say "no owner".
+        $owners = PeepSoGroupRepository::ownersOrUnknown([$groupId])[$groupId] ?? null;
+        if ($owners === null) {
+            return self::unavailable();
+        }
+        $ownerIds = $owners['living_rows'];
+        if ($owners['owner_id'] !== null) {
+            $ownerIds[] = $owners['owner_id'];
+        }
+
+        // Fail closed: listGroupMembers() answers [] for a failed read, so a
+        // roster without the owner this group has means it did not run.
+        $roster = self::adminRoster($groupId);
+        if ($ownerIds !== [] && !in_array('member_owner', $roster, true)) {
+            return self::unavailable();
+        }
+
         // USER DECISION (2026-11-12): a block either way between the
         // requester and the group's OWNER silently refuses the request — the
         // same generic copy as any other refusal, nothing written, nobody
-        // told. A block read that could not run refuses too.
-        $roster = self::adminRoster($groupId);
-        // Fail closed: listGroupMembers() answers [] for a failed read, and
-        // every group has an owner, so a roster without one means the read
-        // did not run (or the group is ownerless — broken either way). The
-        // owner-block check must not be skipped: refuse, retryably.
-        if (!in_array('member_owner', $roster, true)) {
-            return self::unavailable();
-        }
-        foreach ($roster as $adminId => $role) {
-            if ($role === 'member_owner' && self::blockedEitherWay($userId, $adminId)) {
+        // told. A block read that could not run refuses too. A group without
+        // an owner has nobody to check.
+        foreach (array_unique($ownerIds) as $ownerId) {
+            if (self::blockedEitherWay($userId, $ownerId)) {
                 return self::refused();
             }
         }
@@ -109,8 +122,14 @@ final class GroupJoinRequestService
 
         // Never ring the bell of an admin blocked either way with the
         // requester (or whose block state could not be read).
+        // Without an owner, the site's administrators (who can decide requests
+        // in every plain group) are told beside the remaining managers.
+        $deciders = array_diff(array_keys($roster), $owners['gone_rows']);
+        if ($ownerIds === []) {
+            $deciders = array_unique([...$deciders, ...AdminRecipients::ids()]);
+        }
         $recipients = [];
-        foreach (array_keys($roster) as $adminId) {
+        foreach ($deciders as $adminId) {
             if (!self::blockedEitherWay($userId, $adminId)) {
                 $recipients[] = $adminId;
             }

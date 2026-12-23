@@ -19,6 +19,18 @@
 
 declare(strict_types=1);
 
+namespace {
+    require_once dirname(__DIR__) . '/Support/SuspendedMembers.php';
+
+    if (!function_exists('user_can')) {
+        function user_can(int $userId, string $capability): bool
+        {
+            return $capability === 'manage_options'
+                && in_array($userId, \BCC\Trust\Tests\Support\SuspendedMembers::$admins, true);
+        }
+    }
+}
+
 namespace BCC\Trust\Core\Services {
     if (!function_exists(__NAMESPACE__ . '\\do_action')) {
         /** Capture-only action fake (namespace-first resolution). */
@@ -122,6 +134,9 @@ namespace BCC\Trust\Tests\Stubs {
 
         public static bool $writerResult = true;
 
+        /** What PeepSoCommentWriter::addComment() answers: the new comment's wp_post id (0 = refused). */
+        public static int $newCommentPostId = 0;
+
         /** @var array<int, object> act_id => PeepSoActivityRepository::getById() row */
         public static array $activities = [];
 
@@ -183,6 +198,8 @@ namespace BCC\Trust\Tests\Stubs {
             self::$actions      = [];
             self::$writerCalls  = [];
             self::$writerResult = true;
+            self::$newCommentPostId = 0;
+            \BCC\Trust\Tests\Support\SuspendedMembers::reset();
             self::$activities   = [];
             self::$postMeta     = [];
             self::$memberships  = [];
@@ -246,6 +263,11 @@ namespace BCC\Core\PeepSo {
     if (!class_exists(PeepSoCommentWriter::class, false)) {
         final class PeepSoCommentWriter
         {
+            public static function addComment(int $parentPostId, int $authorId, string $content, int $parentModuleId, bool $hasMedia): int
+            {
+                return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$newCommentPostId;
+            }
+
             public static function deleteComment(int $commentPostId): bool
             {
                 \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$writerCalls[] = $commentPostId;
@@ -265,6 +287,8 @@ namespace BCC\Trust\Core\Repositories {
             public const SORT_TOP      = 'top';
             public const SORT_RELEVANT = 'relevant';
 
+            public const MEDIA_META_KEY = 'comment_media_key';
+
             /** @var array<int, object> act_id => CommentMetaRow-shaped object */
             public array $metaByActId = [];
 
@@ -280,6 +304,12 @@ namespace BCC\Trust\Core\Repositories {
                 }
 
                 return $this->metaByActId[$commentActId] ?? null;
+            }
+
+            /** The new comment's own row; only that it is there matters. */
+            public function getCommentRowByPostId(int $commentPostId): object
+            {
+                return (object) ['act_id' => $commentPostId + 1];
             }
 
             /**
@@ -349,6 +379,11 @@ namespace BCC\Trust\Core {
             public function commentRepository(): Repositories\CommentRepository
             {
                 return new Repositories\CommentRepository();
+            }
+
+            public function userInfoRepository(): \BCC\Trust\Tests\Support\SuspendedMembers
+            {
+                return new \BCC\Trust\Tests\Support\SuspendedMembers();
             }
         }
     }

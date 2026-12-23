@@ -17,6 +17,10 @@
  *   lists_fail   the pending list/count reads return null
  *   pending_invites  countPendingMembers(invite) value (default 0)
  *   lock_busy    the service's outer lock is busy
+ *   owner_field  group_id => account in the owner pointer (default: the living owner row)
+ *   gone         list<int> accounts that no longer exist
+ *   owners_fail  ownersOrUnknown returns null
+ *   administrators  list<int> what get_users() answers (default: site_admins)
  *   writes       list<[door, user, group, extra, lockHeld]>
  *   notes        list<[event, ...args]>   audits list<[action, target]>
  *
@@ -62,6 +66,17 @@ namespace {
         function user_can(int $userId, string $cap): bool
         {
             return $cap === 'manage_options' && in_array($userId, $GLOBALS['__bcc_gjr']['site_admins'] ?? [], true);
+        }
+    }
+
+    if (!function_exists('get_users')) {
+        /**
+         * @param array<string, mixed> $args
+         * @return list<int>
+         */
+        function get_users(array $args = []): array
+        {
+            return $GLOBALS['__bcc_gjr']['administrators'] ?? $GLOBALS['__bcc_gjr']['site_admins'] ?? [];
         }
     }
 
@@ -223,6 +238,35 @@ namespace BCC\Core\Repositories {
             public static function listUserPendingInvites(int $userId, int $offset, int $limit): ?array
             {
                 return !empty($GLOBALS['__bcc_gjr']['lists_fail']) ? null : [];
+            }
+
+            /**
+             * @param list<int> $groupIds
+             * @return array<int, array{owner_id: int|null, living_rows: list<int>, gone_rows: list<int>}>|null
+             */
+            public static function ownersOrUnknown(array $groupIds): ?array
+            {
+                if (!empty($GLOBALS['__bcc_gjr']['owners_fail'])) {
+                    return null;
+                }
+                $gone = $GLOBALS['__bcc_gjr']['gone'] ?? [];
+                $out  = [];
+                foreach ($groupIds as $groupId) {
+                    $rows = [];
+                    foreach ($GLOBALS['__bcc_gjr']['memberships'] ?? [] as $userId => $groups) {
+                        if (($groups[$groupId] ?? null) === 'member_owner') {
+                            $rows[] = $userId;
+                        }
+                    }
+                    $living        = array_values(array_diff($rows, $gone));
+                    $pointer       = $GLOBALS['__bcc_gjr']['owner_field'][$groupId] ?? ($living[0] ?? 0);
+                    $out[$groupId] = [
+                        'owner_id'    => $pointer <= 0 || in_array($pointer, $gone, true) ? null : $pointer,
+                        'living_rows' => $living,
+                        'gone_rows'   => array_values(array_intersect($rows, $gone)),
+                    ];
+                }
+                return $out;
             }
 
             /** @return list<object> owners/managers etc. of the group, from memberships */

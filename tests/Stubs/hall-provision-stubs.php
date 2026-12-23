@@ -342,6 +342,24 @@ namespace BCC\Core\Repositories {
                 return array_intersect_key(self::$groups, array_flip($groupIds));
             }
 
+            public const OWNERS_BATCH_MAX = 100;
+
+            /** Admin Halls: groupId => the owner's account number; absent = no owner. Null models a failed read. */
+            public static ?array $owners = [];
+
+            public static function ownersOrUnknown(array $groupIds): ?array
+            {
+                if (self::$owners === null) {
+                    return null;
+                }
+                $out = [];
+                foreach (array_intersect($groupIds, array_keys(self::$groups)) as $id) {
+                    $owner    = self::$owners[$id] ?? null;
+                    $out[$id] = ['owner_id' => $owner, 'living_rows' => $owner === null ? [] : [$owner], 'gone_rows' => []];
+                }
+                return $out;
+            }
+
             public static function getMembershipStatus(int $userId, int $groupId): ?string
             {
                 return \FakePeepSoLedger::status($userId, $groupId);
