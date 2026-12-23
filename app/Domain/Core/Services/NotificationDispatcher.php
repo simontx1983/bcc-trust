@@ -1840,7 +1840,7 @@ final class NotificationDispatcher
             $this->dispatch(
                 $userId,
                 $userId,
-                sprintf('You are now the owner of %s.', self::groupTitle($groupId)),
+                self::bellText('You are now the owner of %s.', self::groupTitle($groupId)),
                 NotificationType::COMMUNITY_OWNER_APPOINTED,
                 $groupId,
                 0

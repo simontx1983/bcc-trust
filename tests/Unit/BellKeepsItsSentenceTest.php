@@ -51,6 +51,7 @@ final class BellKeepsItsSentenceTest extends TestCase
         yield 'join requested' => ['onGroupJoinRequested', [7, 300, [11]], ['@author asked to join (the name).']];
         yield 'join approved' => ['onGroupJoinApproved', [7, 11, 300], ["You're now a member of (the name)."]];
         yield 'group invite' => ['onGroupInvited', [7, 11, 300], ['@author invited you to join (the name).']];
+        yield 'community owner appointed' => ['onCommunityOwnerAppointed', [11, 300], ['You are now the owner of (the name).']];
         yield 'team invite, member' => ['onValidatorTeamInvited', [501, 11, 7, 'member', 'administrator', 9], ['(the person) invited you to join the team of (the name) as an administrator.']];
         yield 'team invite, staff' => ['onValidatorTeamInvited', [501, 11, 7, 'staff', 'representative', 9], ['BCC staff invited you to join the team of (the name) as a representative.']];
 
