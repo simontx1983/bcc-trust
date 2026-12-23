@@ -158,6 +158,60 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertCount(1, $GLOBALS['__bcc_drain'][$logged]);
     }
 
+    /** @return iterable<string, array{int}> */
+    public static function pagesAClaimTakesOrConfirms(): iterable
+    {
+        yield 'an unowned page' => [0];
+        yield 'a page they already author' => [self::USER];
+    }
+
+    /**
+     * A removal that finishes between the look and the writes finds a page
+     * that isn't theirs yet and releases nothing. The look after the writes
+     * finds the claim gone and frees the page the way the removal would have.
+     */
+    #[DataProvider('pagesAClaimTakesOrConfirms')]
+    public function testAClaimRemovedDuringTheHandOverFreesThePageAgain(int $author): void
+    {
+        $GLOBALS['__bcc_drain']['claim_gone'] = 2;
+        $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = $author;
+
+        $this->integration()->onPageClaimed(self::USER, self::PAGE);
+
+        self::assertSame(0, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
+        self::assertSame('member', $this->ownerStatus(), 'no owner row stays behind');
+        self::assertSame([[self::USER, self::PAGE]], $GLOBALS['__bcc_drain']['page_count_drops']);
+        self::assertSame('page_owner_released', $GLOBALS['__bcc_drain']['audits'][0]['action'] ?? null);
+        self::assertSame(0, $GLOBALS['__bcc_drain']['reads'], 'no follower is moved to them');
+    }
+
+    /** "I couldn't look" is not "it is gone": the claim stood a moment ago. */
+    #[DataProvider('pagesAClaimTakesOrConfirms')]
+    public function testASecondLookThatFailsTakesNothingAway(int $author): void
+    {
+        $GLOBALS['__bcc_drain']['claim_read_fails'] = 2;
+        $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = $author;
+
+        $this->integration()->onPageClaimed(self::USER, self::PAGE);
+
+        self::assertSame(self::USER, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
+        self::assertSame('member_owner', $this->ownerStatus());
+        self::assertCount(1, $GLOBALS['__bcc_drain']['errors'], 'and it is logged');
+    }
+
+    /** Another member's claim holds the page by now: it is not freed under them. */
+    public function testAPageHeldByAnotherClaimIsNotFreed(): void
+    {
+        $GLOBALS['__bcc_drain']['claim_gone'] = 2;
+        $GLOBALS['__bcc_drain']['page_held'][self::PAGE] = true;
+        $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = 0;
+
+        $this->integration()->onPageClaimed(self::USER, self::PAGE);
+
+        self::assertSame(self::USER, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
+        self::assertSame(0, $GLOBALS['__bcc_drain']['reads'], 'but no follower is moved');
+    }
+
     /** No automatic transfer, by design — and no owner row for a non-author either. */
     public function testANonAuthorClaimerIsNotMadeOwner(): void
     {

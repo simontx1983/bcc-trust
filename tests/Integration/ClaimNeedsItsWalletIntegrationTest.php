@@ -9,6 +9,7 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
 use BCC\Trust\Onchain\Services\ValidatorRelationshipService;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
@@ -383,11 +384,59 @@ final class ClaimNeedsItsWalletIntegrationTest extends TestCase
         self::assertSame(['collection verified'], $this->claims());
     }
 
+    /** A write that fails for good is "try again later", never a claim. */
+    #[DataProvider('bothWaysToClaim')]
+    public function testAWriteThatFailsForGoodIsTransient(string $what): void
+    {
+        $this->link();
+        $this->first->failQueriesMatching = '/INSERT INTO ' . ClaimRepository::table() . '/';
+
+        $result = $this->claim($what);
+
+        self::assertGreaterThan(0, $this->first->injectedFailures, 'the write did fail');
+        self::assertFalse($result['success']);
+        self::assertSame('transient', $result['error'] ?? null);
+        self::assertSame([], $this->claims());
+        self::assertSame([], Log::rowsAfter(0, 5), 'nor a log row');
+    }
+
     public function testTheLinkIsOnlyAskedInsideATransaction(): void
     {
         $this->expectException(\LogicException::class);
 
         WalletRepository::lockVerifiedLinkOrThrow(self::MEMBER, $this->chainId, self::WALLET);
+    }
+
+    /**
+     * An account deletion, in onUserDelete()'s order: claims, links, claims
+     * again. A claim written after the first step held the link, so the
+     * delete of the links came after it, and the last step finds it.
+     */
+    public function testAnAccountDeletionEndsAClaimWrittenWhileItRuns(): void
+    {
+        $this->link();
+        ClaimService::purgeForDeletedUser(self::MEMBER, 'member', self::MEMBER);
+        self::assertTrue($this->claim('validator')['success'], 'a second request, before the links go');
+        WalletRepository::deleteForUser(self::MEMBER);
+        self::assertSame(self::written('validator'), $this->claims(), 'without the last step it would stay');
+
+        ClaimService::purgeForDeletedUser(self::MEMBER, 'member', self::MEMBER);
+
+        self::assertSame([], $this->claims());
+        $ended = static fn (): array => array_values(array_filter(Log::rowsAfter(0, 10), static fn (object $r): bool => $r->action === 'owner_revoked'));
+        self::assertCount(1, $ended());
+        self::assertSame((string) self::MEMBER, (string) $ended()[0]->subject_user_id);
+        self::assertContains([self::PAGE], array_column($GLOBALS['bcc_scheduled'], 'args'), 'and the page is on its way to being freed');
+        $this->assertRefused($this->claim('validator'), 'no link, no new claim');
+
+        ClaimService::purgeForDeletedUser(self::MEMBER, 'member', self::MEMBER);
+        self::assertCount(1, $ended(), 'nothing left, nothing more on the record');
+    }
+
+    /** @param array<string, mixed> $result */
+    private function assertRefused(array $result, string $why): void
+    {
+        self::assertSame(['success' => false, 'error' => 'transient', 'message' => self::TRY_AGAIN], $result, $why);
     }
 
     // ── what the hand-over of the page asks ─────────────────────────────
