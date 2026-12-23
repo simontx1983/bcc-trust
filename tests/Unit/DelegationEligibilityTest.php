@@ -6,6 +6,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Onchain\Services\DelegationEligibilityService;
 use BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -249,6 +250,46 @@ final class DelegationEligibilityTest extends TestCase
 
         self::assertTrue($verdict->isIneligible());
         self::assertFalse($verdict->isUnknown());
+    }
+
+    // ── A wallet stored in another chain's form can prove nothing here ──
+
+    public function testAWalletInAnotherChainsFormIsLeftOutAndTheOtherWalletDecides(): void
+    {
+        $this->withWallets(['osmo1alice', 'cosmos1alice']);
+        $this->withResponse('osmo1alice', null);
+        $this->withResponse('cosmos1alice', []);
+
+        self::assertTrue($this->verdictFor(self::config())->isIneligible(), 'the wallet this chain knows gave a complete answer');
+        self::assertSame(['cosmos1alice'], $GLOBALS['__bcc_deleg_fixture']['fetch_calls'], 'the chain is not asked about the other');
+    }
+
+    public function testOnlyAWalletInAnotherChainsFormIsNoWalletOnThisChain(): void
+    {
+        $this->withWallets(['osmo1alice']);
+        $this->withResponse('osmo1alice', null);
+
+        self::assertTrue($this->verdictFor(self::config())->isIneligible());
+        self::assertSame([], $GLOBALS['__bcc_deleg_fixture']['fetch_calls']);
+    }
+
+    /** A fault in the chain row must never cost anyone their place. */
+    #[DataProvider('unusablePrefixes')]
+    public function testNoWalletIsLeftOutWhileTheChainsPrefixIsNotKnown(string $stored): void
+    {
+        $GLOBALS['__bcc_deleg_fixture']['prefix'] = $stored;
+        $this->withWallets(['cosmos1alice']);
+        $this->withResponse('cosmos1alice', null);
+        self::assertTrue($this->verdictFor(self::config())->isUnknown());
+
+        $this->withResponse('cosmos1alice', [self::row(self::VALOPER, 25.0)]);
+        self::assertTrue($this->verdictFor(self::config())->isEligible());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unusablePrefixes(): array
+    {
+        return ['empty' => [''], 'malformed' => ['Cosmos1'], 'not the one pinned for the chain' => ['osmo']];
     }
 
     public function testNonCosmosChainIsUnknownAndNeverFetches(): void

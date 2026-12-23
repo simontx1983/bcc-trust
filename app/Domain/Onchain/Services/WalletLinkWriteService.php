@@ -7,6 +7,7 @@ if (!defined('ABSPATH')) {
 }
 
 use BCC\Core\Contracts\WalletLinkWriteInterface;
+use BCC\Trust\Core\Support\WalletAddressValidator;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
@@ -33,6 +34,19 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
         }
 
         $chainId = (int) $chain->id;
+
+        // Every link is written here, so this is where the rule holds
+        // whatever the caller checked: a wallet is linked only in the form of
+        // its own chain. The routes ask first, for a clear answer.
+        $form = WalletAddressValidator::chainForm($walletAddress, $chain);
+        if ($form !== WalletAddressValidator::FORM_OWN) {
+            \BCC\Core\Log\Logger::error('[bcc-onchain] wallet link refused: the address is not in the form of its chain', [
+                'user_id' => $userId,
+                'chain'   => $chainSlug,
+                'form'    => $form,
+            ]);
+            return 0;
+        }
 
         // Atomic insert-or-find: uses INSERT ... ON DUPLICATE KEY UPDATE
         // against the UNIQUE KEY (user_id, chain_id, wallet_address).

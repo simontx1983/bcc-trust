@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Support\WalletAddressValidator;
 use BCC\Trust\Onchain\Contracts\CountsErc1155Holdings;
 use BCC\Trust\Onchain\Contracts\CountsHoldingsWithCompleteness;
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
@@ -342,7 +343,7 @@ final class HoldingsService
         }
 
         try {
-            $wallets = self::walletsForUserOnChain($userId, (int) $chain->id);
+            $wallets = self::walletsForUserOnChain($userId, $chain);
         } catch (RepositoryReadFailure $e) {
             return EligibilityVerdict::REASON_READ_FAILED;
         }
@@ -1411,15 +1412,24 @@ final class HoldingsService
      * WALLET_ROTATION_META) needs position N to mean the same wallet on the next
      * request.
      *
+     * A wallet stored in another chain's form is left out: this chain has no
+     * such account, so it proves nothing here and is not a failed read either.
+     * The member's other wallets decide. It is left out only when the chain's
+     * own prefix is known.
+     *
+     * @param ChainRow $chain
      * @return list<WalletWithChain>
      * @throws RepositoryReadFailure when the wallet read did not run
      */
-    private static function walletsForUserOnChain(int $userId, int $chainId): array
+    private static function walletsForUserOnChain(int $userId, object $chain): array
     {
+        $chainId = (int) $chain->id;
         $all = WalletRepository::getForUserOrThrow($userId, null, true);
         $filtered = [];
         foreach ($all as $w) {
-            if ((int) $w->chain_id === $chainId) {
+            if ((int) $w->chain_id === $chainId
+                && WalletAddressValidator::chainForm($w->wallet_address, $chain) !== WalletAddressValidator::FORM_FOREIGN
+            ) {
                 $filtered[] = $w;
             }
         }
