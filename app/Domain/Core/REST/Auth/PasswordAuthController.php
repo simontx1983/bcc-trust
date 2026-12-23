@@ -22,7 +22,6 @@ namespace BCC\Trust\Core\REST\Auth;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
-use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Security\TurnstileVerifier;
@@ -367,26 +366,10 @@ final class PasswordAuthController
      */
     private static function isPendingEmailSignup(int $userId): bool
     {
-        if ($userId <= 0
-            || (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) !== '0'
-            || \BCC\Trust\Core\Services\AccountRecoveryService::hasPassword($userId) !== true
-        ) {
-            return false;
-        }
-        foreach (array_keys((array) get_user_meta($userId)) as $metaKey) {
-            // A sign-in link, or a connection bound as a way to sign in
-            // (its marker is outside the sign-in link prefix on purpose).
-            if (str_starts_with((string) $metaKey, AuthSupport::META_OAUTH_PREFIX)
-                || str_starts_with((string) $metaKey, OAuthIdentityRepository::BOUND_PREFIX)
-            ) {
-                return false;
-            }
-        }
-        try {
-            return \BCC\Trust\Onchain\Repositories\WalletRepository::getForUserOrThrow($userId) === [];
-        } catch (\Throwable $e) {
-            return false;
-        }
+        return $userId > 0
+            && (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) === '0'
+            && \BCC\Trust\Core\Services\AccountRecoveryService::hasPassword($userId) === true
+            && AuthSupport::hasNoOtherWayIn($userId);
     }
 
     /**
