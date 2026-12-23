@@ -89,7 +89,8 @@ final class GroupContextResolver {
         // archived Halls, topic Halls 3b, are one case of it). So every door
         // that reaches a group by id answers 404 for it: its feed and
         // members, a post's direct link, join, leave, posting, commenting
-        // and reacting. bcc-core's deny list keeps its posts out of every
+        // (CommentService::gateForParent()) and reacting. bcc-core's
+        // GroupSyndicationGate and deny list keep its posts out of every
         // feed. Nothing is deleted: publishing it again brings all of it
         // back. Any status but `publish` counts (PeepSo's bulk action writes
         // `unpublish`), so this is never a list of known statuses.

@@ -242,8 +242,8 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
     /**
      * ⭐ While the groups are not published, their photos are in the album for
      * the owner alone, their posts leave the owner's Activity tab, and no
-     * viewer opens one by its link, the author included. The one that stays
-     * was shared with everyone while its group was closed. Published again,
+     * viewer opens one by its link, the author included; one shared with
+     * everyone while its group was closed is no exception. Published again,
      * everyone has exactly what they had. bcc-core's own status listener
      * drops the list cached before each change.
      */
@@ -284,14 +284,14 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
 
         self::assertSame($before[self::AUTHOR]['album'], $offline[self::AUTHOR]['album'], 'the owner keeps their own album');
         self::assertSame($before[self::AUTHOR]['count'], $offline[self::AUTHOR]['count']);
-        self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared'], $offline[self::ANONYMOUS]['album']);
+        self::assertEqualsCanonicalizing(['noPost', 'everyone'], $offline[self::ANONYMOUS]['album']);
         foreach ([self::OUTSIDER, self::MEMBER] as $viewer) {
-            self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared', 'members'], $offline[$viewer]['album'], "viewer {$viewer}");
-            self::assertSame(4, $offline[$viewer]['count'], "viewer {$viewer}");
+            self::assertEqualsCanonicalizing(['noPost', 'everyone', 'members'], $offline[$viewer]['album'], "viewer {$viewer}");
+            self::assertSame(3, $offline[$viewer]['count'], "viewer {$viewer}");
         }
         foreach ($viewers as $viewer) {
-            self::assertSame(['closedShared'], array_values(array_intersect($names, $offline[$viewer]['wall'])), "viewer {$viewer}, Activity tab");
-            self::assertSame(['closedShared'], $offline[$viewer]['direct'], "viewer {$viewer}, direct link");
+            self::assertSame([], array_values(array_intersect($names, $offline[$viewer]['wall'])), "viewer {$viewer}, Activity tab");
+            self::assertSame([], $offline[$viewer]['direct'], "viewer {$viewer}, direct link");
         }
 
         foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
