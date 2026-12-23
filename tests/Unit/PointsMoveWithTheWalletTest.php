@@ -67,6 +67,15 @@ final class PointsMoveWithTheWalletTest extends TestCase
         self::assertSame(['write:7', 'page:70:7'], \PointsWorld::$steps);
     }
 
+    /** The sum can still be wrong: a wallet may have gone since the last time. */
+    public function testAPageWithOnlyFreshRowsIsRecomputedToo(): void
+    {
+        \PointsWorld::$cachedFor = self::MEMBER;
+
+        self::assertCount(1, SignalRefreshService::fetchAndStoreForPage(self::PAGE));
+        self::assertSame(['page:70:7'], \PointsWorld::$steps);
+    }
+
     public function testAFreshRowOfAnotherMemberDoesNotStopTheRefresh(): void
     {
         \PointsWorld::$cachedFor = self::PREVIOUS;
@@ -92,6 +101,21 @@ final class PointsMoveWithTheWalletTest extends TestCase
         \PointsWorld::$written = ['stored' => true, 'moved_from' => 0];
         (new WalletSignalWriteService())->upsertTrustSignal(self::MEMBER, 'ethereum', '0xabc', 'none');
         self::assertSame(['write:7'], \PointsWorld::$steps);
+    }
+
+    public function testAnAddedWalletGetsItsRowUnlessALinkedOneHasIt(): void
+    {
+        CronService::registerCacheInvalidation();
+        $added = \PointsWorld::$listeners['bcc_wallet_verified'];
+
+        // A row left by a wallet that is gone is not in this list.
+        $added(self::MEMBER, 'ethereum', '0xabc');
+        self::assertSame(['bust:7', 'signals:getAllForUser', 'signals:upsert'], \PointsWorld::$steps);
+
+        \PointsWorld::$steps         = [];
+        \PointsWorld::$linkedSignals = ['ethereum' => (object) ['role' => 'none']];
+        $added(self::MEMBER, 'ethereum', '0xabc');
+        self::assertSame(['bust:7', 'signals:getAllForUser'], \PointsWorld::$steps);
     }
 
     public function testRemovingAWalletLeavesTheMembersOtherWalletsAlone(): void

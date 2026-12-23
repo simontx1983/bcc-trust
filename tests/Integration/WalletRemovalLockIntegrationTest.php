@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\WalletLinkWriteService;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -68,6 +69,10 @@ final class WalletRemovalLockIntegrationTest extends TestCase
             'meta'   => [self::MEMBER => [AuthSupport::META_EMAIL_VERIFIED => '0']],
         ];
 
+        // The removal reads the wallet's points rows first.
+        if ($this->first->get_var($this->first->prepare('SHOW TABLES LIKE %s', SignalRepository::table())) !== SignalRepository::table()) {
+            SignalRepository::install_own_table();
+        }
         $this->first->query('TRUNCATE TABLE `' . WalletRepository::table() . '`');
         $this->activeChain   = $this->chain('removal-test-on', 1);
         $this->inactiveChain = $this->chain('removal-test-off', 0);
@@ -134,6 +139,11 @@ final class WalletRemovalLockIntegrationTest extends TestCase
             public function __get(string $name): mixed
             {
                 return $this->real->$name;
+            }
+
+            public function __set(string $name, mixed $value): void
+            {
+                $this->real->$name = $value;
             }
 
             public function __isset(string $name): bool
@@ -239,6 +249,23 @@ final class WalletRemovalLockIntegrationTest extends TestCase
         self::assertSame(WalletLinkWriteService::UNAVAILABLE, self::remove($a));
         self::assertSame(1, $this->first->injectedFailures, 'the count did fail');
         self::assertSame([$a, $b], $this->left());
+    }
+
+    /** Before the delete there is a job that finishes the clean-up, or there is no delete. */
+    public function testUnreadablePointsRefuseTheRemoval(): void
+    {
+        $a = $this->wallet($this->activeChain);
+        $b = $this->wallet($this->activeChain);
+        $this->first->failQueriesMatching = '/FROM ' . SignalRepository::table() . '/';
+
+        self::assertSame(WalletLinkWriteService::UNAVAILABLE, self::remove($a));
+        self::assertSame(1, $this->first->injectedFailures, 'the read did fail');
+        self::assertSame([], $GLOBALS['bcc_scheduled'], 'and no job was stored');
+        self::assertSame([$a, $b], $this->left());
+
+        $this->first->clearFaultInjection();
+        self::assertSame(WalletLinkWriteService::REMOVED, self::remove($a));
+        self::assertSame([self::MEMBER, $a, [], 0], $GLOBALS['bcc_scheduled'][0]['args'] ?? null);
     }
 
     public function testAFailedDeleteIsReportedAsNotRemoved(): void

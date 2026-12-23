@@ -225,6 +225,45 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'an entity-page retry settles the self-page');
     }
 
+    // ── the answer: written, queued, or neither ─────────────────────────
+
+    public function testTheAnswerSaysWhetherAnythingWillComeOfIt(): void
+    {
+        global $wpdb;
+        $this->row(self::OLDER, self::OWNER, 54.0, 7.0);
+        self::assertSame(self::OLDER, $this->scores->getPageIdForOwnerOrThrow(self::OWNER));
+        self::assertSame(0, $this->scores->getPageIdForOwnerOrThrow(self::OTHER), 'read, and there is none');
+
+        // The claims can't be read: the page keeps what it has and waits.
+        $wpdb->failQueriesMatching = '/combined_bonuses/';
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertSame(1, $wpdb->injectedFailures);
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER), 'queued twice in one second is still queued');
+        self::assertEqualsWithDelta(7.0, $this->bonus(self::OLDER), 0.0001);
+        self::assertArrayHasKey(self::OLDER, get_option(self::OPTION, []));
+
+        // The retry can't read them either: a failed attempt, not a smaller bonus.
+        BonusRetryService::processAll();
+        self::assertSame(1, get_option(self::OPTION, [])[self::OLDER]['attempts'] ?? null);
+        self::assertEqualsWithDelta(7.0, $this->bonus(self::OLDER), 0.0001);
+
+        // And the queue is busy: nothing will repeat it, and the answer says so.
+        $other = new \mysqli(
+            getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
+            getenv('BCC_TEST_DB_USER') ?: 'root',
+            getenv('BCC_TEST_DB_PASS') ?: 'root',
+            getenv('BCC_TEST_DB_NAME') ?: 'bcc_test',
+            (int) (getenv('BCC_TEST_DB_PORT') ?: 10005)
+        );
+        self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_bonus_retry', 0)")->fetch_row()[0]);
+        self::assertSame(BonusService::FAILED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        $other->close();
+
+        $wpdb->clearFaultInjection();
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
+    }
+
     // ── owner-0: the whole release ──────────────────────────────────────
 
     public function testAReleasedPageLeavesItsOwnerAndTheirBonusMovesToAPageTheyStillOwn(): void

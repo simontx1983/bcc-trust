@@ -8,6 +8,7 @@ if (!defined('ABSPATH')) {
 
 use BCC\Core\DB\DB;
 use BCC\Core\PeepSo\PeepSo;
+use BCC\Trust\Core\Security\TransactionManager;
 
 /**
  * @phpstan-type TrustSignalMinimalRow object{
@@ -132,14 +133,19 @@ class SignalRepository
      */
     private static function fromVerifiedLink(): string
     {
+        return self::verifiedLink() . ' LOCK IN SHARE MODE';
+    }
+
+    /** The same condition without the lock. Placeholders: user id, address, chain slug. */
+    private static function verifiedLink(): string
+    {
         $links  = WalletRepository::table();
         $chains = ChainRepository::table();
 
         return "FROM {$links} l
              INNER JOIN {$chains} c ON c.id = l.chain_id
              WHERE l.user_id = %d AND l.wallet_address = %s AND c.slug = %s
-               AND l.verified_at IS NOT NULL
-             LOCK IN SHARE MODE";
+               AND l.verified_at IS NOT NULL";
     }
 
     /** Whose row is this now? 0 when there is none. */
@@ -378,6 +384,131 @@ class SignalRepository
         }
 
         return max(0, (int) $deleted);
+    }
+
+    /**
+     * The ids of a member's points rows for one wallet, read before its link
+     * is deleted. The clean-up afterwards knows the rows by these ids, so it
+     * needs no address.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public static function idsForWalletOrThrow(int $userId, string $walletAddress, string $chain): array
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $ids = [];
+        foreach (self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT id FROM {$table} WHERE user_id = %d AND wallet_address = %s AND chain = %s ORDER BY id ASC LIMIT 10",
+                $userId,
+                $walletAddress,
+                $chain
+            ),
+            __FUNCTION__,
+            true
+        ) as $row) {
+            $ids[] = (int) ($row->id ?? 0);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Delete one points row of a member who no longer has its wallet. A row
+     * of another member, and a row whose wallet this member has (again), stay.
+     *
+     * One short transaction of its own, in this order:
+     *   1. lock the row and read whose it is and which wallet it is for: it
+     *      keeps its id when the wallet moves to someone else;
+     *   2. look for the link with a PLAIN read, the transaction's first one,
+     *      so no older snapshot answers. Not a locking read: the writers
+     *      ({@see fromVerifiedLink()}) lock the link first and the row
+     *      second, and two opposite orders can block each other;
+     *   3. delete, with the same conditions once more.
+     * A wallet added again before step 1 is seen in step 2. One added after
+     * it has to wait for this row and writes its own afterwards.
+     *
+     * @throws \Throwable whenever a step did not run; nothing is deleted then
+     */
+    public static function deleteUnlinkedRow(int $id, int $userId): void
+    {
+        if (TransactionManager::isInRunTransaction()) {
+            throw new \LogicException(__METHOD__ . '() needs a transaction of its own');
+        }
+
+        TransactionManager::run(static function () use ($id, $userId): bool {
+            $row = self::unlinkedRow($id, $userId, true);
+            if ($row === null) {
+                return true;
+            }
+
+            global $wpdb;
+            $table = self::table();
+            $done  = $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$table} WHERE id = %d AND user_id = %d
+                    AND NOT EXISTS (SELECT 1 " . self::verifiedLink() . ')',
+                $id,
+                $userId,
+                $userId,
+                $row['wallet_address'],
+                $row['chain']
+            ));
+            if ($done === false) {
+                throw new \RuntimeException('points row not deleted: ' . $wpdb->last_error);
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * Is this still the member's row, for a wallet they don't have?
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function unlinkedRowLeftOrThrow(int $id, int $userId): bool
+    {
+        return self::unlinkedRow($id, $userId, false) !== null;
+    }
+
+    /**
+     * @return array{wallet_address: string, chain: string}|null null when the
+     *         row is gone, is another member's, or has its link
+     * @throws RepositoryReadFailure
+     */
+    private static function unlinkedRow(int $id, int $userId, bool $lock): ?array
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $row = self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT user_id, wallet_address, chain FROM {$table} WHERE id = %d" . ($lock ? ' FOR UPDATE' : ''),
+                $id
+            ),
+            __FUNCTION__,
+            true
+        );
+        if ($row === null || (int) ($row->user_id ?? 0) !== $userId) {
+            return null;
+        }
+
+        $wallet = ['wallet_address' => (string) ($row->wallet_address ?? ''), 'chain' => (string) ($row->chain ?? '')];
+        $linked = self::runReadRow(
+            (string) $wpdb->prepare(
+                'SELECT l.id ' . self::verifiedLink() . ' LIMIT 1',
+                $userId,
+                $wallet['wallet_address'],
+                $wallet['chain']
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        return $linked === null ? $wallet : null;
     }
 
     // ── Trust-signal write/read methods ─────────────────────────────────

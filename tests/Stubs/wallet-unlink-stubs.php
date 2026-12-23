@@ -16,9 +16,12 @@
  *   inactive_chains list<int>  switched-off chains: no wallet sign-in there
  *   count_fails  bool   countOtherSignInWallets() answers null
  *   delete_fails bool   delete() removes nothing
+ *   job_refused  bool   WordPress doesn't take the clean-up job
+ *   job_waiting  bool   the same job is already waiting
+ *   points_unreadable bool  the wallet's points rows can't be read
  *   locks        array<string, true>  held advisory locks
  *   lock_log     list<string>  acquire / busy / release, in order
- *   side_effects list<string>  claim revoke / delete / NFT cleanup / audit / mail, in order
+ *   side_effects list<string>  clean-up job / claim revoke / delete / NFT cleanup / audit / mail, in order
  *
  * The real WalletRepository against a real table is covered by
  * tests/Integration/WalletUnlinkLoginLookupIntegrationTest.php.
@@ -29,6 +32,27 @@ declare(strict_types=1);
 namespace {
     if (!defined('DB_NAME')) {
         define('DB_NAME', 'bcc_unit');
+    }
+
+    // The clean-up job: AsyncDispatcher (bcc-core's own) ends in these two.
+    if (!function_exists('wp_schedule_single_event')) {
+        /** @param array<int, mixed> $args */
+        function wp_schedule_single_event(int $at, string $hook, array $args = []): bool
+        {
+            if (!empty($GLOBALS['__bcc_wu']['job_refused'])) {
+                return false;
+            }
+            $GLOBALS['__bcc_wu']['side_effects'][] = 'job:' . $hook . ':' . json_encode($args);
+
+            return true;
+        }
+    }
+    if (!function_exists('wp_next_scheduled')) {
+        /** @param array<int, mixed> $args */
+        function wp_next_scheduled(string $hook, array $args = []): int|false
+        {
+            return empty($GLOBALS['__bcc_wu']['job_waiting']) ? false : 1;
+        }
     }
 }
 
@@ -140,6 +164,21 @@ namespace BCC\Trust\Onchain\Repositories {
                     }
                 }
                 return 0;
+            }
+        }
+    }
+
+    if (!class_exists(SignalRepository::class, false)) {
+        final class SignalRepository
+        {
+            /** @return list<int> */
+            public static function idsForWalletOrThrow(int $userId, string $address, string $chain): array
+            {
+                if (!empty($GLOBALS['__bcc_wu']['points_unreadable'])) {
+                    throw new \RuntimeException('read did not run');
+                }
+
+                return [77];
             }
         }
     }

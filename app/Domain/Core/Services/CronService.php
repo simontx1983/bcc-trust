@@ -1169,8 +1169,9 @@ class CronService
                 // Without this, only wallets verified through the Core domain's
                 // REST path would have scoring rows.
                 if ($chain && $address) {
-                    $existing = WalletSignalRepository::getForUserChain((int) $userId, $chain);
-                    if (!$existing) {
+                    // Only a row whose wallet the member has now counts: one
+                    // left behind by a removed wallet is not this one's.
+                    if (!isset(WalletSignalRepository::getAllForUser((int) $userId)[$chain])) {
                         WalletSignalRepository::upsert(
                             (int) $userId,
                             $chain,

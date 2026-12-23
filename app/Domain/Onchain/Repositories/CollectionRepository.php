@@ -1147,6 +1147,19 @@ final class CollectionRepository
     }
 
     /**
+     * Take a removed wallet's link off the collections that point at it. The rows
+     * themselves stay: they are the site's, not the member's.
+     *
+     * Only for a link that is gone (the caller has looked). Whether it
+     * worked is read back with {@see WalletRepository::linkDataLeftOrThrow()}.
+     */
+    public static function forgetWalletLink(int $walletLinkId): void
+    {
+        global $wpdb;
+        $wpdb->update(self::table(), ['wallet_link_id' => null], ['wallet_link_id' => $walletLinkId], ['%d'], ['%d']);
+    }
+
+    /**
      * Check whether any collection rows exist for a given wallet_link.
      * Used by WalletSeedService to skip redundant API calls.
      */

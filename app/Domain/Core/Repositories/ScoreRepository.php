@@ -351,6 +351,25 @@ class ScoreRepository {
     }
 
     /**
+     * {@see getPageIdForOwner()} for a caller that must know the difference
+     * between "no page" (0) and "could not read".
+     *
+     * @throws RepositoryReadFailure
+     */
+    public function getPageIdForOwnerOrThrow(int $userId): int {
+        global $wpdb;
+
+        return (int) self::runReadVar(
+            (string) $wpdb->prepare(
+                "SELECT page_id FROM {$this->table} WHERE page_owner_id = %d ORDER BY page_id ASC LIMIT 1",
+                $userId
+            ),
+            __FUNCTION__,
+            true
+        );
+    }
+
+    /**
      * Pages this owner's score rows belong to, in bonus-page order: entity
      * pages oldest first, then the self-page. Bounded by $limit (1–200).
      * A read failure answers [], like a missing owner.
