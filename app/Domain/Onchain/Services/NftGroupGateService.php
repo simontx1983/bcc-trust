@@ -71,6 +71,17 @@ final class NftGroupGateService {
             return JoinResult::notAHolderGroup();
         }
 
+        // A community that is not published answers like one that does not
+        // exist, to its members too. Before every other answer, so none of
+        // them says anything about it.
+        $published = $this->publishedState($groupId);
+        if ($published === null) {
+            return JoinResult::verifyUnavailable($config->minBalance);
+        }
+        if (!$published) {
+            return JoinResult::notAHolderGroup();
+        }
+
         // H7: a TRUSTED read. Unreadable is the transient 503, never "no
         // opt-out".
         $permanent = $this->permanentOptOutState($userId, $groupId);
@@ -345,6 +356,21 @@ final class NftGroupGateService {
             $map[$groupId] = $now;
             return $map;
         });
+    }
+
+    /**
+     * Is this group published? null = it could not be read. One uncached
+     * read, so a community taken offline a moment ago is refused at once.
+     * For the JOIN gates (this class and ValidatorGroupGateService), which
+     * refuse on null with the transient 503.
+     */
+    public function publishedState(int $groupId): ?bool {
+        if ($groupId <= 0) {
+            return false;
+        }
+        $published = \BCC\Core\Repositories\PeepSoGroupRepository::findPublishedIdentitiesOrUnknown([$groupId]);
+
+        return $published === null ? null : isset($published[$groupId]);
     }
 
     /**
