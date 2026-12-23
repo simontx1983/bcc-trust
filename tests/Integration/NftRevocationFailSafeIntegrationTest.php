@@ -584,7 +584,7 @@ namespace BCC\Trust\Tests\Integration {
                 ];
                 $this->insertCommunity(1, $holders($cosmos));
                 $this->insertCommunity(2, $holders($ethereum));
-                $this->insertCommunity(3, $holders($off)); // the holder check needs no chain for this
+                $this->insertCommunity(3, $holders($off)); // both checks also remove on a switched-off chain
                 $this->insertCommunity(4, $holders($cosmos, [GatedGroupRepository::META_COLLECTION => self::COLLECTION]));
                 $this->insertCommunity(5, $holders($cosmos, [GatedGroupRepository::META_COLLECTION => 999999])); // that row is gone
                 $this->insertCommunity(6, $holders($ethereum, [GatedGroupRepository::META_COLLECTION => self::COLLECTION])); // two chains
@@ -592,8 +592,8 @@ namespace BCC\Trust\Tests\Integration {
                 $this->insertCommunity(8, $holders($cosmos, [GatedGroupRepository::META_CONTRACT => '']));
                 $this->insertCommunity(9, $holders(999999));
                 $this->insertCommunity(11, $delegators($cosmos));
-                $this->insertCommunity(12, $delegators($off));      // no delegations can be read
-                $this->insertCommunity(13, $delegators($ethereum)); // nor here
+                $this->insertCommunity(12, $delegators($off));
+                $this->insertCommunity(13, $delegators($ethereum)); // no delegations can be read
                 $this->insertCommunity(14, $delegators($cosmos), 'trash');
                 $this->insertCommunity(15, $delegators($cosmos, [ValidatorGroupRepository::META_VALIDATOR_ID => 0]));
                 $this->insertCommunity(16, $delegators($cosmos, [ValidatorGroupRepository::META_OPERATOR => '']));
@@ -612,7 +612,7 @@ namespace BCC\Trust\Tests\Integration {
                     }
                 }
 
-                $expect = [MissingWalletStop::HOLDERS => [1 => $cosmos, 2 => $ethereum, 3 => $off, 4 => $cosmos, 5 => $cosmos], MissingWalletStop::DELEGATORS => [11 => $cosmos]];
+                $expect = [MissingWalletStop::HOLDERS => [1 => $cosmos, 2 => $ethereum, 3 => $off, 4 => $cosmos, 5 => $cosmos], MissingWalletStop::DELEGATORS => [11 => $cosmos, 12 => $off]];
                 foreach ($expect as $check => $communities) {
                     $rows   = [];
                     $people = [];
