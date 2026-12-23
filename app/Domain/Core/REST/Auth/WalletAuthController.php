@@ -275,6 +275,14 @@ final class WalletAuthController
         ) {
             return ApiResponse::error('bcc_unavailable', 'Confirming with a wallet is not available yet. Please try again later.', 503);
         }
+        // Only for a wallet about to be added. Confirming an account change
+        // uses a wallet that is linked already, in whatever form.
+        if ($purpose === \BCC\Trust\Core\REST\AccountCredentialCheck::PURPOSE_VERIFY) {
+            $refusal = self::refuseForeignForm($walletAddress, $chain);
+            if ($refusal !== null) {
+                return $refusal;
+            }
+        }
 
         $challenge = WalletIdentityService::generateChallenge(
             $userId,
@@ -335,6 +343,11 @@ final class WalletAuthController
         $chain = \BCC\Core\ServiceLocator::resolveChainRead()->getById((int) ($challenge['chain_id'] ?? 0));
         if ($chain === null) {
             return ApiResponse::error('bcc_invalid_request', 'Chain not found.', 400);
+        }
+
+        $refusal = self::refuseForeignForm($walletAddress, $chain);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         if (WalletRepository::exists($userId, (int) $chain->id, $walletAddress)) {
@@ -405,6 +418,33 @@ final class WalletAuthController
             'wallet_type'    => $walletType !== '' ? $walletType : 'user',
             'verified'       => true,
         ]);
+        $response->header('Cache-Control', 'no-store');
+
+        return $response;
+    }
+
+    /**
+     * The answer when $walletAddress must not be ADDED to $chain, or null
+     * when it may. See WalletAddressValidator::chainForm().
+     *
+     * Never ask this at walletNonce() or walletLogin(): signing in only looks
+     * up a link that exists, and one stored in another chain's form before
+     * this rule may be a member's only way in.
+     */
+    private static function refuseForeignForm(string $walletAddress, object $chain): ?WP_REST_Response
+    {
+        $form = WalletAddressValidator::chainForm($walletAddress, $chain);
+        if ($form === WalletAddressValidator::FORM_OWN) {
+            return null;
+        }
+        if ($form === WalletAddressValidator::FORM_FOREIGN) {
+            return ApiResponse::error('bcc_invalid_request', 'Invalid wallet address format.', 400);
+        }
+
+        Logger::error('[bcc-trust] wallet not added: the address prefix stored for this chain is missing or wrong', [
+            'chain' => (string) ($chain->slug ?? ''),
+        ]);
+        $response = ApiResponse::error('bcc_unavailable', "We couldn't link your wallet. Please try again.", 503);
         $response->header('Cache-Control', 'no-store');
 
         return $response;
@@ -674,6 +714,12 @@ final class WalletAuthController
 
         if (!WalletAddressValidator::validate($walletAddress, (string) $chain->chain_type)) {
             return ApiResponse::error('bcc_invalid_request', 'Invalid wallet address format.', 400);
+        }
+
+        // Nothing is consumed yet, and no account exists.
+        $refusal = self::refuseForeignForm($walletAddress, $chain);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         // Fast-path collision check: if the wallet is already linked to

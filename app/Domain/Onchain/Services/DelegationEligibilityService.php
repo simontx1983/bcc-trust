@@ -28,6 +28,7 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Support\WalletAddressValidator;
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
@@ -136,9 +137,17 @@ final class DelegationEligibilityService
                 continue;
             }
 
+            // A wallet stored in another chain's form is left out: this chain
+            // has no such account, so it proves nothing here and is not a
+            // failed read either. The member's other wallets decide. Left out
+            // only when the chain's own prefix is known.
+            $chain        = ChainRepository::getById($chainId);
             $chainWallets = [];
             foreach ($wallets as $w) {
-                if ((int) $w->chain_id === $chainId) {
+                if ((int) $w->chain_id === $chainId
+                    && ($chain === null
+                        || WalletAddressValidator::chainForm((string) $w->wallet_address, $chain) !== WalletAddressValidator::FORM_FOREIGN)
+                ) {
                     $chainWallets[] = $w;
                 }
             }

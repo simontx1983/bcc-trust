@@ -44,7 +44,8 @@ use PHPUnit\Framework\TestCase;
  *   - GET /auth/nonce issues per purpose, defaults to verify, refuses an
  *     unknown one;
  *   - recovery-email refuses once the account has a real email (#16);
- *   - has_password: '1' / '0' / placeholder email / unknown.
+ *   - has_password: '1' / '0' / placeholder email / unknown;
+ *   - a wallet is added only in its chain's own address form.
  *
  * Subprocess-only; setUp() loads the stubs before anything autoloads.
  */
@@ -1202,5 +1203,57 @@ final class AccountWalletConfirmTest extends TestCase
         [$status] = self::call([new MyAccountEndpoint(), 'patchPassword'], ['password' => 'sevench'] + self::walletProof($sig));
 
         self::assertSame(422, $status);
+    }
+
+    // ── A wallet is added only in the form of its own chain ─────────────
+
+    private const TAIL = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
+
+    /** @return array<string, array{string, string, int}> chain, address, status */
+    public static function chainForms(): array
+    {
+        return [
+            'own form'                    => ['cosmos', 'cosmos1' . self::TAIL, 200],
+            'own form, THORChain'         => ['thorchain', 'thor1' . self::TAIL, 200],
+            'another form'                => ['cosmos', 'osmo1' . self::TAIL, 400],
+            'another form, THORChain'     => ['thorchain', 'cosmos1' . self::TAIL, 400],
+            'the chain has no prefix yet' => ['jackal', 'jkl1' . self::TAIL, 503],
+            'no prefix on this family'    => ['ethereum', self::WALLET, 200],
+        ];
+    }
+
+    #[DataProvider('chainForms')]
+    public function testTheTextForAddingAWalletIsIssuedOnlyForTheChainsOwnForm(string $chain, string $address, int $expected): void
+    {
+        [$status] = self::call([new WalletAuthController(), 'nonce'], ['chain_slug' => $chain, 'wallet_address' => $address]);
+
+        self::assertSame($expected, $status);
+        self::assertCount($expected === 200 ? 1 : 0, $GLOBALS['__bcc_wc']['issued']);
+    }
+
+    /** Asked again at the link itself: a text may be older than the rule. */
+    #[DataProvider('chainForms')]
+    public function testLinkingAsksForTheChainsOwnForm(string $chain, string $address, int $expected): void
+    {
+        $GLOBALS['__bcc_wc']['links'] = [];
+        WalletIdentityService::generateChallenge(self::USER, $chain, 0, $address);
+
+        [$status] = self::call([new WalletAuthController(), 'walletLink'], ['wallet_address' => $address, 'signature' => 'sig']);
+
+        self::assertSame($expected === 200 ? 403 : $expected, $status, '403 = the stub refuses every link it is asked for');
+        self::assertCount($expected === 200 ? 1 : 0, $GLOBALS['__bcc_wc']['linked'] ?? []);
+        self::assertSame([], $GLOBALS['__bcc_wc']['consumed'], 'a refusal uses nothing up');
+    }
+
+    /** Confirming a change uses a wallet that is linked already, in whatever form. */
+    public function testAWalletStoredEarlierInAnotherFormStillGetsAConfirmationText(): void
+    {
+        [$status] = self::call([new WalletAuthController(), 'nonce'], [
+            'chain_slug'     => 'cosmos',
+            'wallet_address' => 'osmo1' . self::TAIL,
+            'purpose'        => WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE,
+        ]);
+
+        self::assertSame(200, $status);
     }
 }
