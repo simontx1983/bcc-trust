@@ -593,13 +593,18 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         ));
     }
 
-    /** The status write, then what WordPress runs on it: bcc-core's listener. */
+    /**
+     * The status write, then what WordPress runs on it: bcc-core's listener.
+     * The reads after it are a new request: the plugin's group resolver
+     * remembers a group for one request, so it starts empty again.
+     */
     private function setGroupStatus(int $groupId, string $status): void
     {
         global $wpdb;
         $old = (string) get_post($groupId)?->post_status;
         $this->statement($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = %s WHERE ID = %d", $status, $groupId));
         PeepSoGroupRepository::bustOnGroupStatusChange($status, $old, get_post($groupId));
+        (new \ReflectionProperty(Plugin::class, 'instance'))->setValue(null, null);
     }
 
     private function queriesOf(callable $call): int

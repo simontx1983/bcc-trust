@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\PeepSo\OrphanedPostRepair;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Services\BlogService;
 use BCC\Trust\Core\Services\PostsService;
@@ -332,6 +333,9 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
 
         foreach ($viewers as $viewer) {
             self::assertSame($before[$viewer], $this->blogIdsFor($viewer), "viewer {$viewer}, published again");
+        }
+        foreach ($inGroup as $postId) {
+            self::assertTrue($this->readsInFull(self::MEMBER, $postId), "a member, post {$postId}, its own page, published again");
         }
     }
 
@@ -1310,7 +1314,11 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         return $this->extraPostIds[] = $this->insertBlog('extra-' . count($this->extraPostIds), $groupId, $visibility);
     }
 
-    /** The status write, then what WordPress runs on it: bcc-core's listener. */
+    /**
+     * The status write, then what WordPress runs on it: bcc-core's listener.
+     * The reads after it are a new request: the plugin's group resolver
+     * remembers a group for one request, so it starts empty again.
+     */
     private function setGroupStatus(int $groupId, string $status): void
     {
         global $wpdb;
@@ -1319,6 +1327,7 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         $old = (string) $post->post_status;
         self::assertSame(1, $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = %s WHERE ID = %d", $status, $groupId)));
         PeepSoGroupRepository::bustOnGroupStatusChange($status, $old, get_post($groupId));
+        (new \ReflectionProperty(Plugin::class, 'instance'))->setValue(null, null);
     }
 
     /** One more `peepso_group_id` row, beside the first. */
