@@ -86,11 +86,15 @@ final class AdminHallsService
             return $this->listArchived($page, $pageSize, $kind, $chain, $query);
         }
 
-        $found = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        $unreadable = self::unavailable("The Halls couldn't be read just now.");
+        $found      = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        if ($found === null) {
+            return $unreadable;
+        }
         $ids   = array_map(static fn (object $row): int => (int) $row->id, $found['rows']);
         $items = $this->adminHalls($ids);
         if ($items === null) {
-            return self::unavailable("The Halls couldn't be read just now.");
+            return $unreadable;
         }
 
         return ['items' => $items, 'pagination' => $found['pagination']];
