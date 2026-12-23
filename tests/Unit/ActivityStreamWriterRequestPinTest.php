@@ -284,6 +284,31 @@ final class ActivityStreamWriterRequestPinTest extends TestCase
         self::assertSame(0, $update['post']['anon_id'], 'anon_id neutral during the update');
     }
 
+    /** @return array<string, array{string}> */
+    public static function repliesWithBackslashes(): array
+    {
+        return [
+            'a path'                  => ['C:\\node\\config'],
+            'a doubled backslash'     => ['a \\\\ b'],
+            'one at the end'          => ['ends with \\'],
+            'quotes, no backslash'    => ['it\'s "fine"'],
+            'a backslash and a quote' => ['\\\'escaped\\"'],
+        ];
+    }
+
+    /**
+     * WordPress strips one level of slashes from what `wp_update_post()` gets
+     * (wp_insert_post(): `$data = wp_unslash($data)`). So what is handed over,
+     * less that level, must be the reply as it was typed.
+     */
+    #[DataProvider('repliesWithBackslashes')]
+    public function testAReviewReplyKeepsItsBackslashes(string $reply): void
+    {
+        self::assertIsArray($this->writer()->publishReviewReply(41, 77, $reply));
+
+        self::assertSame($reply, stripslashes((string) $this->writeNamed('wp_update_post')['args']['post_content']));
+    }
+
     /**
      * ⚠ BOTH writes in that one call are pinned, not just the first. The
      * insert and the update are separate `pinOnly()` calls, so a fix that

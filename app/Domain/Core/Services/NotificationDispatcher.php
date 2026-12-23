@@ -1819,6 +1819,29 @@ final class NotificationDispatcher
         }
     }
 
+    /**
+     * A site administrator made the member the owner of a community that had
+     * none. Bell only, and a self-notification: it names no staff member.
+     */
+    public function onCommunityOwnerAppointed(int $userId, int $groupId): void
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return;
+        }
+        try {
+            $this->dispatch(
+                $userId,
+                $userId,
+                sprintf('You are now the owner of %s.', self::groupTitle($groupId)),
+                NotificationType::COMMUNITY_OWNER_APPOINTED,
+                $groupId,
+                0
+            );
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] community owner bell failed', ['group_id' => $groupId, 'user_id' => $userId, 'error' => $e->getMessage()]);
+        }
+    }
+
     /** How long one invitation's bell stays claimed (a double-fired hook, a retry). */
     private const TEAM_INVITE_BELL_WINDOW_SECS = 86400;
 
@@ -1885,11 +1908,12 @@ final class NotificationDispatcher
         }
     }
 
+    /** The community's name as it was typed: a bell is plain text, and WordPress stores "&" as "&amp;". */
     private static function groupTitle(int $groupId): string
     {
         $group = PeepSoGroupRepository::findManyByIds([$groupId])[$groupId] ?? null;
         return $group !== null
-            ? mb_strimwidth((string) $group->post_title, 0, 80, '…', 'UTF-8')
+            ? mb_strimwidth(\BCC\Trust\Core\Support\PlainTextFields::decode((string) $group->post_title), 0, 80, '…', 'UTF-8')
             : 'a community';
     }
 
