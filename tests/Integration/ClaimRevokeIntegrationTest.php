@@ -293,6 +293,18 @@ final class ClaimRevokeIntegrationTest extends TestCase
         ], ['id' => $claimId]), $wpdb->last_error);
     }
 
+    private function provenOn(int $claimId, string $date): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->update(ClaimRepository::table(), ['verified_at' => $date], ['id' => $claimId]), $wpdb->last_error);
+    }
+
+    private function provenAt(int $claimId): string
+    {
+        global $wpdb;
+        return (string) $wpdb->get_var($wpdb->prepare('SELECT verified_at FROM `' . ClaimRepository::table() . '` WHERE id = %d', $claimId));
+    }
+
     /** @return array{status: string, wallet: string, chain: int, role: string, method: string, by: ?int}|null */
     private function row(int $claimId): ?array
     {
@@ -347,6 +359,7 @@ final class ClaimRevokeIntegrationTest extends TestCase
         [$v1, $v2] = $this->twoValidatorsOnOnePage();
         $chain2 = $this->chain + 1;
         $older  = $this->claim(self::USER, 'validator', $v1, 'operator', 'walletA');
+        $this->provenOn($older, '2026-01-02 03:04:05');
         $this->claim(self::USER, 'validator', $v2, 'operator', 'walletB', $chain2);
         $this->claim(self::USER, 'page', self::PAGE_V, 'operator', 'walletA');
         $mirror = $this->claim(self::USER, 'page', self::PAGE_V, 'operator', 'walletB', $chain2);
@@ -354,10 +367,24 @@ final class ClaimRevokeIntegrationTest extends TestCase
         self::assertSame([], $this->removeWallet('walletB', $chain2), 'the page is not lost');
 
         self::assertSame(self::verifiedRow('walletA', $this->chain), $this->row($mirror), 'the mirror carries the claim that is left');
+        self::assertSame('2026-01-02 03:04:05', $this->provenAt($mirror), 'and the date it was proven');
         self::assertSame('verified', $this->claimStatus($older));
 
         self::assertSame([self::PAGE_V], $this->removeWallet('walletA', $this->chain), 'the last claim takes the page with it');
         self::assertNull($this->row($mirror));
+    }
+
+    public function testAClaimHeldThroughThePagesPlaceholderKeepsTheMirror(): void
+    {
+        $byLink        = $this->validator($this->linkWallet(self::PAGE_PH));
+        $byPlaceholder = $this->validator(null);
+        self::assertTrue(update_post_meta(self::PAGE_PH, '_bcc_onchain_validator_id', (string) $byPlaceholder));
+        $this->claim(self::USER, 'validator', $byPlaceholder, 'operator', 'walletA');
+        $ending = $this->claim(self::USER, 'validator', $byLink, 'operator', 'walletB');
+        $mirror = $this->claim(self::USER, 'page', self::PAGE_PH, 'operator', 'walletB');
+
+        self::assertSame([], ClaimRepository::revoke($ending)['mirror_page_ids']);
+        self::assertSame(self::verifiedRow('walletA', $this->chain), $this->row($mirror));
     }
 
     public function testRemovingTheOlderWalletLeavesTheMirrorAsItIs(): void
