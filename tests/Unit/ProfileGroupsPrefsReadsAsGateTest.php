@@ -17,13 +17,9 @@
  * `showsGroupsOnProfileOrUnknown()` exists and why it is named to make
  * routing a viewer-facing decision through it look wrong.
  *
- * ⚠ AN UNREADABLE READ REPORTS OFF. The alternative is to report ON,
- * which would tell a member their groups are listed at the moment the
- * gate is withholding them — the form would contradict the profile. The
- * cost is named in the PR: a client that PUTs the whole payload back
- * could persist that off. It errs toward the member's privacy, it is
- * recoverable by toggling, and it matches what `hide_from_search` already
- * does on an unreadable read.
+ * ⚠ AN UNREADABLE READ REFUSES THE PAGE (503). ON would say the groups are
+ * listed while the gate withholds them; OFF could be saved back as the
+ * member's choice by a form that sends the whole payload.
  *
  * @package BCC\Trust\Tests\Unit
  */
@@ -53,6 +49,9 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
     private const STRANGER  = 904;
     private const SHOW_META = 'bcc_show_groups_on_profile';
 
+    /** Runs with the mentor opt-in, the last write of a save. */
+    public static ?\Closure $afterLastWrite = null;
+
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/profile-prefs-stubs.php';
@@ -68,9 +67,15 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
         UserMetaRepository::$unreadable      = [];
         UserMetaRepository::$rows            = [];
 
+        self::$afterLastWrite = null;
         $mentor = new class extends MentorListingService {
             public function __construct()
             {
+            }
+
+            public function setOptIn(int $userId, bool $optIn): void
+            {
+                (ProfileGroupsPrefsReadsAsGateTest::$afterLastWrite ?? static fn () => null)();
             }
 
             /** @return array{opted_in: bool, listed: bool, reason: string|null} */
@@ -160,38 +165,103 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
     // ── the unreadable read ────────────────────────────────────────────
 
     /**
-     * ⚠⚠ An unreadable read reports OFF, matching what the gate is doing
-     * to this member's profile at that moment. Before, it reported ON —
-     * telling a member their groups were listed while the gate (then also
-     * failing open) published them, and now telling them so while the
-     * gate withholds them. Either way the form must not claim to know.
+     * ⭐ Each switch's own read decides: one that fails refuses the page and
+     * the save, whatever the others say.
+     *
+     * @param non-empty-string $metaKey
      */
-    public function testAnUnreadableRowReportsOff(): void
+    #[DataProvider('switchKeys')]
+    public function testOneUnreadableSwitchRefusesTheGet(string $metaKey): void
     {
-        // ⚠ Only THIS key's read fails. Failing every read for the member
-        // makes the whole GET refuse with 503 (F-610, the hide list has no
-        // honest empty value), which is right but says nothing about this
-        // field. Scoping the failure keeps the assertion about the switch.
-        UserMetaRepository::$unreadableKeys = [self::SHOW_META => true];
+        UserMetaRepository::$unreadableKeys = [$metaKey => true];
 
-        self::assertFalse($this->switchValue());
+        self::assertUnreadable((new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([])));
     }
 
     /**
-     * ⚠⚠ And when the read fails for EVERYTHING, the GET refuses outright
-     * rather than reporting this field at all (F-610).
+     * ⭐ Before the first write, so a 503 never follows a saved change.
      *
-     * The hide list in the same payload cannot report an honest empty value:
-     * [] round-trips into a write that un-hides every Hall. A bool canreport its strict side safely; a deny list cannot.
+     * @param non-empty-string $metaKey
      */
-    public function testTheWholeGetRefusesWhenNothingCanBeRead(): void
+    #[DataProvider('switchKeys')]
+    public function testOneUnreadableSwitchRefusesTheSaveBeforeItWrites(string $metaKey): void
     {
-        UserMetaRepository::$unreadable[self::USER_ID] = true;
+        UserMetaRepository::$unreadableKeys = [$metaKey => true];
 
-        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+        self::assertUnreadable((new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request(['hide_online' => true])));
+        self::assertSame([], $GLOBALS['__bcc_prefs_writes']);
+    }
 
+    /** @return iterable<string, array{0: string}> */
+    public static function switchKeys(): iterable
+    {
+        yield 'groups'    => [self::SHOW_META];
+        yield 'reviews'   => ['bcc_privacy_reviews_hidden'];
+        yield 'disputes'  => ['bcc_privacy_disputes_hidden'];
+        yield 'search'    => ['peepso_is_hide_profile_from_user_listing'];
+        yield 'hide list' => [ProfileAccess::META_HIDDEN_HALL_IDS];
+        foreach (self::sectionSwitches() as $name => [, $metaKey]) {
+            yield $name => [$metaKey];
+        }
+    }
+
+    private static function assertUnreadable(\WP_REST_Response $response): void
+    {
         self::assertSame(503, $response->get_status());
         self::assertSame('bcc_unavailable', $response->get_data()['error']['code'] ?? null);
+        self::assertSame('private, no-store', $response->headers['Cache-Control'] ?? null);
+    }
+
+    /**
+     * ⭐ Everything saved, then nothing readable: still a 200, and it shows
+     * the settings as they are now. The mentor opt-in is the last write.
+     */
+    public function testASaveThatCannotBeReadBackShowsWhatIsStored(): void
+    {
+        self::rows(['0']);
+        $GLOBALS['__bcc_prefs_meta'][self::USER_ID]['bcc_show_blogs_on_profile'] = '0';
+        self::$afterLastWrite = static function (): void {
+            UserMetaRepository::$unreadable[self::USER_ID] = true;
+        };
+
+        $response = (new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request([
+            'hide_online'             => true,
+            'hide_from_search'        => true,
+            'show_blogs_on_profile'   => true,
+            'show_about_on_profile'   => false,
+            'show_reviews_on_profile' => false,
+            'hidden_hall_ids'         => [5, 9],
+            'mentor_opt_in'           => true,
+        ]));
+
+        self::assertSame(200, $response->get_status());
+        $data = $response->get_data()['data'];
+        self::assertSame([
+            'hide_from_search'              => true,
+            'show_groups_on_profile'        => false, // stored before, not sent
+            'show_about_on_profile'         => false,
+            'show_verifications_on_profile' => true,
+            'show_operator_on_profile'      => true,
+            'show_blogs_on_profile'         => true,
+            'show_reviews_on_profile'       => false,
+            'show_disputes_on_profile'      => true,
+            'hidden_hall_ids'               => [5, 9],
+        ], array_filter(
+            $data,
+            static fn (string $k): bool => $k === 'hide_from_search' || $k === 'hidden_hall_ids' || str_starts_with($k, 'show_'),
+            ARRAY_FILTER_USE_KEY
+        ));
+        self::assertTrue($data['hide_online']);
+    }
+
+    /** Three reads serve the whole page: privacy flags, show switches, hide list. */
+    public function testThePageTakesThreeReads(): void
+    {
+        UserMetaRepository::$memoize = true;
+
+        (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
+
+        self::assertCount(3, UserMetaRepository::$reads);
     }
 
     /** The ungated reader says null, which is what the endpoint folds. */
@@ -222,41 +292,10 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
         self::assertTrue($on['show_groups_on_profile'], 'the PATCH echo');
         self::assertTrue($this->switchValue(), 'and the GET that follows it');
     }
-    /**
-     * ⚠⚠ THE FOUR F-341 SWITCHES, which had no prefs test at all.
-     *
-     * Section 1 of the PR is this change, and a fail-open mutant
-     * (`?? false` -> `?? true`) survived the whole touching suite: the
-     * tests that NAME these fields are section-GATE tests, so a green run
-     * said nothing about what the prefs payload reports.
-     *
-     * ⚠ Only the field's OWN key is made unreadable. Failing every read
-     * makes the GET answer 503 (the hide list has no honest empty value),
-     * and the assertion would then be about the refusal rather than the
-     * field.
-     *
-     * @param non-empty-string $field
-     * @param non-empty-string $metaKey
-     */
-    #[DataProvider('sectionSwitches')]
-    public function testASectionSwitchReportsOffWhenOnlyItsOwnReadFails(string $field, string $metaKey): void
-    {
-        UserMetaRepository::$unreadableKeys = [$metaKey => true];
-
-        // ⚠ The 200 matters and used to be asserted vacuously
-        // (`assertSame(200, 200)`): only this field's own key is unreadable,
-        // so the GET must answer 200 and report the field OFF -- not the 503
-        // it gives when the hide list cannot be read.
-        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
-        $data     = $response->get_data();
-        self::assertSame(200, $response->get_status(), 'only this field is unreadable, so not a 503');
-        self::assertFalse($data['data'][$field], "{$field} must report OFF when its read fails");
-    }
 
     /**
-     * ⭐ CONTROL for the above: with the read WORKING and nothing stored,
-     * each switch reports ON. Without it, a payload that reported false for
-     * everything would satisfy the test above.
+     * ⭐ CONTROL: with the read WORKING and nothing stored, each switch
+     * reports ON.
      *
      * @param non-empty-string $field
      * @param non-empty-string $metaKey

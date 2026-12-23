@@ -665,9 +665,8 @@ final class ProfileAccess
      * member their switch as ON whatever they had chosen.
      *
      * ⚠ null means NOT READ, and a caller must decide for itself. The
-     * prefs form reports it as off, matching what the gate is doing to
-     * the member's profile at that moment; reporting on would tell them
-     * their groups are listed while they are being withheld.
+     * gate hides; the member's own settings page refuses (503), because a
+     * guess in a form could be saved back as the member's choice.
      *
      * @return bool|null true shown, false hidden, null NOT READ
      */

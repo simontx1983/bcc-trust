@@ -194,21 +194,16 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
         self::assertTrue(PrivacySettings::flag(self::USER_ID, 'discovery_optout'));
     }
 
-    /**
-     * ⭐ CONTROL: the switch still reads as hidden THROUGH the payload when
-     * only this setting's read fails, so the guarantee above is still
-     * observable where a client sees it.
-     */
-    public function testTheSwitchStillShowsAsOnWhenOnlyItsOwnReadFails(): void
+    /** Both settings pages refuse when only this setting's read fails. */
+    public function testBothPagesRefuseWhenOnlyItsOwnReadFails(): void
     {
         UserMetaRepository::$unreadableKeys = [
             'bcc_privacy_discovery_optout' => true,
             'peepso_is_hide_profile_from_user_listing' => true,
         ];
 
-        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data()['data'];
-        self::assertTrue($data['hide_from_search']);
-        self::assertNull(PrivacySettings::readAllOrUnknown(self::USER_ID), '/me/privacy answers 503 here');
+        self::assertSame(503, (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_status());
+        self::assertNull(PrivacySettings::readAllOrUnknown(self::USER_ID));
     }
 
     /** One read serves the switch, the legacy key included. */
