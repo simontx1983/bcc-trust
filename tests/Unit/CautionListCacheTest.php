@@ -164,6 +164,38 @@ final class CautionListCacheTest extends TestCase
         self::assertSame(2, $this->db()->queries);
     }
 
+    // ── cautionAndRiskyUserIdsOrUnknown: the same list, without the last-good copy ──
+
+    #[DataProvider('failures')]
+    public function testUnknownIsSaidInsteadOfServingTheLastGoodList(string $failure): void
+    {
+        $repo = new ReputationRepository();
+        self::assertSame([9, 5, 2], $repo->cautionAndRiskyUserIdsOrUnknown());
+        self::assertSame([9, 5, 2], $GLOBALS['__caution_options'][ReputationRepository::CAUTION_LAST_GOOD_OPTION]['ids'], 'a good read is remembered as before');
+        ReputationRepository::bumpCautionListGeneration();
+
+        $this->db()->{$failure} = 1;
+        self::assertNull($repo->cautionAndRiskyUserIdsOrUnknown());
+        self::assertSame(['caution_list:list_read_failed'], DegradationMetrics::$recorded, 'and no last-good list was served');
+
+        self::assertSame([9, 5, 2], $repo->cautionAndRiskyUserIdsOrUnknown(), 'the failure was not cached');
+        self::assertSame([9, 5, 2], $repo->getCautionAndRiskyUserIdsForExclusion());
+        self::assertSame(3, $this->db()->queries, 'one cache for both readers');
+    }
+
+    /** A fresh read sees the change another request made, and leaves the cached list as it is. */
+    public function testAFreshReadGoesPastTheCachedList(): void
+    {
+        $repo = new ReputationRepository();
+        $repo->getCautionAndRiskyUserIdsForExclusion();
+        $cache = $GLOBALS['__caution_cache'];
+        $this->db()->owners = [9, 5, 2, 7];
+
+        self::assertSame([9, 5, 2], $repo->cautionAndRiskyUserIdsOrUnknown(), 'the cached list');
+        self::assertSame([9, 5, 2, 7], $repo->cautionAndRiskyUserIdsOrUnknown(fresh: true));
+        self::assertSame($cache, $GLOBALS['__caution_cache']);
+    }
+
     // ── the ceiling ─────────────────────────────────────────────────────
 
     /** @return array<string, array{0: bool}> */

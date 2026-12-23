@@ -37,10 +37,13 @@ namespace {
 
     $GLOBALS['wpdb'] = new class {
         public string $prefix = 'wp_';
+        public string $usermeta = 'wp_usermeta';
         public string $last_error = '';
         /** @var list<array<string, mixed>> */
         public array $script = [];
         public int $queries = 0;
+        /** @var list<string> every statement query() was given */
+        public array $statements = [];
         /** @var list<object> rows of the last successful SELECT, public as in real wpdb */
         public array $last_result = [];
 
@@ -54,6 +57,7 @@ namespace {
         public function query(string $sql)
         {
             $this->queries++;
+            $this->statements[] = $sql;
             $step = array_shift($this->script) ?? ['rows' => []];
             if (isset($step['error'])) {
                 $this->last_error = (string) $step['error'];

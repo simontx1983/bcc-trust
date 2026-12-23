@@ -5,6 +5,14 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Repositories\PeepSoHashtagRepository;
+use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
+use BCC\Trust\Core\Repositories\PublicExclusionRepository;
+use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\REST\HashtagsEndpoint;
+use BCC\Trust\Core\Services\MemberSelfPageService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -55,6 +63,7 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     protected function setUp(): void
     {
         delete_transient(PeepSoHashtagRepository::PUBLIC_CACHE_KEY);
+        delete_transient(PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS);
         $this->ensureTables();
 
         $this->seedUser(self::PUBLIC_AUTHOR, 10);
@@ -90,7 +99,18 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     protected function tearDown(): void
     {
         global $wpdb;
+        $wpdb->clearFaultInjection();
         delete_transient(PeepSoHashtagRepository::PUBLIC_CACHE_KEY);
+        delete_transient(PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS);
+        if ($this->feedsLoaded) {
+            $ours = implode(',', [0, ...array_column($this->seededActivities, 0)]);
+            $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_hidden_activities WHERE act_id IN ({$ours})");
+            foreach ($this->seededUsers as $userId) {
+                $wpdb->delete(TableRegistry::userInfo(), ['user_id' => $userId]);
+                $wpdb->delete($wpdb->usermeta, ['user_id' => $userId]);
+                $wpdb->delete(TableRegistry::scores(), ['page_owner_id' => $userId]);
+            }
+        }
         $this->removeFeedActivities();
         foreach ($this->seededGroups as $groupId) {
             $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d", $groupId));
@@ -200,7 +220,167 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
         self::assertSame(2, self::ourTrending()[self::PLAIN] ?? null);
     }
 
+    // ── the count follows the feeds ────────────────────────────────────
+
+    /** @return iterable<string, array{0: string, 1: bool}> */
+    public static function whatTheFeedsLeaveOut(): iterable
+    {
+        yield 'nothing done: the control' => ['nothing', true];
+        yield 'a hidden post'             => ['hidden', false];
+        yield 'a suspended author'        => ['suspended', false];
+        yield 'a caution-tier author'     => ['caution', false];
+    }
+
+    /**
+     * Through the REAL route, the real exclusion lists and the real tag
+     * feed: for a signed-out reader the tag's count and its feed agree.
+     */
+    #[DataProvider('whatTheFeedsLeaveOut')]
+    public function testTheCountAndTheTagFeedAgree(string $what, bool $counted): void
+    {
+        $this->loadTheFeeds();
+        $author = $this->nextId++;
+        $this->seedUser($author, 10);
+        $this->seedTag('trendagree', 900004);
+        $this->post('one of two #trendagree');
+        $post = $this->post('the other #trendagree', author: $author);
+        $this->do($what, $post, $author);
+
+        self::assertSame($counted ? 2 : 1, self::routeTrending()['trendagree'] ?? null);
+        $feed = array_map(static fn (array $item): int => (int) $item['external_id'], Plugin::instance()->feedRankingService()->getTagFeed(0, 'trendagree')['items']);
+        self::assertSame($counted, in_array($post, $feed, true), 'the tag feed');
+        self::assertCount($counted ? 2 : 1, $feed);
+    }
+
+    /** A tag with no post left in the feeds is not listed. */
+    #[DataProvider('whatTheFeedsLeaveOut')]
+    public function testATagWithNothingLeftToSeeIsNotTrending(string $what, bool $counted): void
+    {
+        $this->loadTheFeeds();
+        $author = $this->nextId++;
+        $this->seedUser($author, 10);
+        $this->seedTag('trendonly', 900004);
+        $this->do($what, $this->post('the only #trendonly', author: $author), $author);
+
+        self::assertSame($counted ? 1 : null, self::routeTrending()['trendonly'] ?? null);
+    }
+
+    /** The feeds read the hidden list earlier in this request, then another request hid the post. */
+    public function testAHideSinceTheFeedsReadTheirListIsNotCounted(): void
+    {
+        $this->loadTheFeeds();
+        $this->seedTag('trendlate', 900004);
+        $this->post('one of two #trendlate');
+        $post = $this->post('the other #trendlate');
+        $act  = $this->seededActivities[count($this->seededActivities) - 1][0];
+        $before = Plugin::instance()->feedRankingService()->viewerExclusions(0)->hiddenActivityIds();
+        self::assertNotContains($act, $before);
+        $this->do('hidden', $post, self::PUBLIC_AUTHOR);
+        self::assertSame($before, Plugin::instance()->feedRankingService()->viewerExclusions(0)->hiddenActivityIds(), 'the cached list, from before the hide');
+
+        self::assertSame(1, self::routeTrending()['trendlate'] ?? null);
+    }
+
+    /** An account staff keep off public surfaces is not counted, as the signed-out home feed leaves it out. */
+    public function testAnAccountKeptOffPublicSurfacesIsNotCounted(): void
+    {
+        global $wpdb;
+        $this->loadTheFeeds();
+        $author = $this->nextId++;
+        $this->seedUser($author, 10);
+        $this->seedTag('trendstaff', 900004);
+        $this->post('one of two #trendstaff');
+        $this->post('the other #trendstaff', author: $author);
+        self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $author, 'meta_key' => PublicExclusionRepository::META_KEY, 'meta_value' => PublicExclusionRepository::META_ON]), $wpdb->last_error);
+
+        self::assertSame(1, self::routeTrending()['trendstaff'] ?? null);
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function readsThatFail(): iterable
+    {
+        yield 'the suspended members'                => ['/WHERE is_suspended = 1/'];
+        yield 'the limited-reach authors'            => ["/reputation_tier IN \\('caution', 'risky'\\)/"];
+        yield 'the hidden posts'                     => ['/bcc_hidden_activities WHERE act_id </'];
+        yield 'the accounts kept off public surfaces' => ['/_bcc_excluded_from_public/'];
+    }
+
+    /**
+     * One list can't be read: nothing is counted and nothing is stored, even
+     * though the feeds have an older hidden and limited-reach list to serve.
+     */
+    #[DataProvider('readsThatFail')]
+    public function testAnUnreadableListIsNotCountedAsNobody(string $read): void
+    {
+        global $wpdb;
+        $this->loadTheFeeds();
+
+        foreach ([HiddenActivityRepository::LAST_GOOD_OPTION, ReputationRepository::CAUTION_LAST_GOOD_OPTION] as $option) {
+            update_option($option, ['ids' => [], 'read_at' => microtime(true), 'hash' => md5('')], false);
+        }
+
+        $wpdb->failQueriesMatching = $read;
+        self::assertSame(503, (new HashtagsEndpoint())->trending(new \WP_REST_Request(['limit' => 20]))->get_status(), 'not an empty list');
+        self::assertGreaterThan(0, $wpdb->injectedFailures, 'the fault really hit the read');
+        self::assertFalse(get_transient(PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS));
+
+        $wpdb->clearFaultInjection();
+        self::assertSame(3, self::routeTrending()[self::MIXED] ?? null, 'the next try counts');
+    }
+
+    /** @return array<string, int> what the route answers, by tag */
+    private static function routeTrending(): array
+    {
+        $answer = (new HashtagsEndpoint())->trending(new \WP_REST_Request(['limit' => 20]))->get_data();
+
+        return array_column($answer['data']['items'], 'count', 'tag');
+    }
+
+    private function do(string $what, int $postId, int $author): void
+    {
+        global $wpdb;
+        $sql = match ($what) {
+            'nothing' => null,
+            'hidden' => $wpdb->prepare(
+                "INSERT INTO {$wpdb->prefix}bcc_hidden_activities (act_id, reason_code) SELECT act_id, 'spam' FROM {$wpdb->prefix}peepso_activities WHERE act_external_id = %d",
+                $postId
+            ),
+            'suspended' => $wpdb->prepare(
+                'INSERT INTO `' . TableRegistry::userInfo() . "` (user_id, user_login, user_email, display_name, is_suspended) VALUES (%d, 'o', 'o@example.test', 'O', 1)",
+                $author
+            ),
+            'caution' => $wpdb->prepare(
+                'INSERT INTO `' . TableRegistry::scores() . "` (page_id, page_owner_id, category_id, reputation_tier) VALUES (%d, %d, 0, 'caution')",
+                MemberSelfPageService::ID_BASE + $author,
+                $author
+            ),
+        };
+        if ($sql !== null) {
+            self::assertSame(1, $wpdb->query($sql), $wpdb->last_error);
+        }
+    }
+
+    /** What the feeds need beyond this suite's own tables, as ArticlesListIntegrationTest builds it. */
+    private function loadTheFeeds(): void
+    {
+        global $wpdb;
+        require_once dirname(__DIR__) . '/Stubs/blog-activity-row-stubs.php';
+        require_once dirname(__DIR__, 2) . '/includes/database/schema-hidden-activities.php';
+        bcc_trust_create_hidden_activities_table();
+        TableRegistry::flushExistenceCache();
+        $this->feedsLoaded = true;
+        self::assertNotFalse($wpdb->query(
+            "CREATE TABLE IF NOT EXISTS {$wpdb->prefix}peepso_blocks (
+                blk_user_id BIGINT UNSIGNED NOT NULL,
+                blk_blocked_id BIGINT UNSIGNED NOT NULL,
+                PRIMARY KEY (blk_user_id, blk_blocked_id)
+            ) DEFAULT CHARSET=utf8mb4"
+        ), $wpdb->last_error);
+    }
+
     // ── fixtures ───────────────────────────────────────────────────────
+
+    private bool $feedsLoaded = false;
 
     /** @var list<int> */
     private array $seededGroups = [];

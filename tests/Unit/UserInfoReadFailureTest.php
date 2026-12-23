@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\PublicExclusionRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -163,5 +164,76 @@ final class UserInfoReadFailureTest extends TestCase
 
         self::assertSame([], (new UserInfoRepository())->suspendedAmongOrUnknown([0, -3]));
         self::assertSame(0, $wpdb->queries);
+    }
+
+    // ── allSuspendedOrUnknown (the trending hashtags' count) ─────────────
+
+    /** @return list<object> the rows with these row ids; the member is the row id + 1000 */
+    private static function suspendedRows(int $from, int $to): array
+    {
+        return array_map(static fn (int $id): object => (object) ['id' => (string) $id, 'user_id' => (string) ($id + 1000)], range($from, $to));
+    }
+
+    /** Read on, from the last ROW id, until a batch comes back short. */
+    public function testEverySuspendedMemberIsReadWhateverTheirNumber(): void
+    {
+        global $wpdb;
+        $n = UserInfoRepository::SUSPENDED_BATCH;
+        $wpdb->script = [
+            ['rows' => self::suspendedRows(1, $n)],
+            ['rows' => self::suspendedRows($n + 1, 2 * $n)],
+            ['rows' => self::suspendedRows(2 * $n + 7, 2 * $n + 7)],
+        ];
+
+        self::assertSame([...range(1001, 1000 + 2 * $n), 2 * $n + 1007], (new UserInfoRepository())->allSuspendedOrUnknown());
+        self::assertSame(
+            array_map(static fn (int $after): string => "WHERE is_suspended = 1 AND id > {$after} ORDER BY id ASC LIMIT {$n}", [0, $n, 2 * $n]),
+            array_map(static fn (string $sql): string => (string) preg_replace(['/\s+/', '/^.*(?=WHERE)/'], [' ', ''], $sql), $wpdb->statements)
+        );
+    }
+
+    /** Exactly one full batch: one more read, which is empty, and it ends. */
+    public function testAFullLastBatchEndsTheRead(): void
+    {
+        global $wpdb;
+        $n = UserInfoRepository::SUSPENDED_BATCH;
+        $wpdb->script = [['rows' => self::suspendedRows(1, $n)], ['rows' => []]];
+
+        self::assertCount($n, (new UserInfoRepository())->allSuspendedOrUnknown() ?? []);
+        self::assertSame(2, $wpdb->queries);
+    }
+
+    public function testNobodySuspendedIsAnEmptyListNotUnknown(): void
+    {
+        global $wpdb;
+        $wpdb->script = [['rows' => []]];
+
+        self::assertSame([], (new UserInfoRepository())->allSuspendedOrUnknown());
+    }
+
+    /** One batch that fails, with or without last_error, is no answer: never the part that was read. */
+    #[\PHPUnit\Framework\Attributes\TestWith([['error' => 'Lost connection to MySQL server during query']])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['silent' => true]])]
+    public function testOneFailedBatchIsUnknownNotAPartialList(array $failure): void
+    {
+        global $wpdb;
+        $wpdb->script = [['rows' => self::suspendedRows(1, UserInfoRepository::SUSPENDED_BATCH)], $failure];
+
+        self::assertNull((new UserInfoRepository())->allSuspendedOrUnknown());
+        self::assertCount(1, $GLOBALS['__bcc_logs']);
+    }
+
+    /** Neither list is cached, so a second read in the same request sees what changed since. */
+    public function testTheSuspendedAndTheStaffListAreReadEveryTime(): void
+    {
+        global $wpdb;
+        $repo = new UserInfoRepository();
+        $wpdb->script = [['rows' => self::suspendedRows(1, 1)], ['rows' => self::suspendedRows(1, 2)]];
+        self::assertSame([1001], $repo->allSuspendedOrUnknown());
+        self::assertSame([1001, 1002], $repo->allSuspendedOrUnknown());
+
+        $wpdb->script = [['rows' => [(object) ['user_id' => '5']]], ['rows' => [(object) ['user_id' => '5'], (object) ['user_id' => '6']]]];
+        self::assertSame([5], PublicExclusionRepository::excludedAuthorIds());
+        self::assertSame([5, 6], PublicExclusionRepository::excludedAuthorIds());
     }
 }
