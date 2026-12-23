@@ -122,8 +122,15 @@ namespace BCC\Core\Repositories {
              */
             public static ?array $strictNonOpen = [];
 
-            /** @var list<int> */
-            public static array $memberships = [];
+            /**
+             * The groups the RANKED read proves, null when it did not run.
+             *
+             * @var list<int>|null
+             */
+            public static ?array $memberships = [];
+
+            /** @var list<int> groups only a stale member row still names */
+            public static array $staleMemberships = [];
 
             public static int $strictCalls = 0;
 
@@ -131,6 +138,7 @@ namespace BCC\Core\Repositories {
             {
                 self::$strictNonOpen = [];
                 self::$memberships   = [];
+                self::$staleMemberships = [];
                 self::$strictCalls   = 0;
             }
 
@@ -142,10 +150,20 @@ namespace BCC\Core\Repositories {
                 return self::$strictNonOpen;
             }
 
-            /** @return list<int> */
-            public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
+            /** @return list<int>|null */
+            public static function getActiveMemberGroupIdsOrFail(int $userId, int $limit = 200): ?array
             {
                 return self::$memberships;
+            }
+
+            /**
+             * The plain read: any member row counts, and a failed read is [].
+             *
+             * @return list<int>
+             */
+            public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
+            {
+                return [...(self::$memberships ?? []), ...self::$staleMemberships];
             }
         }
     }

@@ -358,7 +358,7 @@ namespace BCC\Core\Repositories {
                 return self::$nonOpen;
             }
 
-            public static function getUserMemberGroupIds(int $userId, int $limit = 1000): array
+            public static function getActiveMemberGroupIdsOrFail(int $userId, int $limit = 200): ?array
             {
                 return self::$memberGroups[$userId] ?? [];
             }

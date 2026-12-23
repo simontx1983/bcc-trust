@@ -42,6 +42,7 @@ use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
+use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
@@ -966,6 +967,105 @@ final class FeedRankingService
 
         $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
+    }
+
+    /**
+     * Every member's articles, newest first. Backs `GET /articles`.
+     *
+     * The For You read, narrowed to the blog module in the query, so every
+     * rule of a feed holds here: moderation-hidden, caution-tier, blocked and
+     * suspended authors are out, and an article in a group shows only when it
+     * was marked public to everyone. On top of that:
+     *
+     *   - accounts staff keep off public surfaces are out, as on /feed/hot;
+     *   - members who switched Blogs off on their profile are out, for
+     *     everyone, themselves included (owner's decision, 2026-12-22);
+     *   - an author's profile level always applies, to an admin too: this is a
+     *     public page, not a moderation view.
+     *
+     * Members who asked to stay out of search engines ARE listed (owner's
+     * decision, 2026-12-22): that choice is about search engines, and their
+     * article pages stay `indexable: false`.
+     *
+     * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     * @throws ActivityReadFailedException when an exclusion list, the Blogs switches or the articles could not be read
+     */
+    public function getArticles(int $viewerId, ?string $cursor = null, int $limit = 20): array
+    {
+        $blogModule = PeepSoActivityWriter::getNumericId('blog');
+        if ($blogModule === null || !self::coreFiltersByModule()) {
+            throw new ActivityReadFailedException('[bcc-trust] FeedRankingService: this bcc-core cannot list one kind of post.');
+        }
+
+        $exclusions  = $this->viewerExclusions($viewerId);
+        $excluded    = self::mergeAuthorIds($exclusions->excludedAuthorIds(), $this->excludedAuthorsOrThrow());
+        $hidden      = $exclusions->hiddenActivityIds();
+        [$friendIds] = ProfileAccess::postVisibilityArgs($viewerId);
+
+        $payload = self::fetchPastFilteredPages(
+            fn (?string $pageCursor): array => $this->activityFeed->getFeed(
+                $viewerId,
+                ActivityFeedService::SCOPE_FOR_YOU,
+                $pageCursor,
+                $limit,
+                $excluded === [] ? null : $excluded,
+                $hidden === []   ? null : $hidden,
+                viewerFriendIds: $friendIds,
+                enforcePostVisibility: true,
+                onlyModuleIds: [$blogModule]
+            ),
+            $cursor,
+            $viewerId,
+            [...self::pageFilters(), self::keepBlogsShownOrThrow(...)]
+        );
+
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
+
+        return $payload;
+    }
+
+    /**
+     * Drop the articles of members who switched Blogs off. One read per page.
+     *
+     * ⚠ Throws where the other page filters answer an empty page: this list is
+     * public and its signed-out copy is shared, so an outage must not be
+     * served as "no articles here yet".
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     * @throws ActivityReadFailedException when the switches could not be read
+     */
+    private static function keepBlogsShownOrThrow(array $items, int $viewerId): array
+    {
+        unset($viewerId); // The same answer for everyone.
+
+        $off = ProfileSectionVisibility::switchedOffAmongOrUnknown(
+            ProfileSectionVisibility::SECTION_BLOGS,
+            self::authorIdsOf($items)
+        );
+        if ($off === null) {
+            throw new ActivityReadFailedException('[bcc-trust] FeedRankingService: the Blogs switches could not be read.');
+        }
+
+        return array_values(array_filter(
+            $items,
+            static fn (array $item): bool => !in_array(self::authorIdOf($item), $off, true)
+        ));
+    }
+
+    /**
+     * Does the bcc-core on this server take the module list? An older one
+     * would end in a fatal "unknown named parameter".
+     */
+    private static function coreFiltersByModule(): bool
+    {
+        foreach ((new \ReflectionMethod(ActivityFeedService::class, 'getFeed'))->getParameters() as $parameter) {
+            if ($parameter->getName() === 'onlyModuleIds') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

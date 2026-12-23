@@ -217,13 +217,15 @@ final class PeepSoAlbumAccess
      * the Blog tab's.
      *
      * ⚠ Membership is the RANKED read (F-354: a ban beside a stale member row
-     * wins; an unpublished group is out). A group the plain membership list
-     * names and the ranked one does not is put back on the restricted list, so
-     * the two cannot disagree in the permissive direction.
+     * wins; an unpublished group is out), here and in the restricted list. An
+     * open group the viewer is no member of is therefore not restricted: they
+     * get what any non-member gets there.
      *
-     * ⚠ The plain list answers [] on a failed read. So it never decides a
-     * non-open group (the ranked list does), and when it misses a group the
-     * ranked one proves, that is a read that did not run.
+     * ⚠ The read is made twice, so a membership can change in between. The
+     * album's own read decides: a non-open group it does not prove is
+     * restricted, and a proven one that is still on the restricted list is a
+     * disagreement, not an answer. It is read directly because null must stay
+     * a failure (RestrictedGroups::memberGroupsForViewer() answers []).
      *
      * @return list<array{0: list<int>|null, 1: string|null, 2: list<int>|null}> [restricted, mode, member groups]
      * @throws ActivityReadFailedException when the group list or the viewer's memberships could not be read
@@ -242,15 +244,10 @@ final class PeepSoAlbumAccess
         if ($member === null) {
             throw new ActivityReadFailedException('[bcc-trust] PeepSoAlbumAccess: the viewer\'s groups could not be read.');
         }
-        $claimed = RestrictedGroups::memberGroupsForViewer($viewerId);
-        if (array_diff($member, $claimed) !== [] || array_intersect($restricted, $member) !== []) {
+        if (array_intersect($restricted, $member) !== []) {
             throw new ActivityReadFailedException('[bcc-trust] PeepSoAlbumAccess: the viewer\'s group lists disagree.');
         }
-        $restricted = array_values(array_unique(array_merge(
-            $restricted,
-            array_diff($nonOpen, $member),
-            array_diff($claimed, $member)
-        )));
+        $restricted = array_values(array_unique(array_merge($restricted, array_diff($nonOpen, $member))));
 
         return [
             [null, null, null],
