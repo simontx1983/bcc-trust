@@ -82,10 +82,10 @@ final class CommunityOwnerBellTest extends TestCase
     /** Decoded first, then cut: a cut through "&amp;" would leave half a code. */
     public function testALongNameIsCut(): void
     {
-        self::named(str_repeat('a', 78) . '&amp;' . str_repeat('b', 30));
+        self::named(str_repeat('a', 77) . '&amp;' . str_repeat('b', 30));
         self::dispatcher()->onCommunityOwnerAppointed(self::MEMBER, self::GROUP);
 
-        self::assertSame('You are now the owner of ' . str_repeat('a', 78) . '&….', $GLOBALS['__bcc_mna']['bells'][0]['message']);
+        self::assertSame('You are now the owner of ' . str_repeat('a', 77) . '&b….', $GLOBALS['__bcc_mna']['bells'][0]['message']);
     }
 
     public function testNothingIsSentWithoutAMemberOrACommunity(): void
