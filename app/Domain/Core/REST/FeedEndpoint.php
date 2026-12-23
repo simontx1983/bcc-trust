@@ -60,6 +60,9 @@ final class FeedEndpoint
     private const DEFAULT_LIMIT   = 20;
     private const MAX_LIMIT       = 50;
 
+    /** GET /feed/tag, per 60 s: per member when signed in, else per network. */
+    private const TAG_RATE_LIMIT = 60;
+
     /** @var list<string> */
     /**
      * 'groups' = "My Groups" (F-416): posts from the groups and Halls the
@@ -265,6 +268,14 @@ final class FeedEndpoint
     {
         // Public, same posture as the anon hot feed. 0 = anonymous viewer.
         $viewerId = get_current_user_id();
+
+        // First, before any read.
+        if (!\BCC\Core\Security\Throttle::allow('feed_tag', self::TAG_RATE_LIMIT, 60)) {
+            $response = ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+            $response->header('Cache-Control', 'no-store');
+
+            return $response;
+        }
 
         [$cursor, $limit] = $this->paginationArgs($request);
 
