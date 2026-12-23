@@ -110,7 +110,7 @@ final class PrivacyFlagsReadIntegrationTest extends TestCase
         self::assertFalse(PrivacySettings::flag(self::HIDES, 'real_name_hidden'));
         self::assertFalse(PrivacySettings::flag(self::HIDES, 'email_hidden'));
         self::assertSame(array_fill_keys(PrivacySettings::PROFILE_KEYS, false), PrivacySettings::readProfile(self::NOTHING));
-        self::assertTrue(PrivacySettings::readAll(self::OPTED_OUT)['discovery_optout'], 'the alias reads PeepSo\'s key');
+        self::assertTrue(PrivacySettings::readAllOrUnknown(self::OPTED_OUT)['discovery_optout'], 'the alias reads PeepSo\'s key');
     }
 
     public function testTheStrictestDuplicateRowWins(): void
@@ -245,7 +245,7 @@ final class PrivacyFlagsReadIntegrationTest extends TestCase
      * SQL is the shared predicate UserSyncRepository::listingOptOutSql(),
      * run here on the real engine; the switch is PrivacySettings::flag(),
      * which /me/profile-prefs `hide_from_search` reads, and /me/privacy's
-     * readAll(). Each is checked against the expected answer too, so the
+     * readAllOrUnknown(). Each is checked against the expected answer too, so the
      * two cannot agree by both being wrong.
      *
      * @param list<array{string, string}> $rows
@@ -269,6 +269,6 @@ final class PrivacyFlagsReadIntegrationTest extends TestCase
         self::assertSame($hidden ? '0' : '1', (string) $listed, 'the search SQL');
 
         self::assertSame($hidden, PrivacySettings::flag(self::SEARCH, 'discovery_optout'), 'the switch');
-        self::assertSame($hidden, PrivacySettings::readAll(self::SEARCH)['discovery_optout'], '/me/privacy');
+        self::assertSame($hidden, PrivacySettings::readAllOrUnknown(self::SEARCH)['discovery_optout'], '/me/privacy');
     }
 }

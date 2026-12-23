@@ -89,7 +89,7 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
         $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data()['data'];
         self::assertIsBool($data['hide_from_search']);
         self::assertSame(
-            PrivacySettings::readAll(self::USER_ID)['discovery_optout'],
+            PrivacySettings::readAllOrUnknown(self::USER_ID)['discovery_optout'],
             $data['hide_from_search'],
             'one setting, two fields: /me/privacy discovery_optout must say the same'
         );
@@ -181,8 +181,8 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
         self::assertContains(PrivacySettings::FOLD_DONE_OPTION, $GLOBALS['__bcc_prefs_option_reads'], 'control: it decides here');
     }
 
-    /** An unreadable setting shows as on (hidden), as /me/privacy shows it. */
-    public function testAnUnreadableSettingShowsAsOn(): void
+    /** An unreadable setting hides the member; /me/privacy says it could not be read. */
+    public function testAnUnreadableSettingHidesTheMember(): void
     {
         // ⚠ The guarantee is the READER's: an unreadable opt-out reads as
         // hidden. Asserted there, because since F-610 an all-reads failure
@@ -190,7 +190,7 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
         // the payload can no longer show this property.
         UserMetaRepository::$unreadable[self::USER_ID] = true;
 
-        self::assertTrue(PrivacySettings::readAll(self::USER_ID)['discovery_optout']);
+        self::assertNull(PrivacySettings::readAllOrUnknown(self::USER_ID));
         self::assertTrue(PrivacySettings::flag(self::USER_ID, 'discovery_optout'));
     }
 
@@ -206,7 +206,9 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
             'peepso_is_hide_profile_from_user_listing' => true,
         ];
 
-        self::assertTrue($this->hideFromSearch());
+        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]))->get_data()['data'];
+        self::assertTrue($data['hide_from_search']);
+        self::assertNull(PrivacySettings::readAllOrUnknown(self::USER_ID), '/me/privacy answers 503 here');
     }
 
     /** One read serves the switch, the legacy key included. */
@@ -272,7 +274,7 @@ final class HideFromSearchReadsAsSearchTest extends TestCase
     public function testSwitchingOffThroughPrivacyAlsoWritesTheLegacyOptOutOff(): void
     {
         $GLOBALS['__bcc_prefs_meta'][self::USER_ID][PrivacySettings::LEGACY_DISCOVERY_OPTOUT_META] = '1';
-        self::assertTrue(PrivacySettings::readAll(self::USER_ID)['discovery_optout'], 'control');
+        self::assertTrue(PrivacySettings::readAllOrUnknown(self::USER_ID)['discovery_optout'], 'control');
 
         PrivacySettings::writePartial(self::USER_ID, ['discovery_optout' => false]);
 
