@@ -1256,4 +1256,71 @@ final class AccountWalletConfirmTest extends TestCase
 
         self::assertSame(200, $status);
     }
+
+    /** @return array<string, array{string, int, string, int}> chain, its id in the stubs, address, status when it is not the caller's link there */
+    public static function linkedInAnUnusualForm(): array
+    {
+        return [
+            'another form'                => ['cosmos', 4, 'osmo1' . self::TAIL, 400],
+            'the chain has no prefix yet' => ['jackal', 9, 'jkl1' . self::TAIL, 503],
+        ];
+    }
+
+    private static function link(int $userId, int $chainId, string $address): void
+    {
+        $GLOBALS['__bcc_wc']['links'][] = [
+            'id' => 50, 'user_id' => $userId, 'chain_id' => $chainId, 'address' => $address, 'verified_at' => time() - 3 * 86400,
+        ];
+    }
+
+    /** A wallet-only member adds a first recovery email, from the text to the code. */
+    #[DataProvider('linkedInAnUnusualForm')]
+    public function testAWalletLinkedEarlierStillAddsTheFirstRecoveryEmail(string $chain, int $chainId, string $address, int $otherwise): void
+    {
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = self::PLACEHOLDER;
+        self::link(self::USER, $chainId, $address);
+
+        [$status, $text] = self::call([new WalletAuthController(), 'nonce'], ['chain_slug' => $chain, 'wallet_address' => $address]);
+        self::assertSame(200, $status);
+
+        [$status, $data] = self::call([new RecoveryEmailEndpoint(), 'requestRecoveryEmail'], [
+            'email'          => 'first@example.com',
+            'wallet_address' => $address,
+            'chain_slug'     => $chain,
+            'signature'      => 'sig-of:' . $text['message'],
+        ]);
+        self::assertSame(200, $status);
+        self::assertTrue($data['ok']);
+        self::assertSame([WalletChallenge::PURPOSE_VERIFY], self::consumedPurposes());
+    }
+
+    /** Member, chain and address together: nobody else's link and no other chain opens it. */
+    #[DataProvider('linkedInAnUnusualForm')]
+    public function testOnlyTheCallersOwnLinkOnThatChainGetsTheText(string $chain, int $chainId, string $address, int $otherwise): void
+    {
+        self::link(self::OTHER, $chainId, $address);
+        self::link(self::USER, $chainId + 1000, $address);
+
+        [$status] = self::call([new WalletAuthController(), 'nonce'], ['chain_slug' => $chain, 'wallet_address' => $address]);
+
+        self::assertSame($otherwise, $status);
+        self::assertSame([], $GLOBALS['__bcc_wc']['issued']);
+    }
+
+    /** The text proves the link that exists; it can't make one. */
+    #[DataProvider('linkedInAnUnusualForm')]
+    public function testThatTextCannotLinkTheWallet(string $chain, int $chainId, string $address, int $otherwise): void
+    {
+        self::link(self::USER, $chainId, $address);
+        [$status, $text] = self::call([new WalletAuthController(), 'nonce'], ['chain_slug' => $chain, 'wallet_address' => $address]);
+        self::assertSame(200, $status);
+        // Removed meanwhile, so "already linked" can't be what refuses it.
+        $GLOBALS['__bcc_wc']['links'] = [];
+
+        [$status] = self::call([new WalletAuthController(), 'walletLink'], ['wallet_address' => $address, 'signature' => 'sig-of:' . $text['message']]);
+
+        self::assertSame($otherwise, $status);
+        self::assertCount(0, $GLOBALS['__bcc_wc']['linked'] ?? []);
+        self::assertSame([], $GLOBALS['__bcc_wc']['consumed']);
+    }
 }

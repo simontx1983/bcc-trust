@@ -275,9 +275,16 @@ final class WalletAuthController
         ) {
             return ApiResponse::error('bcc_unavailable', 'Confirming with a wallet is not available yet. Please try again later.', 503);
         }
-        // Only for a wallet about to be added. Confirming an account change
-        // uses a wallet that is linked already, in whatever form.
-        if ($purpose === \BCC\Trust\Core\REST\AccountCredentialCheck::PURPOSE_VERIFY) {
+        // Only for a wallet about to be added. A wallet that is linked already
+        // proves itself in whatever form it was stored: with a confirm_* text
+        // for an account change, and with this ordinary one for a first
+        // recovery email (RecoveryEmailEndpoint). So the member's own link on
+        // this chain gets the text; a lookup that fails reads as "not linked".
+        // The text adds nothing by itself: walletLink() asks for the form again.
+        if ($purpose === \BCC\Trust\Core\REST\AccountCredentialCheck::PURPOSE_VERIFY
+            && WalletAddressValidator::chainForm($walletAddress, $chain) !== WalletAddressValidator::FORM_OWN
+            && !WalletRepository::exists($userId, (int) $chain->id, $walletAddress)
+        ) {
             $refusal = self::refuseForeignForm($walletAddress, $chain);
             if ($refusal !== null) {
                 return $refusal;
