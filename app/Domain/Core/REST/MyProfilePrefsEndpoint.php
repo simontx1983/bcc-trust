@@ -568,9 +568,9 @@ final class MyProfilePrefsEndpoint
         foreach ($privacyFlags as $flag => $hidden) {
             // One flag per call, so `saved`/`failed` can name the REQUEST
             // field that failed — the v1.108 partial-failure contract.
-            $ok = self::checkedWrite(static function () use ($userId, $flag, $hidden): void {
-                PrivacySettings::writePartial($userId, [$flag => $hidden]);
-            });
+            // ⚠ Its own answer, not checkedWrite(): it logs a refused write,
+            // and the logger may query, which clears the database's last error.
+            $ok = PrivacySettings::writePartial($userId, [$flag => $hidden])['failed'] === null;
             $field = self::PRIVACY_FIELDS[$flag];
             if (!$ok) {
                 return self::writeFailed($userId, $field, $saved);

@@ -70,10 +70,12 @@ final class PrivacyFlagsFailClosedTest extends TestCase
 
     public function testAnUnreadableMembersProfileFlagsAreAllHidden(): void
     {
+        $unread = PrivacySettings::unreadReads();
         self::assertSame(
             array_fill_keys(PrivacySettings::PROFILE_KEYS, true),
             PrivacySettings::readProfile(self::UNREADABLE)
         );
+        self::assertSame($unread + 1, PrivacySettings::unreadReads(), 'a page built from this is not kept');
     }
 
     /** The one exception: the member's own settings page is told the truth. */

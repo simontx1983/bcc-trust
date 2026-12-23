@@ -429,8 +429,9 @@ final class PrivacySettings
      * Each write is checked on its own ({@see DbWriteCheck}), because wpdb
      * clears last_error on every statement: one check around both would read
      * a failed first write as saved once the second succeeded. It stops at
-     * the first failure and answers whether every write landed. If one
-     * fails the member stays hidden (one on row is enough).
+     * the first failure and answers whether every write landed. If the first
+     * fails nothing changed. If the second does, the member stays hidden
+     * only while a legacy on row still counts.
      */
     public static function writeSearchOptOut(int $userId, bool $hidden): bool
     {

@@ -279,6 +279,9 @@ namespace BCC\Core\Log {
             public static function error(string $message, array $context = []): void
             {
                 $GLOBALS['__bcc_prefs_logs'][] = [$message, $context];
+                // Core's logger reads an option, and wpdb clears the last
+                // error with every query.
+                $GLOBALS['wpdb']->last_error = '';
             }
         }
     }
