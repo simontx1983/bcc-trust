@@ -1885,6 +1885,11 @@ add_action('plugins_loaded', function (): void {
     add_action('bcc_onchain_refresh_page',  [\BCC\Trust\Onchain\Services\SignalRefreshService::class, 'refreshPage']);
     add_action('bcc_onchain_retry_bonus',   [\BCC\Trust\Onchain\Services\BonusRetryService::class,    'processAll']);
 
+    // Look for what removed wallets left behind (counts only). BEFORE the
+    // refresh: that one can use up the request's time, this one stops itself
+    // after a few seconds.
+    add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\WalletLeftoverCheck::class, 'run'], 5);
+
     // Prune quarantined bonus entries (>14 days or >100 rows) on daily refresh.
     add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\BonusRetryService::class, 'pruneQuarantine'], 20);
 

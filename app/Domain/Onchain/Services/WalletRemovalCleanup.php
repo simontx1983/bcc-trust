@@ -92,6 +92,8 @@ final class WalletRemovalCleanup
         if ($wait !== null) {
             AsyncDispatcher::scheduleSingle(time() + $wait, self::HOOK, $next, self::QUEUE_GROUP);
         }
+        // scheduleSingle() doesn't say whether it worked.
+        $repeats = $wait !== null && wp_next_scheduled(self::HOOK, $next) !== false;
 
         $outcome = self::clean($userId, $walletLinkId, $pointsRowIds);
         $context = ['user_id' => $userId, 'wallet_link_id' => $walletLinkId, 'attempt' => $attempt, 'outcome' => $outcome];
@@ -102,8 +104,9 @@ final class WalletRemovalCleanup
             return;
         }
 
-        if ($wait === null) {
-            Logger::error('[bcc-onchain] wallet removal clean-up gave up, something is left', $context);
+        if (!$repeats) {
+            // Only the daily look can find it now ({@see WalletLeftoverCheck}).
+            Logger::error('[bcc-onchain] wallet removal clean-up ends here, something is left', $context + ['was_the_last' => $wait === null]);
         }
     }
 
@@ -144,6 +147,19 @@ final class WalletRemovalCleanup
         }
 
         return $outcome;
+    }
+
+    /**
+     * What is stored under a link id that no longer exists. Used by the daily
+     * look, which can't tell whose link it was.
+     *
+     * @throws \Throwable when the link could not be read; nothing is touched
+     */
+    public static function removeDeadLinkData(int $walletLinkId): void
+    {
+        if (!WalletRepository::linkExistsOrThrow($walletLinkId)) {
+            self::removeLinkData(0, $walletLinkId);
+        }
     }
 
     /** @return self::GONE|self::MORE */

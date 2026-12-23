@@ -59,6 +59,9 @@ final class WalletRemovalCleanupIntegrationTest extends TestCase
         if (!function_exists('wp_clear_scheduled_hook')) {
             eval('function wp_clear_scheduled_hook(string $hook, array $args = []): int { $GLOBALS["__ended"][] = $args; return 1; }');
         }
+        if (!function_exists('wp_next_scheduled')) {
+            eval('function wp_next_scheduled(string $hook, array $args = []): int|false { return 1; }');
+        }
         if (!function_exists('do_action')) {
             eval('function do_action(string $hook, ...$args): void {}');
         }

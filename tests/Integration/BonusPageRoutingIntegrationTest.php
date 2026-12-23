@@ -163,6 +163,27 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         ));
     }
 
+    /** The daily look asks what the bonus should be; asking must not write it. */
+    public function testComputingTheBonusWritesNothingAndAFailedReadIsNotZero(): void
+    {
+        global $wpdb;
+        $this->row($this->self, self::OWNER, 50.0, 9.0);
+        self::assertSame(self::SIGNALS, BonusService::computeBonus(self::OLDER, self::OWNER));
+        $this->row(self::OLDER, self::OWNER, 50.0, 9.0);
+        self::assertSame(self::SIGNALS, BonusService::computeBonus(self::OLDER, self::OWNER));
+        self::assertSame(0.0, BonusService::computeBonus($this->self, self::OWNER), 'it lives on the entity page');
+        self::assertSame([9.0, 9.0], [$this->bonus(self::OLDER), $this->bonus($this->self)]);
+
+        $wpdb->failQueriesMatching = '/SELECT s\.id, s\.wallet_address/';
+        try {
+            BonusService::computeBonus(self::OLDER, self::OWNER);
+            self::fail('a failed read is not 0');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+    }
+
     // ── the bonus page ──────────────────────────────────────────────────
 
     public function testTheBonusPageIsTheOldestOwnedEntityPageNotTheLowestScoringRow(): void
