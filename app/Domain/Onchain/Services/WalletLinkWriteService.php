@@ -136,8 +136,9 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
      * Whatever could not be read or locked refuses the removal.
      *
      * With $endSessions every session of the account ends right before the
-     * delete. If they can't be ended, the wallet stays. If the delete itself
-     * fails after that, the member signs in again: the wallet is still linked.
+     * delete, and once more right after it. If they can't be ended before it,
+     * the wallet stays. If the delete itself fails after that, the member
+     * signs in again: the wallet is still linked.
      * The caller's own session is checked again under the lock; if it ended
      * while the request waited, nothing changes.
      *
@@ -206,6 +207,12 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
             // removes nothing is a failed write, not "already gone".
             if (!WalletRepository::delete($walletLinkId, $userId)) {
                 return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
+            }
+
+            // Again, for a session that began since. The wallet is gone, so a
+            // failure (logged there) doesn't undo the removal.
+            if ($endSessions) {
+                JwtToken::revokeAllForUser($userId);
             }
 
             return ['outcome' => self::REMOVED, 'wallet' => $wallet];

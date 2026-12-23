@@ -16,6 +16,7 @@
  *   inactive_chains list<int>  switched-off chains: no wallet sign-in there
  *   count_fails  bool   countOtherSignInWallets() answers null
  *   delete_fails bool   delete() removes nothing
+ *   during_delete callable|null  runs once in delete(), before the wallet goes
  *   job_refused  bool   WordPress doesn't take the clean-up job
  *   job_waiting  bool   the same job is already waiting
  *   points_unreadable bool  the wallet's points rows can't be read
@@ -122,6 +123,11 @@ namespace BCC\Trust\Onchain\Repositories {
                 $w = $GLOBALS['__bcc_wu']['wallets'][$id] ?? null;
                 if ($w === null || (int) $w->user_id !== $userId || !empty($GLOBALS['__bcc_wu']['delete_fails'])) {
                     return false;
+                }
+                $during = $GLOBALS['__bcc_wu']['during_delete'] ?? null;
+                if ($during !== null) {
+                    $GLOBALS['__bcc_wu']['during_delete'] = null;
+                    $during();
                 }
                 unset($GLOBALS['__bcc_wu']['wallets'][$id]);
                 $GLOBALS['__bcc_wu']['side_effects'][] = 'delete:' . $id;
