@@ -112,6 +112,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
         ));
         $GLOBALS['__bcc_lcd']            = [];
         $GLOBALS['__bcc_lcd_calls']      = [];
+        $GLOBALS['__bcc_lcd_deadlines']  = [];
         $GLOBALS['__bcc_group_creates']  = [];
         $GLOBALS['__bcc_group_on_create'] = null;
         $GLOBALS['__bcc_throttle_calls'] = [];
@@ -1042,6 +1043,45 @@ final class DelegatorGroupIntegrationTest extends TestCase
     }
 
     /**
+     * The list is a page load: one shared end time for every wallet. The sweep
+     * has nobody waiting and passes none, or a slow chain would stop removals.
+     */
+    public function testTheListAsksTheChainWithAnEndTimeAndTheSweepWithout(): void
+    {
+        $groupId = $this->createdGroup('1');
+        $this->giveWalletDelegating(self::STRANGER, 5.0);
+        $this->insertWallet(self::STRANGER, $this->cosmosChain, 'cosmos1second' . self::STRANGER);
+        $GLOBALS['__bcc_current_user'] = self::STRANGER;
+
+        $before = time();
+        self::assertSame([$groupId], $this->eligibleInListing());
+        $deadlines = $GLOBALS['__bcc_lcd_deadlines'];
+
+        self::assertCount(2, $deadlines, 'both wallets were asked about');
+        self::assertCount(1, array_unique($deadlines), 'one end time for the whole list');
+        self::assertGreaterThanOrEqual($before + 8, $deadlines[0]);
+        self::assertLessThanOrEqual(time() + 8, $deadlines[0]);
+
+        // No answer in time arrives as null, as an outage does: left out.
+        $this->expireDelegationCache();
+        $GLOBALS['__bcc_lcd']['cosmos1wallet' . self::STRANGER] = null;
+        self::assertSame([], $this->eligibleInListing());
+
+        $this->addMembers($groupId, 2000, 1, 5.0);
+        $GLOBALS['__bcc_lcd_deadlines'] = [];
+        OnchainPlugin::instance()->validatorGroupRevokeService()->sweep();
+        self::assertSame([null], $GLOBALS['__bcc_lcd_deadlines']);
+    }
+
+    /** @return list<int> */
+    private function eligibleInListing(): array
+    {
+        $data = (new ValidatorGroupsEndpoint())->getList(new \WP_REST_Request())->get_data();
+
+        return array_map('intval', array_column($data['data']['eligible_to_join'], 'group_id'));
+    }
+
+    /**
      * Same status and code as a shortfall; only the reason tells them apart.
      * Since F-158 opt_out_active means a MODERATOR EVICTION (a permanent
      * opt-out), which still refuses an explicit Join.
@@ -1378,6 +1418,37 @@ final class DelegatorGroupIntegrationTest extends TestCase
             )),
             'the owner and the 130 above the bar'
         );
+    }
+
+    /**
+     * The place is saved with every member, on the real list and the real
+     * option, removals included: a round stopped here goes on from there.
+     */
+    public function testThePlaceIsSavedWithEveryMember(): void
+    {
+        $groupId = $this->createdGroup('10');
+        $this->addMembers($groupId, 2000, 3, 50.0);
+        $this->addMembers($groupId, 2003, 2, 5.0);
+
+        $places = [];
+        $GLOBALS['__bcc_lcd_on_fetch'] = static function () use (&$places): void {
+            $places[] = get_option('bcc_validator_group_revoke_cursor');
+        };
+        $service = OnchainPlugin::instance()->validatorGroupRevokeService();
+        self::assertSame(2, $service->sweep()['revoked']);
+
+        // The owner is first, then the newest. 2004 and 2003 are removed, so
+        // 2002 is looked at from the place 2004 had.
+        self::assertSame([2, 2, 2, 3, 4], array_column($places, 'offset'));
+        self::assertSame([$groupId], array_values(array_unique(array_column($places, 'group_id'))));
+
+        // Stopped while 2001 was being checked: 2000 is next.
+        $GLOBALS['__bcc_lcd_on_fetch'] = null;
+        update_option('bcc_validator_group_revoke_cursor', $places[3], false);
+        $this->expireDelegationCache();
+        $GLOBALS['__bcc_lcd_calls'] = [];
+        $service->sweep();
+        self::assertSame(['cosmos1wallet2000'], $GLOBALS['__bcc_lcd_calls']);
     }
 
     public function testTheBatchFilterIsTheLimitWhenSet(): void
