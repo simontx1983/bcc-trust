@@ -298,6 +298,17 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertNotNull($out['reply']['edited_at'], 'edited_at is shown after an edit');
     }
 
+    public function testAnEditedReplyKeepsItsBackslashes(): void
+    {
+        self::service()->create(self::MEMBER, self::VOTE, 'first draft');
+
+        foreach (['C:\\node\\config', 'a \\\\ b', 'ends with \\', 'it\'s "fine"'] as $typed) {
+            $out = self::service()->update(self::MEMBER, self::VOTE, $typed);
+            self::assertNull(self::code($out));
+            self::assertSame($typed, $out['reply']['body']);
+        }
+    }
+
     public function testOnlyTheAuthorDeletesAndTheReviewerCannotRemoveIt(): void
     {
         self::service()->create(self::MEMBER, self::VOTE, 'reply');
