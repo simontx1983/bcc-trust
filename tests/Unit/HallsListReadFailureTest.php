@@ -8,6 +8,7 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\REST\HallsEndpoint;
 use BCC\Trust\Core\Services\AdminHallsService;
 use BCC\Trust\Core\Services\HallsService;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -114,6 +115,46 @@ final class HallsListReadFailureTest extends TestCase
 
         self::assertSame([], $found['rows'] ?? null);
         self::assertSame([], PeepSoGroupRepository::$calls);
+    }
+
+    /** ⭐ A chain that could not be looked up is not "no such chain". */
+    public function testAChainLookupThatFailedIsA503NoCacheKeeps(): void
+    {
+        ChainRepository::$chain = 'fails';
+
+        $response = (new HallsEndpoint())->handle(new \WP_REST_Request(['page' => 1, 'page_size' => 10, 'chain' => 'cosmos']));
+
+        self::assertSame(503, $response->get_status());
+        self::assertSame('bcc_unavailable', $response->get_data()['error']['code']);
+        self::assertSame('private, no-store', $response->get_headers()['Cache-Control'] ?? null);
+        self::assertSame(
+            ['error' => 'bcc_unavailable', 'message' => "The Halls couldn't be read just now."],
+            (new AdminHallsService())->list(1, 20, null, 'cosmos', '')
+        );
+        self::assertSame([], PeepSoGroupRepository::$calls, 'no Halls are read without the filter');
+    }
+
+    /** The strict read found the chain the first one missed: filter by it. */
+    public function testAChainTheStrictReadFindsIsUsed(): void
+    {
+        ChainRepository::$chain = 'recovers';
+
+        self::assertNotNull($this->service->hallRows(1, 10, 'cosmos'));
+        self::assertSame([7, 7], array_map(static fn (array $c): mixed => $c[1][0], PeepSoGroupRepository::$calls));
+    }
+
+    /** ⭐ The Halls were read, their names were not: unavailable, never a shorter list. */
+    public function testTheAdminListIsUnavailableWhenOnlyTheNamesFail(): void
+    {
+        PeepSoGroupRepository::$rows  = [(object) ['id' => '5', 'post_name' => 'a', 'post_title' => 'A', 'member_count' => '1']];
+        PeepSoGroupRepository::$total = 1;
+        PeepSoGroupRepository::$names = null;
+
+        self::assertSame(
+            ['error' => 'bcc_unavailable', 'message' => "The Halls couldn't be read just now."],
+            (new AdminHallsService())->list(1, 20, null, null, '')
+        );
+        self::assertSame(['list', 'count', 'names'], array_column(PeepSoGroupRepository::$calls, 0));
     }
 
     public function testBothReadsTakeTheSameFiltersAndTheirAnswersArePassedOn(): void

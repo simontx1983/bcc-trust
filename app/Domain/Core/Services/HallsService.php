@@ -158,8 +158,9 @@ final class HallsService
      *
      * A chain slug that names no chain is an empty page, never every Hall.
      * The name and kind filters go to both reads, so a page and its total
-     * always agree. If either read did not run, the answer is null: a caller
-     * says so, and never shows a failure as "no Halls" or a wrong total.
+     * always agree. If a read did not run, the chain lookup included, the
+     * answer is null: a caller says so, and never shows a failure as "no
+     * Halls" or a wrong total.
      *
      * @param PeepSoGroupRepository::HALL_KIND_*|null $hallKind
      * @return array{
@@ -174,9 +175,19 @@ final class HallsService
 
         $chainId = null;
         if ($chain !== null) {
+            // Null here is "no such chain" or a read that failed; only the
+            // strict read can tell which, so it runs for an unknown slug only.
             $chainId = ChainRepository::resolveIdAnyState($chain);
             if ($chainId === null) {
-                return ['rows' => [], 'pagination' => self::pagination($page, $pageSize, 0)];
+                try {
+                    $known = ChainRepository::findBySlugAnyStateStrict($chain);
+                } catch (RepositoryReadFailure) {
+                    return null;
+                }
+                if ($known === null) {
+                    return ['rows' => [], 'pagination' => self::pagination($page, $pageSize, 0)];
+                }
+                $chainId = (int) $known->id;
             }
         }
 
