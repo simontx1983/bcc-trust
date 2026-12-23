@@ -605,9 +605,31 @@ final class WordPressFrontEndGateTest extends TestCase
     }
 
     /**
+     * No PeepSo job runs on a robots.txt request, whatever parameters it
+     * carries and whoever sends it.
+     *
+     * @param array<string, string> $get
+     */
+    #[DataProvider('peepsoCronTriggers')]
+    public function testARobotsRequestRunsNoPeepSoJob(array $get): void
+    {
+        foreach (self::callers() as $who => [$user]) {
+            foreach (['/robots.txt?', '/?robots=1&'] as $path) {
+                self::assertSame(
+                    ['output' => '[do_robots]', 'redirect' => null, 'status' => null],
+                    self::wpInItsOwnProcess($user, $path . http_build_query($get)),
+                    $who . ', ' . $path
+                );
+            }
+        }
+    }
+
+    /**
      * Fires `wp` in a separate PHP process, for a robots.txt request: the
-     * gate's registered callbacks and one later handler at -1, by priority.
-     * Every action the gate fires prints its name.
+     * gate's registered callbacks and, at -1, a stand-in for PeepSo's own
+     * handler (PeepSo::check_query), by priority. The stand-in prints that
+     * it ran, and each `peepso_process_*` job it would run. Every action the
+     * gate fires prints its name.
      *
      * @return array{output: string, redirect: mixed, status: mixed}
      */
@@ -622,11 +644,17 @@ final class WordPressFrontEndGateTest extends TestCase
             $GLOBALS["__bcc_sig"] = ["admins" => [1], "current" => ' . $user . ', "ajax" => false, "hooks" => [], "removed" => [], "robots" => true];
             $_SERVER["HTTP_HOST"]   = "cms.bcc-origin.test";
             $_SERVER["REQUEST_URI"] = ' . var_export($uri, true) . ';
+            parse_str((string) parse_url($_SERVER["REQUEST_URI"], PHP_URL_QUERY), $_GET);
             register_shutdown_function(static function (): void {
                 echo "\n" . json_encode([$GLOBALS["__bcc_sig"]["redirect"] ?? null, $GLOBALS["__bcc_sig"]["status"] ?? null]);
             });
             ' . '\\' . WordPressFrontEndGate::class . '::register();
-            $handlers = [[static function (): void { echo "[later handler]"; }, -1]];
+            $handlers = [[static function (): void {
+                echo "[later handler]";
+                foreach (array_keys($_GET) as $name) {
+                    echo str_starts_with((string) $name, "peepso_process_") ? "[job " . $name . "]" : "";
+                }
+            }, -1]];
             foreach ($GLOBALS["__bcc_sig"]["hooks"] as [$hook, $callback, $priority]) {
                 if ($hook === "wp") {
                     $handlers[] = [$callback, $priority];
