@@ -237,14 +237,12 @@ final class GroupJoinRequestServiceTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_gjr']['notes'], 'nobody is told');
     }
 
-    /**
-     * The roster read answers [] when it fails; without an owner row the
-     * owner-block check would be silently skipped. Refuse, retryably.
-     */
-    public function testAFailedRosterReadRefusesTheRequestRetryably(): void
+    /** A roster that was not read, or lacks the owner the group has: refuse, retryably. */
+    #[DataProvider('unusableRosters')]
+    public function testAnUnusableRosterRefusesTheRequestRetryably(string $roster): void
     {
-        $GLOBALS['__bcc_gjr']['roster_fails'] = true;
-        $GLOBALS['__bcc_gjr']['blocks']       = [[self::OWNER, self::REQUESTER]];
+        $GLOBALS['__bcc_gjr'][$roster]  = true;
+        $GLOBALS['__bcc_gjr']['blocks'] = [[self::OWNER, self::REQUESTER]];
 
         [$status, $data] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
 
@@ -314,6 +312,24 @@ final class GroupJoinRequestServiceTest extends TestCase
 
         self::assertSame([503, 'bcc_unavailable'], [$status, self::errorCode($data)]);
         self::assertSame([[], []], [self::writes(), $GLOBALS['__bcc_gjr']['notes']]);
+    }
+
+    /** ⭐ Without an owner to miss, only the read itself can say it failed. */
+    public function testWithoutAnOwnerAFailedRosterReadStillRefuses(): void
+    {
+        unset($GLOBALS['__bcc_gjr']['memberships'][self::OWNER][self::CLOSED]);
+        $GLOBALS['__bcc_gjr']['roster_fails'] = true;
+
+        [$status, $data] = self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame([503, 'bcc_unavailable'], [$status, self::errorCode($data)]);
+        self::assertSame([[], []], [self::writes(), $GLOBALS['__bcc_gjr']['notes']], 'nothing written, nobody told');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unusableRosters(): array
+    {
+        return ['the read did not run' => ['roster_fails'], 'read, without the owner' => ['roster_empty']];
     }
 
     /** @return array<string, array{int, int}> owner field, who is blocked */
