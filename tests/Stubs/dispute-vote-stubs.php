@@ -35,6 +35,14 @@ namespace BCC\Core\DTO {
                 }
             }
 
+            /** @param list<string> $allowed */
+            public static function enum(string $value, array $allowed, string $dto, string $field): void
+            {
+                if (!in_array($value, $allowed, true)) {
+                    throw new \LogicException("{$dto}: {$field} must be one of the known values (got {$value})");
+                }
+            }
+
             public static function nonNegativeInt(int $value, string $dto, string $field): void
             {
                 if ($value < 0) {
@@ -89,15 +97,19 @@ namespace BCC\Trust\Tests\Stubs {
         /** @var array<int, array<string, float|string|null>> user_id => §16.6 snapshot override */
         public array $snapshots = [];
 
-        public bool $claimResult = true;
+        /** @var list<int> Disputes handed to staff, in order. */
+        public array $moved = [];
 
-        /** @var list<int> */
-        public array $released = [];
+        /** False = somebody else moved it first, or it is no longer 'reviewing'. */
+        public bool $moveResult = true;
 
-        public bool $enqueueResult = true;
+        /** @var list<int> One entry per staff mail. */
+        public array $staffTold = [];
 
-        /** @var list<list<int|string>> Every enqueued async-resolve arg list. */
-        public array $enqueued = [];
+        /** The dispute's status in the database; null = the dispute is gone. */
+        public ?string $databaseStatus = 'reviewing';
+
+        public bool $statusReadFails = false;
 
         protected function getDispute(int $disputeId): ?DisputeCoreDTO
         {
@@ -148,20 +160,23 @@ namespace BCC\Trust\Tests\Stubs {
             ];
         }
 
-        protected function claimResolution(int $disputeId): bool
+        protected function currentStatusOrFail(int $disputeId): ?string
         {
-            return $this->claimResult;
+            if ($this->statusReadFails) {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+            }
+            return $this->databaseStatus;
         }
 
-        protected function releaseResolution(int $disputeId): void
+        protected function moveToAwaitingStaff(int $disputeId): bool
         {
-            $this->released[] = $disputeId;
+            $this->moved[] = $disputeId;
+            return $this->moveResult;
         }
 
-        protected function enqueueResolve(array $args): bool
+        protected function tellStaff(int $disputeId): void
         {
-            $this->enqueued[] = $args;
-            return $this->enqueueResult;
+            $this->staffTold[] = $disputeId;
         }
     }
 }

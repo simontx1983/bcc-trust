@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeScheduler;
@@ -49,6 +50,7 @@ final class DisputeReporterEmailLoopIntegrationTest extends TestCase
         // the one the migration path ships.
         $wpdb->query("DROP TABLE IF EXISTS `{$this->disputes}`");
         $wpdb->query('DROP TABLE IF EXISTS `' . UserReportRepository::user_reports_table() . '`');
+        $wpdb->query('DROP TABLE IF EXISTS `' . DisputeDecisionRepository::table() . '`');
         DisputeRepository::install();
         self::assertSame('', (string) $wpdb->last_error, 'the real installer must create the table');
         self::assertNotNull(
@@ -68,6 +70,7 @@ final class DisputeReporterEmailLoopIntegrationTest extends TestCase
         }
         $wpdb->query("DROP TABLE IF EXISTS `{$this->disputes}`");
         $wpdb->query('DROP TABLE IF EXISTS `' . UserReportRepository::user_reports_table() . '`');
+        $wpdb->query('DROP TABLE IF EXISTS `' . DisputeDecisionRepository::table() . '`');
         unset($GLOBALS['__bcc_test_options'][DisputeRepository::EMAILED_MARKER_DONE_OPTION]);
         $GLOBALS['bcc_scheduled'] = [];
         parent::tearDown();

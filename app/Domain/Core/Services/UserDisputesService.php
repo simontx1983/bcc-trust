@@ -49,10 +49,11 @@ final class UserDisputesService
      * (open|resolved|dismissed) driving the status-pill colour; the
      * label carries the richer real outcome. A dispute is the reporter's
      * OWN filing, so accepted/rejected are meaningful to them:
-     *   - reviewing         → open      · "OPEN"        (panel still deliberating)
+     *   - reviewing         → open      · "OPEN"        (members are voting)
+     *   - awaiting_staff    → open      · "OPEN"        (vote closed, staff decide)
      *   - accepted          → resolved  · "ACCEPTED"    (downvote invalidated)
      *   - rejected          → resolved  · "REJECTED"    (downvote upheld)
-     *   - timeout_no_quorum → resolved  · "NOT DECIDED" (TTL, no penalty)
+     *   - timeout_no_quorum → resolved  · "NOT DECIDED" (no penalty)
      *   - dismissed         → dismissed · "DISMISSED"
      * Unknown values fall back to "open" so a row never renders empty.
      *
@@ -60,6 +61,7 @@ final class UserDisputesService
      */
     private const STATUS_MAP = [
         DisputeStatus::REVIEWING         => ['status' => 'open',      'label' => 'OPEN'],
+        DisputeStatus::AWAITING_STAFF    => ['status' => 'open',      'label' => 'OPEN'],
         DisputeStatus::ACCEPTED          => ['status' => 'resolved',  'label' => 'ACCEPTED'],
         DisputeStatus::REJECTED          => ['status' => 'resolved',  'label' => 'REJECTED'],
         DisputeStatus::TIMEOUT_NO_QUORUM => ['status' => 'resolved',  'label' => 'NOT DECIDED'],

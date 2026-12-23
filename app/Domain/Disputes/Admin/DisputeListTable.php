@@ -83,14 +83,7 @@ class DisputeListTable extends WP_List_Table
             $total
         );
 
-        $filterLabels = [
-            'reviewing'         => 'Reviewing',
-            'accepted'          => 'Accepted',
-            'rejected'          => 'Rejected',
-            'timeout_no_quorum' => 'Expired (no quorum)',
-            'dismissed'         => 'Dismissed',
-        ];
-        foreach ($filterLabels as $s => $label) {
+        foreach (DisputeAdmin::STATUSES as $s => ['label' => $label]) {
             $c = $counts[$s] ?? 0;
             $views[$s] = sprintf(
                 '<a href="%s" class="%s">%s <span class="count">(%d)</span></a>',
@@ -108,7 +101,7 @@ class DisputeListTable extends WP_List_Table
     {
         // Filters
         $status_filter = isset($_GET['dispute_status']) ? sanitize_key($_GET['dispute_status']) : '';
-        if (!in_array($status_filter, ['reviewing', 'accepted', 'rejected', 'timeout_no_quorum', 'dismissed'], true)) {
+        if (!isset(DisputeAdmin::STATUSES[$status_filter])) {
             $status_filter = '';
         }
 
@@ -210,27 +203,7 @@ class DisputeListTable extends WP_List_Table
                 return esc_html(mb_strimwidth($item->reason, 0, 80, '…'));
 
             case 'status':
-                $colors = [
-                    'reviewing'         => '#0288d1',
-                    'accepted'          => '#2e7d32',
-                    'rejected'          => '#c62828',
-                    'timeout_no_quorum' => '#9e9e9e',
-                    'dismissed'         => '#6d4c41',
-                ];
-                $labels = [
-                    'reviewing'         => 'Reviewing',
-                    'accepted'          => 'Accepted',
-                    'rejected'          => 'Rejected',
-                    'timeout_no_quorum' => 'Expired',
-                    'dismissed'         => 'Dismissed',
-                ];
-                $color = $colors[$item->status] ?? '#666';
-                $label = $labels[$item->status] ?? ucfirst($item->status);
-                return sprintf(
-                    '<span style="font-weight:600;color:%s;">%s</span>',
-                    esc_attr($color),
-                    esc_html($label)
-                );
+                return DisputeAdmin::statusBadge($item->status);
 
             case 'created_at':
                 return esc_html($item->created_at);

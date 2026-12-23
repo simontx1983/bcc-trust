@@ -3,6 +3,7 @@
 namespace BCC\Trust\Disputes\Services;
 
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use WP_User;
@@ -13,6 +14,8 @@ if (!defined('ABSPATH')) {
 
 class DisputeNotificationService
 {
+    private const STAFF_WAITING_HOOK = 'bcc_disputes_email_staff_waiting';
+
     /**
      * Register async action handlers for deferred email notifications.
      * Called once during plugin boot (init hook).
@@ -27,6 +30,10 @@ class DisputeNotificationService
         add_action('bcc_disputes_email_voter_result', function (int $dispute_id, int $voter_id, string $outcome) {
             self::emailVoterResult($dispute_id, $voter_id, $outcome);
         }, 10, 3);
+
+        add_action(self::STAFF_WAITING_HOOK, function (int $dispute_id) {
+            self::emailStaffWaiting($dispute_id);
+        }, 10, 1);
 
         add_action('bcc_disputes_email_reported_user', function (int $report_id, int $reported_user_id) {
             $user = get_userdata($reported_user_id);
@@ -170,8 +177,48 @@ class DisputeNotificationService
     }
 
     /**
-     * Open notice to the disputed voter — their vote is under dispute
-     * and the community vote has opened. Courtesy-only path: fired once
+     * A dispute was just handed to staff: one mail, and the wp-admin notice
+     * counts again. A lost mail is covered by that notice, which stays until
+     * nothing waits.
+     */
+    public static function enqueueStaffWaiting(int $disputeId): void
+    {
+        delete_transient(DisputeScheduler::WAITING_CACHE_KEY);
+
+        try {
+            $queued = self::enqueueAsync(self::STAFF_WAITING_HOOK, [$disputeId]);
+        } catch (\Throwable $e) {
+            $queued = false;
+        }
+        if (!$queued) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] staff_waiting_mail_not_queued', ['dispute_id' => $disputeId]);
+        }
+    }
+
+    /** Number and link only: nothing about the case leaves the site. */
+    public static function emailStaffWaiting(int $dispute_id): void
+    {
+        $sent = wp_mail(
+            (string) get_option('admin_email'),
+            sprintf('[BCC] Dispute #%d needs a staff decision', $dispute_id),
+            sprintf(
+                "The members' vote on dispute #%d is closed. A staff member has to decide it:\n%s\n",
+                $dispute_id,
+                add_query_arg(['page' => 'bcc-disputes', 'dispute_id' => $dispute_id], admin_url('admin.php'))
+            )
+        );
+        if (!$sent) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] wp_mail failed', [
+                'type'       => 'staff_waiting_notification',
+                'dispute_id' => $dispute_id,
+            ]);
+            self::recordMailFailure('staff_waiting_notification');
+        }
+    }
+
+    /**
+     * Open notice to the disputed voter — their downvote is under dispute
+     * and the members' vote has opened. Courtesy-only path: fired once
      * from submit, no claim marker, no reconcile sweep. NO tallies.
      */
     public static function emailVoterDisputeOpened(int $dispute_id, int $voter_id): void
@@ -181,10 +228,10 @@ class DisputeNotificationService
             return;
         }
 
-        $subject = '[BCC] A vote you cast is under dispute';
+        $subject = '[BCC] A downvote you gave is under dispute';
         $body    = sprintf(
-            "Hello %s,\n\nA vote you cast has been disputed by the page owner, and a community review is now open. "
-            . "No action is required from you — the community will decide the outcome, and we'll let you know how it resolves.\n\nDispute ID: #%d\n",
+            "Hello %s,\n\nA page owner disputed a downvote you gave. Members will now vote on it, and BCC staff confirm the result. "
+            . "You don't need to do anything. We'll let you know how it ends.\n\nDispute ID: #%d\n",
             PlainTextFields::forMail($user->display_name),
             $dispute_id
         );
@@ -205,6 +252,9 @@ class DisputeNotificationService
      * Outcome notice to the disputed voter. Mirrors the reporter-result
      * vocabulary; carries NO tallies. Courtesy-only path (see
      * emailVoterDisputeOpened for the no-claim rationale).
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure before
+     *         anything was sent, so the job can run again
      */
     public static function emailVoterResult(int $dispute_id, int $voter_id, string $outcome): void
     {
@@ -213,21 +263,14 @@ class DisputeNotificationService
             return;
         }
 
-        if ($outcome === 'accepted') {
-            $subject = '[BCC] Dispute outcome — your vote was removed';
-            $body    = 'The community reviewed a dispute over a vote you cast and agreed with the dispute. The vote has been removed.';
-        } elseif ($outcome === 'timeout_no_quorum') {
-            $subject = '[BCC] Dispute outcome — no decision reached';
-            $body    = 'The community review of a dispute over a vote you cast ended without a decision. Your vote stands unchanged.';
-        } else {
-            // 'rejected' — the dispute failed; the vote stands.
-            $subject = '[BCC] Dispute outcome — your vote stands';
-            $body    = 'The community reviewed a dispute over a vote you cast and decided the vote was valid. Your vote stands unchanged.';
+        $mail = DisputeResultMail::forVoter($outcome, DisputeDecisionRepository::findForDispute($dispute_id));
+        if ($mail === null) {
+            return;
         }
 
-        $body = sprintf("Hello %s,\n\n%s\n\nDispute ID: #%d\n", PlainTextFields::forMail($user->display_name), $body, $dispute_id);
+        $body = sprintf("Hello %s,\n\n%s\n\nDispute ID: #%d\n", PlainTextFields::forMail($user->display_name), $mail['body'], $dispute_id);
 
-        if (!wp_mail($user->user_email, $subject, $body)) {
+        if (!wp_mail($user->user_email, $mail['subject'], $body)) {
             \BCC\Core\Log\Logger::error('[bcc-disputes] wp_mail failed', [
                 'type'       => 'voter_result_notification',
                 'user_id'    => $voter_id,
@@ -363,11 +406,15 @@ class DisputeNotificationService
 
     public static function emailReporterResult(int $disputeId, int $reporterId, string $outcome): void
     {
+        // Read first: when the decision can't be read, nothing is claimed or
+        // sent, and the job (or the sweep) runs again.
+        $mail = DisputeResultMail::forReporter($outcome, DisputeDecisionRepository::findForDispute($disputeId));
+
         // Claim-before-send: flip resolved_notified_at from NULL → $ts
         // atomically BEFORE calling wp_mail. Two concurrent AS workers
         // scheduled for the same dispute cannot both pass the claim, so
         // only one sends. This is the most exposed handler because
-        // DisputeResolver::handle AND the reconciliation Phase B retry
+        // DisputeResolver::complete AND the mail sweep
         // can both enqueue this hook for the same dispute during a
         // slow-adjudicator race. Claim-then-send closes the
         // double-email window.
@@ -384,27 +431,9 @@ class DisputeNotificationService
             return;
         }
 
-        if ($outcome === 'accepted') {
-            $subject = '[BCC] Your dispute was accepted — vote removed';
-            $body    = 'Good news! The community reviewed your dispute and agreed the vote was invalid. It has been removed from your trust score.';
-        } elseif ($outcome === 'timeout_no_quorum') {
-            // Distinct from 'rejected': the community vote ended
-            // inconclusive (quorum/majority never met before expiry), so
-            // the dispute was NOT judged on its merits. No penalty was
-            // applied. The disputed vote still stands, but the reporter is
-            // not treated as having filed a bad-faith report.
-            $subject = '[BCC] Your dispute could not be decided — not enough community votes';
-            $body    = 'Your dispute could not be decided because not enough qualified community votes were cast within the review period. '
-                     . 'The vote remains on your profile, but no penalty was applied to you. You may file a new dispute if you still believe the vote is invalid.';
-        } else {
-            // 'rejected' (quorum reached, majority voted to keep the vote).
-            $subject = '[BCC] Your dispute was reviewed — vote stands';
-            $body    = 'The community reviewed your dispute and decided the vote was valid. The vote remains on your profile.';
-        }
-
         $sent = false;
         try {
-            $sent = (bool) wp_mail($reporter->user_email, $subject, $body);
+            $sent = (bool) wp_mail($reporter->user_email, $mail['subject'], $mail['body']);
         } finally {
             if (!$sent) {
                 DisputeRepository::clearResolvedNotified($disputeId, $ts);

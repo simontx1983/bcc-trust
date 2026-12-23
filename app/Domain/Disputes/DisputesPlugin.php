@@ -46,4 +46,26 @@ final class DisputesPlugin
         }
         return $this->disputeVoteService;
     }
+
+    private ?\BCC\Trust\Disputes\Services\DisputeDecisionService $disputeDecisionService = null;
+
+    /** The one way staff decide a dispute (wp-admin and REST). */
+    public function disputeDecisionService(): \BCC\Trust\Disputes\Services\DisputeDecisionService
+    {
+        if ($this->disputeDecisionService === null) {
+            $core = \BCC\Trust\Core\Plugin::instance();
+            $this->disputeDecisionService = new \BCC\Trust\Disputes\Services\DisputeDecisionService(
+                $core->voteRepository(),
+                $core->pollRepository(),
+                $core->ballotRepository(),
+                $core->rankScoringConfig(),
+                new \BCC\Trust\Disputes\Services\DisputeConflictCheck(
+                    $core->ballotRepository(),
+                    $core->clusterFindingsRepository(),
+                    $core->pageOwnerResolver()
+                )
+            );
+        }
+        return $this->disputeDecisionService;
+    }
 }

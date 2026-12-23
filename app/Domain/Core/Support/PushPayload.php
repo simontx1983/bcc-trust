@@ -78,16 +78,16 @@ final class PushPayload
     public static function forDisputeOutcome(int $count, array $first): array
     {
         $disputeId = self::intFrom($first, 'dispute_id');
-        $outcome   = self::stringFrom($first, 'outcome'); // 'accepted', 'rejected', 'timeout_no_quorum'
+        $outcome   = self::stringFrom($first, 'outcome'); // 'accepted', 'rejected', 'timeout_no_quorum', 'downvote_gone' (the default sentence)
 
         $title = 'Dispute resolved';
         if ($count > 1) {
             $body = sprintf('%d disputes you reported were resolved.', $count);
         } else {
             $body = match ($outcome) {
-                'accepted'           => 'Your dispute was accepted — the vote was removed.',
-                'rejected'           => 'Your dispute was reviewed; the vote stands.',
-                'timeout_no_quorum'  => 'Your dispute couldn\'t be decided — not enough community votes.',
+                'accepted'           => 'Your dispute was accepted. The downvote was removed.',
+                'rejected'           => 'Your dispute was reviewed. The downvote stays.',
+                'timeout_no_quorum'  => 'No decision on your dispute. The downvote stays.',
                 default              => 'A dispute you reported was resolved.',
             };
         }

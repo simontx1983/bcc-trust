@@ -16,21 +16,17 @@
  *   - §16.6 weight snapshot via VoteService::assembleBallotWeightSnapshot
  *     (the same input assembly castPageVote feeds VoteWeightCalculator);
  *   - dispute vocabulary mapping ('uphold'/'reject' ⇄ engine
- *     'for'/'against'; poll outcomes → the existing DisputeStatus
- *     terminal values);
- *   - `bcc_trust_poll_closed` subscription (positional args): decisive
- *     outcomes route through the EXISTING resolution machinery
- *     (claimResolutionEnqueue → bcc_disputes_async_resolve →
- *     DisputeResolver → DisputeAdjudicationInterface — the §18.4
- *     severe-consequence admin confirmation lives downstream and is
- *     neither bypassed nor duplicated). 'inconclusive' maps to the
- *     existing no-consequence terminal status 'timeout_no_quorum'
- *     (adjudicator never invoked, no reporter penalty — exactly the
- *     inconclusive semantics D-7 requires).
+ *     'for'/'against');
+ *   - `bcc_trust_poll_closed` subscription (positional args): a closed vote,
+ *     whatever its outcome, only hands the dispute to staff
+ *     (reviewing → awaiting_staff). The vote never decides by itself: a
+ *     staff member confirms or changes every result
+ *     (DisputeDecisionService).
  *
  * C10: while the poll is open, viewerState exposes ONLY status, windows
- * and the viewer's own ballot facts — no tallies. The closed tally
- * appears only after close (§17.3).
+ * and the viewer's own ballot facts — no tallies. The outcome and the
+ * closed tally (§17.3) appear only once staff have decided and the decision
+ * is carried out.
  *
  * @package BCC\Trust\Disputes\Services
  * @since Rank redesign Phase 6 (2026-08-03)
@@ -59,6 +55,7 @@ if (!defined('ABSPATH')) {
  *     binding_earliest_at: string,
  *     expires_at: string,
  *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool},
+ *     awaiting_staff?: bool,
  *     outcome?: string|null,
  *     closed_at?: string|null,
  *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}
@@ -75,24 +72,11 @@ class DisputeVoteService
     /** Engine ballot choice → dispute vocabulary. */
     private const CHOICE_TO_DISPUTE = ['for' => 'uphold', 'against' => 'reject'];
 
-    /**
-     * Poll outcome → DisputeStatus terminal value. 'inconclusive' reuses
-     * the existing no-consequence terminal state (timeout_no_quorum):
-     * DisputeResolver::executeAdjudication early-returns on it, so no
-     * adjudicator call and no reporter penalty — D-7's "distinct
-     * inconclusive resolution, no consequence application".
-     */
-    private const OUTCOME_TO_DISPUTE = [
-        'passed'       => DisputeStatus::ACCEPTED,
-        'failed'       => DisputeStatus::REJECTED,
-        'inconclusive' => DisputeStatus::TIMEOUT_NO_QUORUM,
-    ];
-
-    /** Poll outcome → viewer-facing outcome vocabulary. */
-    private const OUTCOME_TO_VIEW = [
-        'passed'       => 'upheld',
-        'failed'       => 'rejected',
-        'inconclusive' => 'inconclusive',
+    /** What staff decided → viewer-facing outcome vocabulary. */
+    private const DECISION_TO_VIEW = [
+        DisputeStatus::ACCEPTED          => 'upheld',
+        DisputeStatus::REJECTED          => 'rejected',
+        DisputeStatus::TIMEOUT_NO_QUORUM => 'inconclusive',
     ];
 
     public function __construct(
@@ -191,8 +175,8 @@ class DisputeVoteService
 
     /**
      * The viewer's C10-safe dispute-vote state. Open poll: status +
-     * windows + own-ballot facts ONLY. Closed poll: adds outcome,
-     * closed_at, and the §17.3 closed tally.
+     * windows + own-ballot facts ONLY. Closed poll: adds closed_at and
+     * awaiting_staff, and the outcome and tally once staff have decided.
      *
      * @phpstan-return DisputeViewerState
      * @throws DisputeVoteException When the dispute or its poll is missing.
@@ -218,11 +202,11 @@ class DisputeVoteService
 
     /**
      * `bcc_trust_poll_closed` subscriber (positional args — fires AFTER
-     * the engine's close transaction commits). Filters poll_type
-     * 'dispute' and routes the outcome through the EXISTING resolution
-     * machinery; everything downstream of bcc_disputes_async_resolve
-     * (DisputeResolver, adjudicator, §18.4 confirmation, reporter
-     * penalty gating, notifications) is unchanged.
+     * the engine's close transaction commits). Hands the dispute to staff.
+     * Never throws; the daily backstop repeats a move that failed.
+     *
+     * $outcome is not used: no result comes from the vote alone, and staff
+     * read it from the poll itself.
      */
     public function onPollClosed(int $pollId, string $outcome, string $pollType, string $subjectType, int $subjectId): void
     {
@@ -230,35 +214,24 @@ class DisputeVoteService
             return;
         }
 
-        $disputeOutcome = self::OUTCOME_TO_DISPUTE[$outcome] ?? null;
-        if ($disputeOutcome === null) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_poll_closed_unknown_outcome', [
-                'poll_id'    => $pollId,
-                'outcome'    => $outcome,
-                'dispute_id' => $subjectId,
-            ]);
-            return;
-        }
-
-        $dispute = $this->getDispute($subjectId);
-        if ($dispute === null) {
-            // Poll outlived its dispute (page/user deletion cascade) —
-            // nothing to resolve.
-            \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_closed_orphan', [
+        try {
+            // The database says whether the vote is closed, not the event.
+            $poll = $this->latestPollOrFail($subjectId);
+            if ($poll === null || (int) $poll->id !== $pollId || $poll->status === 'open') {
+                \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_close_not_confirmed', [
+                    'poll_id'    => $pollId,
+                    'dispute_id' => $subjectId,
+                ]);
+                return;
+            }
+            $this->handToStaff($subjectId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_poll_close_failed', [
                 'poll_id'    => $pollId,
                 'dispute_id' => $subjectId,
+                'error'      => $e->getMessage(),
             ]);
-            return;
         }
-        if ($dispute->status !== DisputeStatus::REVIEWING) {
-            return; // Admin force-resolve already settled it.
-        }
-
-        if (!$this->claimResolution($dispute->id)) {
-            return; // Admin/backstop enqueue already in flight.
-        }
-
-        $this->enqueueOutcome($dispute, $disputeOutcome, true);
     }
 
     /**
@@ -267,10 +240,10 @@ class DisputeVoteService
      * dispute stuck in 'reviewing' past the grace period:
      *   - poll missing  → self-heal: open one (submit-time open failed);
      *   - poll open     → nothing to do (the hourly engine sweep owns it);
-     *   - poll closed   → the close hook or its async job was lost —
-     *     re-drive the SAME outcome application. No claim gate here:
-     *     the async handler is idempotent (WHERE status='reviewing'),
-     *     and the stuck state usually means the claim is already set.
+     *   - poll closed   → the close hook was lost: hand it to staff now.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *         poll could not be read; "missing" would open a second vote
      */
     public function reconcileReviewingDispute(int $disputeId): void
     {
@@ -279,7 +252,7 @@ class DisputeVoteService
             return;
         }
 
-        $poll = $this->polls->getLatestBySubject(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
+        $poll = $this->latestPollOrFail($disputeId);
         if ($poll === null) {
             $healed = $this->openPollForDispute($disputeId);
             \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_self_healed', [
@@ -288,23 +261,20 @@ class DisputeVoteService
             ]);
             return;
         }
-        if ($poll->status === 'open') {
-            return;
+        if ($poll->status !== 'open') {
+            $this->handToStaff($disputeId);
         }
-
-        $disputeOutcome = self::OUTCOME_TO_DISPUTE[(string) $poll->outcome] ?? null;
-        if ($disputeOutcome === null) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_reconcile_unknown_outcome', [
-                'dispute_id' => $disputeId,
-                'outcome'    => $poll->outcome,
-            ]);
-            return;
-        }
-
-        $this->enqueueOutcome($dispute, $disputeOutcome, false);
     }
 
     // ── internals ────────────────────────────────────────────────────
+
+    /** Only the call that really moved the dispute tells staff. */
+    private function handToStaff(int $disputeId): void
+    {
+        if ($this->moveToAwaitingStaff($disputeId)) {
+            $this->tellStaff($disputeId);
+        }
+    }
 
     /**
      * §18 eligibility, fail closed and in order. Returns the §16.6
@@ -433,58 +403,42 @@ class DisputeVoteService
             ],
         ];
 
-        if ($state['status'] !== 'open') {
-            $outcome        = $state['outcome'] ?? null;
-            $out['outcome'] = $outcome !== null ? (self::OUTCOME_TO_VIEW[$outcome] ?? $outcome) : null;
-            $out['closed_at'] = $state['closed_at'] ?? null;
-            $tally          = $state['tally'] ?? ['counted_voters' => 0, 'weight_for' => 0.0, 'weight_against' => 0.0];
-            $out['tally']   = [
+        return $state['status'] === 'open' ? $out : $out + $this->closedVoteView($disputeId, $state);
+    }
+
+    /**
+     * What a closed vote shows. The dispute's own status in the database
+     * decides, never the poll's outcome and never the cached dispute: until
+     * a staff decision is carried out, and also when the status could not be
+     * read, neither a result nor the counts are sent.
+     *
+     * @param array{closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}} $state
+     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
+     */
+    private function closedVoteView(int $disputeId, array $state): array
+    {
+        $view = ['awaiting_staff' => false, 'closed_at' => $state['closed_at'] ?? null];
+
+        try {
+            $status = $this->currentStatusOrFail($disputeId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return $view; // Logged by the read.
+        }
+        if ($status !== null && DisputeStatus::isOpen($status)) {
+            return ['awaiting_staff' => true] + $view;
+        }
+
+        $view['outcome'] = self::DECISION_TO_VIEW[$status ?? ''] ?? null;
+        if ($view['outcome'] !== null) {
+            $tally         = $state['tally'] ?? ['counted_voters' => 0, 'weight_for' => 0.0, 'weight_against' => 0.0];
+            $view['tally'] = [
                 'counted_voters' => $tally['counted_voters'],
                 'weight_uphold'  => $tally['weight_for'],
                 'weight_reject'  => $tally['weight_against'],
             ];
         }
 
-        return $out;
-    }
-
-    /**
-     * Claim (hot path only) happens in the caller; this enqueues the
-     * positional async-resolve job the panel used to enqueue — same
-     * hook, same args, same downstream machinery.
-     */
-    private function enqueueOutcome(DisputeCoreDTO $dispute, string $outcome, bool $releaseClaimOnFailure): void
-    {
-        $enqueued = false;
-        try {
-            $enqueued = $this->enqueueResolve([
-                $dispute->id,
-                $dispute->vote_id,
-                $dispute->page_id,
-                $dispute->voter_id,
-                $dispute->reporter_id,
-                $outcome,
-            ]);
-        } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_outcome_enqueue_exception', [
-                'dispute_id' => $dispute->id,
-                'outcome'    => $outcome,
-                'error'      => $e->getMessage(),
-            ]);
-        }
-
-        if (!$enqueued) {
-            if ($releaseClaimOnFailure) {
-                // Release our own claim so the daily backstop (or a
-                // retry) can re-drive; otherwise the IS NULL guard
-                // would block the admin path too.
-                $this->releaseResolution($dispute->id);
-            }
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_outcome_enqueue_soft_failed', [
-                'dispute_id' => $dispute->id,
-                'outcome'    => $outcome,
-            ]);
-        }
+        return $view;
     }
 
     /**
@@ -578,21 +532,28 @@ class DisputeVoteService
         return \BCC\Trust\Core\Plugin::instance()->voteService()->assembleBallotWeightSnapshot($userId);
     }
 
-    protected function claimResolution(int $disputeId): bool
-    {
-        return DisputeRepository::claimResolutionEnqueue($disputeId);
-    }
-
-    protected function releaseResolution(int $disputeId): void
-    {
-        DisputeRepository::releaseResolutionEnqueue($disputeId);
-    }
-
     /**
-     * @param list<int|string> $args
+     * @phpstan-return object{id: numeric-string, status: string}|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      */
-    protected function enqueueResolve(array $args): bool
+    protected function latestPollOrFail(int $disputeId): ?object
     {
-        return DisputeNotificationService::enqueueAsync('bcc_disputes_async_resolve', $args);
+        return $this->polls->getLatestBySubjectOrFail(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
+    }
+
+    /** @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure */
+    protected function currentStatusOrFail(int $disputeId): ?string
+    {
+        return DisputeRepository::currentStatusOrFail($disputeId);
+    }
+
+    protected function moveToAwaitingStaff(int $disputeId): bool
+    {
+        return DisputeRepository::moveToAwaitingStaff($disputeId);
+    }
+
+    protected function tellStaff(int $disputeId): void
+    {
+        DisputeNotificationService::enqueueStaffWaiting($disputeId);
     }
 }

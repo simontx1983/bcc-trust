@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
@@ -42,6 +43,7 @@ final class DisputeReporterEmailSendIntegrationTest extends TestCase
         $this->disputes = DisputeRepository::disputes_table();
         $wpdb->query("DROP TABLE IF EXISTS `{$this->disputes}`");
         $wpdb->query('DROP TABLE IF EXISTS `' . UserReportRepository::user_reports_table() . '`');
+        $wpdb->query('DROP TABLE IF EXISTS `' . DisputeDecisionRepository::table() . '`');
         DisputeRepository::install();
         self::assertSame('', (string) $wpdb->last_error, 'the real installer must create the table');
 
@@ -55,6 +57,7 @@ final class DisputeReporterEmailSendIntegrationTest extends TestCase
         global $wpdb;
         $wpdb->query("DROP TABLE IF EXISTS `{$this->disputes}`");
         $wpdb->query('DROP TABLE IF EXISTS `' . UserReportRepository::user_reports_table() . '`');
+        $wpdb->query('DROP TABLE IF EXISTS `' . DisputeDecisionRepository::table() . '`');
         parent::tearDown();
     }
 

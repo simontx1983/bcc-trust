@@ -11,7 +11,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Unit tests for DisputeResolver::handle().
+ * Unit tests for DisputeResolver::carryOut(): it gets a decision's id, and
+ * everything else comes from the stored decision and the dispute.
  *
  * ## Isolation strategy
  *
@@ -39,7 +40,8 @@ final class DisputeResolverTest extends TestCase
     private const PAGE_ID     = 77;
     private const VOTER_ID    = 31;
     private const REPORTER_ID = 29;
-    private const ACTOR_ID    = 99;
+    private const STAFF_ID    = 99;
+    private const DECISION_ID = 7;
 
     /** @var object Fake adjudicator with call-log array and configurable results. */
     private object $adjudicator;
@@ -57,6 +59,15 @@ final class DisputeResolverTest extends TestCase
         \BCC\Trust\Disputes\Repositories\DisputeRepository::reset();
         \BCC\Trust\Disputes\Services\DisputeNotificationService::reset();
         \BCC\Core\ServiceLocator::reset();
+
+        \BCC\Trust\Disputes\Repositories\DisputeRepository::$dispute = new \BCC\Trust\Disputes\DTO\DisputeCoreDTO(
+            self::DISPUTE_ID,
+            'awaiting_staff',
+            self::VOTE_ID,
+            self::PAGE_ID,
+            self::VOTER_ID,
+            self::REPORTER_ID
+        );
 
         $this->adjudicator = $this->makeFakeAdjudicator();
         \BCC\Core\ServiceLocator::$adjudicator = $this->adjudicator;
@@ -120,87 +131,110 @@ final class DisputeResolverTest extends TestCase
         return new \BCC\Trust\Disputes\Services\DisputeResolver();
     }
 
-    // ── 1) Accepted dispute ───────────────────────────────────────────────
-
-    public function testAcceptedDisputeCallsAccept(): void
+    /** Store a decision and carry it out. */
+    private function carryOut(string $decision, bool $penalty = false, ?string $downvote = null): bool
     {
-        $ok = $this->resolver()->handle(
+        \BCC\Trust\Disputes\Repositories\DisputeDecisionRepository::$decision = new \BCC\Trust\Disputes\DTO\DisputeDecisionDTO(
+            self::DECISION_ID,
             self::DISPUTE_ID,
-            self::VOTE_ID,
-            self::PAGE_ID,
-            self::VOTER_ID,
-            self::REPORTER_ID,
-            'accepted',
-            self::ACTOR_ID
+            self::STAFF_ID,
+            '2026-12-10 10:00:00',
+            $decision,
+            'inconclusive',
+            3,
+            $penalty,
+            null,
+            $downvote,
+            'x'
         );
 
-        self::assertTrue($ok, 'happy-path accept must return true');
-        $this->assertCallLogged('beginResolveTransaction', [self::DISPUTE_ID, 'accepted']);
-        $this->assertCallLogged('commitTransaction');
+        return $this->resolver()->carryOut(self::DECISION_ID);
+    }
 
-        self::assertCount(1, $this->adjudicator->calls);
-        self::assertSame('accept', $this->adjudicator->calls[0]['method']);
+    /** @return list<string> */
+    private function mails(): array
+    {
+        return array_map(
+            static fn (array $call): string => $call[0] . ':' . $call[1][1] . ':' . $call[1][2],
+            \BCC\Trust\Disputes\Services\DisputeNotificationService::$calls
+        );
+    }
+
+    public function testAnAcceptedDisputeRemovesTheDownvoteUnderTheStaffMembersId(): void
+    {
+        self::assertTrue($this->carryOut('accepted'));
+
+        $this->assertCallLogged('beginResolveTransaction', [self::DISPUTE_ID, self::DECISION_ID]);
+        self::assertSame([[
+            'method'      => 'accept',
+            'dispute_id'  => self::DISPUTE_ID,
+            'vote_id'     => self::VOTE_ID,
+            'page_id'     => self::PAGE_ID,
+            'voter_id'    => self::VOTER_ID,
+            'resolved_by' => self::STAFF_ID,
+        ]], $this->adjudicator->calls);
         $this->assertCallLogged('setAdjudicationStatus', [self::DISPUTE_ID, 'completed']);
+        self::assertSame([
+            'bcc_disputes_email_reporter_result:29:accepted',
+            'bcc_disputes_email_voter_result:31:accepted',
+        ], $this->mails());
     }
 
-    // ── 2) Rejected (always decisive post-panel) ──────────────────────────
-
-    public function testRejectedPropagatesQuorumMetTrue(): void
+    public function testARejectedDisputePassesTheStoredPenaltyOn(): void
     {
-        // Rank Phase 6: 'rejected' only arrives from a decisive poll
-        // close (quorum + majority met) or an admin force-resolve — the
-        // reporter-penalty gate is always armed for it.
-        $ok = $this->resolver()->handle(
-            self::DISPUTE_ID,
-            self::VOTE_ID,
-            self::PAGE_ID,
-            self::VOTER_ID,
-            self::REPORTER_ID,
-            'rejected',
-            self::ACTOR_ID
-        );
+        self::assertTrue($this->carryOut('rejected', true));
+        self::assertTrue($this->carryOut('rejected', false));
 
-        self::assertTrue($ok);
-        self::assertCount(1, $this->adjudicator->calls);
-        $call = $this->adjudicator->calls[0];
-
-        self::assertSame('reject', $call['method']);
-        self::assertTrue(
-            $call['quorum_met'],
-            'rejected must propagate quorumMet=true so penalty fires'
-        );
-        self::assertSame(self::REPORTER_ID, $call['reporter_id']);
+        self::assertSame(['reject', 'reject'], array_column($this->adjudicator->calls, 'method'));
+        self::assertSame([true, false], array_column($this->adjudicator->calls, 'quorum_met'));
+        self::assertSame([self::REPORTER_ID, self::REPORTER_ID], array_column($this->adjudicator->calls, 'reporter_id'));
     }
 
-    // ── 4) timeout_no_quorum ──────────────────────────────────────────────
-
-    public function testTimeoutNoQuorumDoesNotCallAdjudicator(): void
+    public function testNoDecisionNeverCallsTheAdjudicator(): void
     {
-        $ok = $this->resolver()->handle(
-            self::DISPUTE_ID,
-            self::VOTE_ID,
-            self::PAGE_ID,
-            self::VOTER_ID,
-            self::REPORTER_ID,
-            'timeout_no_quorum',
-            self::ACTOR_ID
+        self::assertTrue($this->carryOut('timeout_no_quorum'));
+
+        self::assertSame([], $this->adjudicator->calls);
+        self::assertSame(
+            [[self::DECISION_ID, 'kept']],
+            \BCC\Trust\Disputes\Repositories\DisputeDecisionRepository::$recorded
         );
-
-        self::assertTrue($ok);
-        self::assertCount(0, $this->adjudicator->calls, 'timeout must not invoke the adjudicator');
-
-        // Status still transitioned — dispute is not left stuck.
-        $this->assertCallLogged('beginResolveTransaction', [self::DISPUTE_ID, 'timeout_no_quorum']);
-        $this->assertCallLogged('commitTransaction');
         $this->assertCallLogged('setAdjudicationStatus', [self::DISPUTE_ID, 'completed']);
+        self::assertCount(2, $this->mails());
     }
 
-    // ── 5) Idempotency (concurrent resolve race) ─────────────────────────
-
-    public function testConcurrentResolveRaceReturnsFalseWithoutSideEffects(): void
+    public function testNoDecisionOnADownvoteThatIsGoneRecordsThat(): void
     {
-        // Simulate: another worker already flipped status out of 'reviewing',
-        // so beginResolveTransaction's UPDATE matched zero rows.
+        \BCC\Trust\Disputes\Services\DisputedDownvote::$gone = true;
+
+        self::assertTrue($this->carryOut('timeout_no_quorum'));
+
+        self::assertSame(
+            [[self::DECISION_ID, 'gone']],
+            \BCC\Trust\Disputes\Repositories\DisputeDecisionRepository::$recorded
+        );
+    }
+
+    public function testNoDecisionStaysUnfinishedWhenTheDownvoteCannotBeRead(): void
+    {
+        \BCC\Trust\Disputes\Services\DisputedDownvote::$readFails = true;
+
+        self::assertFalse($this->carryOut('timeout_no_quorum'));
+
+        $this->assertCallLogged('setAdjudicationStatus', [self::DISPUTE_ID, 'failed']);
+        self::assertSame([], $this->mails());
+    }
+
+    public function testSomebodyWhoTookTheDownvoteBackGetsNoMail(): void
+    {
+        self::assertTrue($this->carryOut('accepted', true, 'gone'));
+
+        self::assertSame(['bcc_disputes_email_reporter_result:29:downvote_gone'], $this->mails());
+    }
+
+    public function testASecondJobDoesNothing(): void
+    {
+        // Already carried out, or dismissed since the decision: no row moves.
         \BCC\Trust\Disputes\Repositories\DisputeRepository::$beginResult = [
             'success'       => false,
             'affected_rows' => 0,
@@ -208,42 +242,50 @@ final class DisputeResolverTest extends TestCase
             'race'          => true,
         ];
 
-        $ok = $this->resolver()->handle(
-            self::DISPUTE_ID,
-            self::VOTE_ID,
-            self::PAGE_ID,
-            self::VOTER_ID,
-            self::REPORTER_ID,
-            'accepted',
-            self::ACTOR_ID
-        );
-
-        self::assertFalse($ok);
-        self::assertCount(0, $this->adjudicator->calls, 'race must not invoke adjudicator');
+        self::assertFalse($this->carryOut('accepted'));
+        self::assertSame([], $this->adjudicator->calls);
+        self::assertSame([], $this->mails());
         $this->assertCallNotLogged('commitTransaction');
         $this->assertCallNotLogged('setAdjudicationStatus');
     }
 
-    // ── 6) Trust-engine unavailable (pre-commit gate) ────────────────────
+    public function testWithoutAStoredDecisionNothingHappens(): void
+    {
+        self::assertFalse($this->resolver()->carryOut(self::DECISION_ID));
 
-    public function testAdjudicatorUnavailableRollsBackAndAborts(): void
+        \BCC\Trust\Disputes\Repositories\DisputeDecisionRepository::$readFails = true;
+        self::assertFalse($this->carryOut('accepted'));
+
+        self::assertSame([], $this->adjudicator->calls);
+        $this->assertCallNotLogged('beginResolveTransaction');
+    }
+
+    public function testWithoutTheTrustEngineTheDisputeKeepsWaiting(): void
     {
         \BCC\Core\ServiceLocator::$hasReal[\BCC\Core\Contracts\DisputeAdjudicationInterface::class] = false;
 
-        $ok = $this->resolver()->handle(
-            self::DISPUTE_ID,
-            self::VOTE_ID,
-            self::PAGE_ID,
-            self::VOTER_ID,
-            self::REPORTER_ID,
-            'rejected',
-            self::ACTOR_ID
-        );
+        self::assertFalse($this->carryOut('rejected'));
 
-        self::assertFalse($ok);
-        $this->assertCallLogged('rollbackTransaction');
-        $this->assertCallNotLogged('commitTransaction');
-        self::assertCount(0, $this->adjudicator->calls);
+        $this->assertCallNotLogged('beginResolveTransaction');
+        self::assertSame([], $this->adjudicator->calls);
+    }
+
+    public function testAFailedAdjudicationIsMarkedAndTellsNobody(): void
+    {
+        $this->adjudicator->acceptResult = false;
+
+        self::assertFalse($this->carryOut('accepted'));
+
+        $this->assertCallLogged('setAdjudicationStatus', [self::DISPUTE_ID, 'failed']);
+        self::assertSame([], $this->mails());
+    }
+
+    public function testNobodyIsToldWhileTheStatusDidNotStick(): void
+    {
+        \BCC\Trust\Disputes\Repositories\DisputeRepository::$adjStatus = 'pending';
+
+        self::assertFalse($this->carryOut('accepted'));
+        self::assertSame([], $this->mails());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────

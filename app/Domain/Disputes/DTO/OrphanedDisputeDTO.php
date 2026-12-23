@@ -9,25 +9,19 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Dispute orphaned in reconciliation — committed (status accepted/rejected)
- * but adjudication never completed (adjudication_status = pending|failed).
+ * A staff decision whose carrying out never finished: the dispute has its
+ * result, but adjudication_status is still pending or failed.
  *
  * Consumed by DisputeScheduler's retry loop, which decides whether to
  * re-fire penalty hooks and increment reopen_count. Any corruption here
  * directly affects whether a user gets penalised or not — strict validation.
  *
- * Status is NARROWED: only 'accepted' and 'rejected' are valid. The repository
- * query filters on these exact values, so a 'reviewing' or 'dismissed' status
- * here would indicate DB integrity failure and must fail-fast.
+ * Status is NARROWED to what staff can decide. The repository query filters on
+ * these exact values, so an open or 'dismissed' status here would indicate DB
+ * integrity failure and must fail-fast.
  */
 final class OrphanedDisputeDTO
 {
-    /** Statuses legitimately produced by getOrphanedDisputes() (subset of DisputeStatus). */
-    private const VALID_STATUSES = [
-        DisputeStatus::ACCEPTED,
-        DisputeStatus::REJECTED,
-    ];
-
     public function __construct(
         public readonly int    $id,
         public readonly int    $vote_id,
@@ -36,6 +30,9 @@ final class OrphanedDisputeDTO
         public readonly int    $reporter_id,
         public readonly string $status,
         public readonly int    $reopen_count,
+        /** The staff member who decided; the retry runs under their id. */
+        public readonly int    $decided_by,
+        public readonly bool   $apply_penalty,
     ) {
         $dto = 'OrphanedDisputeDTO';
         DTOAssert::positiveInt($id,          $dto, 'id');
@@ -44,9 +41,8 @@ final class OrphanedDisputeDTO
         DTOAssert::positiveInt($voter_id,    $dto, 'voter_id');
         DTOAssert::positiveInt($reporter_id, $dto, 'reporter_id');
         DisputeStatus::assert($status);
-        // Domain-narrowing: the repository SQL filters status to these two
-        // values; any other status here indicates DB integrity failure.
-        DTOAssert::enum($status, self::VALID_STATUSES, $dto, 'status');
+        DTOAssert::enum($status, DisputeStatus::STAFF_DECISIONS, $dto, 'status');
+        DTOAssert::positiveInt($decided_by, $dto, 'decided_by');
         DTOAssert::nonNegativeInt($reopen_count, $dto, 'reopen_count');
     }
 }

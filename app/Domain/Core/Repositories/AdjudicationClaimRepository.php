@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -29,6 +32,8 @@ if (!defined('ABSPATH')) {
  */
 final class AdjudicationClaimRepository
 {
+    use GuardsReadFailures;
+
     private const OPTION_PREFIX = '_bcc_adjudicated_dispute_';
 
     /**
@@ -40,8 +45,14 @@ final class AdjudicationClaimRepository
      * MUST be called inside the same transaction as the adjudication
      * mutation it gates. See class-level design invariant.
      *
+     * Three answers, because "already claimed" means "already carried out":
+     * a write that failed must never be read as that.
+     *
      * @return bool True if this caller won the claim (first writer),
-     *              false if another caller already holds it.
+     *              false if a claim for the SAME outcome is already there.
+     * @throws \RuntimeException when the claim could not be written, or one
+     *                           for another outcome is there
+     * @throws RepositoryReadFailure when the existing claim could not be read
      */
     public function claim(int $disputeId, string $outcome): bool
     {
@@ -53,28 +64,42 @@ final class AdjudicationClaimRepository
             self::OPTION_PREFIX . $disputeId,
             $outcome . ':' . time()
         ));
+        if ($inserted === false) {
+            throw new \RuntimeException('[bcc-trust] the adjudication claim could not be written: ' . (string) $wpdb->last_error);
+        }
+        if ($inserted === 1) {
+            return true;
+        }
 
-        return $inserted === 1;
+        // IGNORE also turns other write errors into "0 rows", so the row
+        // itself has to say that it is there.
+        $existing = $this->claimedOutcomeForUpdate($disputeId);
+        if ($existing !== $outcome) {
+            throw new \RuntimeException(
+                "[bcc-trust] the adjudication claim for dispute {$disputeId} is '" . ($existing ?? 'missing') . "', expected '{$outcome}'"
+            );
+        }
+
+        return false;
     }
 
     /**
-     * Release the idempotency marker so a future retry can reprocess.
+     * The outcome a committed claim was made for, or null when the dispute
+     * has none. Read from the table with a lock (never get_option(), which
+     * may answer from a cache), so it belongs inside a transaction.
      *
-     * Used only for post-commit edge cases where the adjudication
-     * transaction committed successfully but no real mutation was applied
-     * (e.g. locked-vote rows were already gone — the dispute row was vaped
-     * between status change and adjudication). In-transaction failures
-     * do NOT need this: the ROLLBACK unwinds the claim along with the
-     * mutation.
+     * @throws RepositoryReadFailure when the read did not run
      */
-    public function release(int $disputeId): void
+    public function claimedOutcomeForUpdate(int $disputeId): ?string
     {
         global $wpdb;
 
-        $wpdb->delete(
-            $wpdb->options,
-            ['option_name' => self::OPTION_PREFIX . $disputeId],
-            ['%s']
-        );
+        $value = self::runReadVar((string) $wpdb->prepare(
+            "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1 FOR UPDATE",
+            self::OPTION_PREFIX . $disputeId
+        ), __FUNCTION__, true);
+
+        // Stored as "<outcome>:<unix time>".
+        return $value === null ? null : explode(':', $value, 2)[0];
     }
 }

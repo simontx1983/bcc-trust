@@ -11,11 +11,13 @@ use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Disputes\DisputesPlugin;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\VoteContextDTO;
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Disputes\Services\DisputeDecisionException;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Trust\Disputes\Services\DisputeVoteException;
 use WP_REST_Request;
@@ -97,13 +99,18 @@ class DisputeController
             ],
         ]);
 
-        // Admin force-resolve
+        // Staff decision. `downvote_mark` says which state of the downvote it
+        // is about; without the current one the answer is `downvote_changed`,
+        // with the downvote as it is now and its mark.
         register_rest_route(self::NS, '/disputes/(?P<id>\d+)/resolve', [
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => [$this, 'force_resolve'],
             'permission_callback' => [\BCC\Trust\Core\Support\BearerAuth::class, 'requireAdmin'],
             'args'                => [
-                'decision' => ['required' => true, 'type' => 'string', 'enum' => ['accepted', 'rejected']],
+                'decision'      => ['required' => true,  'type' => 'string', 'enum' => DisputeStatus::STAFF_DECISIONS],
+                'reason'        => ['required' => false, 'type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field', 'default' => ''],
+                'apply_penalty' => ['required' => false, 'type' => 'boolean'],
+                'downvote_mark' => ['required' => false, 'type' => 'string', 'sanitize_callback' => 'sanitize_key', 'default' => ''],
             ],
         ]);
 
@@ -398,7 +405,7 @@ class DisputeController
     /**
      * GET /disputes/{id}/vote — the viewer's C10-safe vote state. Open:
      * status + windows + own-ballot facts ONLY (no tallies). Closed:
-     * outcome + the counted tally.
+     * `awaiting_staff`, then outcome + the counted tally once decided.
      */
     public function get_dispute_vote(WP_REST_Request $req): WP_REST_Response
     {
@@ -440,100 +447,45 @@ class DisputeController
         return $resp;
     }
 
-    // ── Admin force-resolve ───────────────────────────────────────────────────
+    // ── Staff decision ────────────────────────────────────────────────────────
 
+    /**
+     * POST /disputes/{id}/resolve — store the staff decision. Every rule is in
+     * DisputeDecisionService, which the wp-admin page uses too.
+     */
     public function force_resolve(WP_REST_Request $req): WP_REST_Response
     {
-        $dispute_id = (int) $req->get_param('id');
-        $decision   = $req->get_param('decision'); // 'accepted' | 'rejected'
+        $penalty = $req->get_param('apply_penalty');
 
-        if (!in_array($decision, ['accepted', 'rejected'], true)) {
-            return $this->error('invalid_decision', 'Decision must be accepted or rejected.', 400);
-        }
-
-        $dispute = DisputeRepository::getDisputeById($dispute_id);
-
-        if (!$dispute) {
-            return $this->error('not_found', 'Dispute not found.', 404);
-        }
-
-        if ($dispute->status !== 'reviewing') {
-            return $this->error('already_resolved', 'This dispute has already been resolved.', 409);
-        }
-
-        $adminId = get_current_user_id();
-
-        // Enqueue async resolution instead of running the adjudicator call
-        // inline. Admin dashboards previously blocked on trust-engine latency
-        // because handle() ran the adjudicator synchronously. The async handler
-        // (handleAsyncResolve → DisputeResolver::handle) remains
-        // idempotent via beginResolveTransaction's WHERE status='reviewing',
-        // so a concurrent poll-close enqueue does not cause double-
-        // adjudication — whichever async job runs first flips the status;
-        // the second sees 0 rows affected and returns race=true.
-        //
-        // If the poll already closed and claimed the enqueue slot, the
-        // admin request cannot claim and returns 409 — the dispute will
-        // resolve on the community vote's terms via the already-queued
-        // job. Admin can refresh to see the final state.
-        if (!DisputeRepository::claimResolutionEnqueue($dispute_id)) {
-            return $this->error(
-                'resolution_in_progress',
-                'A resolution is already queued for this dispute (community vote or a prior admin action). Refresh to see the final status.',
-                409
-            );
-        }
-
-        $enqueued = false;
         try {
-            $enqueued = DisputeNotificationService::enqueueAsync(
-                'bcc_disputes_async_resolve',
-                [
-                    $dispute_id,
-                    (int) $dispute->vote_id,
-                    (int) $dispute->page_id,
-                    (int) $dispute->voter_id,
-                    (int) $dispute->reporter_id,
-                    $decision,
-                ]
+            DisputesPlugin::instance()->disputeDecisionService()->decide(
+                (int) $req->get_param('id'),
+                get_current_user_id(),
+                (string) $req->get_param('decision'),
+                (string) $req->get_param('reason'),
+                $penalty === null ? null : (bool) $penalty,
+                (string) $req->get_param('downvote_mark')
             );
-        } catch (\Throwable $e) {
-            CoreLogger::error('[bcc-disputes] force_resolve_enqueue_exception', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => $adminId,
-                'decision'   => $decision,
-                'error'      => $e->getMessage(),
-            ]);
-        }
+        } catch (DisputeDecisionException $refusal) {
+            $unavailable = $refusal->kind === DisputeDecisionException::UNAVAILABLE;
 
-        if (!$enqueued) {
-            // resolution_enqueued_at was claimed but no job was queued. Release
-            // the claim so a retry can re-claim — otherwise the claim gate 409s
-            // every retry and reconciliation won't unstick it (majority not
-            // met), silently deferring the admin's decision by up to the full
-            // dispute TTL. We own the claim we just won, so releasing it is
-            // safe. [audit L-B5]
-            DisputeRepository::releaseResolutionEnqueue($dispute_id);
-            CoreLogger::error('[bcc-disputes] force_resolve_enqueue_soft_failed', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => $adminId,
-                'decision'   => $decision,
-            ]);
-            return $this->error(
-                'enqueue_failed',
-                'Resolution could not be queued (Action Scheduler unavailable). Please retry in a moment.',
-                503
+            return ApiResponse::error(
+                $unavailable ? 'bcc_unavailable' : $refusal->kind,
+                $refusal->getMessage(),
+                match ($refusal->kind) {
+                    DisputeDecisionException::NOT_FOUND            => 404,
+                    DisputeDecisionException::OWN_CASE             => 403,
+                    DisputeDecisionException::REASON_REQUIRED,
+                    DisputeDecisionException::PENALTY_NOT_POSSIBLE => 400,
+                    DisputeDecisionException::UNAVAILABLE          => 503,
+                    default                                        => 409,
+                },
+                $refusal->data
             );
         }
-
-        CoreLogger::audit('dispute_force_resolve_queued', [
-            'dispute_id' => $dispute_id,
-            'admin_id'   => $adminId,
-            'decision'   => $decision,
-        ]);
 
         return ApiResponse::ok([
-            'message' => 'Resolution queued as ' . $decision . '. The dispute will update shortly.',
+            'message' => 'Decision stored. It is carried out in a moment.',
             'status'  => 'queued',
         ]);
     }
@@ -600,7 +552,10 @@ class DisputeController
             'reporter_name' => $names[$d->reporter_id] ?? null,
             'reason'        => $d->reason,
             'evidence_url'  => $d->evidence_url ?? '',
-            'status'        => $d->status,
+            // "Waiting for staff" is a flag, not a new status word, so a
+            // client that knows only the older words still works.
+            'status'        => $d->status === DisputeStatus::AWAITING_STAFF ? DisputeStatus::REVIEWING : $d->status,
+            'awaiting_staff' => $d->status === DisputeStatus::AWAITING_STAFF,
             'created_at'    => $d->created_at,
             'resolved_at'   => $d->resolved_at,
         ];
@@ -824,13 +779,16 @@ class DisputeController
             ? \BCC\Core\Security\Throttle::isDegraded()
             : false;
 
-        // Stuck async resolutions: dispute claimed an enqueue slot but the
-        // async handler never advanced the status. Configurable threshold;
-        // defaults to 300s (one reconcile cycle).
+        // Decided disputes that are not finished after the threshold.
+        // Configurable; defaults to 300s (one reconcile cycle).
         $stuckThreshold = defined('BCC_DISPUTES_STUCK_THRESHOLD_SECS')
             ? (int) BCC_DISPUTES_STUCK_THRESHOLD_SECS
             : 300;
-        $stuckAsync = DisputeRepository::countStuckAsyncResolutions($stuckThreshold);
+        try {
+            $stuckAsync = DisputeRepository::countNotCarriedOut($stuckThreshold);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            $stuckAsync = null; // Not read, which is not "none".
+        }
 
         return ApiResponse::ok([
             'status'    => 'ok',
@@ -869,11 +827,8 @@ class DisputeController
                 'failures_prev_hour' => DisputeNotificationService::getMailFailuresPrevHour(),
             ],
             'async'     => [
-                // Disputes that claimed an enqueue slot (resolution_enqueued_at
-                // set) but never advanced out of 'reviewing' within the
-                // threshold. Non-zero means the async handler never ran.
-                // Reconciliation Phase A re-enqueues these, but the metric
-                // surfaces the backlog immediately.
+                // Staff decided, but the decision is not carried out within
+                // the threshold. The reconcile sweep keeps trying.
                 'stuck_resolutions'       => $stuckAsync,
                 'stuck_threshold_seconds' => $stuckThreshold,
             ],

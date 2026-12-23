@@ -4,9 +4,7 @@ namespace BCC\Trust\Disputes\Admin;
 
 use BCC\Trust\Core\Admin\AdminMenus;
 
-use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
-use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 
 if (!defined('ABSPATH')) {
@@ -15,10 +13,35 @@ if (!defined('ABSPATH')) {
 
 class DisputeAdmin
 {
+    /** Every dispute status as staff see it, here and in DisputeListTable. */
+    public const STATUSES = [
+        'awaiting_staff'    => ['label' => 'Waiting for staff', 'color' => '#e65100'],
+        'reviewing'         => ['label' => 'Members voting',    'color' => '#0288d1'],
+        'accepted'          => ['label' => 'Accepted',          'color' => '#2e7d32'],
+        'rejected'          => ['label' => 'Rejected',          'color' => '#c62828'],
+        'timeout_no_quorum' => ['label' => 'No decision',       'color' => '#9e9e9e'],
+        'dismissed'         => ['label' => 'Dismissed',         'color' => '#6d4c41'],
+    ];
+
+    public static function statusLabel(string $status): string
+    {
+        return self::STATUSES[$status]['label'] ?? ucfirst($status);
+    }
+
+    /** The status in bold and in its colour, as safe HTML. */
+    public static function statusBadge(string $status): string
+    {
+        return sprintf(
+            '<strong style="color:%s;">%s</strong>',
+            esc_attr(self::STATUSES[$status]['color'] ?? '#666'),
+            esc_html(self::statusLabel($status))
+        );
+    }
+
     public static function boot(): void
     {
         add_action('admin_menu', [self::class, 'register_menu'], 20);
-        add_action('admin_init', [self::class, 'handle_actions']);
+        add_action('admin_init', [DisputeDecisionPanel::class, 'handle']);
         add_action('admin_init', [self::class, 'handle_report_actions']);
     }
 
@@ -100,7 +123,6 @@ class DisputeAdmin
         }
 
         $back_url = admin_url('admin.php?page=bcc-disputes');
-        $is_open  = $dispute->status === 'reviewing';
 
         echo '<div class="wrap bcc-admin-wrap bcc-trust-admin">';
 
@@ -113,32 +135,7 @@ class DisputeAdmin
             (int) $dispute->id
         );
 
-        // Admin notices from actions.
-        if (isset($_GET['resolve_queued'])) {
-            $queued = sanitize_key($_GET['resolve_queued']);
-            if ($queued === 'in_progress') {
-                echo '<div class="notice notice-warning is-dismissible"><p>'
-                   . esc_html__('A resolution is already queued for this dispute (community vote or a prior action). Refresh to see the final status.', 'bcc-disputes')
-                   . '</p></div>';
-            } else {
-                printf(
-                    '<div class="notice notice-success is-dismissible"><p>%s</p></div>',
-                    esc_html(sprintf(__('Resolution queued as %s. The dispute will update shortly.', 'bcc-disputes'), $queued))
-                );
-            }
-        } elseif (isset($_GET['resolved'])) {
-            // Legacy synchronous-path notice, preserved for back-links that
-            // still carry the ?resolved=… query string.
-            $outcome = sanitize_key($_GET['resolved']);
-            printf(
-                '<div class="notice notice-success is-dismissible"><p>%s</p></div>',
-                esc_html(sprintf(__('Dispute resolved as %s.', 'bcc-disputes'), $outcome))
-            );
-        } elseif (isset($_GET['resolve_failed'])) {
-            echo '<div class="notice notice-error is-dismissible"><p>'
-               . esc_html__('Resolution could not be queued (Action Scheduler unavailable). The dispute remains open.', 'bcc-disputes')
-               . '</p></div>';
-        }
+        DisputeDecisionPanel::renderNotice();
 
         echo '<div class="bcc-dashboard-grid" style="display:grid;gap:20px;margin-top:16px;">';
 
@@ -199,150 +196,16 @@ class DisputeAdmin
         echo '<h2>' . esc_html__('Dispute Metadata', 'bcc-disputes') . '</h2>';
         echo '<table class="widefat striped" style="border:none;">';
 
-        $status_colors = [
-            'reviewing'         => '#0288d1',
-            'accepted'          => '#2e7d32',
-            'rejected'          => '#c62828',
-            'timeout_no_quorum' => '#9e9e9e',
-            'dismissed'         => '#6d4c41',
-        ];
-        $status_labels = [
-            'reviewing'         => __('Reviewing', 'bcc-disputes'),
-            'accepted'          => __('Accepted', 'bcc-disputes'),
-            'rejected'          => __('Rejected', 'bcc-disputes'),
-            'timeout_no_quorum' => __('Expired (no quorum)', 'bcc-disputes'),
-            'dismissed'         => __('Dismissed', 'bcc-disputes'),
-        ];
-        $scolor = $status_colors[$dispute->status] ?? '#666';
-        $slabel = $status_labels[$dispute->status] ?? ucfirst($dispute->status);
-        self::detail_row(
-            __('Status', 'bcc-disputes'),
-            sprintf('<strong style="color:%s;">%s</strong>', esc_attr($scolor), esc_html($slabel))
-        );
+        self::detail_row(__('Status', 'bcc-disputes'), self::statusBadge($dispute->status));
         self::detail_row(__('Resolved', 'bcc-disputes'), esc_html($dispute->resolved_at ?: '—'));
         echo '</table>';
         echo '</div>';
 
-        // Admin actions card
-        if ($is_open) {
-            echo '<div class="card" style="max-width:none;margin-top:16px;">';
-            echo '<h2>' . esc_html__('Admin Actions', 'bcc-disputes') . '</h2>';
-            echo '<p class="description">' . esc_html__('Force-resolve this dispute. This overrides the community vote.', 'bcc-disputes') . '</p>';
-
-            echo '<div style="display:flex;gap:8px;margin-top:12px;">';
-
-            // Accept form
-            self::action_button($dispute_id, 'accepted', __('Approve Dispute', 'bcc-disputes'), 'button-primary');
-
-            // Reject form
-            self::action_button($dispute_id, 'rejected', __('Reject Dispute', 'bcc-disputes'), 'button-secondary');
-
-            echo '</div>';
-            echo '</div>';
-        }
+        DisputeDecisionPanel::render($dispute);
 
         echo '</div>'; // end right column
         echo '</div>'; // end grid
         echo '</div>'; // end wrap
-    }
-
-    // ── Handle admin POST actions ───────────────────────────────────────────
-
-    public static function handle_actions(): void
-    {
-        if (!isset($_POST['bcc_dispute_action'])) {
-            return;
-        }
-
-        if (!current_user_can('manage_options')) {
-            wp_die(__('Unauthorized.', 'bcc-disputes'));
-        }
-
-        $dispute_id = absint($_POST['dispute_id'] ?? 0);
-        $action     = sanitize_key($_POST['bcc_dispute_action']);
-
-        if (!$dispute_id) {
-            return;
-        }
-
-        // SECURITY: Scope the nonce per-dispute. A non-scoped nonce was
-        // effectively a session token — an admin with a valid nonce for
-        // dispute A could replay it to force-resolve any other dispute by
-        // editing the hidden dispute_id field. The nonce must be tied to
-        // the specific action target to do its job.
-        check_admin_referer('bcc_dispute_admin_action_' . $dispute_id);
-
-        $dispute = DisputeRepository::getDisputeById($dispute_id);
-
-        if (!$dispute) {
-            return;
-        }
-
-        // Prevent re-resolving already-resolved disputes
-        if ($dispute->status !== 'reviewing') {
-            return;
-        }
-
-        // Enqueue the async resolve instead of running the adjudicator call
-        // inline — the admin UI used to block on trust-engine latency. The
-        // claim gate prevents duplicate jobs if a poll-close enqueue is
-        // already in flight; in that case we surface a distinct "already
-        // queued" notice so the admin knows to refresh rather than retry.
-        $query_args = ['page' => 'bcc-disputes', 'dispute_id' => $dispute_id];
-
-        if ($action !== 'accepted' && $action !== 'rejected') {
-            $query_args['resolve_failed'] = 1;
-            wp_safe_redirect(add_query_arg($query_args, admin_url('admin.php')));
-            exit;
-        }
-
-        if (!DisputeRepository::claimResolutionEnqueue($dispute_id)) {
-            $query_args['resolve_queued'] = 'in_progress';
-            wp_safe_redirect(add_query_arg($query_args, admin_url('admin.php')));
-            exit;
-        }
-
-        $enqueued = false;
-        try {
-            $enqueued = DisputeNotificationService::enqueueAsync(
-                'bcc_disputes_async_resolve',
-                [
-                    $dispute_id,
-                    (int) $dispute->vote_id,
-                    (int) $dispute->page_id,
-                    (int) $dispute->voter_id,
-                    (int) $dispute->reporter_id,
-                    $action,
-                ]
-            );
-        } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] admin_force_resolve_enqueue_exception', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => get_current_user_id(),
-                'decision'   => $action,
-                'error'      => $e->getMessage(),
-            ]);
-        }
-
-        if ($enqueued) {
-            \BCC\Core\Log\Logger::audit('[Disputes] admin_force_resolve_queued', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => get_current_user_id(),
-                'decision'   => $action,
-            ]);
-            $query_args['resolve_queued'] = $action;
-        } else {
-            // The claim was won but no job was queued (false return or a
-            // throw). Release it so an admin retry, or the vote-close path,
-            // can claim again; otherwise only the daily backstop re-drives
-            // the dispute. We own the claim we just won. Same as the REST
-            // force-resolve.
-            DisputeRepository::releaseResolutionEnqueue($dispute_id);
-            $query_args['resolve_failed'] = 1;
-        }
-
-        wp_safe_redirect(add_query_arg($query_args, admin_url('admin.php')));
-        exit;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -357,17 +220,6 @@ class DisputeAdmin
             esc_html($label),
             wp_kses_post((string) $value)
         );
-    }
-
-    private static function action_button(int $dispute_id, string $action, string $label, string $class): void
-    {
-        echo '<form method="post" style="display:inline;" onsubmit="return confirm(\'' . esc_js(sprintf(__('Are you sure you want to %s?', 'bcc-disputes'), strtolower(wp_strip_all_tags($label)))) . '\');">';
-        // Per-dispute nonce: paired with check_admin_referer in handle_actions.
-        wp_nonce_field('bcc_dispute_admin_action_' . $dispute_id);
-        printf('<input type="hidden" name="dispute_id" value="%d" />', $dispute_id);
-        printf('<input type="hidden" name="bcc_dispute_action" value="%s" />', esc_attr($action));
-        printf('<button type="submit" class="button %s">%s</button>', esc_attr($class), esc_html($label));
-        echo '</form>';
     }
 
     // ── User Reports page ───────────────────────────────────────────────────

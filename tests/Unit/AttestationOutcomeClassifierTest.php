@@ -120,6 +120,43 @@ final class AttestationOutcomeClassifierTest extends TestCase
         self::assertSame(0.8947, $this->compute($rows));
     }
 
+    // ── Which ended disputes count ─────────────────────────────────────────
+
+    /** @param list<string> $statuses */
+    private function disputeOutcome(array $statuses): ?string
+    {
+        $outcome = (new \ReflectionMethod(AttestationOutcomeClassifier::class, 'disputeOutcomeFor'))->invoke(
+            null,
+            array_map(static fn (string $status): object => (object) [
+                'status'      => $status,
+                'resolved_at' => '2026-12-10 00:00:00',
+            ], $statuses),
+            '2026-12-01 00:00:00'
+        );
+        self::assertTrue($outcome === null || is_string($outcome));
+        return $outcome;
+    }
+
+    public function testADisputeNobodyJudgedCountsLikeNoDisputeAtAll(): void
+    {
+        // null = the caller goes on as for a page without a dispute.
+        self::assertNull($this->disputeOutcome([]));
+        self::assertNull($this->disputeOutcome(['timeout_no_quorum']), '"No decision"');
+        self::assertNull($this->disputeOutcome(['dismissed']), 'one of the accounts was deleted');
+    }
+
+    public function testAJudgedDisputeStillCountsNextToOne(): void
+    {
+        self::assertSame(
+            AttestationOutcomeClassifier::OUTCOME_DISPUTED_DISMISSED,
+            $this->disputeOutcome(['timeout_no_quorum', 'accepted', 'dismissed'])
+        );
+        self::assertSame(
+            AttestationOutcomeClassifier::OUTCOME_DISPUTED_UPHELD,
+            $this->disputeOutcome(['timeout_no_quorum', 'accepted', 'rejected'])
+        );
+    }
+
     // ── Early-read multiplier table ────────────────────────────────────────
 
     private function erm(string $kind, int $order, bool $protected): float
