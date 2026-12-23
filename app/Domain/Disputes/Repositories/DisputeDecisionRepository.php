@@ -33,7 +33,7 @@ final class DisputeDecisionRepository
 
     private const COLUMNS = 'id, dispute_id, decided_by, decided_at, decision, vote_outcome, counted_voters, apply_penalty, penalty_applied_at, downvote_result, reason';
 
-    public static function table(): string
+    public static function decisions_table(): string
     {
         return DB::table('dispute_decisions');
     }
@@ -68,7 +68,7 @@ final class DisputeDecisionRepository
 
         global $wpdb;
 
-        $inserted = $wpdb->insert(self::table(), [
+        $inserted = $wpdb->insert(self::decisions_table(), [
             'dispute_id'     => $decision['dispute_id'],
             'decided_by'     => $decision['decided_by'],
             'decided_at'     => gmdate('Y-m-d H:i:s'),
@@ -124,7 +124,7 @@ final class DisputeDecisionRepository
     public static function listNotStarted(string $decidedBefore, int $limit): array
     {
         global $wpdb;
-        $table    = self::table();
+        $table    = self::decisions_table();
         $disputes = DisputeRepository::disputes_table();
 
         $rows = self::runRead((string) $wpdb->prepare(
@@ -166,7 +166,7 @@ final class DisputeDecisionRepository
     public static function deleteForPage(int $pageId): void
     {
         global $wpdb;
-        $table    = self::table();
+        $table    = self::decisions_table();
         $disputes = DisputeRepository::disputes_table();
 
         $deleted = $wpdb->query($wpdb->prepare(
@@ -187,7 +187,7 @@ final class DisputeDecisionRepository
     private static function record(string $column, string $value, int $decisionId): void
     {
         global $wpdb;
-        $table = self::table();
+        $table = self::decisions_table();
 
         $updated = $wpdb->query($wpdb->prepare(
             "UPDATE {$table} SET {$column} = %s WHERE id = %d AND {$column} IS NULL",
@@ -210,7 +210,7 @@ final class DisputeDecisionRepository
         }
 
         global $wpdb;
-        $table = self::table();
+        $table = self::decisions_table();
 
         $row = self::runReadRow((string) $wpdb->prepare(
             'SELECT ' . self::COLUMNS . " FROM {$table} WHERE {$key} = %d LIMIT 1",

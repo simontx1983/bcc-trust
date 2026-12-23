@@ -264,7 +264,7 @@ final class VoteReversalAppliedWeightIntegrationTest extends TestCase
             'id' => $disputeId, 'vote_id' => $this->voteId(), 'page_id' => $this->page, 'reporter_id' => self::OWNER,
             'voter_id' => self::VOTER, 'status' => 'accepted', 'adjudication_status' => 'pending',
         ]), $wpdb->last_error);
-        self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::table(), [
+        self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
             'dispute_id' => $disputeId, 'decided_by' => 1, 'decided_at' => gmdate('Y-m-d H:i:s'),
             'decision' => 'accepted', 'vote_outcome' => 'passed',
         ]), $wpdb->last_error);

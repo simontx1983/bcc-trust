@@ -743,7 +743,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
     {
         $row = $GLOBALS['wpdb']->get_row(
             'SELECT id, decided_by, decision, vote_outcome, counted_voters, apply_penalty, vote_active, penalty_applied_at, downvote_result
-               FROM `' . DisputeDecisionRepository::table() . "` WHERE dispute_id = {$disputeId}"
+               FROM `' . DisputeDecisionRepository::decisions_table() . "` WHERE dispute_id = {$disputeId}"
         );
         self::assertNotNull($row);
         return $row;
@@ -764,7 +764,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
 
     private function ageDecision(int $disputeId): void
     {
-        $GLOBALS['wpdb']->query('UPDATE `' . DisputeDecisionRepository::table() . "` SET decided_at = '2026-01-02 00:00:00' WHERE dispute_id = {$disputeId}");
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeDecisionRepository::decisions_table() . "` SET decided_at = '2026-01-02 00:00:00' WHERE dispute_id = {$disputeId}");
     }
 
     private function voteStatus(): int

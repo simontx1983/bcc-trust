@@ -1584,7 +1584,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $row = self::runReadRow(
             "SELECT COUNT(*) AS n, MIN(d.awaiting_staff_at) AS oldest_at
@@ -1613,7 +1613,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
         $cutoff    = gmdate('Y-m-d H:i:s', time() - max(0, $olderThanSeconds));
 
         return (int) self::runReadVar((string) $wpdb->prepare(
@@ -1645,7 +1645,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $rows = self::runRead((string) $wpdb->prepare(
             "SELECT d.id FROM {$table} d
@@ -1677,7 +1677,7 @@ class DisputeRepository
 
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         return self::runReadVar((string) $wpdb->prepare(
             "SELECT d.status FROM {$table} d
@@ -1742,7 +1742,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         if (!DisputeRepositorySupport::beginTx()) {
             $startError = (string) $wpdb->last_error;
@@ -1898,7 +1898,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT d.id, d.vote_id, d.page_id, d.reporter_id, d.voter_id, d.status, d.reopen_count,
@@ -2193,7 +2193,7 @@ class DisputeRepository
     {
         global $wpdb;
         $table     = self::disputes_table();
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT d.id AS dispute_id, d.reporter_id,
@@ -2335,7 +2335,7 @@ class DisputeRepository
         // last two columns record what was really carried out.
         // vote_active / vote_type / vote_text_hash are the downvote as staff
         // saw it.
-        $decisions = DisputeDecisionRepository::table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $sql .= "
         CREATE TABLE {$decisions} (
