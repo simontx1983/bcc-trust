@@ -102,6 +102,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         ));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id BETWEEN %d AND %d', self::BULK_BASE, self::BULK_BASE + 9999));
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", self::PAGE2));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id IN (%d, %d, %d, %d)", self::OWNER, self::ADMIN, self::REP, self::OTHER));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . StepUps::table() . '` WHERE user_id IN (%d, %d, %d)', self::OWNER, self::ADMIN, self::STAFF));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'Team Fixture'");
@@ -709,10 +710,24 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         return array_values(array_filter($GLOBALS['__actions'], static fn (array $a): bool => $a[0] === 'bcc_validator_team_changed'));
     }
 
+    /** The wallet the proof was made with, linked and verified: claimByWallet() asks for it. */
+    private static function linkedWallet(int $userId, string $address): string
+    {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bcc_wallet_links';
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE user_id = %d AND wallet_address = %s", $userId, $address));
+        self::assertNotFalse($wpdb->insert($table, [
+            'user_id' => $userId, 'post_id' => 0, 'wallet_address' => $address, 'chain_id' => 7,
+            'wallet_type' => 'user', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]), 'fixture: wallet ' . $wpdb->last_error);
+
+        return $address;
+    }
+
     /** @return array<string, mixed> */
     private function walletClaim(int $userId): array
     {
-        return ValidatorRelationshipService::claimByWallet($userId, $this->validatorId, 'cosmos1proof' . $userId, 7, self::PAGE);
+        return ValidatorRelationshipService::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'cosmos1proof' . $userId), 7, self::PAGE);
     }
 
     public function testARemovedMemberTakesTheirOpenInvitesWithThem(): void
@@ -1024,7 +1039,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $this->seedOwner(self::OWNER, 'solana_identity');
         self::seedMember(self::ADMIN, 'administrator');
 
-        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'OwnerKeyWallet'), 7, self::PAGE, true);
 
         self::assertSame([true, []], [$result['success'], $result['superseded_user_ids']]);
         self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
@@ -1037,7 +1052,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $this->seedOwner(self::OTHER, 'solana_identity');
         self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::OTHER);
 
-        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'OwnerKeyWallet'), 7, self::PAGE, true);
 
         self::assertSame([true, [self::OTHER]], [$result['success'], $result['superseded_user_ids']]);
         self::assertSame('revoked', self::row(self::ADMIN)['status'] ?? null);

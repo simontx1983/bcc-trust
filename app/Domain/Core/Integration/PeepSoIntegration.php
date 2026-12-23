@@ -157,6 +157,11 @@ class PeepSoIntegration
      *
      * Hooked at priority 20 so BonusService::applyClaimBonus (10) has
      * already run and read scoreRepo state under the pre-claim author.
+     *
+     * The claim is read again right before anything here is written: it is
+     * committed before this runs, and the wallet behind it can be removed in
+     * between. Without a claim, or when it can't be read, nothing changes
+     * hands and the page stays as it is.
      */
     public function onPageClaimed(int $userId, int $pageId): void
     {
@@ -196,9 +201,15 @@ class PeepSoIntegration
             } else {
                 // F-299: already this user's page — make sure the PeepSo
                 // owner row exists too (idempotent; heals pre-F-299 claims).
-                self::ensurePageOwnerMembership($pageId, $userId);
+                if (self::claimStillStands($userId, $pageId)) {
+                    self::ensurePageOwnerMembership($pageId, $userId);
+                }
             }
 
+            return;
+        }
+
+        if (!self::claimStillStands($userId, $pageId)) {
             return;
         }
 
@@ -270,6 +281,31 @@ class PeepSoIntegration
         // such a page; the repair is `bcc_page_claim_followers_drain` on the
         // next claim submission — see onClaimFollowersDrain().
         $this->migratePageFollowersToPeepSo($pageId, $userId);
+    }
+
+    /**
+     * Does the claim behind this hand-over still stand? False, and logged,
+     * when it doesn't or when that could not be read.
+     */
+    private static function claimStillStands(int $userId, int $pageId): bool
+    {
+        try {
+            if (\BCC\Trust\Onchain\Repositories\ClaimRepository::userOwnsPageThroughClaim($userId, $pageId)) {
+                return true;
+            }
+            \BCC\Core\Log\Logger::warning('[bcc-trust] onPageClaimed: the claim is gone - page left as it is', [
+                'page_id' => $pageId,
+                'user_id' => $userId,
+            ]);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] onPageClaimed: the claim could not be read - page left as it is', [
+                'page_id' => $pageId,
+                'user_id' => $userId,
+                'error'   => $e->getMessage(),
+            ]);
+        }
+
+        return false;
     }
 
     /**

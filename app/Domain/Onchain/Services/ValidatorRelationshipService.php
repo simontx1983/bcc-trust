@@ -6,6 +6,7 @@ use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -246,6 +247,11 @@ final class ValidatorRelationshipService
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
      *
+     * The wallet must still be linked when the claim is written: the link row
+     * is read and locked first, in the same transaction. A wallet removed in
+     * the meantime answers `transient`; trying again then gives the member
+     * the real reason.
+     *
      * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
      */
     public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId, bool $ownerKey = false): array
@@ -267,6 +273,8 @@ final class ValidatorRelationshipService
         sort($lockedPages);
 
         $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey): array {
+            // First, before any claim row is locked.
+            $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
             $bound = ClaimRepository::boundPagesFor('validator', $validatorId);
@@ -294,6 +302,9 @@ final class ValidatorRelationshipService
                 if (self::supersedeReason($other['verification_method'], $ownerKey) === null) {
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
+            }
+            if (!$walletLinked) {
+                throw new RelationshipRefusal('transient', 503); // removed since it was matched
             }
             // Who owned each bound page before this proof: a page the proof
             // passes to the claimer from anyone else starts with no team (the

@@ -99,6 +99,11 @@ final class BonusService
             // it granted (PeepSo owner and author) and fires
             // bcc_onchain_claim_revoked. A failure throws before the purge, so
             // nothing is removed unaudited.
+            //
+            // ⛔ NOT a repeat of the revoke that ran before the link was
+            // deleted. A claim written between that revoke and the delete
+            // makes the delete wait (lockVerifiedLinkOrThrow() holds the link
+            // row), so it is found here, after the delete, and only here.
             [$actorKind, $actorId] = ClaimService::initiatorFor($userId, get_current_user_id());
             ClaimService::revokeAllForUser($userId, 'wallet_unlinked', $walletAddress, $chainId, $actorKind, $actorId);
 

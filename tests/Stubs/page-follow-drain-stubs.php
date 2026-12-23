@@ -315,6 +315,18 @@ namespace BCC\Trust\Onchain\Repositories {
                 }
                 return !empty($GLOBALS['__bcc_drain']['page_held'][$pageId]);
             }
+
+            /**
+             * The claim behind a hand-over. It stands unless the fixture says
+             * otherwise: `claim_gone` = true, `claim_read_fails` = throw.
+             */
+            public static function userOwnsPageThroughClaim(int $userId, int $pageId): bool
+            {
+                if (!empty($GLOBALS['__bcc_drain']['claim_read_fails'])) {
+                    throw new \RuntimeException('read failed');
+                }
+                return empty($GLOBALS['__bcc_drain']['claim_gone']);
+            }
         }
     }
 }
