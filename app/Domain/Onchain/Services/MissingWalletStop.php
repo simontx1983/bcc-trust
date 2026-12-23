@@ -165,7 +165,7 @@ final class MissingWalletStop
         }
 
         $others  = array_values(array_diff($without, $allowed));
-        $stopped = self::stopIfTooMany(self::COMMUNITY, count($others), $members - count($allowed), $before['stopped'][$groupId] ?? null);
+        $stopped = self::stopIfTooMany(self::COMMUNITY, $before['stopped'][$groupId] ?? null, count($others), $members - count($allowed));
         unset($state['stopped'][$groupId]);
         if ($stopped !== null) {
             $state['stopped'][$groupId] = $stopped;
@@ -236,12 +236,10 @@ final class MissingWalletStop
         }
         // Somebody is taken out of a level only if everything they lack a
         // wallet for there is covered by a permission.
-        $stop = static fn (array $limit, int $level, int $people, ?array $was): ?array => self::stopIfTooMany(
-            $limit,
+        $count = static fn (int $level, int $people): array => [
             count($others[$level] ?? []),
             $people - count(array_diff_key($allowed[$level] ?? [], $others[$level] ?? [])),
-            $was
-        );
+        ];
 
         $state['chains'] = [];
         if (count($rows) > WalletRepository::MEMBERS_WITHOUT_WALLET_MAX) {
@@ -254,9 +252,9 @@ final class MissingWalletStop
                 'more'    => true,
             ];
         } else {
-            $state['all'] = $stop(self::ALL, 0, $everybody['all'], $before['all']);
+            $state['all'] = self::stopIfTooMany(self::ALL, $before['all'], ...$count(0, $everybody['all']));
             foreach ($everybody['chains'] as $chainId => $people) {
-                $stopped = $stop(self::CHAIN, $chainId, $people, $before['chains'][$chainId] ?? null);
+                $stopped = self::stopIfTooMany(self::CHAIN, $before['chains'][$chainId] ?? null, ...$count($chainId, $people));
                 if ($stopped !== null) {
                     $state['chains'][$chainId] = $stopped;
                 }
@@ -276,11 +274,11 @@ final class MissingWalletStop
 
     /**
      * @param array{few: int, share: float, many: int} $limit
-     * @param int $members everybody there the check could remove
      * @param Stopped|null $was its entry so far
+     * @param int $members everybody there the check could remove
      * @return Stopped|null null when it is not too many
      */
-    private static function stopIfTooMany(array $limit, int $without, int $members, ?array $was): ?array
+    private static function stopIfTooMany(array $limit, ?array $was, int $without, int $members): ?array
     {
         $tooMany = $without >= $limit['many']
             || ($without >= $limit['few'] && $without > $members * $limit['share']);

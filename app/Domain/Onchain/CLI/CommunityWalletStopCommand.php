@@ -186,7 +186,10 @@ final class CommunityWalletStopCommand
         }
     }
 
-    /** @return array<int, list<int>> community => its members without a wallet */
+    /**
+     * @param MissingWalletStop::HOLDERS|MissingWalletStop::DELEGATORS $check
+     * @return array<int, list<int>> community => its members without a wallet
+     */
     private function withoutWallet(string $check, int $chainId, int $groupId): array
     {
         try {

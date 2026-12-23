@@ -319,6 +319,17 @@ final class MissingWalletStopTest extends TestCase
         self::assertSame([['chain', null, self::CHAIN, 8, 8, null]], self::levels());
     }
 
+    /** 25 of 400 is not too many on either chain, and 50 altogether is. */
+    public function testManySpreadOverSeveralChainsAreTooMany(): void
+    {
+        \BccRevokeWorld::seedChain(9, 'osmosis', 'cosmos');
+        $this->community(400, 25, 7001, 2001);
+        $this->community(400, 25, 7002, 3001, 9);
+
+        self::assertSame(0, $this->sweep()['revoked']);
+        self::assertSame([['everything', null, null, 800, 50, null]], self::levels());
+    }
+
     public function testSomebodyInFiveCommunitiesIsOnePerson(): void
     {
         for ($i = 0; $i < 5; $i++) {
@@ -414,10 +425,12 @@ final class MissingWalletStopTest extends TestCase
         $this->community(20, 6);
         $this->sweep();
         \BccRevokeWorld::$options[self::OPTION]['stopped'][self::GROUP]['since'] = 1000;
+        \BccRevokeWorld::$options[self::OPTION]['chains'][self::CHAIN]['since']  = 1000;
+        \BccRevokeWorld::$options[self::OPTION]['all']['since']                  = 1000;
 
         $this->sweep();
 
-        self::assertSame(gmdate('c', 1000), self::stoppedCommunity()['stopped_since']);
+        self::assertSame(array_fill(0, 3, gmdate('c', 1000)), array_column(MissingWalletStop::stopped(), 'stopped_since'));
         self::assertSame(['community', 'chain', 'everything'], self::loggedStops());
     }
 
