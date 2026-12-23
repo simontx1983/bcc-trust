@@ -647,6 +647,7 @@ return array(
     'BCC\\Trust\\Onchain\\Services\\ValidatorTeamService' => $baseDir . '/app/Domain/Onchain/Services/ValidatorTeamService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletLinkReadService' => $baseDir . '/app/Domain/Onchain/Services/WalletLinkReadService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletLinkWriteService' => $baseDir . '/app/Domain/Onchain/Services/WalletLinkWriteService.php',
+    'BCC\\Trust\\Onchain\\Services\\WalletRemovalCleanup' => $baseDir . '/app/Domain/Onchain/Services/WalletRemovalCleanup.php',
     'BCC\\Trust\\Onchain\\Services\\WalletSeedService' => $baseDir . '/app/Domain/Onchain/Services/WalletSeedService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletSignalWriteService' => $baseDir . '/app/Domain/Onchain/Services/WalletSignalWriteService.php',
     'BCC\\Trust\\Onchain\\Support\\AlchemyCredential' => $baseDir . '/app/Domain/Onchain/Support/AlchemyCredential.php',
