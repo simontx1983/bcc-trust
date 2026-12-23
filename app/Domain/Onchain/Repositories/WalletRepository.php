@@ -286,6 +286,49 @@ final class WalletRepository
     }
 
     /**
+     * Which of these members have a verified wallet on this chain, whatever
+     * the chain's own state (switched off counts too)?
+     *
+     * FAIL-CLOSED, and that is the point: the holder-group check removes the
+     * members who are NOT in the answer. A read that did not run must never
+     * look like "none of them has one".
+     *
+     * @param list<int> $userIds one page of a member list, at most 100
+     * @return list<int>
+     * @throws RepositoryReadFailure when the read did not run
+     * @throws \InvalidArgumentException for more than 100 ids or no chain
+     */
+    public static function whichHaveVerifiedOnChainOrThrow(array $userIds, int $chainId): array
+    {
+        $ids = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
+        if ($chainId <= 0 || count($ids) > 100) {
+            throw new \InvalidArgumentException('needs a chain and at most 100 members');
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+        $marks = implode(',', array_fill(0, count($ids), '%d'));
+
+        // One row per member, so LIMIT 100 can never cut the answer short.
+        $rows = self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT DISTINCT user_id
+                   FROM {$table}
+                  WHERE user_id IN ({$marks}) AND chain_id = %d AND verified_at IS NOT NULL
+                  LIMIT 100",
+                ...[...$ids, $chainId]
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        return array_map(static fn (object $row): int => (int) ($row->user_id ?? 0), $rows);
+    }
+
+    /**
      * Bounded list of user_ids with at least one verified wallet. Powers
      * the §G1 /members directory's "Wallet verified" filter pill — the
      * caller pre-resolves the verified set, then intersects with other

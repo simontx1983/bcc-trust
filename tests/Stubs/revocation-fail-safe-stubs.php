@@ -73,6 +73,11 @@ namespace {
             /** @var array<int, list<object>> userId => wallet rows */
             public static array $wallets = [];
             public static bool $failWalletRead = false;
+            /** @var (\Closure(list<int>, int): void)|null runs before each "who has a wallet" read */
+            public static ?\Closure $onWalletPageRead = null;
+            /** @var array<int, int> collection id => chain id, for the wallet rule */
+            public static array $collectionChains = [];
+            public static bool $failCollectionRead = false;
 
             /** @var array<int, object> chainId => chain row (incl. is_active) */
             public static array $chains = [];
@@ -161,6 +166,9 @@ namespace {
 
             public static function reset(): void
             {
+                self::$onWalletPageRead   = null;
+                self::$collectionChains   = [];
+                self::$failCollectionRead = false;
                 self::$throwOnGroupList = false;
                 self::$losses         = [];
                 self::$failLossRead   = false;
@@ -702,6 +710,29 @@ namespace BCC\Trust\Onchain\Repositories {
                 return \BccRevokeWorld::$wallets[$userId] ?? [];
             }
 
+            /**
+             * @param list<int> $userIds
+             * @return list<int>
+             */
+            public static function whichHaveVerifiedOnChainOrThrow(array $userIds, int $chainId): array
+            {
+                if (\BccRevokeWorld::$onWalletPageRead !== null) {
+                    (\BccRevokeWorld::$onWalletPageRead)($userIds, $chainId);
+                }
+                if (\BccRevokeWorld::$failWalletRead) {
+                    throw new RepositoryReadFailure(self::class, 'whichHaveVerifiedOnChainOrThrow', 'injected fault');
+                }
+
+                return array_values(array_filter($userIds, static function (int $id) use ($chainId): bool {
+                    foreach (\BccRevokeWorld::$wallets[$id] ?? [] as $wallet) {
+                        if ((int) $wallet->chain_id === $chainId) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }));
+            }
+
             public static function markHoldingsRefreshed(int $walletLinkId): bool
             {
                 return true;
@@ -725,6 +756,16 @@ namespace BCC\Trust\Onchain\Repositories {
                 }
 
                 return null;
+            }
+
+            /** Any state, and a failed read throws. */
+            public static function findByIdAnyStateStrict(int $chainId): ?object
+            {
+                if (\BccRevokeWorld::$failChainRead) {
+                    throw new RepositoryReadFailure(self::class, 'findByIdAnyStateStrict', 'injected fault');
+                }
+
+                return \BccRevokeWorld::$chains[$chainId] ?? null;
             }
 
             /** Mirrors production: answers for inactive chains too. */
@@ -752,6 +793,17 @@ namespace BCC\Trust\Onchain\Repositories {
                 }
 
                 return \BccRevokeWorld::$tokenStandards[$chainId . '|' . $contract] ?? null;
+            }
+
+            /** null = no such collection; a failed read throws. */
+            public static function findForAdminDetail(int $collectionId): ?object
+            {
+                if (\BccRevokeWorld::$failCollectionRead) {
+                    throw new RepositoryReadFailure(self::class, 'findForAdminDetail', 'injected fault');
+                }
+                $chainId = \BccRevokeWorld::$collectionChains[$collectionId] ?? null;
+
+                return $chainId === null ? null : (object) ['id' => (string) $collectionId, 'chain_id' => (string) $chainId];
             }
 
             /**
