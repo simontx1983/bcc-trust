@@ -51,6 +51,8 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\CountPrivacy;
+use BCC\Trust\Core\Support\MemberCardPrefetcher;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
@@ -2782,7 +2784,7 @@ final class CardViewService
                 'can_watch'          => $isSelf ? self::deny(null, 'self_action_blocked') : self::allow(),
                 'can_review'         => $isSelf
                     ? self::deny(null, 'self_action_blocked')
-                    : $this->writeReviewPermission($viewerId, \BCC\Trust\Core\Support\MemberCardPrefetcher::viewerWriteReview($prefetched, $viewerId)),
+                    : $this->memberReviewPermission($targetUserId, $viewerId, $prefetched),
                 // §4.4 can_open_dispute — members are full trust subjects:
                 // a member viewing their OWN self-page can open a dispute
                 // when the self-page carries a contestable active downvote
@@ -2946,6 +2948,32 @@ final class CardViewService
             'can_edit_bio'       => $sign,
             'can_edit_image'     => self::deny(null, 'not_applicable'),
         ];
+    }
+
+    /**
+     * can_review on a MEMBER card: the member first (MemberTargetAccess, the
+     * rule POST /posts applies to a review of them), then the viewer's own
+     * capability (writeReviewPermission()). The member comes first so a
+     * viewer who may not review them is never told what to unlock.
+     *
+     * The hint names no reason. A list reads both from its prefetch
+     * (MemberCardPrefetcher); a single card asks here.
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @return Permission
+     */
+    private function memberReviewPermission(int $targetUserId, int $viewerId, ?array $prefetched): array
+    {
+        $access = MemberCardPrefetcher::reviewAccess($prefetched, $viewerId, $targetUserId)
+            ?? MemberTargetAccess::check($viewerId, $targetUserId);
+        if ($access === MemberTargetAccess::UNAVAILABLE) {
+            return self::deny(MemberTargetAccess::UNAVAILABLE_MESSAGE, 'unavailable');
+        }
+        if ($access !== MemberTargetAccess::OPEN) {
+            return self::deny("You can't review this member.", 'review_unavailable');
+        }
+
+        return $this->writeReviewPermission($viewerId, MemberCardPrefetcher::viewerWriteReview($prefetched, $viewerId));
     }
 
     /**

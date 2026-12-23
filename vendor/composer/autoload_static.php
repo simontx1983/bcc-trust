@@ -579,6 +579,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Support\\MemberDirectoryTypeCounts' => __DIR__ . '/../..' . '/app/Domain/Core/Support/MemberDirectoryTypeCounts.php',
         'BCC\\Trust\\Core\\Support\\MemberSearchCandidates' => __DIR__ . '/../..' . '/app/Domain/Core/Support/MemberSearchCandidates.php',
         'BCC\\Trust\\Core\\Support\\MemberSummaryPrefetcher' => __DIR__ . '/../..' . '/app/Domain/Core/Support/MemberSummaryPrefetcher.php',
+        'BCC\\Trust\\Core\\Support\\MemberTargetAccess' => __DIR__ . '/../..' . '/app/Domain/Core/Support/MemberTargetAccess.php',
         'BCC\\Trust\\Core\\Support\\NoReactionsGate' => __DIR__ . '/../..' . '/app/Domain/Core/Support/NoReactionsGate.php',
         'BCC\\Trust\\Core\\Support\\NotificationPrefs' => __DIR__ . '/../..' . '/app/Domain/Core/Support/NotificationPrefs.php',
         'BCC\\Trust\\Core\\Support\\NotificationType' => __DIR__ . '/../..' . '/app/Domain/Core/Support/NotificationType.php',
