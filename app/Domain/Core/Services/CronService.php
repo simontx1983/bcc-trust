@@ -1188,12 +1188,12 @@ class CronService
             }
         }, 5, 3);
 
-        // When a wallet is disconnected via the onchain-signals UI,
-        // zero the scoring row so trust scores update immediately.
-        add_action('bcc_wallet_disconnected', function ($userId, $chain) {
-            WalletSignalRepository::disconnect((int) $userId, $chain);
+        // The removed wallet's own row is deleted by
+        // BonusService::handleWalletDisconnect(). The member's other wallets
+        // on that chain keep theirs untouched.
+        add_action('bcc_wallet_disconnected', function ($userId) {
             PageDataLoader::bustForUser((int) $userId);
-        }, 10, 2);
+        }, 10, 1);
 
         add_action('save_post', function ($postId, $post) {
             if (in_array($post->post_type, ['peepso-page', 'post', 'page'], true)) {
