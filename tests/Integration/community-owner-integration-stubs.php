@@ -25,6 +25,14 @@ namespace {
         return '';
     }
 
+    if (!function_exists('clean_post_cache')) {
+        // bcc-core forgets the cached community before it moves the owner. There
+        // is no post cache here: every read asks the database.
+        function clean_post_cache(int $postId): void
+        {
+        }
+    }
+
     if (!function_exists('do_action')) {
         function do_action(string $hook, mixed ...$args): void
         {
