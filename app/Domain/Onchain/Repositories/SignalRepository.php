@@ -117,11 +117,16 @@ class SignalRepository
      *
      * ⚠ The condition and the write are ONE statement on purpose. The data
      * comes from a provider call that takes seconds, and the wallet can be
-     * removed, or linked by someone else, meanwhile. The SELECT of an
-     * INSERT ... SELECT takes a shared lock on the link row (InnoDB, the
-     * default isolation level), so a removal is either before this write,
-     * and nothing is written, or after it, and its own clean-up finds the
-     * row. A separate look before the write leaves that gap open.
+     * removed, or linked by someone else, meanwhile. The SELECT holds a
+     * shared lock on the link row until the write is done, so a removal is
+     * either before this write, and nothing is written, or after it, and its
+     * own clean-up finds the row. A separate look before the write leaves
+     * that gap open.
+     *
+     * ⚠ LOCK IN SHARE MODE is what takes that lock. Production runs READ
+     * COMMITTED, where the SELECT of an INSERT ... SELECT locks nothing by
+     * itself (it does under REPEATABLE READ, MySQL's default). Not FOR SHARE:
+     * MariaDB doesn't have it (see PageReadModelRepository).
      *
      * Placeholders: user id, address, chain slug.
      */
@@ -133,7 +138,8 @@ class SignalRepository
         return "FROM {$links} l
              INNER JOIN {$chains} c ON c.id = l.chain_id
              WHERE l.user_id = %d AND l.wallet_address = %s AND c.slug = %s
-               AND l.verified_at IS NOT NULL";
+               AND l.verified_at IS NOT NULL
+             LOCK IN SHARE MODE";
     }
 
     /** Whose row is this now? 0 when there is none. */
