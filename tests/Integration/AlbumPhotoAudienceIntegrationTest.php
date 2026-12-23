@@ -251,6 +251,48 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         self::assertContains('openGroup', $names);
     }
 
+    /** @return iterable<string, array{0: int, 1: list<string>, 2: list<string>}> group, its photos left, its photos gone */
+    public static function groupsToDelete(): iterable
+    {
+        yield 'the open group'   => [self::G_OPEN, [], ['openMembers', 'openGroup']];
+        yield 'the closed group' => [self::G_CLOSED, ['closedShared'], ['closedMembers', 'closedGroup', 'closedNoMarker']];
+        yield 'the secret group' => [self::G_SECRET, [], ['secretMembers', 'secretGroup']];
+    }
+
+    /**
+     * A group that no longer exists: what its author shared with everyone
+     * stays, everything else of it is the owner's alone. The post's own link
+     * answers the same.
+     *
+     * @param list<string> $stays
+     * @param list<string> $leaves
+     */
+    #[DataProvider('groupsToDelete')]
+    public function testADeletedGroupsPhotosStayOnlyWhenSharedWithEveryone(int $group, array $stays, array $leaves): void
+    {
+        $this->actAs(self::MEMBER);
+        self::assertSame([], array_diff([...$stays, ...$leaves], $this->photoNames()), 'control: the group is there');
+
+        $this->statement("DELETE FROM {$GLOBALS['wpdb']->posts} WHERE ID = {$group}");
+        $this->statement("DELETE FROM {$GLOBALS['wpdb']->postmeta} WHERE post_id = {$group}");
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+
+        foreach ([self::MEMBER, self::OUTSIDER, self::ANONYMOUS] as $viewer) {
+            $this->actAs($viewer);
+            $names = $this->photoNames();
+            self::assertSame([], array_intersect($leaves, $names), "viewer {$viewer}");
+            self::assertSame([], array_diff([...$stays, 'everyone', 'noPost'], $names), "viewer {$viewer}");
+            self::assertSame(count($names), $this->album()['photo_count'], "viewer {$viewer}: the count is of the same photos");
+
+            $byLink = array_filter([...$stays, ...$leaves], fn (string $name): bool => Plugin::instance()->feedRankingService()
+                ->getActivityById($this->actId($name), $viewer) !== null);
+            self::assertSame($stays, array_values($byLink), "viewer {$viewer}: by link");
+        }
+
+        $this->actAs(self::AUTHOR);
+        self::assertSame([], array_diff([...$stays, ...$leaves], $this->photoNames()), 'the owner');
+    }
+
     /** The profile's shadow-limit: the Activity tab is empty, so only photos without a post remain. */
     public function testAShadowLimitedOwnersPostsLeaveTheAlbumAsTheyLeaveTheWall(): void
     {
@@ -567,6 +609,16 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         ));
         self::assertTrue(Plugin::instance()->hiddenActivityRepository()->add($actId, self::OUTSIDER, 'spam'));
         $this->hiddenActIds[] = $actId;
+    }
+
+    private function actId(string $name): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT act_id FROM {$wpdb->prefix}peepso_activities WHERE act_external_id = %d",
+            $this->post[$name]
+        ));
     }
 
     private function eraseFixturePost(int $postId): void

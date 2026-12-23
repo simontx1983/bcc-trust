@@ -1101,6 +1101,45 @@ final class NftRevocationFailSafeTest extends TestCase
         self::assertSame([self::GROUP . ':' . self::USER], \BccRevokeWorld::$joins);
     }
 
+    /**
+     * A community that is not published answers exactly like a group that is
+     * no holder community, before the member's own state is read and before
+     * any provider is asked. Published again, the same holder joins.
+     */
+    public function testJoiningACommunityThatIsNotPublishedAnswersLikeAMissingOne(): void
+    {
+        $this->gate('cosmos', self::COSMOS_CHAIN, self::COSMOS_CONTRACT);
+        $this->linkCosmos();
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 1);
+        $svc = new NftGroupGateService();
+        \BccRevokeWorld::$notPublished = [self::GROUP => true];
+
+        self::assertEquals(JoinResult::notAHolderGroup(), $svc->joinIfEligible(self::USER, self::GROUP), 'a holder');
+        \BccRevokeWorld::$members[self::GROUP] = [(object) ['user_id' => self::USER, 'role' => 'member']];
+        self::assertEquals(JoinResult::notAHolderGroup(), $svc->joinIfEligible(self::USER, self::GROUP), 'a member');
+        \BccRevokeWorld::$members[self::GROUP] = [(object) ['user_id' => self::USER, 'role' => 'banned']];
+        self::assertEquals(JoinResult::notAHolderGroup(), $svc->joinIfEligible(self::USER, self::GROUP), 'banned');
+        self::assertSame([], \BccRevokeWorld::$joins);
+        self::assertSame(0, \BccRevokeWorld::providerCalls());
+
+        \BccRevokeWorld::$members      = [];
+        \BccRevokeWorld::$notPublished = [];
+        self::assertSame(JoinResult::CODE_OK, $svc->joinIfEligible(self::USER, self::GROUP)->code, 'published again');
+    }
+
+    /** Whether it is published cannot be read: "try again", and nobody is let in. */
+    public function testJoiningWhenTheStatusCannotBeReadIsTemporarilyUnavailable(): void
+    {
+        $this->gate('cosmos', self::COSMOS_CHAIN, self::COSMOS_CONTRACT);
+        $this->linkCosmos();
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 1);
+        \BccRevokeWorld::$notPublished = null;
+
+        self::assertSame(JoinResult::CODE_VERIFY_UNAVAILABLE, (new NftGroupGateService())->joinIfEligible(self::USER, self::GROUP)->code);
+        self::assertSame([], \BccRevokeWorld::$joins);
+        self::assertSame(0, \BccRevokeWorld::providerCalls());
+    }
+
     // ── F-158: an explicit Join overrides a VOLUNTARY opt-out only ───────
 
     public function testAVoluntaryOptOutNoLongerBlocksAnExplicitJoinAndIsCleared(): void

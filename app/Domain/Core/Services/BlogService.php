@@ -35,6 +35,7 @@ use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\RestrictedGroups;
@@ -450,7 +451,7 @@ final class BlogService
             || ($viewerId > 0 && $this->mayReadInFull($facts, $authorId, $viewerId, null, $actId, $postedAt));
 
         return [
-            'full_text'        => $full ? (string) $post->post_content : '',
+            'full_text'        => $full ? PlainTextFields::textFromStored((string) $post->post_content) : '',
             'updated_at'       => $full ? self::isoUtc((string) $post->post_modified_gmt) : null,
             'open_to_everyone' => $openToEveryone,
         ];
@@ -872,11 +873,13 @@ final class BlogService
             }
         }
 
+        $text = PlainTextFields::textFromStored((string) $post->post_content);
+
         return [
-            'excerpt'         => (string) $post->post_excerpt,
-            'full_text'       => (string) $post->post_content,
+            'excerpt'         => PlainTextFields::textFromStored((string) $post->post_excerpt),
+            'full_text'       => $text,
             'wp_post_id'      => $postId,
-            'title'           => (string) $post->post_title,
+            'title'           => PlainTextFields::textFromStored((string) $post->post_title),
             'category'        => $category,
             'tags'            => $tags,
             'chain_tags'      => $chainRows,
@@ -884,7 +887,7 @@ final class BlogService
             'cover_image_url' => $coverImageUrl,
             'cover_image_id'  => $coverImageId,
             'sources'         => $sources,
-            'reading_minutes' => self::readingMinutes((string) $post->post_content),
+            'reading_minutes' => self::readingMinutes($text),
         ];
     }
 

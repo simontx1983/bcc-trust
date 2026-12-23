@@ -455,11 +455,11 @@ final class MissingWalletStopTest extends TestCase
         $this->community(20, 6);
         $this->sweep();
 
-        \BccRevokeWorld::$goneGroups = null;
+        \BccRevokeWorld::$notPublished = null;
         self::assertSame([self::GROUP], $this->stoppedIds(), 'unreadable: listed');
-        \BccRevokeWorld::$goneGroups = [self::GROUP];
+        \BccRevokeWorld::$notPublished = [self::GROUP => true];
         self::assertSame([], $this->stoppedIds());
-        \BccRevokeWorld::$goneGroups = [];
+        \BccRevokeWorld::$notPublished = [];
         self::assertSame([self::GROUP], $this->stoppedIds());
         \BccRevokeWorld::$gateConfigs = [];
         self::assertSame([], $this->stoppedIds());

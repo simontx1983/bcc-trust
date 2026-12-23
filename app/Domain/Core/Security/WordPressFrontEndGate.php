@@ -11,8 +11,9 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * What WordPress's own front end on the cms host may still say to a
- * signed-out visitor.
+ * The app is the only front end, for every caller: administrator, member or
+ * signed out. WordPress's own front end on the cms host serves no page
+ * (item 7). The other items stay as defence in depth behind it.
  *
  * BCC is headless: the app has no RSS and reads no sitemap, and BCC's own
  * `/bcc/v1/feed/*` routes are REST, which core answers at `parse_request`,
@@ -65,22 +66,28 @@ if (!defined('ABSPATH')) {
  *        including a 404 set later during `template_redirect` (core's
  *        sitemap handler sets one at 10 while sitemaps are off), and any
  *        plugin that renders the 404 page itself.
- *   7. cms has no public front end. EVERY front-end request from a
- *      non-admin (signed out included) is sent to the app's front page with
- *      a 302: pages, posts, archives, the front page, search, feeds, 404s,
- *      whatever they are built from. Only robots.txt still reaches core.
+ *   7. The app is the only front end. EVERY front-end request is sent to
+ *      the app's front page with a 302, whoever asks, administrators
+ *      included: pages, posts, archives, the front page, search, feeds,
+ *      404s, whatever they are built from. Only robots.txt is still
+ *      core's: the gate has core write it, and the request ends there.
  *      - PeepSo's external-cron GET triggers (`?peepso_process_*`, handled
  *        by PeepSo's own `wp` handler) are redirected like any other
  *        request: no PeepSo job runs from a public URL. PeepSo's jobs run
  *        server-side only (wp-cron or wp-cli).
  *      - It runs on `wp` at -1000, before PeepSo's own `wp` handler (-1,
  *        PeepSo::check_query) can act on the request, and before
- *        `template_redirect`, so for a non-admin it is the only answer.
- *        Items 1, 5 and 6 still apply to admins, and stay as defence in
- *        depth.
- *      - `wp` fires only for front-end main queries, so REST (served at
- *        `parse_request`), admin-ajax, wp-admin, wp-login.php, wp-cron.php
- *        and xmlrpc.php never reach it.
+ *        `template_redirect`, so it is the only answer.
+ *      - REST (served at `parse_request`), wp-login.php, wp-cron.php and
+ *        xmlrpc.php never fire `wp`.
+ *      - wp-admin does fire it: its list screens (posts, pages, media) run
+ *        their query through wp(). They are not the front end, so is_admin()
+ *        leaves them, and admin-ajax.php, alone.
+ *      - wp-admin's PeepSo screens also call PeepSo's own ajax route
+ *        (`/peepsoajax/{class}.{method}`), which PeepSo answers on `wp` at
+ *        -1. An administrator's call to it passes (see
+ *        isAdminPeepSoAjax()). WordPressSignInGate, at `init`, decides who
+ *        may use that route at all.
  *      - The app is on another host. If home ever pointed back at this
  *        host (ports aside), the answer is a bare 403 instead of a loop.
  */
@@ -211,16 +218,22 @@ final class WordPressFrontEndGate
     }
 
     /**
-     * `wp`, first: a non-admin's front-end request goes to the app's front
-     * page (302, no-cache), or answers a bare 403 if home is this same host.
-     * Only robots.txt is left to core; every GET parameter, PeepSo's
-     * external-cron triggers included, gets the same answer.
+     * `wp`, first: a front-end request goes to the app's front page (302,
+     * no-cache), or answers a bare 403 if home is this same host, whoever
+     * asks. For robots.txt core writes its file (`do_robots`, as core's
+     * template loader fires it) and the request ends. Every GET parameter,
+     * PeepSo's external-cron triggers included, gets the same answer.
+     * wp-admin's own requests are not the front end and pass.
      */
     public static function sendFrontEndToTheApp(): void
     {
-        $userId = get_current_user_id();
-        if (($userId > 0 && user_can($userId, WordPressSignInGate::CAPABILITY)) || is_robots()) {
+        if (is_admin() || self::isAdminPeepSoAjax()) {
             return;
+        }
+
+        if (is_robots()) {
+            do_action('do_robots');
+            exit;
         }
 
         $target     = home_url('/');
@@ -234,6 +247,33 @@ final class WordPressFrontEndGate
         nocache_headers();
         wp_safe_redirect($target, 302, self::REDIRECT_BY);
         exit;
+    }
+
+    /**
+     * Is this an administrator's call to PeepSo's own ajax route, which
+     * wp-admin's PeepSo screens use? Read exactly as
+     * PeepSo::check_ajax_query() reads it (peepso.php, 9.0.5.5): the path's
+     * second-to-last segment is 'peepsoajax'. PeepSo answers every request
+     * it matches and ends there, so nothing else passes. This is NOT
+     * WordPressSignInGate::isPeepSoAjax(), a wider match made for refusing.
+     */
+    private static function isAdminPeepSoAjax(): bool
+    {
+        $uri  = $_SERVER['REQUEST_URI'] ?? '';
+        $path = is_string($uri) ? parse_url($uri, PHP_URL_PATH) : null;
+        if (!is_string($path)) {
+            return false;
+        }
+
+        $parts   = explode('/', trim($path, '/'));
+        $segment = count($parts) - 2;
+        if ($segment < 0 || $parts[$segment] !== 'peepsoajax') {
+            return false;
+        }
+
+        $userId = get_current_user_id();
+
+        return $userId > 0 && user_can($userId, WordPressSignInGate::CAPABILITY);
     }
 
     /**

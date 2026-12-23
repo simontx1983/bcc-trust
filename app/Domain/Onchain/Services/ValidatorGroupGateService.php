@@ -5,7 +5,7 @@
  * Exact mirror of {@see NftGroupGateService::joinIfEligible} with the
  * delegation gate instead of the holdings gate:
  *
- *   config → opt-out → not-member → cosmos chain → LIVE delegation
+ *   config → published → opt-out → not-member → cosmos chain → LIVE delegation
  *   verdict (DelegationEligibilityService) → PeepSoGroupWriter::join.
  *
  * Opt-out state REUSES the NFT opt-out machinery (NftGroupGateService's
@@ -82,6 +82,16 @@ final class ValidatorGroupGateService {
             return JoinResult::notAHolderGroup();
         }
         $minWire = (int) ceil($config->minStake);
+
+        // Not published: answered like a community that does not exist, before
+        // every other answer. Same rule as holder groups.
+        $published = $this->optOuts->publishedState($groupId);
+        if ($published === null) {
+            return JoinResult::verifyUnavailable($minWire);
+        }
+        if (!$published) {
+            return JoinResult::notAHolderGroup();
+        }
 
         // Shared, group-id-keyed opt-out map — same store the NFT gate
         // and the mod-eviction listener write. An explicit Join OVERRIDES a
