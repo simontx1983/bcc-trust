@@ -208,64 +208,37 @@ class WalletController
             return ApiResponse::error('bcc_invalid_request', 'Wallet id is required.', 400);
         }
 
-        // Capture chain context BEFORE the delete so the audit-log meta
-        // remains informative even though the wallet row is gone after the
-        // call returns. We do NOT 404 on a foreign id here — see comment
-        // above re: leaking existence; absent rows just produce removed=false.
-        $existing = WalletRepository::getById($walletLinkId);
+        // The removal itself, one at a time per member: the check that the
+        // member keeps a way to sign in, the revoke of the wallet's claims
+        // and the delete (WalletLinkWriteService::removeOwnWallet).
+        $result = WalletLinkWriteService::removeOwnWallet($userId, $walletLinkId);
 
-        // Self-lockout guard: refuse to remove the user's LAST verified
-        // wallet when the account has no real recovery email. A wallet-only
-        // signup carries a random, never-shown password and an
-        // undeliverable placeholder email, so its last verified wallet is
-        // the sole way back in — deleting it locks the user out for good.
-        // Only trips for the caller's own, verified wallet; foreign/absent
-        // ids fall through to the idempotent no-op below, and users with a
-        // real recovery email or a second verified wallet are unaffected.
-        if (
-            $existing !== null
-            && (int) $existing->user_id === $userId
-            && !empty($existing->verified_at)
-            && !AccountRecoveryService::hasRecoveryEmail($userId)
-        ) {
-            $verifiedCount = WalletRepository::getVerifiedCountsForUsers([$userId])[$userId] ?? 0;
-            if ($verifiedCount <= 1) {
-                return ApiResponse::error(
-                    'bcc_last_recovery_method',
-                    'This is your only verified wallet and your account has no recovery email. Add a recovery email or link another wallet before removing this one.',
-                    409
-                );
-            }
+        if ($result['outcome'] === WalletLinkWriteService::LAST_WAY_IN) {
+            return ApiResponse::error(
+                'bcc_last_recovery_method',
+                'This is your only verified wallet and your account has no recovery email. Add a recovery email or link another wallet before removing this one.',
+                409
+            );
         }
 
-        // Only the caller's own wallet is removed. A foreign or absent id, or
-        // a row that could not be read, deletes nothing: the delete would
-        // match no row for the first two, and for the last there is no
-        // wallet to revoke claims for, so removing the link would leave its
-        // claims behind. Each answers removed=false.
-        $own = $existing !== null && (int) $existing->user_id === $userId;
-
-        // Revoke what the wallet granted BEFORE the link goes. A failure
-        // refuses the unlink: the wallet stays and the member can retry, so
-        // a claim never outlives the wallet that justified it.
-        if ($own && !WalletLinkWriteService::revokeClaimsBeforeUnlink(
-            $userId,
-            (string) ($existing->wallet_address ?? ''),
-            (int) ($existing->chain_id ?? 0),
-            $walletLinkId
-        )) {
+        // The wallet is still linked and the member can retry.
+        if ($result['outcome'] === WalletLinkWriteService::UNAVAILABLE) {
             $refusal = ApiResponse::error('bcc_unavailable', 'This wallet was not removed. Please try again.', 503);
             $refusal->header('Cache-Control', 'no-store');
             return $refusal;
         }
 
-        $removed    = $own && WalletRepository::delete($walletLinkId, $userId);
+        // Otherwise it is gone, or it was never the caller's: we do NOT 404
+        // on a foreign id (see above re: leaking existence), it answers
+        // removed=false like an absent one.
+        $existing   = $result['wallet'];
+        $removed    = $existing !== null;
         $freshToken = null;
 
         // Audit only on a true state transition (own-wallet deletion) — a
         // double-tap unlink against an already-gone row yields removed=false
         // and gets no log line, mirroring the unblock pattern.
-        if ($removed && $existing !== null) {
+        if ($existing !== null) {
             $chainSlug     = (string) ($existing->chain_slug ?? '');
             $walletAddress = (string) ($existing->wallet_address ?? '');
 
@@ -299,8 +272,10 @@ class WalletController
             // longer control. Listeners key on (userId, chainSlug,
             // walletAddress); the wallet_links row being already gone is
             // the expected, documented state for them. The claims were
-            // already revoked above, so the claim listener's own revoke
-            // finds none; it still purges the rows and recomputes.
+            // already revoked above. The claim listener revokes once more,
+            // and that second look is wanted: a claim stored while this
+            // removal ran is only visible to it. Then it purges the rows
+            // and recomputes.
             do_action('bcc_wallet_disconnected', $userId, $chainSlug, $walletAddress);
 
             // Sessions: with the switch ON, revoke every Bearer token minted

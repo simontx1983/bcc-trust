@@ -110,6 +110,14 @@ namespace {
         }
     }
 
+    if (!function_exists('is_email')) {
+        /** @return string|false */
+        function is_email(string $email)
+        {
+            return filter_var($email, FILTER_VALIDATE_EMAIL) === false ? false : $email;
+        }
+    }
+
     if (!function_exists('user_can')) {
         /**
          * Same rule as the harness's current_user_can(): the capabilities
