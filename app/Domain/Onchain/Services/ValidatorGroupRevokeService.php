@@ -120,7 +120,10 @@ final class ValidatorGroupRevokeService
      * primitive itself is missing it also does nothing (fail closed: an
      * unserialized sweep is the bug) and logs an error.
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * `stopped_early` says the tick ended on its member budget or its time
+     * with members left to check.
+     *
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     public function sweep(): array
     {
@@ -142,17 +145,17 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     private static function emptyStats(bool $skippedOverlap): array
     {
-        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'skipped_overlap' => $skippedOverlap];
+        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap];
     }
 
     /**
      * The tick itself; only ever called under SWEEP_LOCK by sweep().
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     private function runSweep(): array
     {
@@ -194,6 +197,7 @@ final class ValidatorGroupRevokeService
 
                 if ($visited > 0 && $this->now() >= $stopAt) {
                     $this->writeCursor(['group_id' => $groupId, 'offset' => 0]);
+                    $stats['stopped_early'] = true;
                     return $stats; // Out of time; this group is next.
                 }
 
@@ -210,6 +214,7 @@ final class ValidatorGroupRevokeService
                 $offset = (!$wrapped && $groupId === $startId) ? $cursor['offset'] : 0;
 
                 if (!$this->sweepGroup($groupId, $config, $offset, $batchCap, $stopAt, $processed, $stats)) {
+                    $stats['stopped_early'] = true;
                     return $stats; // Out of budget or time; sweepGroup saved the cursor.
                 }
             }
@@ -240,7 +245,7 @@ final class ValidatorGroupRevokeService
      * the same member, end the same way, and never reach anyone behind them.
      * So a member whose check was cut off waits for the next rotation.
      *
-     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool} $stats
+     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} $stats
      */
     private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, float $stopAt, int &$processed, array &$stats): bool
     {

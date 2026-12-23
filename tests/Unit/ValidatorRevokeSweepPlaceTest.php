@@ -68,7 +68,7 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         return array_column($GLOBALS['__bcc_vsweep']['groups'][$groupId], 0);
     }
 
-    /** @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool} */
+    /** @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} */
     private function sweep(): array
     {
         $GLOBALS['__bcc_vsweep']['checked'] = [];
@@ -179,8 +179,9 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         self::assertSame([11, 12, 13], $GLOBALS['__bcc_vsweep']['checked'], '0, 8 and 16 seconds in');
         self::assertSame(3, $first['checked']);
         self::assertSame(1, $first['groups_touched']);
+        self::assertTrue($first['stopped_early']);
 
-        $this->sweep();
+        self::assertFalse($this->sweep()['stopped_early'], '14 and 15, then 21 after 16 seconds: all done');
         self::assertSame([14, 15, 21], $GLOBALS['__bcc_vsweep']['checked']);
         self::assertSame([1, 12, 13, 15], self::members(self::GROUP));
     }
@@ -211,7 +212,7 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
             $this->now += 20.0;
         };
 
-        $this->sweep();
+        self::assertTrue($this->sweep()['stopped_early']);
         self::assertSame(['group_id' => self::OTHER, 'offset' => 0], $GLOBALS['__bcc_vsweep']['options'][self::OPTION]);
 
         $this->sweep();
