@@ -13,6 +13,7 @@ use BCC\Trust\Core\Announcements\AnnouncementVisibility as Vis;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 
@@ -223,10 +224,9 @@ final class AnnouncementWriteService
         // post_password_required() short-circuits to edit_post BEFORE
         // check_read_permission(), so a password is a REST bypass surface.
         // F-151: wp_slash() because wp_insert_post() unslashes its input (a
-        // literal backslash in Markdown or a title was silently lost), and
-        // withPlainTextColumns() because core's title/excerpt kses would turn
-        // the plain-text "Q&A" back into "Q&amp;A". post_content keeps core
-        // kses on purpose (other consumers render it).
+        // literal backslash in Markdown or a title was silently lost). All
+        // three texts arrive here in the form PlainTextFields stores, which
+        // core's kses leaves as it is; for withPlainTextColumns() see there.
         // ⚠ F-361 — pinned INSIDE withPlainTextColumns(), so that helper's
         // filter juggling still spans the write and the pin covers only the
         // write itself. Safe in either order: it reads no request input.
@@ -897,20 +897,20 @@ final class AnnouncementWriteService
      * reporting it.
      */
     /**
-     * F-151: title and summary are PLAIN TEXT (contract §4.32: "plain text,
-     * 1–200 / 1–300 chars"). wp_kses_post() was wrong for them: it stored
-     * "Q&A" as "Q&amp;A" (shown literally, and counted against the limit) yet
-     * still let tags like <b> through into a field the frontend renders as
-     * text. sanitize_text_field() strips every tag and leaves entities alone;
-     * the length is checked AFTER sanitizing.
+     * Title and summary: one line of PLAIN TEXT (contract §4.32: "plain text,
+     * 1–200 / 1–300 chars"). Coded first, the way articles are
+     * ({@see PlainTextFields::titleToStore()}), so sanitize_text_field() finds
+     * no tag and no percent code to take out. The length counts what was typed.
+     *
+     * ⚠ Every reader turns it back with PlainTextFields::textFromStored().
      */
     private static function plainText(string $raw, int $max, bool $allowEmpty = false): ?string
     {
-        $clean = trim(sanitize_text_field($raw));
+        $clean = trim(sanitize_text_field(PlainTextFields::titleToStore($raw)));
         if ($clean === '' && !$allowEmpty) {
             return null;
         }
-        if (mb_strlen($clean) > $max) {
+        if (mb_strlen(PlainTextFields::textFromStored($clean)) > $max) {
             return null;
         }
 
@@ -921,10 +921,10 @@ final class AnnouncementWriteService
      * Run a post write with core's kses removed from post_title and
      * post_excerpt ONLY (restored afterwards, whatever happens). Safe because
      * both were already reduced to tag-free plain text by plainText().
-     * post_content keeps core kses — the body is Markdown that WP feeds,
-     * PeepSo, digests and the REST raw field may render, so it stays filtered
-     * (known Low: kses mangles Markdown autolinks `<https://…>` and code
-     * samples containing `<…>`).
+     *
+     * What plainText() returns would pass kses unchanged. This is for a title
+     * or summary saved BEFORE that coding: wp_update_post() writes the whole
+     * row, so an edit of another field would store its "Q&A" as "Q&amp;A".
      *
      * ⚠ The window is THIS post's column sanitisation only. kses is put back
      * on the first `wp_insert_post_data`, which wp_insert_post() fires after
@@ -979,16 +979,19 @@ final class AnnouncementWriteService
     }
 
     /**
-     * Announcement BODY (Markdown source). Keeps wp_kses_post — see
-     * withPlainTextColumns() for why the body stays HTML-filtered.
+     * Announcement BODY (Markdown source), coded like an article's text, so
+     * wp_kses_post() finds no tag in it: a code sample, "5 < 6" or an address
+     * between < and > stays whole. The length counts what was typed.
+     *
+     * ⚠ Every reader turns it back with PlainTextFields::textFromStored().
      */
     private static function text(string $raw, int $max, bool $allowEmpty = false): ?string
     {
-        $clean = trim(wp_kses_post($raw));
+        $clean = trim(wp_kses_post(PlainTextFields::textToStore($raw)));
         if ($clean === '' && !$allowEmpty) {
             return null;
         }
-        if (mb_strlen($clean) > $max) {
+        if (mb_strlen(PlainTextFields::textFromStored($clean)) > $max) {
             return null;
         }
 
