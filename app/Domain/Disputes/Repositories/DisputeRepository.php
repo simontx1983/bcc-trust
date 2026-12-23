@@ -42,6 +42,9 @@ class DisputeRepository
     /** Most claims one stuck-claim reset releases per tick. */
     public const STUCK_CLAIM_RESET_LIMIT = 500;
 
+    /** One member's disputes on one page: more than this is refused, not cut off. */
+    public const VOTER_PAGE_LIMIT = 500;
+
     public static function disputes_table(): string
     {
         return DB::table('disputes');
@@ -759,7 +762,14 @@ class DisputeRepository
      * writes the vote and BEFORE it locks the vote row. That is the order the
      * decision takes its locks in, so the two run one after the other: either
      * this read sees "accepted", or the decision finds the new downvote and
-     * removes it.
+     * removes it. It finds it because a new vote uses the old vote's row again,
+     * and VoteRepository::cleanupOldDeleted() keeps that row while the dispute
+     * is open.
+     *
+     * The status is compared here and not in the query: under READ COMMITTED
+     * a locking read keeps only the rows that match, and a dispute that still
+     * waits for staff has to stay locked too. More rows than one read returns
+     * counts as "could not be read", never as "no".
      *
      * @throws RepositoryReadFailure
      */
@@ -773,16 +783,19 @@ class DisputeRepository
         $table = self::disputes_table();
 
         // LOCK IN SHARE MODE, not FOR SHARE: MariaDB has only the first.
-        $row = self::runReadRow((string) $wpdb->prepare(
-            "SELECT id FROM {$table}
-              WHERE page_id = %d AND voter_id = %d AND status = %s
-              LIMIT 1" . ($lock ? ' LOCK IN SHARE MODE' : ''),
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT status FROM {$table}
+              WHERE page_id = %d AND voter_id = %d
+              LIMIT %d" . ($lock ? ' LOCK IN SHARE MODE' : ''),
             $pageId,
             $voterId,
-            DisputeStatus::ACCEPTED
+            self::VOTER_PAGE_LIMIT
         ), __FUNCTION__, true);
+        if (count($rows) >= self::VOTER_PAGE_LIMIT) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'more disputes than one read returns');
+        }
 
-        return $row !== null;
+        return in_array(DisputeStatus::ACCEPTED, array_column($rows, 'status'), true);
     }
 
     /**

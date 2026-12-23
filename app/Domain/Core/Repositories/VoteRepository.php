@@ -19,6 +19,8 @@ use Exception;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Support\SiteClock;
 use BCC\Trust\Core\Security\TransactionManager;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -1885,6 +1887,10 @@ class VoteRepository {
     /**
      * Clean up old deleted votes using config.
      *
+     * A row with an open dispute stays: when the member votes again the row is
+     * used again, and that is how an accepted dispute finds the new downvote.
+     * The next run after the dispute ended deletes it.
+     *
      * Chunked so a large backlog (first cleanup after an outage, or after a
      * mass soft-delete) does not hold a long table-level write lock and
      * block live vote submissions. Each statement deletes at most
@@ -1906,13 +1912,18 @@ class VoteRepository {
         $maxIterations = 20;
         $total         = 0;
         $nowLocal      = SiteClock::now();
+        $disputes      = DisputeRepository::disputes_table();
 
         for ($i = 0; $i < $maxIterations; $i++) {
             $affected = $wpdb->query(
                 $wpdb->prepare(
                     "DELETE FROM {$this->table}
-                     WHERE (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
-                        OR (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
+                     WHERE ((status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
+                        OR (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY)))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM {$disputes} d
+                            WHERE d.vote_id = {$this->table}.id AND d.status IN (" . DisputeStatus::OPEN_SQL . ")
+                       )
                      LIMIT %d",
                     // F-87 L3: updated_at is site-local; UTC_TIMESTAMP() is not.
                     self::STATUS_REMOVED,

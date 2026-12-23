@@ -233,7 +233,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
 
     public function testAFailedReadNeverLetsTheDownvoteThrough(): void
     {
-        $GLOBALS['wpdb']->failQueriesMatching = '/voter_id = \d+ AND status = \'accepted\'/';
+        $GLOBALS['wpdb']->failQueriesMatching = '/^SELECT status FROM/';
 
         foreach ([fn () => $this->gates($this->page, -1), fn () => $this->cast($this->page, -1)] as $attempt) {
             try {
@@ -258,9 +258,37 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         self::assertSame([], $this->votes());
     }
 
-    /** The decision's transaction is still open: the downvote waits for it, it doesn't read past it. */
-    public function testADownvoteWaitsForADecisionThatIsBeingStored(): void
+    /** @return array<string, array{string}> production runs the first, a plain MySQL server the second */
+    public static function isolationLevels(): array
     {
+        return ['read committed' => ['READ COMMITTED'], 'repeatable read' => ['REPEATABLE READ']];
+    }
+
+    /** The other order: once a vote has asked, the decision waits until the vote is written. */
+    #[DataProvider('isolationLevels')]
+    public function testADecisionWaitsForADownvoteThatIsBeingWritten(string $level): void
+    {
+        $id   = $this->dispute('awaiting_staff');
+        $peer = $this->peerConnection();
+        $peer->query('SET SESSION innodb_lock_wait_timeout = 1');
+        $GLOBALS['wpdb']->query("SET SESSION TRANSACTION ISOLATION LEVEL {$level}");
+        $accept = 'UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'accepted' WHERE id = {$id}";
+
+        TransactionManager::run(function () use ($peer, $accept): bool {
+            VoteEligibilityChecker::assertNoAcceptedDispute(self::VOTER, $this->page, true);
+            self::assertFalse($peer->query($accept), 'the decision must wait for the vote');
+            self::assertSame(1205, $peer->errno, $peer->error);
+            return true;
+        });
+
+        self::assertTrue($peer->query($accept), 'and goes on after it');
+    }
+
+    /** The decision's transaction is still open: the downvote waits for it, it doesn't read past it. */
+    #[DataProvider('isolationLevels')]
+    public function testADownvoteWaitsForADecisionThatIsBeingStored(string $level): void
+    {
+        $GLOBALS['wpdb']->query("SET SESSION TRANSACTION ISOLATION LEVEL {$level}");
         $id   = $this->dispute('awaiting_staff');
         $peer = $this->peerConnection();
         self::assertTrue($peer->query('START TRANSACTION'));
@@ -286,6 +314,56 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, true);
     }
 
+    /** A read that may have been cut off is not a "no". */
+    public function testMoreDisputesThanOneReadReturnsRefuses(): void
+    {
+        $limit = DisputeRepository::VOTER_PAGE_LIMIT;
+        for ($i = 1; $i < $limit; $i++) {
+            $this->dispute('rejected');
+        }
+        self::assertFalse(DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false));
+
+        $this->dispute('rejected');
+        $this->expectException(RepositoryReadFailure::class);
+        DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false);
+    }
+
+    // ── the clean-up of old removed votes ────────────────────────────────
+
+    /** @return array<string, array{string, int, bool}> status of the dispute, its vote, is the row kept */
+    public static function cleanUps(): array
+    {
+        return [
+            'being voted on'            => ['reviewing', 1, true],
+            'waiting for staff'         => ['awaiting_staff', 1, true],
+            'accepted'                  => ['accepted', 1, false],
+            'rejected'                  => ['rejected', 1, false],
+            'open, about another vote'  => ['awaiting_staff', 2, false],
+        ];
+    }
+
+    #[DataProvider('cleanUps')]
+    public function testTheCleanUpKeepsADownvoteWithAnOpenDispute(string $status, int $voteId, bool $kept): void
+    {
+        $wpdb  = $GLOBALS['wpdb'];
+        $votes = TableRegistry::votes();
+        $this->leaveBehind('taken back');
+        self::assertSame(1, (int) $wpdb->get_var("SELECT id FROM `{$votes}`"), 'precondition');
+        $wpdb->query("UPDATE `{$votes}` SET updated_at = '2020-01-01 00:00:00'");
+        $id = $this->dispute($status);
+        $wpdb->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET vote_id = {$voteId} WHERE id = {$id}");
+
+        self::assertSame($kept ? 0 : 1, (new VoteRepository())->cleanupOldDeleted());
+        self::assertSame('', $wpdb->last_error);
+        self::assertSame($kept ? [[-1, 0]] : [], $this->votes());
+
+        if ($kept) {
+            $this->cast($this->page, -1);
+            self::assertSame([[-1, 1]], $this->votes());
+            self::assertSame(1, (int) $wpdb->get_var("SELECT id FROM `{$votes}`"), 'the disputed row is used again');
+        }
+    }
+
     /** The disputes of one page, not the whole table. */
     public function testTheCheckReadsOnlyTheDisputesOfThePage(): void
     {
@@ -299,7 +377,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
 
         self::assertTrue(DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false));
         // The same conditions as in acceptedAgainstVoter().
-        $plan = $wpdb->get_row("EXPLAIN SELECT id FROM {$table} WHERE page_id = {$this->page} AND voter_id = " . self::VOTER . " AND status = 'accepted' LIMIT 1");
+        $plan = $wpdb->get_row("EXPLAIN SELECT status FROM {$table} WHERE page_id = {$this->page} AND voter_id = " . self::VOTER . " LIMIT 500");
         self::assertNotNull($plan, $wpdb->last_error);
 
         self::assertStringContainsString('idx_page', (string) $plan->key);
