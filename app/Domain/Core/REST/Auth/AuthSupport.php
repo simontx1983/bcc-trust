@@ -429,6 +429,10 @@ final class AuthSupport
      * sign-up's '0' (markSignupAwaitingEmail); removed when the welcome goes, when
      * a password reset confirms the address, and when the address changes outside
      * BCC. A legacy account, an email change or a second confirmation never has it.
+     *
+     * ⚠ Write it only while an account is being CREATED: the clean-up of
+     * unfinished sign-ups deletes accounts by it (isAbandonedEmailSignup()
+     * in PasswordAuthController).
      */
     public const META_WELCOME_DUE = '_bcc_welcome_due';
 

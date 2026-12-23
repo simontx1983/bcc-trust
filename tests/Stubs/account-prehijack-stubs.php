@@ -358,6 +358,14 @@ namespace {
             return $user;
         }
     }
+    if (!function_exists('user_can')) {
+        /** `caps` of the seeded user; nobody holds anything by default. */
+        function user_can(mixed $user, string $capability, mixed ...$args): bool
+        {
+            $id = $user instanceof \WP_User ? (int) $user->ID : (int) $user;
+            return in_array($capability, $GLOBALS['__bcc_ph']['users'][$id]['caps'] ?? [], true);
+        }
+    }
     if (!function_exists('get_users')) {
         /**
          * The shapes OAuthIdentity::holders() and the email lookups use: meta_key + meta_value, `orderby`, `number`.
