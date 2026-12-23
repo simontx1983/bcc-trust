@@ -423,6 +423,62 @@ namespace BCC\Trust\Tests\Integration {
             self::assertSame(1, $this->revokeAuditRows());
         }
 
+        /**
+         * No verified wallet on the community's chain is proof by itself, also
+         * while its collection cannot be resolved: on the real gate resolver,
+         * member list and wallet table.
+         */
+        public function testMembersWithoutAWalletGoWhileTheCollectionCannotBeResolved(): void
+        {
+            $this->seedGroup(4);
+            $wpdb  = $GLOBALS['wpdb'];
+            $links = WalletRepository::table();
+            $chain = $this->chainId('cosmos');
+            $this->unresolve();
+
+            // 0: no wallet left. 1: one that was never verified. 2: a verified
+            // one on another chain. 3: keeps theirs.
+            $wpdb->query("DELETE FROM `{$links}` WHERE user_id = " . self::FIRST_USER);
+            $wpdb->query("UPDATE `{$links}` SET verified_at = NULL WHERE user_id = " . (self::FIRST_USER + 1));
+            $wpdb->query($wpdb->prepare("UPDATE `{$links}` SET chain_id = %d WHERE user_id = %d", $this->chainId('ethereum'), self::FIRST_USER + 2));
+
+            $all = [self::FIRST_USER, self::FIRST_USER + 1, self::FIRST_USER + 2, self::FIRST_USER + 3];
+            self::assertSame([self::FIRST_USER + 3], WalletRepository::whichHaveVerifiedOnChainOrThrow($all, $chain));
+            self::assertSame([], WalletRepository::whichHaveVerifiedOnChainOrThrow([], $chain));
+
+            // A read that did not run removes nobody.
+            $wpdb->failQueriesMatching = self::tableRegex($links);
+            self::assertSame(0, self::service()->sweep()['revoked']);
+            self::assertSame($all, $this->remainingMembers());
+            $wpdb->clearFaultInjection();
+
+            // Nor does a collection that turns out to be on another chain.
+            $collections = CollectionRepository::table();
+            $wpdb->query($wpdb->prepare("UPDATE `{$collections}` SET chain_id = %d WHERE id = %d", $this->chainId('ethereum'), self::COLLECTION));
+            self::assertSame(0, self::service()->sweep()['revoked']);
+            $wpdb->query($wpdb->prepare("UPDATE `{$collections}` SET chain_id = %d WHERE id = %d", $chain, self::COLLECTION));
+
+            $stats = self::service()->sweep();
+            self::assertSame(3, $stats['revoked']);
+            self::assertSame([self::FIRST_USER + 3], $this->remainingMembers());
+            self::assertSame(3, $this->revokeAuditRows());
+            self::assertSame([], RevocationScriptedFetcher::$asked);
+
+            // The collection row gone altogether: the gate's own chain stands.
+            $wpdb->query("DELETE FROM `{$collections}` WHERE id = " . self::COLLECTION);
+            $wpdb->query("DELETE FROM `{$links}` WHERE user_id = " . (self::FIRST_USER + 3));
+            self::assertSame(1, self::service()->sweep()['revoked']);
+            self::assertSame([], $this->remainingMembers());
+        }
+
+        /** The collection row stays, without the identifier a gate needs. */
+        private function unresolve(): void
+        {
+            $wpdb = $GLOBALS['wpdb'];
+            $ok   = $wpdb->query('UPDATE `' . CollectionRepository::table() . '` SET canonical_identifier = NULL WHERE id = ' . self::COLLECTION);
+            self::assertSame(1, $ok, $wpdb->last_error);
+        }
+
         public function testAFailedTokenStandardQueryIsUnknown(): void
         {
             $this->seedGroup(1);
