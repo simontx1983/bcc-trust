@@ -272,6 +272,7 @@ namespace BCC\Core\Repositories {
             /** @return list<object>|null owners/managers etc. of the group, from memberships */
             public static function listGroupMembersOrUnknown(int $groupId, int $offset, int $limit): ?array
             {
+                $GLOBALS['__bcc_gjr']['roster_reads'][] = [$groupId, $offset, $limit];
                 if (!empty($GLOBALS['__bcc_gjr']['roster_fails'])) {
                     return null;
                 }

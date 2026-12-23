@@ -326,6 +326,14 @@ final class GroupJoinRequestServiceTest extends TestCase
         self::assertSame([[], []], [self::writes(), $GLOBALS['__bcc_gjr']['notes']], 'nothing written, nobody told');
     }
 
+    /** The first 100 rows hold every owner and manager; fewer would leave some of them out. */
+    public function testTheRosterIsReadFromItsFirstHundredRows(): void
+    {
+        self::call('postRequestJoin', ['id' => self::CLOSED], self::REQUESTER);
+
+        self::assertSame([[self::CLOSED, 0, 100]], array_values(array_unique($GLOBALS['__bcc_gjr']['roster_reads'], SORT_REGULAR)));
+    }
+
     /** @return array<string, array{string}> */
     public static function unusableRosters(): array
     {
