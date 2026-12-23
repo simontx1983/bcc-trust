@@ -45,7 +45,16 @@ namespace {
             $text = (string) preg_replace('/<[^>\s\d][^>]*(?:>|$)/', '', (string) $text);
             $text = str_replace('<', '&lt;', $text);
 
-            return trim((string) preg_replace('/[\r\n\t ]+/', ' ', $text));
+            $text = trim((string) preg_replace('/[\r\n\t ]+/', ' ', $text));
+
+            // As WordPress: percent codes go, and again for one that this put together.
+            $found = false;
+            while (preg_match('/%[a-f0-9]{2}/i', $text, $match)) {
+                $text  = str_replace($match[0], '', $text);
+                $found = true;
+            }
+
+            return $found ? trim((string) preg_replace('/ +/', ' ', $text)) : $text;
         }
     }
 

@@ -1,6 +1,6 @@
 <?php
 /**
- * Communities without an owner (E-59). Site administrators only.
+ * Communities without an owner. Site administrators only.
  *
  *   GET  /bcc/v1/admin/communities/without-owner — the list, by cursor
  *   POST /bcc/v1/admin/communities/{id}/owner    — appoint an owner
@@ -23,6 +23,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Trust\Core\Services\CommunityOwnerAppointmentService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
+use BCC\Trust\Core\Support\BoundedIntParam;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -51,14 +52,15 @@ final class AdminCommunityOwnersEndpoint
         ]);
 
         // `current_password` is not declared: a password is never sanitized,
-        // it is checked exactly as typed.
+        // it is checked exactly as typed. `user_id` is kept as sent and judged
+        // in appoint(): `absint` would turn -7 into member 7.
         register_rest_route(self::ROUTE_NAMESPACE, '/admin/communities/(?P<id>\d+)/owner', [
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => [$instance, 'appoint'],
             'permission_callback' => [BearerAuth::class, 'requireAdmin'],
             'args'                => [
                 'id'      => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
-                'user_id' => ['type' => 'integer', 'required' => true, 'minimum' => 1, 'sanitize_callback' => 'absint'],
+                'user_id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => [BoundedIntParam::class, 'keepScalar']],
             ],
         ]);
     }
@@ -79,8 +81,8 @@ final class AdminCommunityOwnersEndpoint
         if ($gateError !== null) {
             return $gateError;
         }
-        $userId = (int) $request->get_param('user_id');
-        if ($userId <= 0) {
+        $userId = BoundedIntParam::parse($request->get_param('user_id'), 1, null);
+        if ($userId === null) {
             return self::respond(['error' => 'bcc_invalid_request', 'message' => 'user_id must be a member.', 'data' => ['reason' => 'invalid_value', 'field' => 'user_id', 'rule' => 'format']]);
         }
 

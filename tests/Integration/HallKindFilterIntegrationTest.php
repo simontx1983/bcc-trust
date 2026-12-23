@@ -354,7 +354,7 @@ final class HallKindFilterIntegrationTest extends TestCase
      * ⭐ N+1 and cost: the admin list's reads do not grow with the page, and
      * it reads less than GET /halls for the same page, because it never
      * builds the public cards, chain content counts or membership fields.
-     * The owners are the one thing only the admin list reads (E-59), so their
+     * The owners are the one thing only the admin list reads, so their
      * reads are left out of that comparison.
      * Both lists run once first, so a warm object cache is not mistaken for
      * a saving.

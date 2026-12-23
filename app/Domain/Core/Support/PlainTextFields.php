@@ -53,6 +53,9 @@ final class PlainTextFields
      */
     private const STORED_AS = ['&' => '&amp;amp;', '<' => '&amp;lt;', '>' => '&amp;gt;'];
 
+    /** The same for a percent sign, in a title only: {@see titleToStore()}. */
+    private const STORED_PERCENT = '&amp;#37;';
+
     /** What the cleaning left in articles saved before the coding. */
     private const STORED_BEFORE = ['&amp;' => '&', '&lt;' => '<', '&gt;' => '>'];
 
@@ -60,6 +63,16 @@ final class PlainTextFields
     public static function textToStore(string $typed): string
     {
         return strtr($typed, self::STORED_AS);
+    }
+
+    /**
+     * {@see textToStore()} for a title, which also goes through sanitize_text_field(). That takes out
+     * every `%` with two characters of 0-9 and a-f behind it, so "a 5%fee" became "a 5ee". Only such a
+     * `%` is coded; any other stays as it is.
+     */
+    public static function titleToStore(string $typed): string
+    {
+        return (string) preg_replace('/%(?=[a-f0-9]{2})/i', self::STORED_PERCENT, self::textToStore($typed));
     }
 
     /**
@@ -71,7 +84,7 @@ final class PlainTextFields
      */
     public static function textFromStored(string $stored): string
     {
-        return strtr($stored, array_flip(self::STORED_AS) + self::STORED_BEFORE);
+        return strtr($stored, array_flip(self::STORED_AS) + [self::STORED_PERCENT => '%'] + self::STORED_BEFORE);
     }
 
     /** The text as it was typed: stored entities read back as the characters they stand for. */

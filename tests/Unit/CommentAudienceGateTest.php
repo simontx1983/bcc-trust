@@ -202,6 +202,7 @@ final class CommentAudienceGateTest extends TestCase
     {
         CommentDeleteFakes::$f02Hidden = [self::GROUP_ACT];
         CommentDeleteFakes::$memberships[self::VIEWER][self::GROUP_ID] = 'member';
+        CommentDeleteFakes::$publishedGroups = [self::GROUP_ID];
 
         $result = self::service(true)
             ->listByFeedId('feed_' . self::GROUP_ACT, self::VIEWER, 'oldest', null, 20);

@@ -146,6 +146,9 @@ final class FeedItemReportVisibilityTest extends TestCase
             public bool $failFacts = false;
             public bool $bailFacts = false;
             public int $factsReads = 0;
+            /** @var list<int> every group whose status was read, one entry per read */
+            public array $statusReads = [];
+            public bool $failStatus = false;
 
             public function prepare(string $sql, mixed ...$args): string
             {
@@ -164,6 +167,9 @@ final class FeedItemReportVisibilityTest extends TestCase
             {
                 if (PostGroupFactsWpdb::isFactsRead($sql)) {
                     return $this->factsRead((int) ($this->args[0] ?? 0));
+                }
+                if (str_contains($sql, 'p.post_status = %s AND p.ID IN')) {
+                    return $this->publishedGroupsRead();
                 }
                 $this->last_error = '';
                 $value = $this->resolve($sql);
@@ -219,6 +225,30 @@ final class FeedItemReportVisibilityTest extends TestCase
                     $postId,
                     static fn (int $id, string $key): mixed => $GLOBALS['__bcc_halls_gate_fixture'][$id]['meta'][$key] ?? ''
                 );
+                return count($this->last_result);
+            }
+
+            /** bcc-core's read of which of these groups are published, from the halls fixture. */
+            private function publishedGroupsRead(): int|false
+            {
+                [$type, $status] = $this->args;
+                $ids = array_map(intval(...), array_slice($this->args, 2));
+                array_push($this->statusReads, ...$ids);
+                $this->last_result = [];
+                if ($this->failStatus) {
+                    $this->last_error = 'MySQL server has gone away';
+                    return false;
+                }
+                $this->last_error = '';
+                foreach ($ids as $id) {
+                    $group = $GLOBALS['__bcc_halls_gate_fixture'][$id] ?? null;
+                    if ($group !== null && $group['post_type'] === $type && $group['post_status'] === $status) {
+                        $this->last_result[] = (object) [
+                            'id' => (string) $id, 'post_name' => 'g', 'post_title' => 'G',
+                            'post_type' => $type, 'post_status' => $status,
+                        ];
+                    }
+                }
                 return count($this->last_result);
             }
 
@@ -567,6 +597,119 @@ final class FeedItemReportVisibilityTest extends TestCase
         );
     }
 
+    // ── a community that is not published ───────────────────────────
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function notPublished(): iterable
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        foreach (['unpublish', 'trash', 'private', 'draft'] as $status) {
+            foreach (array_keys(self::PRIVACY) as $privacy) {
+                yield "{$privacy}/{$status}" => [$privacy, $status];
+            }
+        }
+    }
+
+    /**
+     * ⭐ While a community is not published nobody reads its posts: not its
+     * members (the post's author is one of them), not another signed-in
+     * viewer, not a signed-out one. The post's direct link, its comments and
+     * a report all ask this rule; the community's own feed and every write
+     * in it ask the two gates asserted at the end. Published again, each
+     * viewer gets what they had.
+     */
+    #[DataProvider('notPublished')]
+    public function testACommunityThatIsNotPublishedShowsItsPostsToNobody(string $privacy, string $status): void
+    {
+        $this->wpdb()->members[self::VIEWER . ':' . self::GROUP] = 'member';
+        $viewers = ['a member' => self::VIEWER, 'not a member' => 78, 'signed out' => 0];
+
+        foreach (['public_all', 'public_group', 'members_only'] as $visibility) {
+            $this->post(['peepso_group_id' => (string) self::GROUP, '_bcc_post_visibility' => $visibility]);
+
+            $this->group(self::PRIVACY[$privacy], $status);
+            \bcc_test_seed_nonopen_groups([self::GROUP]); // bcc-core lists every group that is not published
+            foreach ($viewers as $who => $viewer) {
+                self::assertFalse($this->gate()->canSee($viewer, $this->activity()), "{$who}, {$visibility}");
+                self::assertFalse($this->gate()->canSeeHydratedItem($viewer, ['external_id' => self::POST]), "{$who}, {$visibility}, direct link");
+            }
+
+            $this->group(self::PRIVACY[$privacy]);
+            \bcc_test_seed_nonopen_groups($privacy === 'open' ? [] : [self::GROUP]);
+            foreach ($viewers as $who => $viewer) {
+                $expected = $viewer === self::VIEWER
+                    || ($privacy !== 'secret' && $visibility === 'public_group')
+                    || ($privacy === 'open' && $visibility === 'public_all')
+                    || ($privacy === 'closed' && $visibility === 'public_all'); // the group's own teaser
+                self::assertSame($expected, $this->gate()->canSee($viewer, $this->activity()), "{$who}, {$visibility}, published again");
+            }
+        }
+
+        $this->group(self::PRIVACY[$privacy], $status);
+        $groups = new GroupsService(new ReputationRepository(), new GroupContextResolver());
+        self::assertSame('not_found', $groups->gateGroupFeed(self::VIEWER, self::GROUP)['kind'], 'its own feed');
+        self::assertNull($groups->resolveGroupAccess(self::VIEWER, self::GROUP), 'joining, posting, commenting, reacting');
+    }
+
+    /**
+     * A post shared with everyone while its community was closed or secret
+     * stays shared whatever privacy the community has later, and is hidden
+     * with every other post of it while the community is not published.
+     */
+    #[DataProvider('notPublished')]
+    public function testAPostSharedWithEveryoneWhileClosedIsHiddenUntilTheCommunityIsPublished(string $privacy, string $status): void
+    {
+        $this->sharedWithEveryoneWhileClosed();
+        $this->wpdb()->members[self::VIEWER . ':' . self::GROUP] = 'member';
+        $nonOpen = $privacy === 'open' ? [] : [self::GROUP];
+
+        foreach ([['publish', $nonOpen, true], [$status, [self::GROUP], false], ['publish', $nonOpen, true]] as [$now, $list, $visible]) {
+            $this->group(self::PRIVACY[$privacy], $now);
+            \bcc_test_seed_nonopen_groups($list);
+            self::forgetPublishedGroups();
+            foreach (['a member' => self::VIEWER, 'not a member' => 78, 'signed out' => 0] as $who => $viewer) {
+                self::assertSame($visible, $this->gate()->canSeeHydratedItem($viewer, ['external_id' => self::POST]), "{$who}, {$now}, direct link");
+                self::assertSame($visible, $this->gate()->canSee($viewer, $this->activity()), "{$who}, {$now}");
+            }
+        }
+    }
+
+    /** A community that no longer exists is not published. */
+    public function testAPostSharedWithEveryoneWhileClosedIsHiddenOnceTheCommunityIsGone(): void
+    {
+        $this->sharedWithEveryoneWhileClosed();
+
+        self::assertFalse($this->gate()->canSeeHydratedItem(0, ['external_id' => self::POST]));
+    }
+
+    /** A status that cannot be read is never taken for "published". */
+    public function testAnUnreadableCommunityStatusHidesThePost(): void
+    {
+        $this->sharedWithEveryoneWhileClosed();
+        $this->group(self::PRIVACY['secret']); // a closed one's own teaser would show it
+        \bcc_test_seed_nonopen_groups([self::GROUP]);
+        $this->wpdb()->failStatus = true;
+
+        self::assertFalse($this->gate()->canSeeHydratedItem(0, ['external_id' => self::POST]));
+
+        $this->wpdb()->failStatus = false;
+        self::assertTrue($this->gate()->canSeeHydratedItem(0, ['external_id' => self::POST]), 'control: a failed read is not remembered');
+    }
+
+    /** Many posts of one community cost one read of its status. */
+    public function testTheCommunitysStatusIsReadOncePerRequest(): void
+    {
+        $this->sharedWithEveryoneWhileClosed();
+        $this->group(self::PRIVACY['closed']);
+        \bcc_test_seed_nonopen_groups([self::GROUP]);
+        $gate = $this->gate();
+
+        for ($i = 0; $i < 3; $i++) {
+            self::assertTrue($gate->canSeeHydratedItem(0, ['external_id' => self::POST]));
+        }
+        self::assertSame([self::GROUP], $this->wpdb()->statusReads);
+    }
+
     /** A post with no group marker is a global-feed post: visible. */
     public function testHydratedNonGroupPostIsVisible(): void
     {
@@ -773,11 +916,12 @@ final class FeedItemReportVisibilityTest extends TestCase
         );
     }
 
-    private function group(int $privacy): void
+    private function group(int $privacy, string $status = 'publish'): void
     {
         $GLOBALS['__bcc_halls_gate_fixture'][self::GROUP] = [
-            'post_type' => 'peepso-group',
-            'meta'      => ['_bcc_group_kind' => '', 'peepso_group_privacy' => (string) $privacy],
+            'post_type'   => 'peepso-group',
+            'post_status' => $status,
+            'meta'        => ['_bcc_group_kind' => '', 'peepso_group_privacy' => (string) $privacy],
         ];
     }
 
@@ -785,6 +929,21 @@ final class FeedItemReportVisibilityTest extends TestCase
     private function post(array $meta): void
     {
         $GLOBALS['__bcc_halls_gate_fixture'][self::POST] = ['post_type' => 'peepso-post', 'meta' => $meta];
+    }
+
+    private function sharedWithEveryoneWhileClosed(): void
+    {
+        $this->post([
+            'peepso_group_id'                 => (string) self::GROUP,
+            '_bcc_post_visibility'            => 'public_all',
+            '_bcc_post_group_privacy_at_post' => '1',
+        ]);
+    }
+
+    /** What the next request starts from: bcc-core remembers a group's status for one request. */
+    private static function forgetPublishedGroups(): void
+    {
+        (new \ReflectionProperty(\BCC\Core\Repositories\PeepSoGroupRepository::class, 'publishedMemo'))->setValue(null, []);
     }
 
     private function activity(string $status = 'publish', string $module = '1'): object

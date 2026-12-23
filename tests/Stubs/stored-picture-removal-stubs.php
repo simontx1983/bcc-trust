@@ -153,6 +153,20 @@ namespace {
             if (preg_match('/logo_attachment_id = (\d+)/', $sql, $m)) {
                 return in_array((int) $m[1], $s['logo_attachments'] ?? [], true) ? '1' : null;
             }
+            if (preg_match("/FROM wp_bcc_disputes WHERE evidence_url LIKE '%(.+?)%' LIMIT 1/", $sql, $m)) {
+                if (!empty($s['fail']['evidence_read'])) {
+                    $this->last_error = 'simulated read failure';
+
+                    return null;
+                }
+                foreach ($s['evidence_urls'] ?? [] as $id => $url) {
+                    if (str_contains($url, $unlike($m[1]))) {
+                        return (string) ($id + 1);
+                    }
+                }
+
+                return null;
+            }
 
             return null;
         }
