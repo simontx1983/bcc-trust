@@ -31,6 +31,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
+use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
@@ -44,10 +45,17 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/**
+ * @phpstan-import-type ActivityRow from PeepSoActivityRepository
+ * @phpstan-import-type PostGroupFacts from PostGroupFactsRepository
+ */
 final class BlogService
 {
     public const DEFAULT_LIMIT = 20;
     public const MAX_LIMIT     = 50;
+
+    /** Reading speed behind `reading_minutes`. */
+    private const WORDS_PER_MINUTE = 200;
 
     public function __construct(
         private readonly HiddenActivityRepository $hiddenRepo,
@@ -134,28 +142,6 @@ final class BlogService
 
         [$cursorTime, $cursorActId] = self::decodeCursor($cursor);
 
-        // §K1 Phase C — moderation-hidden act_ids excluded so a flagged
-        // blog post doesn't surface in its author's tab either.
-        $hidden = $this->hiddenRepo->getAllHiddenIds();
-
-        // ── Group visibility (§D6 group blogs) ───────────────────────
-        //
-        // This read USED to discard $viewerId ("V1: blog rows are public").
-        // Once a blog can be published into a group that stopped being
-        // true: a blog in a secret group would have surfaced on its
-        // author's public profile. The rule is now the group's own —
-        // a viewer sees a group blog exactly when they can see the group.
-        //
-        // The repository needs two things from us, and the pair is
-        // load-bearing (see its docblock):
-        //
-        //   $restricted — groups to exclude, or NULL for "cannot say".
-        //   $gateByGroupAccess — drop the global `public_all` requirement
-        //                        and let group access decide instead.
-        //
-        // Without the second, a members_only group blog is invisible to
-        // EVERYONE including the group's own members, because the global
-        // feed gate admits a group-tagged post only when it is public_all.
         // ⚠⚠ THE VIEWER IS TAKEN FROM THE SESSION, NOT FROM THE ARGUMENT.
         //
         // bcc-core's author-scope proof compares two ids the CALLER hands
@@ -170,7 +156,7 @@ final class BlogService
         //
         // An unauthenticated read yields 0, which is correct: anonymous is
         // a non-member of everything and can never be author-scoped.
-        $sessionViewerId = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+        $sessionViewerId = self::sessionViewerId();
 
         // The argument is kept, and disagreement is reported rather than
         // silently ignored: a caller passing anything other than the
@@ -185,101 +171,14 @@ final class BlogService
             ]);
         }
 
-        if ($sessionViewerId > 0 && $sessionViewerId === $userId) {
-            // The author reading their OWN tab. Every row this query can
-            // return is already their own, so nothing is restricted — and
-            // that stays true after they LEAVE the group: an author does
-            // not lose sight of what they wrote.
-            $restricted    = [];
-            $gateMode      = PeepSoActivityRepository::GROUP_GATE_AUTHOR_SCOPED;
-            $memberGroups  = null;
-        } else {
-            // Anyone else, signed in or anonymous.
-            //
-            // ⚠ NULL means the non-open set could not be PROVEN — a failed
-            // query or a truncated one. An incomplete deny list
-            // under-restricts, which is the leaking direction, so we send
-            // null and the repository keeps its stricter global gate.
-            // NEVER substitute []: that asserts "restricted from nothing"
-            // and would publish every group blog on this profile.
-            $restricted = RestrictedGroups::forViewerOrNull($sessionViewerId);
-            $gateMode   = $restricted === null
-                ? null
-                : PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS;
-            // members_only parity: a member of the post's group reads every
-            // visibility; a non-member of a group they can merely SEE reads
-            // only public_group / public_all.
-            $memberGroups = $restricted === null
-                ? null
-                : RestrictedGroups::memberGroupsForViewer($sessionViewerId);
-        }
-
-        [$friendIds, $enforceF02] = ProfileAccess::postVisibilityArgs($sessionViewerId);
-
-        // F-392: ask for the NUMERIC module the writer stamps on a blog
-        // (204), not the name. The name was bound as a string, which MySQL
-        // casts to 0 against the SMALLINT column, so this tab matched legacy
-        // module-0 rows and never a blog. A string of digits binds correctly
-        // whether or not bcc-core resolves names itself.
-        $blogModule = PeepSoActivityWriter::getNumericId('blog');
-        if ($blogModule === null) {
-            return self::emptyPage();
-        }
-
         // Over-fetch by 1 to detect has_more without a separate count.
         // The group filter is applied in SQL, so the page is filled AFTER
         // exclusion and has_more stays truthful — a PHP-side filter here
         // would hand back short pages reporting has_more:false.
-        $rows = PeepSoActivityRepository::getActivities(
-            [$userId],
-            [(string) $blogModule],
-            $cursorTime,
-            $cursorActId,
-            $limit + 1,
-            null,
-            $hidden === [] ? null : $hidden,
-            null,  // onlyForGroupId — this is the profile tab, not a group feed
-            null,  // excludedGroupIds — INERT in bcc-core, never use it
-            null,  // groupVisibilityIn — group-scoped path only
-            null,  // hashtag
-            null,  // hallFeed
-            null,  // onlyForPageId
-            $restricted,
-            $gateMode,
-            $memberGroups,
-            // The SESSION viewer, so the repository's author-scope proof is
-            // anchored to who is actually signed in.
-            $sessionViewerId,
-            // §F-02 per-post visibility. This tab reads post CONTENT and
-            // does not go through FeedRankingService, so the gate has to
-            // be wired here as well — the blog tab is the surface built
-            // to list an author's long-form posts, which makes it the
-            // worst one to leave ungated.
-            //
-            // ⚠ The viewer is `$sessionViewerId`, NOT the `$viewerId`
-            // argument, for the reason already logged above: a caller's
-            // viewer argument is ignored here on purpose. Using the
-            // argument would let a caller choose whose friend list and
-            // whose own-post exemption the gate applies.
-            //
-            // Stacks with the group gate rather than replacing it: a post
-            // must clear BOTH its group's visibility and its author's
-            // profile level. The two answer different questions.
-            $friendIds,   // viewerFriendIds
-            $enforceF02,  // enforcePostVisibility
-            // F-275: a read that did not run THROWS
-            // ActivityReadFailedException instead of answering [], which
-            // read as "this member has written nothing". UsersEndpoint::blog()
-            // turns it into 503 bcc_unavailable.
-            //
-            // ⚠ POSITIONAL ON PURPOSE, and so are the two above (they used
-            // to be named). A bcc-core that predates the flag ignores an
-            // extra positional argument and keeps the old answer; a named
-            // `throwOnReadFailure:` would be a fatal "unknown named
-            // parameter" on every blog read, and a named argument cannot
-            // be followed by a positional one.
-            true          // throwOnReadFailure
-        );
+        $rows = $this->tabRows($userId, $sessionViewerId, null, $cursorTime, $cursorActId, $limit + 1);
+        if ($rows === null) {
+            return self::emptyPage();
+        }
 
         $hasMore = count($rows) > $limit;
         if ($hasMore) {
@@ -361,6 +260,280 @@ final class BlogService
         ];
     }
 
+    /** Who is signed in, 0 for nobody: the only reader this service trusts. */
+    private static function sessionViewerId(): int
+    {
+        return function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+    }
+
+    /**
+     * The blog tab's own read: $authorId's articles that $readerId may read
+     * there, newest first. NULL when no numeric blog module is registered,
+     * or when $provenGroupsOnly is set and the restricted groups are unknown.
+     *
+     * One read for both askers, so they cannot disagree: the tab
+     * ({@see getUserBlog()}) and the article's own page
+     * ({@see articlePageText()}). The Blogs switch is not in here; each asker
+     * checks it first.
+     *
+     * ⚠ $readerId is the signed-in viewer, or 0 to ask what a signed-out
+     * reader gets. Never an id from a caller.
+     *
+     * @param bool|null $readerIsExempt the admin exemption; null = the
+     *        signed-in user's. FALSE when asking about a signed-out reader,
+     *        or an admin's request would answer as the admin.
+     * @param bool $provenGroupsOnly the tab falls back to the global feed's
+     *        gate when it cannot tell which groups are restricted; TRUE
+     *        refuses instead. That gate admits a closed group's `public_all`
+     *        article, which the article's own page shows as a summary.
+     * @return list<ActivityRow>|null
+     * @throws \BCC\Core\Contracts\ActivityReadFailedException when the read did not run
+     */
+    private function tabRows(
+        int $authorId,
+        int $readerId,
+        ?bool $readerIsExempt,
+        ?string $cursorTime,
+        ?int $cursorActId,
+        int $limit,
+        bool $provenGroupsOnly = false
+    ): ?array {
+        // §K1 Phase C — moderation-hidden act_ids excluded so a flagged
+        // blog post doesn't surface in its author's tab either.
+        $hidden = $this->hiddenRepo->getAllHiddenIds();
+
+        // ── Group visibility (§D6 group blogs) ───────────────────────
+        //
+        // This read USED to discard $viewerId ("V1: blog rows are public").
+        // Once a blog can be published into a group that stopped being
+        // true: a blog in a secret group would have surfaced on its
+        // author's public profile. The rule is now the group's own —
+        // a viewer sees a group blog exactly when they can see the group.
+        //
+        // The repository needs two things from us, and the pair is
+        // load-bearing (see its docblock):
+        //
+        //   $restricted — groups to exclude, or NULL for "cannot say".
+        //   $gateByGroupAccess — drop the global `public_all` requirement
+        //                        and let group access decide instead.
+        //
+        // Without the second, a members_only group blog is invisible to
+        // EVERYONE including the group's own members, because the global
+        // feed gate admits a group-tagged post only when it is public_all.
+        if ($readerId > 0 && $readerId === $authorId) {
+            // The author reading their OWN tab. Every row this query can
+            // return is already their own, so nothing is restricted — and
+            // that stays true after they LEAVE the group: an author does
+            // not lose sight of what they wrote.
+            $restricted    = [];
+            $gateMode      = PeepSoActivityRepository::GROUP_GATE_AUTHOR_SCOPED;
+            $memberGroups  = null;
+        } else {
+            // Anyone else, signed in or anonymous.
+            //
+            // ⚠ NULL means the non-open set could not be PROVEN — a failed
+            // query or a truncated one. An incomplete deny list
+            // under-restricts, which is the leaking direction, so we send
+            // null and the repository keeps its stricter global gate.
+            // NEVER substitute []: that asserts "restricted from nothing"
+            // and would publish every group blog on this profile.
+            $restricted = RestrictedGroups::forViewerOrNull($readerId);
+            if ($restricted === null && $provenGroupsOnly) {
+                return null;
+            }
+            $gateMode   = $restricted === null
+                ? null
+                : PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS;
+            // members_only parity: a member of the post's group reads every
+            // visibility; a non-member of a group they can merely SEE reads
+            // only public_group / public_all.
+            $memberGroups = $restricted === null
+                ? null
+                : RestrictedGroups::memberGroupsForViewer($readerId);
+        }
+
+        [$friendIds, $enforceF02] = ProfileAccess::postVisibilityArgs($readerId, $readerIsExempt);
+
+        // F-392: ask for the NUMERIC module the writer stamps on a blog
+        // (204), not the name. The name was bound as a string, which MySQL
+        // casts to 0 against the SMALLINT column, so this tab matched legacy
+        // module-0 rows and never a blog. A string of digits binds correctly
+        // whether or not bcc-core resolves names itself.
+        $blogModule = PeepSoActivityWriter::getNumericId('blog');
+        if ($blogModule === null) {
+            return null;
+        }
+
+        return PeepSoActivityRepository::getActivities(
+            [$authorId],
+            [(string) $blogModule],
+            $cursorTime,
+            $cursorActId,
+            $limit,
+            null,
+            $hidden === [] ? null : $hidden,
+            null,  // onlyForGroupId — this is the profile tab, not a group feed
+            null,  // excludedGroupIds — INERT in bcc-core, never use it
+            null,  // groupVisibilityIn — group-scoped path only
+            null,  // hashtag
+            null,  // hallFeed
+            null,  // onlyForPageId
+            $restricted,
+            $gateMode,
+            $memberGroups,
+            // Never a caller-supplied viewer: the repository's author-scope
+            // proof is anchored to who is actually signed in.
+            $readerId,
+            // §F-02 per-post visibility. This tab reads post CONTENT and
+            // does not go through FeedRankingService, so the gate has to
+            // be wired here as well — the blog tab is the surface built
+            // to list an author's long-form posts, which makes it the
+            // worst one to leave ungated.
+            //
+            // ⚠ The viewer is `$readerId`, never getUserBlog()'s
+            // `$viewerId` argument: using that would let a caller choose
+            // whose friend list and whose own-post exemption the gate
+            // applies.
+            //
+            // Stacks with the group gate rather than replacing it: a post
+            // must clear BOTH its group's visibility and its author's
+            // profile level. The two answer different questions.
+            $friendIds,   // viewerFriendIds
+            $enforceF02,  // enforcePostVisibility
+            // F-275: a read that did not run THROWS
+            // ActivityReadFailedException instead of answering [], which
+            // read as "this member has written nothing". UsersEndpoint::blog()
+            // turns it into 503 bcc_unavailable.
+            //
+            // ⚠ POSITIONAL ON PURPOSE, and so are the two above (they used
+            // to be named). A bcc-core that predates the flag ignores an
+            // extra positional argument and keeps the old answer; a named
+            // `throwOnReadFailure:` would be a fatal "unknown named
+            // parameter" on every blog read, and a named argument cannot
+            // be followed by a positional one.
+            true          // throwOnReadFailure
+        );
+    }
+
+    /**
+     * What the article's OWN page (`GET /feed/{id}` and its short address)
+     * adds to the summary every feed carries: the full text, when the
+     * signed-in reader may have it, and whether a signed-out reader may.
+     *
+     * ⚠ Call it only for a post the page's own visibility check has already
+     * let this reader open. That check alone decides hidden, blocked and
+     * suspended; this only decides summary or full text.
+     *
+     * The reader comes from the session. `full_text` is '' and `updated_at`
+     * null when this reader gets the summary.
+     *
+     * @return array{full_text: string, updated_at: ?string, open_to_everyone: bool}|null
+     *         null = the article's group tags could not be read: refuse the
+     *         page, as if it were missing
+     * @throws \BCC\Core\Contracts\ActivityReadFailedException when the tab's read did not run
+     */
+    public function articlePageText(int $postId, int $actId, string $postedAt): ?array
+    {
+        $post  = $postId > 0 ? get_post($postId) : null;
+        $facts = PostGroupFactsRepository::forPost($postId);
+        if (!$post instanceof \WP_Post || $facts === null) {
+            return null;
+        }
+
+        $authorId = (int) $post->post_author;
+        $viewerId = self::sessionViewerId();
+
+        // Everyone's answer first: what a signed-out reader gets, a signed-in
+        // one gets by signing out.
+        $openToEveryone = $this->mayReadInFull($facts, $authorId, 0, false, $actId, $postedAt);
+        $full           = $openToEveryone
+            || ($viewerId > 0 && $this->mayReadInFull($facts, $authorId, $viewerId, null, $actId, $postedAt));
+
+        return [
+            'full_text'        => $full ? (string) $post->post_content : '',
+            'updated_at'       => $full ? self::isoUtc((string) $post->post_modified_gmt) : null,
+            'open_to_everyone' => $openToEveryone,
+        ];
+    }
+
+    /**
+     * May $readerId have the whole article, or only its summary?
+     *
+     * Blogs switched off on the author's profile: the summary, before
+     * anything else (the author and exempt admins excepted, as on the tab).
+     * Otherwise the whole text when ONE of these holds:
+     *
+     *   (a) the article is in no group at all;
+     *   (b) the reader is an active member of EVERY group it is tagged to,
+     *       so a second tag can only narrow who reads it. A group that is
+     *       missing, archived or secret to them counts as "not a member";
+     *   (c) the author's blog tab lists it for this reader, asked through
+     *       the tab's own read. In practice this helps in open groups only.
+     *
+     * @phpstan-param PostGroupFacts $facts
+     */
+    private function mayReadInFull(
+        array $facts,
+        int $authorId,
+        int $readerId,
+        ?bool $readerIsExempt,
+        int $actId,
+        string $postedAt
+    ): bool {
+        if ($authorId <= 0 || ProfileSectionVisibility::hides(
+            ProfileSectionVisibility::SECTION_BLOGS,
+            $authorId,
+            $readerId
+        )) {
+            return false;
+        }
+
+        if ($facts['group_raw'] === '' && $facts['group_ids'] === []) {
+            return true;
+        }
+
+        return self::isMemberOfEvery($facts['group_ids'], $readerId)
+            || $this->tabLists($authorId, $readerId, $readerIsExempt, $actId, $postedAt);
+    }
+
+    /**
+     * Active member of all of them. False for an empty list: a tag that
+     * names no usable group is not a group the reader belongs to.
+     *
+     * @param list<int> $groupIds
+     */
+    private static function isMemberOfEvery(array $groupIds, int $readerId): bool
+    {
+        if ($readerId <= 0 || $groupIds === []) {
+            return false;
+        }
+
+        $groups = Plugin::instance()->groupsService();
+        foreach ($groupIds as $groupId) {
+            $gate = $groups->gateGroupFeed($readerId, $groupId);
+            if ($gate['kind'] !== 'allowed' || $gate['public_only']) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** Does the author's blog tab list this one article for $readerId? */
+    private function tabLists(int $authorId, int $readerId, ?bool $readerIsExempt, int $actId, string $postedAt): bool
+    {
+        $ts = strtotime($postedAt);
+        if ($actId <= 0 || $ts === false) {
+            return false;
+        }
+
+        // The tab's keyset starts strictly below the cursor, so one id above
+        // makes this article the first row, if the tab has it at all.
+        $rows = $this->tabRows($authorId, $readerId, $readerIsExempt, gmdate('Y-m-d H:i:s', $ts), $actId + 1, 1, true);
+
+        return $rows !== null && $rows !== [] && (int) $rows[0]->act_id === $actId;
+    }
+
     /**
      * Per-row body hydrator — full_text included (blog-tab context, vs.
      * the Floor context which omits it; see ActivityFeedService::resolveBody).
@@ -392,7 +565,8 @@ final class BlogService
      *   disclosure: ?array{tickers: list<string>, note: string},
      *   cover_image_url: ?string,
      *   cover_image_id: ?int,
-     *   sources: list<string>
+     *   sources: list<string>,
+     *   reading_minutes: int
      * }
      */
     private function hydrateBlogBody(object $row): array
@@ -429,7 +603,8 @@ final class BlogService
      *   disclosure: ?array{tickers: list<string>, note: string},
      *   cover_image_url: ?string,
      *   cover_image_id: ?int,
-     *   sources: list<string>
+     *   sources: list<string>,
+     *   reading_minutes: int
      * }
      */
     public function hydrateForPostId(int $postId, bool $includeFullText): array
@@ -578,7 +753,8 @@ final class BlogService
      *   disclosure: ?array{tickers: list<string>, note: string},
      *   cover_image_url: ?string,
      *   cover_image_id: ?int,
-     *   sources: list<string>
+     *   sources: list<string>,
+     *   reading_minutes: int
      * }
      */
     private function loadBodyFromPost(\WP_Post $post): array
@@ -708,7 +884,23 @@ final class BlogService
             'cover_image_url' => $coverImageUrl,
             'cover_image_id'  => $coverImageId,
             'sources'         => $sources,
+            'reading_minutes' => self::readingMinutes((string) $post->post_content),
         ];
+    }
+
+    /**
+     * Whole minutes to read an article, at least 1; 0 when there is nothing
+     * to read. Pictures and link addresses are not words.
+     */
+    private static function readingMinutes(string $markdown): int
+    {
+        // ![alt](address) goes; [text](address) keeps its text. Every pattern
+        // stops at the next opening bracket, so odd input stays cheap: this
+        // runs for each article in a feed page.
+        $text  = preg_replace(['/!\[[^\[\]]*+\]\([^()]*+\)/', '/\]\([^()]*+\)/'], ' ', $markdown) ?? $markdown;
+        $words = preg_match_all('/[\p{L}\p{N}]\S*+/u', $text);
+
+        return (int) ceil((int) $words / self::WORDS_PER_MINUTE);
     }
 
     /**
@@ -729,7 +921,8 @@ final class BlogService
      *   disclosure: null,
      *   cover_image_url: null,
      *   cover_image_id: null,
-     *   sources: list<string>
+     *   sources: list<string>,
+     *   reading_minutes: int
      * }
      */
     private static function emptyBody(int $postId): array
@@ -746,6 +939,7 @@ final class BlogService
             'cover_image_url' => null,
             'cover_image_id'  => null,
             'sources'         => [],
+            'reading_minutes' => 0,
         ];
     }
 
@@ -923,12 +1117,20 @@ final class BlogService
         return [gmdate('Y-m-d H:i:s', $ts), (int) $data['id']];
     }
 
+    /** A stored GMT datetime as ISO UTC; null when there is none. */
+    private static function isoUtc(string $mysqlDatetime): ?string
+    {
+        if ($mysqlDatetime === '' || str_starts_with($mysqlDatetime, '0000-')) {
+            return null;
+        }
+        $ts = strtotime($mysqlDatetime . ' UTC');
+
+        return $ts === false ? null : gmdate('Y-m-d\TH:i:s\Z', $ts);
+    }
+
     private static function encodeCursor(string $mysqlDatetime, int $actId): string
     {
-        $ts  = strtotime($mysqlDatetime . ' UTC');
-        $iso = $ts !== false ? gmdate('Y-m-d\TH:i:s\Z', $ts) : '';
-
-        $payload = json_encode(['t' => $iso, 'id' => $actId], JSON_UNESCAPED_SLASHES);
+        $payload = json_encode(['t' => self::isoUtc($mysqlDatetime) ?? '', 'id' => $actId], JSON_UNESCAPED_SLASHES);
         return rtrim(strtr(base64_encode((string) $payload), '+/', '-_'), '=');
     }
 

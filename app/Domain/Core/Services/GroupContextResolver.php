@@ -13,6 +13,8 @@
  *     unknown, or duplicate kind rows that disagree, gives NO context
  *     (null), which every consumer already treats as "no such group".
  *
+ * A group that is not published gives no context either, whatever its kind.
+ *
  * Domain isolation: the resolver reads only post meta on the group
  * post itself. It never reaches into Onchain repositories. The
  * `_bcc_gate_collection_id` meta key is the FK for sourceId when
@@ -82,6 +84,19 @@ final class GroupContextResolver {
             return $this->cache[$groupId] = null;
         }
 
+        // A community that is not published has no context, exactly like a
+        // missing group, whatever its kind (owner decision, 2026-12-22;
+        // archived Halls, topic Halls 3b, are one case of it). So every door
+        // that reaches a group by id answers 404 for it: its feed and
+        // members, a post's direct link, join, leave, posting, commenting
+        // and reacting. bcc-core's deny list keeps its posts out of every
+        // feed. Nothing is deleted: publishing it again brings all of it
+        // back. Any status but `publish` counts (PeepSo's bulk action writes
+        // `unpublish`), so this is never a list of known statuses.
+        if ($post->post_status !== self::PUBLISHED) {
+            return $this->cache[$groupId] = null;
+        }
+
         // F-463: kind and weighting through ProbesReads. Unknown → no context.
         $meta = array_key_exists($groupId, $this->groupMeta)
             ? $this->groupMeta[$groupId]
@@ -90,18 +105,6 @@ final class GroupContextResolver {
             return $this->cache[$groupId] = null;
         }
         $type = $this->resolveType($meta['kind']);
-
-        // Topic Halls 3b (F-597): an archived Hall is unpublished, and an
-        // unpublished Hall has no context, exactly like a missing group. So
-        // every door that reaches a group by id answers 404 for it, with no
-        // way to tell it exists: its feed and members, join (the Hall join
-        // door, invites, join requests), leave, posting, commenting and
-        // reacting. Halls only (main agent, 2026-12-02); other groups keep
-        // today's behaviour. bcc-core's deny list keeps its posts out of
-        // every feed.
-        if ($type === GroupType::Hall && $post->post_status !== self::PUBLISHED) {
-            return $this->cache[$groupId] = null;
-        }
 
         [$sourceKind, $sourceId] = $this->resolveSource($groupId, $type);
         $verification = $this->resolveVerification($type);

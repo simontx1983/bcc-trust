@@ -7,9 +7,15 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PhotoRepository;
+use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\REST\UserAlbumPhotosEndpoint;
 use BCC\Trust\Core\REST\UserAlbumsEndpoint;
+use BCC\Trust\Core\Services\FeedItemReportVisibility;
+use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Core\Services\GroupsService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PeepSoAlbumAccess;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -52,6 +58,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
     private const BLOCKER    = 5306; // blocks the author
     private const BLOCKED    = 5307; // the author blocks them
     private const ADMIN      = 5308;
+    private const BANNED_ONLY = 5309; // a banned row in every group, no other
     private const ANONYMOUS  = 0;
 
     private const G_OPEN   = 95301;
@@ -97,6 +104,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
             $this->joinGroup(self::MEMBER, $g, 'member');
             $this->joinGroup(self::BANNED, $g, 'member');
             $this->joinGroup(self::BANNED, $g, 'banned');
+            $this->joinGroup(self::BANNED_ONLY, $g, 'banned');
         }
 
         $this->insert('peepso_photos_album', [
@@ -169,8 +177,11 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
                 'closedMembers', 'closedGroup', 'closedNoMarker', 'closedSharedWhenOpen',
                 'secretMembers', 'secretGroup',
             ]],
-            // The ranked membership (F-354): the ban wins, so the groups are closed to them.
-            'banned beside a member row'    => [self::BANNED, array_values(array_diff($signedIn, ['openGroup']))],
+            // The ranked membership (F-354): the ban wins, so both are no member. What
+            // is left is every non-member's: the public_group photo of the OPEN group,
+            // and nothing that needs membership of the closed or the secret one.
+            'banned, no other row'          => [self::BANNED_ONLY, $signedIn],
+            'banned beside a member row'    => [self::BANNED, $signedIn],
             'a viewer who blocks the owner' => [self::BLOCKER, []],
             'a viewer the owner blocks'     => [self::BLOCKED, []],
             // §F-02's exemption, and only that: a group they are not in stays the group's.
@@ -219,6 +230,75 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
                 "viewer {$viewer}"
             );
         }
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notPublished(): array
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        return ['unpublish' => ['unpublish'], 'trash' => ['trash'], 'private' => ['private'], 'draft' => ['draft']];
+    }
+
+    /**
+     * ⭐ While the groups are not published, their photos are in the album for
+     * the owner alone, their posts leave the owner's Activity tab, and no
+     * viewer opens one by its link, the author included. The one that stays
+     * was shared with everyone while its group was closed. Published again,
+     * everyone has exactly what they had. bcc-core's own status listener
+     * drops the list cached before each change.
+     */
+    #[DataProvider('notPublished')]
+    public function testPhotosOfGroupsThatAreNotPublishedAreShownOnlyToTheirOwner(string $status): void
+    {
+        $this->photoPost('openShared', self::G_OPEN, 'public_all', privacyAtPost: '0');
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->joinGroup(self::AUTHOR, $g, 'member_owner');
+        }
+        $names   = ['openShared', 'openGroup', 'openMembers', 'closedShared', 'closedGroup', 'closedMembers', 'closedSharedWhenOpen', 'secretGroup', 'secretMembers'];
+        $viewers = [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::ANONYMOUS];
+        $seen    = function () use ($viewers, $names): array {
+            $out = [];
+            foreach ($viewers as $viewer) {
+                $this->actAs($viewer);
+                $out[$viewer] = [
+                    'album'  => $this->photoNames(),
+                    'count'  => $this->album()['photo_count'],
+                    'wall'   => $this->wallNames($viewer),
+                    'direct' => $this->directlyVisible($viewer, $names),
+                ];
+            }
+
+            return $out;
+        };
+
+        $before = $seen();
+        self::assertContains('openShared', $before[self::ANONYMOUS]['album'], 'control');
+        self::assertContains('openShared', $before[self::ANONYMOUS]['wall'], 'control');
+        self::assertSame($names, $before[self::MEMBER]['direct'], 'control: a member opens them all');
+        self::assertSame($names, $before[self::AUTHOR]['direct'], 'control: so does their author');
+
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->setGroupStatus($g, $status);
+        }
+        $offline = $seen();
+
+        self::assertSame($before[self::AUTHOR]['album'], $offline[self::AUTHOR]['album'], 'the owner keeps their own album');
+        self::assertSame($before[self::AUTHOR]['count'], $offline[self::AUTHOR]['count']);
+        self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared'], $offline[self::ANONYMOUS]['album']);
+        foreach ([self::OUTSIDER, self::MEMBER] as $viewer) {
+            self::assertEqualsCanonicalizing(['noPost', 'everyone', 'closedShared', 'members'], $offline[$viewer]['album'], "viewer {$viewer}");
+            self::assertSame(4, $offline[$viewer]['count'], "viewer {$viewer}");
+        }
+        foreach ($viewers as $viewer) {
+            self::assertSame(['closedShared'], array_values(array_intersect($names, $offline[$viewer]['wall'])), "viewer {$viewer}, Activity tab");
+            self::assertSame(['closedShared'], $offline[$viewer]['direct'], "viewer {$viewer}, direct link");
+        }
+
+        foreach ([self::G_OPEN, self::G_CLOSED, self::G_SECRET] as $g) {
+            $this->setGroupStatus($g, 'publish');
+        }
+
+        self::assertSame($before, $seen(), 'published again');
     }
 
     /** Membership is read now, not as it was when the photo was posted. */
@@ -369,7 +449,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
             'the feed read'          => [self::FEED_READ],
             'the exact block read'   => ['/WHERE \(blk_user_id = \d+ AND blk_blocked_id IN/'],
             'the ranked memberships' => ['/GROUP BY gm\.gm_group_id/'],
-            'the plain memberships'  => ['/WHERE gm_user_id     = \d+\s+AND gm_user_status LIKE .*\s+ORDER BY gm_joined/'],
+            'the ranked statuses'    => ['/SELECT gm_group_id, gm_user_status\s+FROM/'],
             'the non-open groups'    => ['/peepso_group_privacy/'],
             'the photo rows'         => ['/FROM wp_peepso_photos\s+WHERE .*pho_post_id IN/s'],
         ];
@@ -387,9 +467,6 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
 
         foreach (['photos' => $this->photosResponse(...), 'albums' => $this->albumsResponse(...)] as $route => $call) {
             foreach (['failQueriesMatching' => 'injectedFailures', 'failSilentlyMatching' => 'silentFailures'] as $mode => $hits) {
-                if ($mode === 'failSilentlyMatching' && str_contains($statement, 'gm_joined')) {
-                    continue; // read with get_col(), which the harness fails only with a driver error
-                }
                 $wpdb->clearFaultInjection();
                 $wpdb->{$mode} = $statement;
                 $GLOBALS['__bcc_test_object_cache'] = [];
@@ -483,6 +560,51 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         self::assertCount(1, $items, 'fixture: one album');
 
         return $items[0];
+    }
+
+    /** @return list<string> the fixture posts on the owner's Activity tab, as $viewer sees it */
+    private function wallNames(int $viewer): array
+    {
+        $names = array_flip($this->post);
+        $items = Plugin::instance()->feedRankingService()->getActivityForAuthor(self::AUTHOR, $viewer, null, 50)['items'];
+
+        return array_values(array_map(static fn (array $item): string => $names[(int) $item['external_id']] ?? 'unnamed', $items));
+    }
+
+    /**
+     * Which of these posts $viewer may open by link. A new resolver each
+     * time: it remembers a group for one request, and each call is one.
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private function directlyVisible(int $viewer, array $names): array
+    {
+        $rule = new FeedItemReportVisibility(
+            new GroupsService(new ReputationRepository(), new GroupContextResolver()),
+            new HiddenActivityRepository(),
+            null,
+            new CommentRepository()
+        );
+
+        return array_values(array_filter(
+            $names,
+            fn (string $name): bool => $rule->canSeeHydratedItem($viewer, ['external_id' => $this->post[$name]])
+        ));
+    }
+
+    /**
+     * The status write, then what WordPress runs on it: bcc-core's listener.
+     * The reads after it are a new request: the plugin's group resolver
+     * remembers a group for one request, so it starts empty again.
+     */
+    private function setGroupStatus(int $groupId, string $status): void
+    {
+        global $wpdb;
+        $old = (string) get_post($groupId)?->post_status;
+        $this->statement($wpdb->prepare("UPDATE {$wpdb->posts} SET post_status = %s WHERE ID = %d", $status, $groupId));
+        PeepSoGroupRepository::bustOnGroupStatusChange($status, $old, get_post($groupId));
+        (new \ReflectionProperty(Plugin::class, 'instance'))->setValue(null, null);
     }
 
     private function queriesOf(callable $call): int
@@ -627,7 +749,7 @@ final class AlbumPhotoAudienceIntegrationTest extends TestCase
         $this->hiddenActIds = [];
 
         $groups = implode(',', [self::G_OPEN, self::G_CLOSED, self::G_SECRET]);
-        $users  = implode(',', [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::BANNED, self::FORMER, self::BLOCKER, self::BLOCKED, self::ADMIN]);
+        $users  = implode(',', [self::AUTHOR, self::MEMBER, self::OUTSIDER, self::BANNED, self::FORMER, self::BLOCKER, self::BLOCKED, self::ADMIN, self::BANNED_ONLY]);
         $p      = $wpdb->prefix;
         $posts  = "SELECT ID FROM {$wpdb->posts} WHERE post_author = " . self::AUTHOR . " OR ID IN ({$groups})";
         foreach ([
