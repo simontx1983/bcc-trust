@@ -2264,6 +2264,8 @@ final class NotificationDispatcher
                 return;
             }
             // As typed, and before the cut, which would otherwise split a stored code.
+            // ⚠ PeepSo's own mail would show this notice as HTML. That mail is off
+            // (PeepSoMailSilence); don't switch it back on without looking at this.
             $title = trim(\BCC\Trust\Core\Support\PlainTextFields::textFromStored((string) $post->post_title));
             $name  = $title !== '' ? mb_strimwidth($title, 0, 80, '…', 'UTF-8') : '';
             $this->dispatch(
