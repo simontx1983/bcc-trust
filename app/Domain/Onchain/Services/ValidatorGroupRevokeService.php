@@ -87,10 +87,10 @@ final class ValidatorGroupRevokeService
      */
     public const RUN_SECONDS = 20;
 
-    /** Cut off this many times in a row, a member is passed over for one rotation. */
+    /** Cut off this many times in a row at the same place, that place is passed over for one rotation. */
     private const CUT_OFF_LIMIT = 2;
 
-    /** Cut-off members remembered at once; the oldest go first. */
+    /** Places remembered at once; the oldest go first. */
     private const CUT_OFF_MAX = 20;
 
     /** Option storing the rotation cursor across ticks (own cursor —
@@ -113,13 +113,12 @@ final class ValidatorGroupRevokeService
     public const SWEEP_LOCK = 'bcc_validator_group_revoke_sweep';
 
     /**
-     * Members whose check never came to an end, "group:user" => how many times
-     * in a row. A member with very many wallets can outlast every tick, and
-     * each rotation would lose the rest of one tick to them.
+     * Where a tick was cut off, "group:user" => how many times in a row. Cut
+     * off twice in a row at the same place, the check passes over that place
+     * for one rotation, so the rest of the community is still checked.
      *
-     * ⚠ This only ever leads to passing somebody over. It is no verdict: who is
-     * passed over stays a member, and a removal still needs a check that came
-     * to its end in the same tick. They are tried again a rotation later.
+     * ⚠ It never removes anybody. A removal needs a check that came to its end
+     * in the same tick.
      *
      * @var array<string, int>
      */
@@ -141,7 +140,7 @@ final class ValidatorGroupRevokeService
      * primitive itself is missing it also does nothing (fail closed: an
      * unserialized sweep is the bug) and logs an error.
      *
-     * `skipped_cut_off` counts members passed over ({@see $cutOff}).
+     * `skipped_cut_off` counts places passed over ({@see $cutOff}).
      *
      * `stopped_early` says the tick ended on its member budget or its time
      * with members left to check.
@@ -312,7 +311,7 @@ final class ValidatorGroupRevokeService
 
                 $key = $groupId . ':' . $userId;
                 if (($this->cutOff[$key] ?? 0) >= self::CUT_OFF_LIMIT) {
-                    // One less, so the next rotation tries them again.
+                    // One less, so the next rotation checks here again.
                     $this->cutOff[$key] = self::CUT_OFF_LIMIT - 1;
                     $stats['skipped_cut_off']++;
                     $offset++;
@@ -491,8 +490,8 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * The remembered members, and the one the last tick was busy with if it
-     * never got further: 'checking' is written with their place, and every
+     * The remembered places, and the one where the last tick was cut off, if
+     * it was: 'checking' is written with their place, and every
      * later write, the one at the end of a tick included, leaves it out.
      *
      * Whoever left, or whose community is no longer a delegator community, is

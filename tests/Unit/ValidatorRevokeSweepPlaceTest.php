@@ -247,7 +247,7 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         self::assertSame([['validator_group_revoked', 12, 'reverification_ineligible']], $GLOBALS['__bcc_vsweep']['audit']);
     }
 
-    // ── a member whose check never comes to an end ─────────────────────
+    // ── a tick cut off at the same place again ─────────────────────────
 
     /** Sweeps until one starts at the top of the first community again. */
     private function finishRotation(): void
@@ -306,7 +306,7 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         return ['the first' => [11], 'in the middle' => [13], 'the last' => [15]];
     }
 
-    /** Whoever never gets through is still tried every other rotation. */
+    /** The same place is checked again every other rotation. */
     public function testPassedOverOnceTheNextCutOffPassesThemOverAgain(): void
     {
         self::group(self::GROUP, [11, 12, 13]);
