@@ -38,7 +38,9 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\ValueObjects\BlogCategory;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -570,25 +572,29 @@ final class PostsEndpoint
             // Architecture A) — the self-page scheme stays a backend
             // detail and the rest of createReview's security pipeline is
             // identical. ensureSelfPage is lazy + idempotent.
-            $grade = (string) ($request->get_param('grade') ?? '');
-            if ((string) $request->get_param('target_kind') === 'user_profile') {
-                $targetUserId = (int) $request->get_param('target_user_id');
-                // Reject a missing/unknown member BEFORE provisioning a
-                // self-page, so a bogus target_user_id can't seed neutral
-                // score rows for non-existent users (the eligibility gate
-                // would refuse the vote anyway, but don't write first).
-                if ($targetUserId <= 0 || get_userdata($targetUserId) === false) {
-                    $result = ['error' => 'bcc_invalid_request', 'message' => 'A valid member is required.'];
-                } else {
-                    $targetPageId = Plugin::instance()->memberSelfPageService()->ensureSelfPage($targetUserId);
-                    $result = $targetPageId > 0
-                        ? $service->createReview($viewerId, $targetPageId, $grade, $content)
-                        : ['error' => 'bcc_unavailable', 'message' => 'This member cannot be reviewed yet.'];
-                }
+            $grade        = (string) ($request->get_param('grade') ?? '');
+            $byMember     = (string) $request->get_param('target_kind') === 'user_profile';
+            $targetPageId = (int) $request->get_param('target_page_id');
+            // A member's self-page id names that member just as
+            // target_user_id does, so both are asked the same question.
+            $targetUserId = $byMember
+                ? (int) $request->get_param('target_user_id')
+                : MemberSelfPageService::ownerOfSelfPage($targetPageId);
+
+            if ($byMember && $targetUserId <= 0) {
+                $result = ['error' => 'bcc_invalid_request', 'message' => 'A valid member is required.'];
             } else {
-                $targetPageId = (int) $request->get_param('target_page_id');
-                $result       = $service->createReview($viewerId, $targetPageId, $grade, $content);
+                // BEFORE provisioning a self-page, so a refused or unknown
+                // target_user_id can't seed neutral score rows.
+                $result = $targetUserId > 0 ? self::memberReviewRefusal($viewerId, $targetUserId) : null;
             }
+            if ($result === null && $byMember) {
+                $targetPageId = Plugin::instance()->memberSelfPageService()->ensureSelfPage($targetUserId);
+                if ($targetPageId <= 0) {
+                    $result = ['error' => 'bcc_unavailable', 'message' => 'This member cannot be reviewed yet.'];
+                }
+            }
+            $result ??= $service->createReview($viewerId, $targetPageId, $grade, $content);
         } elseif ($kind === 'blog') {
             // §D6 — `content` carries the full_text; `excerpt` is the
             // Floor-context teaser. Service enforces length bounds.
@@ -756,6 +762,32 @@ final class PostsEndpoint
     }
 
     /**
+     * Why this viewer may not review this member, or null when they may.
+     *
+     * The rule and the two answers are a vouch's (MemberTargetAccess): a
+     * member they may not review answers exactly as one who does not exist
+     * (404), and an unreadable block table is a retryable 503.
+     *
+     * VoteEligibilityChecker asks the same question on every vote, whoever
+     * calls it; it is asked here first for the answer's status, and so that
+     * nothing is written for a refused target.
+     *
+     * @return array{error: string, message: string}|null
+     */
+    private static function memberReviewRefusal(int $viewerId, int $memberId): ?array
+    {
+        $access = get_userdata($memberId) === false
+            ? MemberTargetAccess::NOT_FOUND
+            : MemberTargetAccess::check($viewerId, $memberId);
+
+        return match ($access) {
+            MemberTargetAccess::OPEN        => null,
+            MemberTargetAccess::UNAVAILABLE => ['error' => 'bcc_unavailable', 'message' => MemberTargetAccess::UNAVAILABLE_MESSAGE],
+            MemberTargetAccess::NOT_FOUND   => ['error' => 'bcc_not_found', 'message' => MemberTargetAccess::NOT_FOUND_MESSAGE],
+        };
+    }
+
+    /**
      * Multipart handler for /bcc/v1/posts/photo.
      *
      * Accepts a single file under the `photo` field + an optional
@@ -907,6 +939,14 @@ final class PostsEndpoint
         $viewerId = get_current_user_id();
         if ($viewerId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
+        }
+        // Per account and before any work. The minute comes first, so a
+        // refused burst does not spend the hour.
+        if (!\BCC\Core\Security\Throttle::allow('blog_edit', BCC_TRUST_RATE_LIMIT_BLOG_EDIT, BCC_TRUST_RATE_WINDOW_BLOG_EDIT, 'blog_edit:' . $viewerId)) {
+            return ApiResponse::error('bcc_rate_limited', 'You are saving very often. Please try again in a moment.', 429);
+        }
+        if (!\BCC\Core\Security\Throttle::allow('blog_edit_hourly', BCC_TRUST_RATE_LIMIT_BLOG_EDIT_HOURLY, BCC_TRUST_RATE_WINDOW_BLOG_EDIT_HOURLY, 'blog_edit_hourly:' . $viewerId)) {
+            return ApiResponse::error('bcc_rate_limited', 'You have saved very often in the last hour. Please try again later.', 429);
         }
 
         $postId = (int) $request->get_param('id');

@@ -43,7 +43,7 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
 
     private const PUBLIC_AUTHOR  = 968101;
     private const PRIVATE_AUTHOR = 968102;
-    private const SECRET_GROUP   = 968900;
+    private const GROUP          = 968900; // and the two ids after it
 
     private const HIDDEN = 'f168hiddenonly';
     private const MIXED  = 'f168mixedtag';
@@ -74,9 +74,14 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
         $this->seedTag(self::MIXED, 900002);
         $this->seedTag(self::PLAIN, 900001);
 
+        // Published and open, so what hides a post below is its own marker.
+        foreach ([self::GROUP, self::GROUP + 1, self::GROUP + 2] as $groupId) {
+            $this->seedGroup('0', $groupId);
+        }
+
         // HIDDEN: every post hidden from an anonymous viewer, one way each.
-        $this->post('#' . self::HIDDEN . ' in a secret group', group: self::SECRET_GROUP, visibility: 'members_only');
-        $this->post('#' . self::HIDDEN . ' group post, no visibility meta', group: self::SECRET_GROUP);
+        $this->post('#' . self::HIDDEN . ' for the members of a group', group: self::GROUP, visibility: 'members_only');
+        $this->post('#' . self::HIDDEN . ' group post, no visibility meta', group: self::GROUP);
         $this->post('#' . self::HIDDEN . ' members only', access: 20);
         $this->post('#' . self::HIDDEN . ' private post', access: 40);
         $this->post('#' . self::HIDDEN . ' by a private profile', author: self::PRIVATE_AUTHOR);
@@ -84,9 +89,9 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
 
         // MIXED: three public posts, three hidden.
         $this->post('plain public #' . self::MIXED);
-        $this->post("tab-led\t#" . self::MIXED . "\nsyndicated from a group", group: self::SECRET_GROUP, visibility: 'public_all');
+        $this->post("tab-led\t#" . self::MIXED . "\nsyndicated from a group", group: self::GROUP, visibility: 'public_all');
         $this->post('#' . self::MIXED . ' written with act_access 0', access: 0);
-        $this->post('#' . self::MIXED . ' secret group', group: self::SECRET_GROUP, visibility: 'public_group');
+        $this->post('#' . self::MIXED . ' in the group only', group: self::GROUP, visibility: 'public_group');
         $this->post('#' . self::MIXED . ' private', access: 40);
         $this->post('#' . self::MIXED . ' private profile', author: self::PRIVATE_AUTHOR);
 
@@ -181,8 +186,8 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     {
         global $wpdb;
 
-        $postId = $this->post('#' . self::PLAIN . ' with duplicated meta', group: self::SECRET_GROUP + 1, visibility: 'public_all');
-        foreach ([['peepso_group_id', (string) (self::SECRET_GROUP + 2)], ['_bcc_post_visibility', 'public_all']] as [$key, $value]) {
+        $postId = $this->post('#' . self::PLAIN . ' with duplicated meta', group: self::GROUP + 1, visibility: 'public_all');
+        foreach ([['peepso_group_id', (string) (self::GROUP + 2)], ['_bcc_post_visibility', 'public_all']] as [$key, $value]) {
             self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $postId, 'meta_key' => $key, 'meta_value' => $value]), $wpdb->last_error);
         }
 
@@ -386,11 +391,11 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     private array $seededGroups = [];
 
     /** A `peepso-group` post with the given `peepso_group_privacy` (what the strict non-open lookup reads). */
-    private function seedGroup(string $privacy): int
+    private function seedGroup(string $privacy, ?int $groupId = null): int
     {
         global $wpdb;
 
-        $groupId = $this->nextId++;
+        $groupId ??= $this->nextId++;
         if ((int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->posts} WHERE ID = %d", $groupId)) > 0) {
             self::markTestSkipped("{$wpdb->posts}.ID={$groupId} already exists; refusing to overwrite a real row");
         }

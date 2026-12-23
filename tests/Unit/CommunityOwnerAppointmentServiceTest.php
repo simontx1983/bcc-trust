@@ -16,7 +16,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * E-59: staff give a community without an owner a new one.
+ * Staff give a community without an owner a new one.
  *
  * Pins who may be appointed per kind of community, the order of the checks,
  * the locks a transfer uses too, what is recorded when, and that a SECRET
@@ -45,6 +45,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/community-owner-stubs.php';
+        $GLOBALS['wpdb'] = (object) ['prefix' => 'wp_']; // Plugin builds repositories for the bell
         World::$accounts = [self::ADMIN, self::MEMBER, self::OTHER];
         World::$admins   = [self::ADMIN];
         self::group(self::GROUP);
@@ -71,6 +72,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame([$code, $reason], [$result['error'] ?? null, $result['data']['reason'] ?? null]);
         self::assertSame([], self::did('appoint'), 'nothing was written');
         self::assertSame([], self::did('ledger'));
+        self::assertSame([], self::did('bell'), 'and nobody is told');
         self::assertSame([], World::$audits);
     }
 
@@ -113,6 +115,26 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
             [50, 'hall', 'closed', true, null],
         ], array_map(static fn (array $i): array => [$i['id'], $i['kind'], $i['privacy'], ...array_values($i['can_appoint'])], $list['items']));
         self::assertSame(['has_more' => false, 'next_cursor' => null], $list['pagination']);
+    }
+
+    /** ⭐ Owner ruling 2026-12-22: by name and marked secret, and nothing that gives its address away. */
+    public function testTheAddressOfASecretCommunityIsNotSent(): void
+    {
+        self::group(41, GroupType::User, PeepSoPrivacy::Secret);
+        self::group(42, GroupType::Nft, PeepSoPrivacy::Secret);
+        self::group(43, GroupType::User, PeepSoPrivacy::Open);
+        self::group(44);
+        unset(World::$contexts[44]); // its privacy can't be read
+
+        $items = array_column((new Service())->withoutOwner(0, 20)['items'], null, 'id');
+
+        foreach ([41, 42, 44] as $id) {
+            self::assertSame(['Group ' . $id, null, ['self' => null]], [$items[$id]['name'], $items[$id]['slug'], $items[$id]['links']]);
+            self::assertStringNotContainsString('g-' . $id, json_encode($items[$id], JSON_THROW_ON_ERROR));
+        }
+        foreach ([40, 43, 50] as $id) {
+            self::assertSame(['g-' . $id, ['self' => '/communities/g-' . $id]], [$items[$id]['slug'], $items[$id]['links']]);
+        }
     }
 
     public function testTheListGoesOnFromTheLastNumber(): void
@@ -166,7 +188,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
 
         $item = (new Service())->withoutOwner(0, 20)['items'][0];
 
-        self::assertSame([40, null, null, ['allowed' => false, 'reason_code' => 'kind_unknown'], '/communities/g-40'], [$item['id'], $item['kind'], $item['privacy'], $item['can_appoint'], $item['links']['self']]);
+        self::assertSame([40, null, null, ['allowed' => false, 'reason_code' => 'kind_unknown'], null], [$item['id'], $item['kind'], $item['privacy'], $item['can_appoint'], $item['links']['self']]);
     }
 
     /** @return array<string, array{string}> */
@@ -193,15 +215,15 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame(['group_id' => 40, 'owner' => self::person(self::MEMBER), 'audit_degraded' => false], self::appoint());
 
         self::assertSame([
-            'password:1', self::LOCKS[0], self::LOCKS[1], 'can:7:receive_community', 'appoint:40:7', 'ledger:7:40:receive:nobody', self::LOCKS[2], self::LOCKS[3],
-        ], World::$log, 'the password first, then the transfer\'s two locks around the check, the write and the wait');
+            'password:1', self::LOCKS[0], self::LOCKS[1], 'can:7:receive_community', 'appoint:40:7', 'ledger:7:40:receive:nobody', 'bell:7:40', self::LOCKS[2], self::LOCKS[3],
+        ], World::$log, 'the password first, then the transfer\'s two locks around the check, the write, the wait and the notice');
         self::assertSame(['community_owner_password:1/10/900'], World::$limitKeys);
         self::assertSame([[
             'admin_community_owner_appointed', 40, ['group_id' => 40, 'owner_id' => 7, 'removed_owner_ids' => [self::GONE, self::GONE2]], 'group', self::ADMIN,
         ]], World::$audits);
         self::assertStringNotContainsString('right', json_encode([World::$audits, World::$lines], JSON_THROW_ON_ERROR), 'the password is recorded nowhere');
 
-        // Again: nothing is written, so the 30 days do not start again. No password is needed for that.
+        // Again: nothing is written, so the 30 days do not start again and no second notice goes out. No password is needed for that.
         World::$log = [];
         self::assertSame(['group_id' => 40, 'owner' => self::person(self::MEMBER), 'audit_degraded' => false], self::appoint(password: null));
         self::assertSame([], World::$log);
@@ -226,6 +248,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame([], self::did('ledger'));
         self::assertSame([], self::did('can'));
         self::assertCount(1, World::$audits);
+        self::assertSame(['bell:1:50'], self::did('bell'));
     }
 
     public function testAnAdministratorWhoIsNotAMemberOfTheHallIsRefused(): void
@@ -277,6 +300,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
     {
         World::$members[self::GROUP] = array_filter([self::MEMBER => $role]);
         self::assertRefused('bcc_invalid_request', 'not_a_member', self::appoint());
+        self::assertSame([['info', ['group_id' => 40, 'admin_id' => 1, 'user_id' => 7, 'true_reason' => 'not_a_member']]], World::$lines);
     }
 
     public function testARowOfAnAccountThatIsGoneIsNoMember(): void
@@ -467,7 +491,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         };
         World::$groups[self::GROUP]['owner_id'] = null;
         self::assertSame(self::MEMBER, self::appoint()['owner']['user_id']);
-        self::assertSame([[], [], []], [self::did('appoint'), self::did('ledger'), World::$audits]);
+        self::assertSame([[], [], [], []], [self::did('appoint'), self::did('ledger'), self::did('bell'), World::$audits]);
     }
 
     /**
@@ -481,6 +505,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
 
         self::assertSame(self::MEMBER, self::appoint()['owner']['user_id']);
         self::assertSame(['ledger:7:40:receive:nobody'], self::did('ledger'), 'and the wait starts now');
+        self::assertSame(['bell:7:40'], self::did('bell'));
         self::assertCount(1, World::$audits);
     }
 
@@ -509,7 +534,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
         self::assertSame([$code, 'unconfirmed'], [$result['error'], $result['data']['reason']]);
         self::assertStringContainsString('Reload the list. If the community is still there, try again.', $result['message']);
         self::assertSame([['admin_community_owner_unconfirmed', 40, ['group_id' => 40, 'owner_id' => 7, 'removed_owner_ids' => $removed], 'group', self::ADMIN]], World::$audits);
-        self::assertSame([], self::did('ledger'));
+        self::assertSame([[], []], [self::did('ledger'), self::did('bell')], 'the member hears nothing that may not be true');
     }
 
     /** ⭐ A second owner landed during the call: the owner field names the member, and it is still not "done". */
@@ -534,6 +559,7 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
 
         self::assertSame(self::MEMBER, self::appoint()['owner']['user_id']);
         self::assertSame(['ledger:7:40:receive:nobody'], self::did('ledger'));
+        self::assertSame(['bell:7:40'], self::did('bell'));
         self::assertSame('admin_community_owner_appointed', World::$audits[0][0]);
     }
 
@@ -573,5 +599,6 @@ final class CommunityOwnerAppointmentServiceTest extends TestCase
 
         self::assertSame(['error', 'error'], array_column(World::$lines, 0), 'both losses are in the error log');
         self::assertSame(self::MEMBER, World::$groups[self::GROUP]['owner_id']);
+        self::assertSame(['bell:7:40'], self::did('bell'), 'the member is told all the same');
     }
 }

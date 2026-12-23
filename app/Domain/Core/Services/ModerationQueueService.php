@@ -37,6 +37,7 @@ use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\CardUrlMap;
+use BCC\Trust\Core\Support\PlainTextFields;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -1507,6 +1508,10 @@ final class ModerationQueueService
             if ($post instanceof \WP_Post) {
                 $excerpt = (string) $post->post_excerpt;
                 $content = (string) $post->post_content;
+                if ($feedKind === 'blog_excerpt') {
+                    $excerpt = PlainTextFields::textFromStored($excerpt);
+                    $content = PlainTextFields::textFromStored($content);
+                }
                 $base['preview'] = $excerpt !== '' ? $excerpt : self::truncate($content, 240);
             }
         }

@@ -24,6 +24,8 @@ use PHPUnit\Framework\TestCase;
  * signed in.
  *   - F-285 (user-approved): after 7 days such an account stops holding its
  *     handle or email; the next sign-up that wants either hard-deletes it.
+ *     Only one that still carries the sign-up marker, and never an account
+ *     that may manage the site.
  *   - F-287 (approved): a successful reset confirms such an account. NOT a
  *     wallet / OAuth account, whose email may be someone else's (the
  *     pre-hijack case).
@@ -44,6 +46,7 @@ final class PendingEmailSignupTest extends TestCase
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
         require_once __DIR__ . '/../Stubs/breached-password-stubs.php';
+        require_once __DIR__ . '/../Stubs/signup-cleanup-stubs.php';
         $GLOBALS['__bcc_hibp'] = ['calls' => [], 'metrics' => [], 'logs' => []];
         $GLOBALS['__bcc_ph'] = [
             'users'        => [],
@@ -82,6 +85,7 @@ final class PendingEmailSignupTest extends TestCase
             HandleService::META_HANDLE                => $handle,
             AuthSupport::META_EMAIL_VERIFIED          => '0',
             AccountRecoveryService::META_HAS_PASSWORD => '1',
+            AuthSupport::META_WELCOME_DUE             => '1',   // as markSignupAwaitingEmail() writes it
         ];
     }
 
@@ -187,6 +191,112 @@ final class PendingEmailSignupTest extends TestCase
 
         self::assertSame(409, self::signup('alice', 'alice@example.test')['status']);
         self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /**
+     * The whole path of a real member: sign up, confirm, then the address
+     * changes and waits for a new confirmation. Nobody else's sign-up may
+     * remove the account, by handle, by first handle or by address.
+     */
+    public function testAConfirmedMemberWhoseAddressChangedIsNeverReclaimed(): void
+    {
+        self::assertSame(201, self::signup('alice', 'alice@example.test')['status']);
+        $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
+        AuthSupport::finalizeVerification($id);
+        self::assertSame('1', self::verified($id));
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][$id], 'confirming ends the sign-up');
+
+        $GLOBALS['__bcc_ph']['users'][$id]['registered'] = time() - 400 * self::DAY;
+        $GLOBALS['__bcc_ph']['users'][$id]['email']      = 'alice-new@example.test';
+        $GLOBALS['__bcc_ph']['meta'][$id][HandleService::META_HANDLE] = 'alice2';
+        AuthSupport::revokeEmailVerification($id);
+        self::assertSame('0', self::verified($id), 'the new address waits for its confirmation');
+
+        self::assertSame(409, self::signup('alice2', 'other@example.test')['status']);
+        self::assertSame(409, self::signup('alice', 'other@example.test')['status']);
+        self::assertSame(409, self::signup('other', 'alice-new@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+        self::assertArrayHasKey($id, $GLOBALS['__bcc_ph']['users']);
+    }
+
+    /** The same member in the first days, ten minutes included: no answer but "taken", nothing changed. */
+    public function testAConfirmedMemberWhoseAddressChangedInTheFirstDaysIsLeftAlone(): void
+    {
+        self::signup('alice', 'alice@example.test');
+        $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
+        AuthSupport::finalizeVerification($id);
+        $GLOBALS['__bcc_ph']['users'][$id]['email'] = 'alice-new@example.test';
+        AuthSupport::revokeEmailVerification($id);
+
+        foreach ([60, 2 * self::DAY] as $age) {
+            $GLOBALS['__bcc_ph']['users'][$id]['registered'] = time() - $age;
+            $before = [$GLOBALS['__bcc_ph']['users'], $GLOBALS['__bcc_ph']['meta'], $GLOBALS['__bcc_ph']['passwords'], $GLOBALS['__bcc_ph']['mail']];
+
+            self::assertSame(409, self::signup('alice', 'alice-new@example.test', 'someone else entirely')['status']);
+            self::assertSame(409, self::signup('bob', 'alice-new@example.test')['status']);
+
+            self::assertSame($before, [$GLOBALS['__bcc_ph']['users'], $GLOBALS['__bcc_ph']['meta'], $GLOBALS['__bcc_ph']['passwords'], $GLOBALS['__bcc_ph']['mail']]);
+        }
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /** A changed address ends the sign-up by itself, also when nothing was confirmed before it. */
+    public function testAChangedAddressEndsTheSignup(): void
+    {
+        self::pending(self::STALE, 'alice', 'alice@example.test', 30 * self::DAY);
+
+        AuthSupport::revokeEmailVerification(self::STALE);
+
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][self::STALE]);
+        self::assertSame(409, self::signup('alice', 'other@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /** @return iterable<string, array{?string}> */
+    public static function notTheMarker(): iterable
+    {
+        yield 'no marker (an account from before it existed)' => [null];
+        yield 'an empty marker'                               => [''];
+        yield 'a zero'                                        => ['0'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('notTheMarker')]
+    public function testAnUnconfirmedAccountWithoutTheSignupMarkerIsNeverReclaimed(?string $marker): void
+    {
+        self::pending(self::STALE, 'alice', 'typo@example.test', 400 * self::DAY);
+        unset($GLOBALS['__bcc_ph']['meta'][self::STALE][AuthSupport::META_WELCOME_DUE]);
+        if ($marker !== null) {
+            $GLOBALS['__bcc_ph']['meta'][self::STALE][AuthSupport::META_WELCOME_DUE] = $marker;
+        }
+
+        self::assertSame(409, self::signup('alice', 'alice@example.test')['status']);
+        self::assertSame(409, self::signup('someone', 'typo@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /** Whatever its records say: a deletion is permanent. */
+    public function testAnAccountThatMayManageTheSiteIsNeverReclaimed(): void
+    {
+        self::pending(self::STALE, 'alice', 'typo@example.test', 30 * self::DAY);
+        $GLOBALS['__bcc_ph']['users'][self::STALE]['caps'] = ['manage_options'];
+
+        self::assertSame(409, self::signup('alice', 'alice@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /** A sign-up made by the real route, never confirmed: it goes after seven days, and only then. */
+    public function testARealSignupThatWasNeverConfirmedStillGoesAfterSevenDays(): void
+    {
+        self::signup('alice', 'typo@example.test');
+        $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
+
+        $GLOBALS['__bcc_ph']['users'][$id]['registered'] = time() - 6 * self::DAY;
+        self::assertSame(409, self::signup('alice', 'alice@example.test')['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+
+        $GLOBALS['__bcc_ph']['users'][$id]['registered'] = time() - 8 * self::DAY;
+        self::assertSame(201, self::signup('alice', 'alice@example.test')['status']);
+        self::assertSame([$id], $GLOBALS['__bcc_ph']['deleted']);
     }
 
     // ── F-287 ────────────────────────────────────────────────────────────

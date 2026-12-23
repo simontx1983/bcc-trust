@@ -119,12 +119,15 @@ final class CommentStokeEndpoint
         // peepso_group_id). Every refusal before membership is the same
         // "Comment not found." 404, so a comment in a secret group or a
         // removed thread is indistinguishable from one that does not exist.
-        $gateError = GroupInteractionGate::checkComment($userId, $commentActId);
+        // A stoke of one's own can be taken back while the post's author is
+        // suspended.
+        $stokeRepo = Plugin::instance()->stokeRepository();
+        $ownStoke  = !$isAdd && $stokeRepo->viewerHasStoked($commentActId, $userId);
+        $gateError = GroupInteractionGate::checkComment($userId, $commentActId, $ownStoke);
         if ($gateError !== null) {
             return $gateError;
         }
 
-        $stokeRepo = Plugin::instance()->stokeRepository();
         $ok = $isAdd
             ? $stokeRepo->addStoke($commentActId, $userId)
             : $stokeRepo->removeStoke($commentActId, $userId);
