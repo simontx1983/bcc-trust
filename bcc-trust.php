@@ -1284,6 +1284,11 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::RECHECK_HOOK, stat
     \BCC\Trust\Onchain\Services\NftHoldingLostListener::runRecheck((int) $userId, (int) $groupId, (int) $attempt);
 }, 10, 3);
 
+// Communities that check has stopped, because unusually many members have no
+// wallet: where staff see them.
+add_filter('bcc_system_health', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addHealth']);
+add_filter('bcc_admin_notifications', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addNotification']);
+
 add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, function () {
     try {
         $stats = \BCC\Trust\Onchain\OnchainPlugin::instance()
@@ -2407,6 +2412,10 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust claims-revoke-user',
         \BCC\Trust\Onchain\CLI\ClaimRevokeUserCommand::class
+    );
+    \WP_CLI::add_command(
+        'bcc-trust community-wallet-stop',
+        \BCC\Trust\Onchain\CLI\CommunityWalletStopCommand::class
     );
     // ── `bcc-trust cosmwasm` IS GONE ────────────────────────────────────
     //

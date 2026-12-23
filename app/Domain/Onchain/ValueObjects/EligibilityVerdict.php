@@ -108,6 +108,10 @@ final class EligibilityVerdict
      *                 ({@see HoldingsCount::$mayLag}). Still INELIGIBLE for
      *                 every caller; the revoke sweep alone waits for a second
      *                 zero before acting on it (F-278).
+     * @param bool     $noWallet INELIGIBLE only: nothing was asked of the
+     *                 chain, because the member has no wallet on it. The
+     *                 revoke sweep has a limit for that
+     *                 ({@see \BCC\Trust\Onchain\Services\MissingWalletStop}).
      */
     private function __construct(
         public readonly string $outcome,
@@ -115,6 +119,7 @@ final class EligibilityVerdict
         public readonly ?int   $bestKnownBalance,
         public readonly string $reason = '',
         public readonly bool   $mayLag = false,
+        public readonly bool   $noWallet = false,
     ) {}
 
     public static function eligible(int $minBalance, int $bestKnownBalance): self
@@ -125,6 +130,12 @@ final class EligibilityVerdict
     public static function ineligible(int $minBalance, int $bestKnownBalance, bool $mayLag = false): self
     {
         return new self(self::INELIGIBLE, $minBalance, $bestKnownBalance, '', $mayLag);
+    }
+
+    /** INELIGIBLE because the member has no wallet on the chain. Only after a wallet read that ran. */
+    public static function noWallet(int $minBalance): self
+    {
+        return new self(self::INELIGIBLE, $minBalance, 0, noWallet: true);
     }
 
     /**

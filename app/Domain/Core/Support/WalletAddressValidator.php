@@ -86,13 +86,35 @@ final class WalletAddressValidator
             return self::FORM_OWN;
         }
 
-        $prefix = (string) ($chain->bech32_prefix ?? '');
-        $pinned = CosmosEndpointPolicy::pinnedAccountPrefix((string) ($chain->slug ?? ''));
-        if (preg_match('/^[a-z]{1,20}$/D', $prefix) !== 1 || ($pinned !== null && $pinned !== $prefix)) {
+        $start = self::ownStart($chain);
+        if ($start === null) {
             return self::FORM_UNKNOWN;
         }
 
-        return str_starts_with($address, $prefix . '1') ? self::FORM_OWN : self::FORM_FOREIGN;
+        return str_starts_with($address, $start) ? self::FORM_OWN : self::FORM_FOREIGN;
+    }
+
+    /**
+     * What every address of this chain starts with (`cosmos1`), or null when
+     * the chain has no such rule or its prefix is not known. With null no
+     * address may be called foreign.
+     *
+     * For a query that has to leave out what chainForm() calls FORM_FOREIGN.
+     *
+     * @param object $chain a chains row
+     */
+    public static function ownStart(object $chain): ?string
+    {
+        if (!in_array((string) ($chain->chain_type ?? ''), self::PREFIXED_CHAIN_TYPES, true)) {
+            return null;
+        }
+
+        $prefix = (string) ($chain->bech32_prefix ?? '');
+        $pinned = CosmosEndpointPolicy::pinnedAccountPrefix((string) ($chain->slug ?? ''));
+
+        return preg_match('/^[a-z]{1,20}$/D', $prefix) === 1 && ($pinned === null || $pinned === $prefix)
+            ? $prefix . '1'
+            : null;
     }
 
     /**

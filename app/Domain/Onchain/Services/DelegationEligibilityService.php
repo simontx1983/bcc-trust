@@ -156,7 +156,7 @@ final class DelegationEligibilityService
                 // No verified wallet on this chain — definite non-delegator,
                 // not an outage.
                 foreach ($chainConfigs as $cfg) {
-                    $out[$cfg->groupId] = DelegationVerdict::ineligible($cfg->minStake, 0.0);
+                    $out[$cfg->groupId] = DelegationVerdict::noWallet($cfg->minStake);
                 }
                 continue;
             }

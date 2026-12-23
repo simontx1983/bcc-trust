@@ -9,6 +9,7 @@
  *   groups     array<int, list<array{int, string}>>  group id => [user id, role] in list order
  *   leaves     list<int>              members who no longer qualify
  *   unknown    list<int>              members the chain gives no answer for
+ *   no_wallet  list<int>              members without a wallet on the chain
  *   refused    list<int>              members whose leave() is refused
  *   checked    list<int>              every member checked, in order
  *   on_check   (\Closure(int): void)|null   runs during one member's check
@@ -21,6 +22,9 @@ declare(strict_types=1);
 namespace {
     if (!defined('ABSPATH')) {
         define('ABSPATH', sys_get_temp_dir() . '/');
+    }
+    if (!defined('DAY_IN_SECONDS')) {
+        define('DAY_IN_SECONDS', 86400);
     }
     if (!function_exists('apply_filters')) {
         function apply_filters(string $hook, mixed $value): mixed
@@ -122,12 +126,50 @@ namespace BCC\Trust\Core\Security {
         final class AuditLogger
         {
             /** @param array<string, mixed> $meta */
-            public static function log(string $action, int $targetId, array $meta = [], string $type = '', int $userId = 0): void {}
+            public static function log(string $action, int $targetId, array $meta = [], string $type = '', int $userId = 0): void
+            {
+                $GLOBALS['__bcc_vsweep']['audit'][] = [$action, $userId, $meta['reason'] ?? null];
+            }
         }
     }
 }
 
 namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(ChainRepository::class, false)) {
+        final class ChainRepository
+        {
+            public static function findByIdAnyStateStrict(int $chainId): ?object
+            {
+                return null;
+            }
+        }
+    }
+
+    if (!class_exists(WalletRepository::class, false)) {
+        final class WalletRepository
+        {
+            /** @return list<int> */
+            public static function removableMembersWithoutWalletOrThrow(int $groupId, int $chainId, ?object $chain): array
+            {
+                return array_values(array_intersect(self::removable($groupId), $GLOBALS['__bcc_vsweep']['no_wallet']));
+            }
+
+            public static function countRemovableMembersOrThrow(int $groupId): int
+            {
+                return count(self::removable($groupId));
+            }
+
+            /** @return list<int> */
+            private static function removable(int $groupId): array
+            {
+                return array_column(array_filter(
+                    $GLOBALS['__bcc_vsweep']['groups'][$groupId] ?? [],
+                    static fn (array $m): bool => $m[1] !== 'member_owner'
+                ), 0);
+            }
+        }
+    }
+
     if (!class_exists(ValidatorGroupRepository::class, false)) {
         final class ValidatorGroupRepository
         {
@@ -151,6 +193,7 @@ namespace BCC\Trust\Onchain\Services {
     if (!class_exists(NftGroupRevokeService::class, false)) {
         final class NftGroupRevokeService
         {
+            public const SWEEP_LOCK = 'bcc_gated_group_revoke_sweep';
             public static bool $systemRevokeInProgress = false;
         }
     }
@@ -169,6 +212,9 @@ namespace BCC\Trust\Onchain\Services {
                 }
                 if (in_array($userId, $GLOBALS['__bcc_vsweep']['unknown'], true)) {
                     return \BCC\Trust\Onchain\ValueObjects\DelegationVerdict::unknown($config->minStake, null);
+                }
+                if (in_array($userId, $GLOBALS['__bcc_vsweep']['no_wallet'], true)) {
+                    return \BCC\Trust\Onchain\ValueObjects\DelegationVerdict::noWallet($config->minStake);
                 }
                 return in_array($userId, $GLOBALS['__bcc_vsweep']['leaves'], true)
                     ? \BCC\Trust\Onchain\ValueObjects\DelegationVerdict::ineligible($config->minStake, 0.0)

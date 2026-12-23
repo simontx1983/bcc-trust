@@ -48,6 +48,7 @@ namespace BCC\Trust\Tests\Integration {
     use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
     use BCC\Trust\Onchain\Repositories\WalletRepository;
     use BCC\Trust\Onchain\Services\HoldingsService;
+    use BCC\Trust\Onchain\Services\MissingWalletStop;
     use BCC\Trust\Onchain\Services\NftGroupRevokeService;
     use BCC\Core\Crypto\Bech32;
     use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
@@ -166,7 +167,7 @@ namespace BCC\Trust\Tests\Integration {
             Logger::reset();
             RevocationScriptedFetcher::reset();
             $GLOBALS['__bcc_test_transients'] = [];
-            unset($GLOBALS['__bcc_test_options']['bcc_gated_group_revoke_cursor']);
+            unset($GLOBALS['__bcc_test_options']['bcc_gated_group_revoke_cursor'], $GLOBALS['__bcc_test_options']['bcc_trust_missing_wallet_stop_holders']);
 
             $wpdb = $GLOBALS['wpdb'];
             $wpdb->clearFaultInjection();
@@ -477,6 +478,106 @@ namespace BCC\Trust\Tests\Integration {
             $wpdb = $GLOBALS['wpdb'];
             $ok   = $wpdb->query('UPDATE `' . CollectionRepository::table() . '` SET canonical_identifier = NULL WHERE id = ' . self::COLLECTION);
             self::assertSame(1, $ok, $wpdb->last_error);
+        }
+
+        /**
+         * Before many go at once for "no wallet", the whole community is
+         * counted. That count must ask what the checks ask, or it lets
+         * through, or holds back, the wrong people.
+         */
+        public function testTheCountAsksWhatTheChecksAsk(): void
+        {
+            $this->insertCosmosGate();
+            $cosmos = $this->chainId('cosmos');
+            $chain  = ChainRepository::findByIdAnyStateStrict($cosmos);
+            self::assertNotNull($chain);
+            $foreign = static fn (int $i, string $prefix = 'osmo'): string => Bech32::encode($prefix, (string) hex2bin(str_pad(dechex($i), 40, '0', STR_PAD_LEFT)));
+            $at      = 0;
+            $wallet  = [
+                'none'                              => static fn (int $u) => null,
+                'verified, own form'                => fn (int $u) => $this->insertWallet($u, $cosmos, self::cosmosAddress($u)),
+                'never verified'                    => function (int $u) use ($cosmos): void {
+                    $id = $this->insertWallet($u, $cosmos, self::cosmosAddress($u));
+                    $GLOBALS['wpdb']->query('UPDATE `' . WalletRepository::table() . '` SET verified_at = NULL WHERE id = ' . $id);
+                },
+                'on another chain'                  => fn (int $u) => $this->insertWallet($u, $this->chainId('ethereum'), self::EVM_WALLET),
+                "in another chain's form"           => fn (int $u) => $this->insertWallet($u, $cosmos, $foreign($u)),
+                'the prefix of a longer name'       => fn (int $u) => $this->insertWallet($u, $cosmos, $foreign($u, 'cosmosvaloper')),
+                'the right prefix in capitals'      => fn (int $u) => $this->insertWallet($u, $cosmos, strtoupper(self::cosmosAddress($u))),
+                'one of each form'                  => function (int $u) use ($cosmos, $foreign): void {
+                    $this->insertWallet($u, $cosmos, $foreign($u));
+                    $this->insertWallet($u, $cosmos, self::cosmosAddress($u));
+                },
+            ];
+            $without = [];
+            foreach ($wallet as $why => $arrange) {
+                $user = self::FIRST_USER + $at;
+                $this->insertMember($user, ['member', 'member_moderator', 'member_manager', 'member_readonly'][$at % 4], ++$at);
+                $arrange($user);
+                if (HoldingsService::eligibilityVerdict($user, 'cosmos', self::CONTRACT, 1)->noWallet) {
+                    $without[$why] = $user;
+                }
+            }
+            self::assertSame(
+                ['none', 'never verified', 'on another chain', "in another chain's form", 'the prefix of a longer name', 'the right prefix in capitals'],
+                array_keys($without),
+                'precondition: what the holder check calls "no wallet"'
+            );
+
+            // Nobody here can be removed by a check.
+            foreach (['member_owner', 'pending_user', 'pending_admin', 'banned', 'block_invites'] as $i => $status) {
+                $this->insertMember(self::OWNER + $i, $status, 500 + $i);
+            }
+            // A second row for the same member, and somebody else's community.
+            $this->insertMember(self::FIRST_USER, 'member', 600);
+            $GLOBALS['wpdb']->query('INSERT INTO `' . $this->members() . "` (gm_user_id, gm_group_id, gm_user_status) VALUES (95000, 1, 'member')");
+
+            self::assertSame(array_values($without), WalletRepository::removableMembersWithoutWalletOrThrow(self::GROUP, $cosmos, $chain));
+            self::assertSame(count($wallet), WalletRepository::countRemovableMembersOrThrow(self::GROUP));
+
+            // With no prefix to go by, no address may be called another chain's.
+            unset($without["in another chain's form"], $without['the prefix of a longer name'], $without['the right prefix in capitals']);
+            $noPrefix                = clone $chain;
+            $noPrefix->bech32_prefix = '';
+            foreach ([null, $noPrefix] as $unknown) {
+                self::assertSame(array_values($without), WalletRepository::removableMembersWithoutWalletOrThrow(self::GROUP, $cosmos, $unknown));
+            }
+
+            $GLOBALS['wpdb']->failQueriesMatching = self::tableRegex($this->members());
+            foreach ([
+                static fn () => WalletRepository::removableMembersWithoutWalletOrThrow(self::GROUP, $cosmos, $chain),
+                static fn () => WalletRepository::countRemovableMembersOrThrow(self::GROUP),
+            ] as $read) {
+                try {
+                    $read();
+                    self::fail('a read that did not run must not look like an answer');
+                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+                }
+            }
+        }
+
+        public function testAWalletTableThatLostItsRowsEmptiesNoCommunity(): void
+        {
+            $this->seedGroup(20);
+            $wpdb  = $GLOBALS['wpdb'];
+            $links = WalletRepository::table();
+            $wpdb->query("CREATE TEMPORARY TABLE wsu_saved AS SELECT * FROM `{$links}`");
+            $wpdb->query("DELETE FROM `{$links}`");
+
+            $stats = self::service()->sweep();
+
+            self::assertSame(0, $stats['revoked']);
+            self::assertSame(20, $stats['held_no_wallet']);
+            self::assertCount(20, $this->remainingMembers());
+            self::assertSame(0, $this->revokeAuditRows());
+            $stopped = MissingWalletStop::stoppedCommunities();
+            self::assertSame([self::GROUP, 20, 20], [$stopped[0]['group_id'], $stopped[0]['members'], $stopped[0]['without_wallet']]);
+
+            // The rows are back: it leaves the list, and the check goes on as before.
+            $wpdb->query("INSERT INTO `{$links}` SELECT * FROM wsu_saved");
+            $wpdb->query('DROP TEMPORARY TABLE wsu_saved');
+            self::assertSame(20, self::service()->sweep()['revoked'], 'complete zeros, asked and answered');
+            self::assertSame([], MissingWalletStop::stoppedCommunities());
         }
 
         public function testAFailedTokenStandardQueryIsUnknown(): void

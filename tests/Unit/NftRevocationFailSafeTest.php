@@ -1538,10 +1538,10 @@ final class NftRevocationFailSafeTest extends TestCase
 
     public function testAnUnresolvedCommunityIsWalkedInPortionsAndLosesNobodyWithAWallet(): void
     {
-        \BccRevokeWorld::$filters['bcc_gated_group_revoke_batch_size'] = 60;
+        \BccRevokeWorld::$filters['bcc_gated_group_revoke_batch_size'] = 25;
         $members = range(1001, 1250);
         foreach ($members as $user) {
-            if ($user % 2 === 0) {
+            if ($user % 6 !== 0) {
                 \BccRevokeWorld::linkWallet($user, $user, self::COSMOS_CHAIN, 'cosmos1' . $user);
             }
         }
@@ -1550,12 +1550,12 @@ final class NftRevocationFailSafeTest extends TestCase
         $service = new NftGroupRevokeService();
         for ($i = 0; $i < 6; $i++) {
             $stats = $service->sweep();
-            self::assertLessThanOrEqual(60, $stats['checked']);
+            self::assertLessThanOrEqual(25, $stats['checked']);
             self::assertSame($i < 2, $stats['stopped_early'], "round {$i}: a page costs one, a removal one");
         }
 
-        self::assertSame(array_merge([self::OWNER], array_values(array_filter($members, static fn (int $u): bool => $u % 2 === 0))), $this->stillIn());
-        self::assertCount(125, array_unique(\BccRevokeWorld::$leaves));
+        self::assertSame(array_merge([self::OWNER], array_values(array_filter($members, static fn (int $u): bool => $u % 6 !== 0))), $this->stillIn());
+        self::assertCount(42, array_unique(\BccRevokeWorld::$leaves));
     }
 
     public function testTheOneMemberCheckKnowsTheRuleToo(): void

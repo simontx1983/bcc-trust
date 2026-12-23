@@ -66,7 +66,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $stats   = $service->sweep();
 
             self::assertSame(
-                ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => true],
+                ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => true, 'held_no_wallet' => 0, 'wallet_counts_failed' => 0],
                 $stats
             );
             self::assertCount(1, Logger::$errors);

@@ -372,7 +372,7 @@ final class HoldingsService
     ): EligibilityVerdict {
         if ($wallets === []) {
             // Read successfully, and there is none: a complete answer.
-            return EligibilityVerdict::ineligible($min, 0);
+            return EligibilityVerdict::noWallet($min);
         }
 
         try {

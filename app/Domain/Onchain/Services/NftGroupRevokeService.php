@@ -32,7 +32,8 @@
  * it is decided first: our own table says so, no provider is asked and no
  * provider budget is spent. So it also holds while the collection cannot be
  * resolved or the chain is switched off, where every other member stays
- * until the question can be answered. See membersWithoutWallet().
+ * until the question can be answered. See membersWithoutWallet(). Above a
+ * limit nobody goes for this reason: see {@see MissingWalletStop}.
  *
  * Owner safety: PeepSoGroupWriter::leave refuses to remove group owners
  * (returns false). We never audit a non-removal.
@@ -201,7 +202,7 @@ final class NftGroupRevokeService
      * the lock primitive itself is missing it also does nothing (fail
      * closed: an unserialized sweep is the bug) and logs an error.
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
     public function sweep(): array
     {
@@ -216,14 +217,16 @@ final class NftGroupRevokeService
         }
 
         try {
-            return $this->runSweep();
+            $stop = new MissingWalletStop(MissingWalletStop::HOLDERS);
+
+            return array_replace($this->runSweep($stop), $stop->stats());
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::SWEEP_LOCK);
         }
     }
 
     /**
-     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
     private static function emptyStats(bool $skippedOverlap): array
     {
@@ -237,15 +240,17 @@ final class NftGroupRevokeService
             'stopped_on_budget'    => false,
             'stopped_early'        => false,
             'skipped_overlap'      => $skippedOverlap,
+            'held_no_wallet'       => 0,
+            'wallet_counts_failed' => 0,
         ];
     }
 
     /**
      * The tick itself; only ever called under SWEEP_LOCK by sweep().
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
-    private function runSweep(): array
+    private function runSweep(MissingWalletStop $stop): array
     {
         $batchCap = (int) apply_filters('bcc_gated_group_revoke_batch_size', self::SWEEP_BATCH_SIZE);
         if ($batchCap < 1) {
@@ -314,6 +319,9 @@ final class NftGroupRevokeService
                 if (!$identity->isResolved() && $chainId === null) {
                     continue;
                 }
+                if ($chainId !== null) {
+                    $stop->visit($groupId, $chainId);
+                }
 
                 // The saved offset belongs to the saved group. If that group
                 // is gone, this is the next one, and it starts from its top.
@@ -325,7 +333,7 @@ final class NftGroupRevokeService
                         : HoldingsService::verificationBudget(HoldingsService::SURFACE_REVOKE);
                 }
 
-                if (!$this->sweepGroup($groupId, $config, $identity, $chainId, $offset, $batchCap, $processed, $budget, $stats)) {
+                if (!$this->sweepGroup($groupId, $config, $identity, $chainId, $offset, $batchCap, $processed, $budget, $stop, $stats)) {
                     $stats['stopped_early'] = true;
                     return $stats; // Out of budget; sweepGroup saved the cursor.
                 }
@@ -351,7 +359,11 @@ final class NftGroupRevokeService
      * through this method too, so a removal it confirms is audited as a
      * re-check.
      *
-     * @return 'revoked'|'kept'|'unknown'|'awaiting_second_zero'|'not_member'|'owner'|'not_holder_group'|'unresolved'|'locked'
+     * 'stopped': the member has no wallet on the chain, but too many others
+     * don't either ({@see MissingWalletStop}). Not worth a retry: the sweep
+     * comes back to them.
+     *
+     * @return 'revoked'|'kept'|'unknown'|'awaiting_second_zero'|'stopped'|'not_member'|'owner'|'not_holder_group'|'unresolved'|'locked'
      */
     public function recheckMember(int $userId, int $groupId): string
     {
@@ -376,7 +388,11 @@ final class NftGroupRevokeService
             }
             $identity = GateIdentityResolver::resolve($config);
             $chainId  = self::chainForWalletRule($config, $identity);
+            $stop     = new MissingWalletStop(MissingWalletStop::HOLDERS);
             if ($chainId !== null && self::membersWithoutWallet([$userId], $chainId) === [$userId]) {
+                if (!$stop->mayRemove($userId, $groupId, $chainId)) {
+                    return 'stopped';
+                }
                 $verdict = self::noWalletVerdict($config);
                 return $this->removalIsConfirmed($userId, $groupId, $verdict)
                     && $this->revokeMember($userId, $groupId, $config, $verdict, 'holding_lost_recheck') ? 'revoked' : 'kept';
@@ -391,6 +407,9 @@ final class NftGroupRevokeService
             $verdict = $this->verdictForMember($userId, $identity->chainSlug(), $identity->canonical(), $config, $budget);
             $this->forgetFirstZeroIfHeld($userId, $groupId, $verdict);
 
+            if ($verdict->noWallet && !$stop->mayRemove($userId, $groupId, $config->chainId)) {
+                return 'stopped';
+            }
             if ($verdict->isIneligible()) {
                 if (!$this->removalIsConfirmed($userId, $groupId, $verdict)) {
                     return 'awaiting_second_zero';
@@ -419,7 +438,7 @@ final class NftGroupRevokeService
      * there is nothing to ask: the page is done, and it costs the member
      * budget one, as the one read it was.
      *
-     * @param array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool} $stats
+     * @param array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int} $stats
      */
     private function sweepGroup(
         int $groupId,
@@ -430,6 +449,7 @@ final class NftGroupRevokeService
         int $batchCap,
         int &$processed,
         ?ProviderRequestBudget $budget,
+        MissingWalletStop $stop,
         array &$stats
     ): bool {
         $touchedThisGroup = false;
@@ -456,7 +476,7 @@ final class NftGroupRevokeService
             $isLastPage = count($members) < $pageSize;
 
             if ($walletChainId !== null) {
-                $kept = $this->removeMembersWithoutWallet($members, $groupId, $config, $walletChainId, $stats);
+                $kept = $this->removeMembersWithoutWallet($members, $groupId, $config, $walletChainId, $stop, $stats);
                 $gone = count($members) - count($kept);
 
                 $processed       += $gone;
@@ -519,6 +539,12 @@ final class NftGroupRevokeService
                     // proof.
                     $stats['skipped_unknown']++;
                     $stats['skipped_reasons'][$verdict->reason] = ($stats['skipped_reasons'][$verdict->reason] ?? 0) + 1;
+                    $position++;
+                    continue;
+                }
+
+                if ($verdict->noWallet && !$stop->mayRemove($userId, $groupId, $config->chainId)) {
+                    // Too many at once, or not counted: kept ({@see MissingWalletStop}).
                     $position++;
                     continue;
                 }
@@ -605,7 +631,7 @@ final class NftGroupRevokeService
 
     private static function noWalletVerdict(GatedGroupConfig $config): EligibilityVerdict
     {
-        return EligibilityVerdict::ineligible($config->minBalance, 0);
+        return EligibilityVerdict::noWallet($config->minBalance);
     }
 
     /**
@@ -615,10 +641,10 @@ final class NftGroupRevokeService
      * a while, and a wallet may have been linked since it was read.
      *
      * @param list<object{user_id: numeric-string, role: string, joined_at: string, gm_joined_utc: numeric-string}> $members
-     * @param array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool} $stats
+     * @param array{checked: int, revoked: int, skipped_unknown: int, awaiting_second_zero: int, groups_touched: int, skipped_reasons: array<string, int>, stopped_on_budget: bool, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int} $stats
      * @return list<object{user_id: numeric-string, role: string, joined_at: string, gm_joined_utc: numeric-string}> the members still listed, in order
      */
-    private function removeMembersWithoutWallet(array $members, int $groupId, GatedGroupConfig $config, int $chainId, array &$stats): array
+    private function removeMembersWithoutWallet(array $members, int $groupId, GatedGroupConfig $config, int $chainId, MissingWalletStop $stop, array &$stats): array
     {
         $ids = [];
         foreach ($members as $member) {
@@ -630,6 +656,9 @@ final class NftGroupRevokeService
 
         $gone = [];
         foreach ($ids === [] ? [] : self::membersWithoutWallet($ids, $chainId) as $userId) {
+            if (!$stop->mayRemove($userId, $groupId, $chainId)) {
+                continue; // Too many at once, or not counted: kept ({@see MissingWalletStop}).
+            }
             if (self::membersWithoutWallet([$userId], $chainId) === []) {
                 continue;
             }
@@ -702,6 +731,13 @@ final class NftGroupRevokeService
      */
     private function revokeMember(int $userId, int $groupId, GatedGroupConfig $config, EligibilityVerdict $verdict, string $via = 'revoke_sweep'): bool
     {
+        // ⚠ leave() answers true when there was nobody to remove, so it can't
+        // tell us that WE removed anyone. Someone who left or was banned since
+        // the list was read is not removed here: no audit row.
+        if (!str_starts_with((string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId), 'member')) {
+            return false;
+        }
+
         self::$systemRevokeInProgress = true;
         try {
             $left = \BCC\Core\PeepSo\PeepSoGroupWriter::leave($userId, $groupId);
@@ -725,7 +761,7 @@ final class NftGroupRevokeService
             'holder_group_revoked',
             $groupId,
             [
-                'reason'             => 'reverification_ineligible',
+                'reason'             => $verdict->noWallet ? 'no_wallet_on_chain' : 'reverification_ineligible',
                 'min_balance'        => $config->minBalance,
                 'best_known_balance' => $verdict->bestKnownBalance,
                 'via'                => $via,

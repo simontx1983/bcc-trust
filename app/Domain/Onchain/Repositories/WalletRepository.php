@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Core\DB\DB;
+use BCC\Trust\Core\Support\WalletAddressValidator;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -326,6 +327,85 @@ final class WalletRepository
         );
 
         return array_map(static fn (object $row): int => (int) ($row->user_id ?? 0), $rows);
+    }
+
+    /** Most members {@see removableMembersWithoutWalletOrThrow()} returns. */
+    public const MEMBERS_WITHOUT_WALLET_MAX = 5000;
+
+    /**
+     * Everybody a community check could remove (active members except the
+     * owner, as PeepSoGroupRepository::listGroupMembers() lists them) who has
+     * no wallet on this chain that the check would accept: verified, and not
+     * written in another chain's form ({@see WalletAddressValidator}).
+     *
+     * FAIL-CLOSED: a read that did not run must not look like "everybody has
+     * one", nor like "nobody has".
+     *
+     * @param object|null $chain the chains row, or null when there is none;
+     *                           then no address can be called another chain's
+     * @return list<int> at most MEMBERS_WITHOUT_WALLET_MAX, lowest id first
+     * @throws RepositoryReadFailure
+     */
+    public static function removableMembersWithoutWalletOrThrow(int $groupId, int $chainId, ?object $chain): array
+    {
+        global $wpdb;
+        $table   = self::table();
+        $members = $wpdb->prefix . 'peepso_group_members';
+        $start   = $chain !== null ? WalletAddressValidator::ownStart($chain) : null;
+        $args    = [$groupId, $wpdb->esc_like('member') . '%', $chainId];
+        $ownForm = '';
+        if ($start !== null) {
+            $ownForm = 'AND l.wallet_address LIKE BINARY %s';
+            $args[]  = $wpdb->esc_like($start) . '%';
+        }
+        $args[] = self::MEMBERS_WITHOUT_WALLET_MAX;
+
+        $rows = self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT DISTINCT gm.gm_user_id AS user_id
+                   FROM {$members} gm
+                  WHERE gm.gm_group_id = %d
+                    AND gm.gm_user_status LIKE %s AND gm.gm_user_status <> 'member_owner'
+                    AND gm.gm_user_id > 0
+                    AND NOT EXISTS (
+                        SELECT 1 FROM {$table} l
+                         WHERE l.user_id = gm.gm_user_id AND l.chain_id = %d AND l.verified_at IS NOT NULL {$ownForm}
+                    )
+                  ORDER BY gm.gm_user_id
+                  LIMIT %d",
+                ...$args
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        return array_map(static fn (object $row): int => (int) ($row->user_id ?? 0), $rows);
+    }
+
+    /**
+     * How many members a community check could remove: the same people as
+     * above, with or without a wallet.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function countRemovableMembersOrThrow(int $groupId): int
+    {
+        global $wpdb;
+        $members = $wpdb->prefix . 'peepso_group_members';
+
+        return (int) self::runReadVar(
+            (string) $wpdb->prepare(
+                "SELECT COUNT(DISTINCT gm_user_id)
+                   FROM {$members}
+                  WHERE gm_group_id = %d
+                    AND gm_user_status LIKE %s AND gm_user_status <> 'member_owner'
+                    AND gm_user_id > 0",
+                $groupId,
+                $wpdb->esc_like('member') . '%'
+            ),
+            __FUNCTION__,
+            true
+        );
     }
 
     /**

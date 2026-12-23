@@ -44,6 +44,8 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
             'groups'   => [],
             'leaves'   => [],
             'unknown'  => [],
+            'no_wallet' => [],
+            'audit'    => [],
             'refused'  => [],
             'checked'  => [],
             'on_check' => null,
@@ -68,7 +70,7 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         return array_column($GLOBALS['__bcc_vsweep']['groups'][$groupId], 0);
     }
 
-    /** @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} */
+    /** @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int} */
     private function sweep(): array
     {
         $GLOBALS['__bcc_vsweep']['checked'] = [];
@@ -227,5 +229,43 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         self::assertSame(2, $this->sweep()['revoked']);
         self::assertSame([true, true], $GLOBALS['__bcc_vsweep']['guard'], 'without it they could never come back');
         self::assertSame([1], self::members(self::GROUP), 'the owner stays');
+    }
+
+    // ── many at once without a wallet ({@see MissingWalletStop}) ────────
+
+    public function testManyMembersAtOnceWithoutAWalletStayAndEveryOtherReasonGoesOn(): void
+    {
+        self::group(self::GROUP, range(11, 30));
+        $GLOBALS['__bcc_vsweep']['no_wallet'] = [11, 12, 13, 14, 15, 16];
+        $GLOBALS['__bcc_vsweep']['leaves']    = [20];
+
+        $stats = $this->sweep();
+
+        self::assertSame(array_merge([1], array_values(array_diff(range(11, 30), [20]))), self::members(self::GROUP));
+        self::assertSame([1, 6, 0], [$stats['revoked'], $stats['held_no_wallet'], $stats['wallet_counts_failed']]);
+        self::assertSame([['validator_group_revoked', 20, 'reverification_ineligible']], $GLOBALS['__bcc_vsweep']['audit']);
+        self::assertSame(
+            [self::GROUP],
+            array_keys($GLOBALS['__bcc_vsweep']['options']['bcc_trust_missing_wallet_stop_delegators']['stopped']),
+            'this check keeps its own list: the two run under different locks'
+        );
+
+        // Two have a wallet again: four are too few to tell, so they go, and the community is off the list.
+        $GLOBALS['__bcc_vsweep']['no_wallet'] = [11, 12, 13, 14];
+        self::assertSame(4, $this->sweep()['revoked']);
+        self::assertSame('no_wallet_on_chain', $GLOBALS['__bcc_vsweep']['audit'][1][2]);
+        self::assertSame([], $GLOBALS['__bcc_vsweep']['options']['bcc_trust_missing_wallet_stop_delegators']['stopped']);
+    }
+
+    public function testACommunityWhereEverybodyHasAWalletAgainLeavesTheList(): void
+    {
+        self::group(self::GROUP, range(11, 30));
+        $GLOBALS['__bcc_vsweep']['no_wallet'] = [11, 12, 13, 14, 15, 16];
+        $this->sweep();
+        $GLOBALS['__bcc_vsweep']['no_wallet'] = [];
+
+        $this->sweep(); // meets nobody without one, so nobody asks
+
+        self::assertSame([], $GLOBALS['__bcc_vsweep']['options']['bcc_trust_missing_wallet_stop_delegators']['stopped']);
     }
 }

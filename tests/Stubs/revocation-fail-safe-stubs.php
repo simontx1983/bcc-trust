@@ -75,6 +75,12 @@ namespace {
             public static bool $failWalletRead = false;
             /** @var (\Closure(list<int>, int): void)|null runs before each "who has a wallet" read */
             public static ?\Closure $onWalletPageRead = null;
+            /** Only the two counts of a whole community fail ({@see \BCC\Trust\Onchain\Services\MissingWalletStop}). */
+            public static bool $failWalletCount = false;
+            /** @var list<int> communities deleted or unpublished; null: that can't be read */
+            public static ?array $goneGroups = [];
+            /** @var list<int> members PeepSo refuses to remove */
+            public static array $refusedLeaves = [];
             /** @var array<int, int> collection id => chain id, for the wallet rule */
             public static array $collectionChains = [];
             public static bool $failCollectionRead = false;
@@ -167,6 +173,8 @@ namespace {
             public static function reset(): void
             {
                 self::$onWalletPageRead   = null;
+                self::$failWalletCount    = false;
+                self::$goneGroups         = self::$refusedLeaves = [];
                 self::$collectionChains   = [];
                 self::$failCollectionRead = false;
                 self::$throwOnGroupList = false;
@@ -607,6 +615,23 @@ namespace BCC\Core\Repositories {
                 return [];
             }
 
+            /**
+             * @param list<int> $groupIds
+             * @return array<int, array{id: int, slug: string, title: string}>|null
+             */
+            public static function findPublishedIdentitiesOrUnknown(array $groupIds): ?array
+            {
+                if (\BccRevokeWorld::$goneGroups === null) {
+                    return null;
+                }
+                $out = [];
+                foreach (array_diff($groupIds, \BccRevokeWorld::$goneGroups) as $gid) {
+                    $out[$gid] = ['id' => $gid, 'slug' => 'g' . $gid, 'title' => 'G'];
+                }
+
+                return $out;
+            }
+
             /** F-271: the join gate's ban check. Banned rows carry role 'banned'. */
             public static function getMembershipStatus(int $userId, int $groupId): ?string
             {
@@ -651,6 +676,12 @@ namespace BCC\Core\PeepSo {
                     if ((string) $row->role === 'member_owner') {
                         return false; // mirrors production: owners are never removed
                     }
+                    if ((string) $row->role === 'banned') {
+                        return true; // mirrors production: the row stays, and nobody was removed
+                    }
+                    if (in_array($userId, \BccRevokeWorld::$refusedLeaves, true)) {
+                        return false;
+                    }
                     unset(\BccRevokeWorld::$members[$groupId][$i]);
                     \BccRevokeWorld::$members[$groupId] = array_values(\BccRevokeWorld::$members[$groupId]);
                     \BccRevokeWorld::$leaves[] = $groupId . ':' . $userId;
@@ -658,7 +689,7 @@ namespace BCC\Core\PeepSo {
                     return true;
                 }
 
-                return false;
+                return true; // mirrors production: nobody to remove counts as done
             }
 
             public static function join(int $userId, int $groupId): bool
@@ -732,6 +763,47 @@ namespace BCC\Trust\Onchain\Repositories {
                     }
                     return false;
                 }));
+            }
+
+            /**
+             * As the real query: a wallet in another chain's form counts as none.
+             *
+             * @return list<int>
+             */
+            public static function removableMembersWithoutWalletOrThrow(int $groupId, int $chainId, ?object $chain): array
+            {
+                return array_values(array_filter(self::removable($groupId), static function (int $id) use ($chainId, $chain): bool {
+                    foreach (\BccRevokeWorld::$wallets[$id] ?? [] as $wallet) {
+                        if ((int) $wallet->chain_id === $chainId
+                            && ($chain === null || \BCC\Trust\Core\Support\WalletAddressValidator::chainForm((string) $wallet->wallet_address, $chain) !== 'foreign')
+                        ) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }));
+            }
+
+            public static function countRemovableMembersOrThrow(int $groupId): int
+            {
+                return count(self::removable($groupId));
+            }
+
+            /** @return list<int> active members except the owner */
+            private static function removable(int $groupId): array
+            {
+                if (\BccRevokeWorld::$failWalletRead || \BccRevokeWorld::$failWalletCount) {
+                    throw new RepositoryReadFailure(self::class, 'removable', 'injected fault');
+                }
+                $ids = [];
+                foreach (\BccRevokeWorld::$members[$groupId] ?? [] as $row) {
+                    if (str_starts_with((string) $row->role, 'member') && $row->role !== 'member_owner') {
+                        $ids[] = (int) $row->user_id;
+                    }
+                }
+                sort($ids);
+
+                return $ids;
             }
 
             public static function markHoldingsRefreshed(int $walletLinkId): bool
@@ -949,6 +1021,15 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function findManyByGroupIds(array $groupIds): array
             {
                 return array_intersect_key(\BccRevokeWorld::$gateConfigs, array_flip($groupIds));
+            }
+
+            /**
+             * @param int[] $groupIds
+             * @return array<int, \BCC\Trust\Onchain\ValueObjects\GatedGroupConfig>|null
+             */
+            public static function findManyByGroupIdsOrUnknown(array $groupIds): ?array
+            {
+                return self::findManyByGroupIds($groupIds);
             }
         }
     }

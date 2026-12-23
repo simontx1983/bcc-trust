@@ -123,7 +123,7 @@ final class ValidatorGroupRevokeService
      * `stopped_early` says the tick ended on its member budget or its time
      * with members left to check.
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
     public function sweep(): array
     {
@@ -138,26 +138,28 @@ final class ValidatorGroupRevokeService
         }
 
         try {
-            return $this->runSweep();
+            $stop = new MissingWalletStop(MissingWalletStop::DELEGATORS);
+
+            return array_replace($this->runSweep($stop), $stop->stats());
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::SWEEP_LOCK);
         }
     }
 
     /**
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
     private static function emptyStats(bool $skippedOverlap): array
     {
-        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap];
+        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap, 'held_no_wallet' => 0, 'wallet_counts_failed' => 0];
     }
 
     /**
      * The tick itself; only ever called under SWEEP_LOCK by sweep().
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int}
      */
-    private function runSweep(): array
+    private function runSweep(MissingWalletStop $stop): array
     {
         $batchCap = (int) apply_filters('bcc_validator_group_revoke_batch_size', self::SWEEP_BATCH_SIZE);
         if ($batchCap < 1) {
@@ -208,12 +210,13 @@ final class ValidatorGroupRevokeService
                 if ($config === null) {
                     continue; // No longer a delegator community — skip.
                 }
+                $stop->visit($groupId, $config->chainId);
 
                 // The saved offset belongs to the saved group. If that group
                 // is gone, this is the next one, and it starts from its top.
                 $offset = (!$wrapped && $groupId === $startId) ? $cursor['offset'] : 0;
 
-                if (!$this->sweepGroup($groupId, $config, $offset, $batchCap, $stopAt, $processed, $stats)) {
+                if (!$this->sweepGroup($groupId, $config, $offset, $batchCap, $stopAt, $processed, $stop, $stats)) {
                     $stats['stopped_early'] = true;
                     return $stats; // Out of budget or time; sweepGroup saved the cursor.
                 }
@@ -245,9 +248,9 @@ final class ValidatorGroupRevokeService
      * the same member, end the same way, and never reach anyone behind them.
      * So a member whose check was cut off waits for the next rotation.
      *
-     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} $stats
+     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool, held_no_wallet: int, wallet_counts_failed: int} $stats
      */
-    private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, float $stopAt, int &$processed, array &$stats): bool
+    private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, float $stopAt, int &$processed, MissingWalletStop $stop, array &$stats): bool
     {
         $touchedThisGroup = false;
 
@@ -308,6 +311,11 @@ final class ValidatorGroupRevokeService
                     continue;
                 }
 
+                if ($verdict->noWallet && !$stop->mayRemove($userId, $groupId, $config->chainId)) {
+                    // Too many at once, or not counted: kept ({@see MissingWalletStop}).
+                    continue;
+                }
+
                 if ($verdict->isIneligible()) {
                     if ($this->revokeMember($userId, $groupId, $config, $verdict)) {
                         $stats['revoked']++;
@@ -363,11 +371,11 @@ final class ValidatorGroupRevokeService
      */
     private function revokeMember(int $userId, int $groupId, ValidatorGatedGroupConfig $config, DelegationVerdict $verdict): bool
     {
-        // ⚠ leave() answers true when there is no row to remove, so it can't
-        // tell us this sweep removed anyone. Someone who left between the member
-        // read and now, or whom an overlapping tick already removed, is not
-        // removed here: no audit row, no notice.
-        if (PeepSoGroupRepository::getMembershipStatus($userId, $groupId) === null) {
+        // ⚠ leave() answers true when there was nobody to remove, so it can't
+        // tell us this sweep removed anyone. Someone who left or was banned
+        // between the member read and now, or whom an overlapping tick already
+        // removed, is not removed here: no audit row, no notice.
+        if (!str_starts_with((string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId), 'member')) {
             return false;
         }
 
@@ -389,7 +397,7 @@ final class ValidatorGroupRevokeService
             'validator_group_revoked',
             $groupId,
             [
-                'reason'           => 'reverification_ineligible',
+                'reason'           => $verdict->noWallet ? 'no_wallet_on_chain' : 'reverification_ineligible',
                 'min_stake'        => $config->minStake,
                 'best_known_stake' => $verdict->bestKnownStake,
                 'via'              => 'revoke_sweep',
