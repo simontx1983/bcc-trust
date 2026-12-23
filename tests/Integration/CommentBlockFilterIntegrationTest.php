@@ -226,7 +226,8 @@ final class CommentBlockFilterIntegrationTest extends TestCase
             'post_excerpt' => 'comment ' . $n, 'post_date_gmt' => gmdate('Y-m-d H:i:s', $this->newest - count(self::AUTHORS) + $n),
         ]), $wpdb->last_error);
         self::assertNotFalse($wpdb->insert(PeepSoActivitiesTable::name(), [
-            'act_id' => $id, 'act_external_id' => $id, 'act_module_id' => '1', 'act_owner_id' => $author,
+            // The row's owner is someone else: the author is the post's.
+            'act_id' => $id, 'act_external_id' => $id, 'act_module_id' => '1', 'act_owner_id' => self::STRANGER,
             'act_comment_object_id' => self::PARENT, 'act_comment_module_id' => 1,
         ]), $wpdb->last_error);
     }
