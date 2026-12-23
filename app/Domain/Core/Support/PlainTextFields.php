@@ -44,6 +44,36 @@ final class PlainTextFields
      */
     public const KEYS = ['display_name', 'name', 'bio', 'description'];
 
+    /**
+     * How an article's title, excerpt and text stand in the database.
+     *
+     * WordPress's cleaning reads every `<` as the start of a tag and drops what follows, so "5 < 6",
+     * `Map<string, int>` or a code sample lost words. Coded, there is nothing for it to take out.
+     * Coded TWICE, so the text is still plain text for a reader that decodes HTML entities once.
+     */
+    private const STORED_AS = ['&' => '&amp;amp;', '<' => '&amp;lt;', '>' => '&amp;gt;'];
+
+    /** What the cleaning left in articles saved before the coding. */
+    private const STORED_BEFORE = ['&amp;' => '&', '&lt;' => '<', '&gt;' => '>'];
+
+    /** What the author typed → what is stored. Every write of an article's title, excerpt or text. */
+    public static function textToStore(string $typed): string
+    {
+        return strtr($typed, self::STORED_AS);
+    }
+
+    /**
+     * What is stored → what the author typed. Every read of an article's title, excerpt or text; for
+     * the fields above it is {@see decode()}.
+     *
+     * One pass, so nothing is decoded twice. ⚠ The result is plain text and may hold `<`: never print
+     * it as HTML.
+     */
+    public static function textFromStored(string $stored): string
+    {
+        return strtr($stored, array_flip(self::STORED_AS) + self::STORED_BEFORE);
+    }
+
     /** The text as it was typed: stored entities read back as the characters they stand for. */
     public static function decode(string $stored): string
     {
