@@ -357,7 +357,8 @@ final class CommentRepository
      * caller pre-fills its own zero map; this returns only non-zero
      * counts.
      *
-     * Counts what listByParentPostId() lists for the same $hideBlockedFor.
+     * Counts what listByParentPostId() lists for the same $hideBlockedFor;
+     * like the list, only comments whose author still has an account.
      * ⚠ Such a count is one reader's: a payload shared between readers must
      * be built with 0.
      *
@@ -395,6 +396,7 @@ final class CommentRepository
         $sql = "SELECT a.act_comment_object_id AS parent_id, COUNT(*) AS cnt
                   FROM {$activities} a
                   INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+                  INNER JOIN {$wpdb->users} u ON u.ID = p.post_author
                  WHERE a.act_comment_object_id IN ({$placeholders})
                    AND p.post_status = 'publish'{$andNotBlocked}
                  GROUP BY a.act_comment_object_id";
@@ -595,7 +597,8 @@ final class CommentRepository
      * branch passes the visual-indent cap.
      *
      * Counts what the thread shows: $hideBlockedFor leaves out the same
-     * replies as listByParentPostId() does for that viewer.
+     * replies as listByParentPostId() does for that viewer. Like the list,
+     * only replies whose author still has an account.
      *
      * @param int       $parentPostId the post the thread is on, as for
      *                                listByParentPostId()
@@ -639,6 +642,7 @@ final class CommentRepository
                   INNER JOIN {$wpdb->posts} rp
                      ON rp.ID = a.act_external_id
                     AND rp.post_status = 'publish'
+                  INNER JOIN {$wpdb->users} u ON u.ID = rp.post_author
                   INNER JOIN {$wpdb->postmeta} pm
                      ON pm.post_id = a.act_external_id
                     AND pm.meta_key = %s

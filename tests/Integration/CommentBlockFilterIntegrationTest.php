@@ -211,6 +211,31 @@ final class CommentBlockFilterIntegrationTest extends TestCase
         self::assertSame([self::PARENT => 12], $this->repo->countsByParentPostIds([self::PARENT]), 'nobody\'s blocks unless asked for');
     }
 
+    /** A comment whose author's account is gone is not listed, so no count has it either. */
+    public function testACommentWithoutAnAccountIsNeitherListedNorCounted(): void
+    {
+        global $wpdb;
+        foreach ([2, 4, 5] as $n) { // OTHER's, BLOCKED's, OTHER's
+            update_post_meta(self::FIRST + $n, CommentRepository::PARENT_META_KEY, (string) self::FIRST);
+        }
+        self::assertSame([self::FIRST => 3], $this->counts([self::FIRST], 0), 'control');
+        self::assertSame([self::PARENT => 12], $this->repo->countsByParentPostIds([self::PARENT]), 'control');
+
+        self::assertSame(1, $wpdb->delete($wpdb->users, ['ID' => self::BLOCKED]), $wpdb->last_error); // wrote 3 comments
+
+        // [comments shown, replies to the first one]
+        foreach ([0 => [9, 2], self::OTHER => [9, 2], self::VIEWER => [6, 2]] as $viewer => [$comments, $replies]) {
+            self::assertCount($comments, $this->page(CommentRepository::SORT_NEW, $viewer, 50), "the thread, viewer {$viewer}");
+            self::assertSame([self::PARENT => $comments], $this->repo->countsByParentPostIds([self::PARENT], $viewer), "the count, viewer {$viewer}");
+            self::assertSame([self::FIRST => $replies], $this->counts([self::FIRST], $viewer), "the replies, viewer {$viewer}");
+        }
+
+        self::assertNotFalse($wpdb->query("DELETE FROM {$wpdb->users} WHERE ID BETWEEN 979001 AND 979099"), $wpdb->last_error);
+        self::assertSame([], $this->page(CommentRepository::SORT_NEW, 0, 50));
+        self::assertSame([], $this->repo->countsByParentPostIds([self::PARENT]));
+        self::assertSame([], $this->counts([self::FIRST], 0));
+    }
+
     /** Blocks that cannot be read: no number, never one the thread would not show. */
     public function testACountThatCannotBeReadIsNoCount(): void
     {
