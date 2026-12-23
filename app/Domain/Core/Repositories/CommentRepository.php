@@ -585,6 +585,11 @@ final class CommentRepository
      * Mirrors countsByParentPostIds' shape: entries absent from the map
      * mean zero replies, so the caller pre-fills its own zero baseline.
      *
+     * Starts from the post's own comments, as listByParentPostId() does, so
+     * it reads one thread and not every reply on the site. A reply is always
+     * on the post of the comment it answers: createComment() refuses any
+     * other, and PeepSo never moves a comment.
+     *
      * `reply_count` is DIRECT children only (not the whole subtree) — it
      * drives the frontend's "Follow the thread" drill control once a
      * branch passes the visual-indent cap.
@@ -592,12 +597,14 @@ final class CommentRepository
      * Counts what the thread shows: $hideBlockedFor leaves out the same
      * replies as listByParentPostId() does for that viewer.
      *
-     * @param list<int> $parentActIds
+     * @param int       $parentPostId the post the thread is on, as for
+     *                                listByParentPostId()
+     * @param list<int> $parentActIds comments of that thread
      * @return array<int, int> parent_comment_act_id => direct reply count
      */
-    public function replyCountsByParentActIds(array $parentActIds, int $hideBlockedFor): array
+    public function replyCountsByParentActIds(int $parentPostId, array $parentActIds, int $hideBlockedFor): array
     {
-        if ($parentActIds === []) {
+        if ($parentPostId <= 0 || $parentActIds === []) {
             return [];
         }
 
@@ -615,25 +622,28 @@ final class CommentRepository
         $ids = array_keys($clean);
 
         global $wpdb;
+        $activities   = self::activitiesTable();
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
-        $params       = $ids;
-        $params[]     = self::PARENT_META_KEY;
+        $params       = [self::PARENT_META_KEY, $parentPostId, ...$ids];
 
         [$notBlocked, $blockParams] = self::withoutBlockedSql('rp.post_author', $hideBlockedFor);
         $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
         array_push($params, ...$blockParams);
 
-        // meta_value holds the parent's act_id as a digit string; the %d
-        // IN-list compares fine via MySQL's implicit cast, and the meta_key
-        // predicate keeps the scan bounded. The reply's own wp_post must be
+        // meta_value holds the parent's act_id as a digit string, compared
+        // as a number, as shapeCommentRow() reads it. No index is lost: the
+        // meta row is found by post_id. The reply's own wp_post must be
         // published so a trashed/unapproved reply isn't counted.
         $sql = "SELECT pm.meta_value AS parent_act_id, COUNT(*) AS cnt
-                  FROM {$wpdb->postmeta} pm
+                  FROM {$activities} a
                   INNER JOIN {$wpdb->posts} rp
-                     ON rp.ID = pm.post_id
+                     ON rp.ID = a.act_external_id
                     AND rp.post_status = 'publish'
-                 WHERE pm.meta_value IN ({$placeholders})
-                   AND pm.meta_key = %s{$andNotBlocked}
+                  INNER JOIN {$wpdb->postmeta} pm
+                     ON pm.post_id = a.act_external_id
+                    AND pm.meta_key = %s
+                 WHERE a.act_comment_object_id = %d
+                   AND pm.meta_value IN ({$placeholders}){$andNotBlocked}
                  GROUP BY pm.meta_value";
 
         /** @phpstan-var list<object{parent_act_id: int|numeric-string, cnt: int|numeric-string}>|null $rows */

@@ -146,6 +146,9 @@ namespace BCC\Trust\Tests\Stubs {
         /** What PeepSoCommentWriter::addComment() answers: the new comment's wp_post id (0 = refused). */
         public static int $newCommentPostId = 0;
 
+        /** @var list<int> the post each addComment() was asked to comment on */
+        public static array $commentedOn = [];
+
         /** @var array<int, object> act_id => PeepSoActivityRepository::getById() row */
         public static array $activities = [];
 
@@ -228,6 +231,7 @@ namespace BCC\Trust\Tests\Stubs {
             self::$writerCalls  = [];
             self::$writerResult = true;
             self::$newCommentPostId = 0;
+            self::$commentedOn  = [];
             \BCC\Trust\Tests\Support\SuspendedMembers::reset();
             \BCC\Trust\Tests\Support\BlockedPairs::reset();
             self::$activities   = [];
@@ -327,6 +331,8 @@ namespace BCC\Core\PeepSo {
         {
             public static function addComment(int $parentPostId, int $authorId, string $content, int $parentModuleId, bool $hasMedia): int
             {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$commentedOn[] = $parentPostId;
+
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$newCommentPostId;
             }
 
@@ -349,7 +355,8 @@ namespace BCC\Trust\Core\Repositories {
             public const SORT_TOP      = 'top';
             public const SORT_RELEVANT = 'relevant';
 
-            public const MEDIA_META_KEY = 'comment_media_key';
+            public const MEDIA_META_KEY  = 'comment_media_key';
+            public const PARENT_META_KEY = 'comment_parent_key';
 
             /** @var array<int, object> act_id => CommentMetaRow-shaped object */
             public array $metaByActId = [];

@@ -147,6 +147,57 @@ final class CommentBlockFilterIntegrationTest extends TestCase
         self::assertSame($hidden, (int) $reply[0]->parent_act_id);
     }
 
+    /** Whatever is stored, a comment's reply count is the number of rows of its thread that answer it. */
+    public function testAReplyCountIsTheNumberOfRowsThatAnswerIt(): void
+    {
+        global $wpdb;
+        [$first, $second] = [self::FIRST, self::FIRST + 1];
+        $key = CommentRepository::PARENT_META_KEY;
+
+        foreach ([2, 3, 4, 5, 6, 7, 10] as $n) { // 3, 7: BLOCKER's; 4: BLOCKED's
+            update_post_meta(self::FIRST + $n, $key, (string) $first);
+        }
+        update_post_meta(self::FIRST + 8, $key, (string) $second);
+        update_post_meta(self::FIRST + 9, '_bcc_other', (string) $first); // not a reply
+        // 5 answers two comments, 6 the same one twice.
+        foreach ([5 => $second, 6 => $first] as $n => $to) {
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => self::FIRST + $n, 'meta_key' => $key, 'meta_value' => (string) $to]), $wpdb->last_error);
+        }
+        self::assertNotFalse($wpdb->update($wpdb->posts, ['post_status' => 'trash'], ['ID' => self::FIRST + 2]), $wpdb->last_error);
+        // Without its activity row a comment is in no thread.
+        self::assertSame(1, $wpdb->delete(PeepSoActivitiesTable::name(), ['act_id' => self::FIRST + 10]), $wpdb->last_error);
+
+        $expected = [
+            0             => [$first => 6, $second => 2], // 3, 4, 5, 6 twice, 7; 5, 8
+            self::OTHER   => [$first => 6, $second => 2],
+            self::VIEWER  => [$first => 3, $second => 1], // 5, 6 twice; 5
+            self::BLOCKED => [$first => 4, $second => 2], // without 6, the viewer's
+        ];
+        foreach ($expected as $viewer => $counts) {
+            $shown = array_count_values(array_filter(array_map(
+                static fn (object $row): int => (int) $row->parent_act_id,
+                $this->page(CommentRepository::SORT_NEW, $viewer, 50)
+            )));
+            ksort($shown);
+            self::assertSame($counts, $shown, "the thread, viewer {$viewer}");
+            self::assertSame($counts, $this->counts([$first, $second, self::FIRST + 11], $viewer), "the counts, viewer {$viewer}");
+        }
+        self::assertSame([$second => 2], $this->counts([$second], 0), 'only the comments asked about');
+    }
+
+    public function testRepliesAreCountedInTheirOwnThread(): void
+    {
+        global $wpdb;
+        update_post_meta(self::FIRST + 2, CommentRepository::PARENT_META_KEY, (string) self::FIRST);
+        update_post_meta(self::FIRST + 5, CommentRepository::PARENT_META_KEY, (string) self::FIRST);
+        self::assertSame([self::FIRST => 2], $this->counts([self::FIRST], 0), 'control');
+
+        self::assertNotFalse($wpdb->update(PeepSoActivitiesTable::name(), ['act_comment_object_id' => self::PARENT + 1], ['act_id' => self::FIRST + 5]), $wpdb->last_error);
+
+        self::assertSame([self::FIRST => 1], $this->counts([self::FIRST], 0));
+        self::assertSame([], $this->repo->replyCountsByParentActIds(0, [self::FIRST], 0), 'no post, no thread');
+    }
+
     public function testAPostsCountIsWhatItsThreadShows(): void
     {
         global $wpdb;
@@ -228,7 +279,7 @@ final class CommentBlockFilterIntegrationTest extends TestCase
      */
     private function counts(array $acts, int $hideBlockedFor): array
     {
-        $counts = $this->repo->replyCountsByParentActIds($acts, $hideBlockedFor);
+        $counts = $this->repo->replyCountsByParentActIds(self::PARENT, $acts, $hideBlockedFor);
         ksort($counts);
 
         return $counts;

@@ -361,7 +361,7 @@ final class CommentService
         // drill control past the visual-indent cap.
         $replyCountMap = $commentActIds === []
             ? []
-            : $this->commentRepo->replyCountsByParentActIds($commentActIds, $hideBlockedFor);
+            : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor);
 
         $items   = [];
         $lastRow = null;
