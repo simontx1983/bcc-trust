@@ -46,6 +46,7 @@ final class PendingEmailSignupTest extends TestCase
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
         require_once __DIR__ . '/../Stubs/breached-password-stubs.php';
+        require_once __DIR__ . '/../Stubs/signup-cleanup-stubs.php';
         $GLOBALS['__bcc_hibp'] = ['calls' => [], 'metrics' => [], 'logs' => []];
         $GLOBALS['__bcc_ph'] = [
             'users'        => [],
@@ -203,6 +204,7 @@ final class PendingEmailSignupTest extends TestCase
         $id = (int) array_key_last($GLOBALS['__bcc_ph']['users']);
         AuthSupport::finalizeVerification($id);
         self::assertSame('1', self::verified($id));
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][$id], 'confirming ends the sign-up');
 
         $GLOBALS['__bcc_ph']['users'][$id]['registered'] = time() - 400 * self::DAY;
         $GLOBALS['__bcc_ph']['users'][$id]['email']      = 'alice-new@example.test';
@@ -235,6 +237,18 @@ final class PendingEmailSignupTest extends TestCase
 
             self::assertSame($before, [$GLOBALS['__bcc_ph']['users'], $GLOBALS['__bcc_ph']['meta'], $GLOBALS['__bcc_ph']['passwords'], $GLOBALS['__bcc_ph']['mail']]);
         }
+        self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
+    }
+
+    /** A changed address ends the sign-up by itself, also when nothing was confirmed before it. */
+    public function testAChangedAddressEndsTheSignup(): void
+    {
+        self::pending(self::STALE, 'alice', 'alice@example.test', 30 * self::DAY);
+
+        AuthSupport::revokeEmailVerification(self::STALE);
+
+        self::assertArrayNotHasKey(AuthSupport::META_WELCOME_DUE, $GLOBALS['__bcc_ph']['meta'][self::STALE]);
+        self::assertSame(409, self::signup('alice', 'other@example.test')['status']);
         self::assertSame([], $GLOBALS['__bcc_ph']['deleted']);
     }
 
