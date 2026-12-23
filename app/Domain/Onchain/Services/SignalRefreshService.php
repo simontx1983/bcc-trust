@@ -34,8 +34,9 @@ final class SignalRefreshService
             return [];
         }
 
-        $wallets = SignalFetcher::get_connected_wallets($ownerId);
-        $results = [];
+        $wallets   = SignalFetcher::get_connected_wallets($ownerId);
+        $results   = [];
+        $recompute = false;
 
         foreach ($wallets as $chain => $addresses) {
             foreach ($addresses as $address) {
@@ -47,10 +48,11 @@ final class SignalRefreshService
                     break 2;
                 }
 
-                $cached = $force ? null : SignalRepository::get_cached($address, $chain);
+                $cached = $force ? null : SignalRepository::get_cached($ownerId, $address, $chain);
 
                 if ($cached) {
                     $results[] = $cached;
+                    $recompute = true;
                     continue;
                 }
 
@@ -67,12 +69,16 @@ final class SignalRefreshService
                     'score_contribution' => $score,
                 ]);
 
-                SignalRepository::upsert($row);
-                $results[] = $row;
+                // Also when nothing was stored: the wallet went meanwhile, and
+                // the bonus below then leaves it out.
+                $recompute = true;
+                if (self::store($row)) {
+                    $results[] = $row;
+                }
             }
         }
 
-        if (!empty($results)) {
+        if ($recompute) {
             // Use recomputeAndApply() which holds the per-page advisory lock,
             // preventing TOCTOU races where concurrent writes overwrite each other.
             BonusService::recomputeAndApply($pageId, $ownerId);
@@ -84,11 +90,12 @@ final class SignalRefreshService
     /**
      * Fetch and store signals for a single wallet, then recalculate the page bonus.
      *
-     * @return array<string, mixed>|null Signal row, or null on API error.
+     * @return array<string, mixed>|null Signal row, or null on API error or
+     *                                   when the member no longer has the wallet.
      */
     public static function fetchAndStoreWallet(int $userId, int $pageId, string $chain, string $address, bool $force = false): ?array
     {
-        $cached = $force ? null : SignalRepository::get_cached($address, $chain);
+        $cached = $force ? null : SignalRepository::get_cached($userId, $address, $chain);
         if ($cached) {
             return $cached;
         }
@@ -106,7 +113,7 @@ final class SignalRefreshService
             'score_contribution' => $score,
         ]);
 
-        SignalRepository::upsert($row);
+        $stored = self::store($row);
 
         // Recalculate total bonus from all wallets for this page.
         // Skip bonus recalculation when called without a real page (e.g. seed before page exists).
@@ -116,7 +123,25 @@ final class SignalRefreshService
             BonusService::recomputeAndApply($pageId, $userId);
         }
 
-        return $row;
+        return $stored ? $row : null;
+    }
+
+    /**
+     * Store one wallet's row. If it belonged to another member until now,
+     * that member just lost its points: recompute their page too.
+     *
+     * @param array<string, mixed> $row
+     * @return bool false when nothing was written (the member doesn't have
+     *              this wallet any more, or the write failed)
+     */
+    private static function store(array $row): bool
+    {
+        $written = SignalRepository::upsert($row);
+        if ($written['moved_from'] > 0) {
+            BonusService::recomputeForMember($written['moved_from']);
+        }
+
+        return $written['stored'];
     }
 
     /** Max seconds a single cron batch can run before yielding. */
