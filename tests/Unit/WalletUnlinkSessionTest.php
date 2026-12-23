@@ -23,7 +23,8 @@ use PHPUnit\Framework\TestCase;
  *     wallet detail), and a failed wallet read does not block verification.
  *   - DELETE /wallets/{id}, on a true removal of the caller's own wallet,
  *     returns a fresh token (always) and — with bcc_unlink_revokes_sessions
- *     ON — revokes every earlier one. OFF (the default) revokes nothing.
+ *     ON — revokes every earlier one, right BEFORE the delete: when that
+ *     fails, the wallet stays. OFF (the default) revokes nothing.
  *   - A foreign/absent id removes nothing, revokes nothing, returns no token.
  *   - After removal the wallet-login lookup no longer finds the account.
  *
@@ -80,6 +81,35 @@ final class WalletUnlinkSessionTest extends TestCase
         // does not apply), and one wallet that someone else linked.
         $this->user(self::OWNER, 'owner@example.com');
         $this->wallet(501, self::OWNER, self::ADDRESS);
+    }
+
+    private static function switchOn(): void
+    {
+        $GLOBALS['__bcc_ph']['options'][WalletController::UNLINK_REVOKES_SESSIONS_OPTION] = '1';
+    }
+
+    /** A session of the owner that began at $start, presented with the next request. */
+    private static function present(int $start): string
+    {
+        $token = JwtToken::encodeContinuation(self::OWNER, 'handle' . self::OWNER, $start);
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+
+        return $token;
+    }
+
+    /** The removal answers "please try again", and the wallet can still sign in. */
+    private static function assertNotRemoved(int $id = 501, string $address = self::ADDRESS): void
+    {
+        $res  = WalletController::rest_unlink_wallet(new \WP_REST_Request(['id' => $id]));
+        $body = $res->get_data();
+        self::assertIsArray($body);
+        self::assertSame(503, $res->get_status());
+        self::assertSame('bcc_unavailable', $body['error']['code'] ?? null);
+        self::assertSame('This wallet was not removed. Please try again.', $body['error']['message'] ?? null);
+        self::assertStringNotContainsString('token', (string) json_encode($body), 'no new session');
+        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, $address), 'the wallet is still linked');
+        self::assertNotContains('bcc_wallet_disconnected', $GLOBALS['__bcc_ph']['actions']);
+        self::assertNotContains('audit:wallet_unlinked', $GLOBALS['__bcc_wu']['side_effects']);
     }
 
     private function user(int $id, string $email): void
@@ -157,6 +187,94 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertNull(self::decodeError((string) ($data['token'] ?? '')), 'the token is returned regardless of the switch');
     }
 
+    public function testWithTheSwitchOnTheWalletStaysWhenTheSessionsCannotBeEnded(): void
+    {
+        self::switchOn();
+        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
+        $GLOBALS['__bcc_ph']['fail_update'][JwtToken::TOKEN_VERSION_META_KEY] = true;
+
+        self::assertNotRemoved();
+        self::assertNull(self::decodeError($session), 'the session is still there, and so is its wallet');
+
+        unset($GLOBALS['__bcc_ph']['fail_update']);
+        self::assertTrue(self::unlink(501)['removed'], 'trying again works');
+        self::assertSame(JwtToken::ERR_REVOKED, self::decodeError($session));
+    }
+
+    /** The sessions end first, so after a failed delete the member signs in again with the wallet. */
+    public function testWithTheSwitchOnAFailedDeleteLeavesAWalletThatCanSignInAgain(): void
+    {
+        self::switchOn();
+        $session = self::present(time() - 3600);
+        $GLOBALS['__bcc_wu']['delete_fails'] = true;
+
+        self::assertNotRemoved();
+        self::assertSame(JwtToken::ERR_REVOKED, self::decodeError($session));
+
+        $GLOBALS['__bcc_wu']['delete_fails'] = false;
+        self::present(time());
+        self::assertTrue(self::unlink(501)['removed'], 'after signing in again it can be removed');
+    }
+
+    /** Two devices remove two wallets: the one that waited was signed out meanwhile. */
+    public function testWithTheSwitchOnARequestSignedOutWhileItWaitedChangesNothing(): void
+    {
+        self::switchOn();
+        $this->wallet(502, self::OWNER, 'cosmos1second');
+        $waiting = self::present(time() - 7200);
+        self::present(time() - 3600);
+        $first = self::unlink(501);
+        self::assertTrue($first['removed']);
+        $effects = $GLOBALS['__bcc_wu']['side_effects'];
+        $GLOBALS['__bcc_ph']['actions'] = [];
+        $GLOBALS['__bcc_wu']['side_effects'] = [];
+
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $waiting;
+        self::assertNotRemoved(502, 'cosmos1second');
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'not even a claim was revoked');
+        self::assertNull(self::decodeError((string) $first['token']), 'the first device stays signed in');
+        self::assertContains('delete:501', $effects, 'control');
+    }
+
+    public function testWithTheSwitchOnTheMembersOwnSessionGoesOn(): void
+    {
+        self::switchOn();
+        $start = time() - 3600;
+        self::present($start);
+
+        $fresh = JwtToken::decode((string) self::unlink(501)['token']);
+
+        self::assertTrue($fresh['ok']);
+        self::assertSame($start, $fresh['payload']['auth_time'], 'the same session, not a new sign-in');
+    }
+
+    public function testWithTheSwitchOnTheLastWayInIsStillRefusedAndNobodyIsSignedOut(): void
+    {
+        self::switchOn();
+        $GLOBALS['__bcc_ph']['users'][self::OWNER]['email'] = AuthSupport::placeholderEmailForWallet(self::ADDRESS);
+        $session = self::present(time() - 3600);
+
+        $res = WalletController::rest_unlink_wallet(new \WP_REST_Request(['id' => 501]));
+
+        self::assertSame(409, $res->get_status());
+        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS));
+        self::assertNull(self::decodeError($session));
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects']);
+    }
+
+    /** Off, the removal asks nothing about sessions: neither ending them nor the caller's own. */
+    public function testWithTheSwitchOffSessionsHaveNoSayInTheRemoval(): void
+    {
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer not-a-session';
+        $GLOBALS['__bcc_ph']['fail_update'][JwtToken::TOKEN_VERSION_META_KEY] = true;
+
+        $data = self::unlink(501);
+
+        self::assertTrue($data['removed']);
+        self::assertNull(self::decodeError((string) ($data['token'] ?? '')));
+        self::assertNotContains(JwtToken::TOKEN_VERSION_META_KEY, $GLOBALS['__bcc_ph']['updates'] ?? []);
+    }
+
     public function testAForeignWalletRemovesNothingRevokesNothingAndReturnsNoToken(): void
     {
         $GLOBALS['__bcc_ph']['options'][WalletController::UNLINK_REVOKES_SESSIONS_OPTION] = '1';
@@ -216,18 +334,12 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertTrue(self::unlink(501)['removed']);
     }
 
-    /**
-     * The row could not be read, so there is no wallet to revoke claims for.
-     * Deleting the link anyway would leave its claims behind: nothing goes.
-     */
+    /** "Could not read" is not "already gone": the member must know the wallet is still there. */
     public function testAnUnreadableWalletRowIsNotDeleted(): void
     {
         $GLOBALS['__bcc_wu']['get_fails'] = true;
 
-        $data = self::unlink(501);
-
-        self::assertFalse($data['removed']);
-        self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
+        self::assertNotRemoved();
         self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'no revoke, no delete');
     }
 

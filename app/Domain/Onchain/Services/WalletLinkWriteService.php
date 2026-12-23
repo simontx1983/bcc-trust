@@ -9,7 +9,10 @@ if (!defined('ABSPATH')) {
 use BCC\Core\Contracts\WalletLinkWriteInterface;
 use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Services\AccountRecoveryService;
+use BCC\Trust\Core\Support\BearerAuth;
+use BCC\Trust\Core\Support\JwtToken;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
@@ -132,10 +135,16 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
      *
      * Whatever could not be read or locked refuses the removal.
      *
+     * With $endSessions every session of the account ends right before the
+     * delete. If they can't be ended, the wallet stays. If the delete itself
+     * fails after that, the member signs in again: the wallet is still linked.
+     * The caller's own session is checked again under the lock; if it ended
+     * while the request waited, nothing changes.
+     *
      * @return array{outcome: self::REMOVED|self::NOT_FOUND|self::LAST_WAY_IN|self::UNAVAILABLE, wallet: WalletWithChain|null}
      *         `wallet` is the row as it was before the delete, on REMOVED only
      */
-    public static function removeOwnWallet(int $userId, int $walletLinkId): array
+    public static function removeOwnWallet(int $userId, int $walletLinkId, bool $endSessions = false): array
     {
         $lock = self::removalLockName($userId);
         if (!AdvisoryLock::acquire($lock, self::REMOVAL_LOCK_WAIT)) {
@@ -143,15 +152,26 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
         }
 
         try {
-            // Someone else's id, an absent one and a row that could not be
-            // read all answer the same, and nothing is deleted: without the
-            // row there is no wallet to revoke claims for.
-            $wallet = WalletRepository::getById($walletLinkId);
+            if ($endSessions && !self::callersSessionIsLive()) {
+                return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
+            }
+
+            // Someone else's id and an absent one answer the same, and
+            // nothing is deleted.
+            try {
+                $wallet = WalletRepository::getByIdOrThrow($walletLinkId);
+            } catch (RepositoryReadFailure) {
+                return ['outcome' => self::UNAVAILABLE, 'wallet' => null]; // Logged where it failed.
+            }
             if ($wallet === null || (int) $wallet->user_id !== $userId) {
                 return ['outcome' => self::NOT_FOUND, 'wallet' => null];
             }
 
-            if (!empty($wallet->verified_at) && !AccountRecoveryService::hasRecoveryEmail($userId)) {
+            $hasEmail = empty($wallet->verified_at) ? true : AccountRecoveryService::hasRecoveryEmailOrUnknown($userId);
+            if ($hasEmail === null) {
+                return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
+            }
+            if (!$hasEmail) {
                 $others = WalletRepository::countOtherSignInWallets($userId, $walletLinkId);
                 if ($others === null) {
                     return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
@@ -176,6 +196,12 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
                 return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
             }
 
+            // The last step before the delete, so that nothing else can fail
+            // in between.
+            if ($endSessions && JwtToken::revokeAllForUser($userId) === null) {
+                return ['outcome' => self::UNAVAILABLE, 'wallet' => null]; // Logged there.
+            }
+
             // The row was read above under this lock, so a delete that
             // removes nothing is a failed write, not "already gone".
             if (!WalletRepository::delete($walletLinkId, $userId)) {
@@ -186,6 +212,14 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
         } finally {
             AdvisoryLock::release($lock);
         }
+    }
+
+    /** A request without a bearer token (a WordPress cookie) has no such session to lose. */
+    private static function callersSessionIsLive(): bool
+    {
+        $token = BearerAuth::readBearerToken();
+
+        return $token === null || JwtToken::decode($token)['ok'] === true;
     }
 
     /**

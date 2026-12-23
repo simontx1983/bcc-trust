@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Onchain\Controllers\WalletController;
 use BCC\Trust\Onchain\Services\WalletLinkWriteService;
@@ -21,7 +22,7 @@ use PHPUnit\Framework\TestCase;
  * off (wallet sign-in knows active chains only).
  *
  * Real: WalletController::rest_unlink_wallet(), WalletLinkWriteService,
- * AccountRecoveryService::hasRecoveryEmail(). Stand-ins: the wallet table,
+ * AccountRecoveryService::hasRecoveryEmailOrUnknown(). Stand-ins: the wallet table,
  * the claim revoke, the lock (tests/Stubs/wallet-unlink-stubs.php) and
  * WordPress. The real count and the real lock are in
  * tests/Integration/WalletRemovalLockIntegrationTest.php.
@@ -262,6 +263,23 @@ final class WalletRemovalKeepsAWayInTest extends TestCase
         self::assertSame([503, 'bcc_unavailable'], self::remove(501));
         self::assertSame([501, 502], self::left());
         self::assertSame([], $GLOBALS['__bcc_wu']['side_effects']);
+    }
+
+    /** Is the address proven? Not known is not yes: this could be the last way in. */
+    public function testAnUnreadableEmailMarkRefusesTheRemoval(): void
+    {
+        $this->emailIs('member@example.test');
+        $GLOBALS['__bcc_ph']['meta'][self::MEMBER][AuthSupport::META_EMAIL_VERIFIED] = '0';
+        $this->wallet(501);
+        UserMetaRepository::$unreadableKeys[AuthSupport::META_EMAIL_VERIFIED] = true;
+
+        self::assertSame([503, 'bcc_unavailable'], self::remove(501));
+        self::assertSame([501], self::left());
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects']);
+
+        UserMetaRepository::$unreadableKeys = [];
+        self::assertSame([409, 'bcc_last_recovery_method'], self::remove(501));
+        self::assertTrue(end(UserMetaRepository::$calls)['fresh'], 'asked from the database, not from memory');
     }
 
     /** The wallet is still linked, so the answer must not read as success. */

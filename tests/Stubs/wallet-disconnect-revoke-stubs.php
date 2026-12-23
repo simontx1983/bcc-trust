@@ -84,7 +84,7 @@ namespace BCC\Trust\Onchain\Repositories {
                 return 'wp_bcc_wallet_links';
             }
 
-            public static function getById(int $walletLinkId): ?object
+            public static function getByIdOrThrow(int $walletLinkId): ?object
             {
                 return (object) [
                     'id'             => $walletLinkId,

@@ -208,10 +208,19 @@ class WalletController
             return ApiResponse::error('bcc_invalid_request', 'Wallet id is required.', 400);
         }
 
+        // When this session began, read before the removal can end it (F-253,
+        // see the fresh token below).
+        $sessionStart = JwtToken::presentedSessionStartedAt($userId);
+
         // The removal itself, one at a time per member: the check that the
-        // member keeps a way to sign in, the revoke of the wallet's claims
-        // and the delete (WalletLinkWriteService::removeOwnWallet).
-        $result = WalletLinkWriteService::removeOwnWallet($userId, $walletLinkId);
+        // member keeps a way to sign in, the revoke of the wallet's claims,
+        // with the switch ON the end of every session, and the delete
+        // (WalletLinkWriteService::removeOwnWallet).
+        $result = WalletLinkWriteService::removeOwnWallet(
+            $userId,
+            $walletLinkId,
+            (bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false)
+        );
 
         if ($result['outcome'] === WalletLinkWriteService::LAST_WAY_IN) {
             return ApiResponse::error(
@@ -278,21 +287,17 @@ class WalletController
             // and recomputes.
             do_action('bcc_wallet_disconnected', $userId, $chainSlug, $walletAddress);
 
-            // Sessions: with the switch ON, revoke every Bearer token minted
-            // before this unlink — so a wallet-login session for the removed
-            // wallet dies with the link (a NEW wallet-login cannot reach this
-            // account either: findUserIdByAddress no longer finds the row).
-            // Revoke FIRST, then mint: the fresh token carries the bumped
-            // version and is the caller's working session. The token is
-            // returned whether or not the switch is ON (see the constant).
-            // The fresh token CONTINUES this session (F-253): an unlink is
-            // not a sign-in, so it must not move auth_time forward (else a
-            // wallet linked mid-session would count as linked before it).
-            // Read before the revoke invalidates the presented token.
-            $sessionStart = JwtToken::presentedSessionStartedAt($userId);
-            if ((bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false)) {
-                JwtToken::revokeAllForUser($userId);
-            }
+            // Sessions: with the switch ON, every Bearer token minted before
+            // this unlink was revoked right before the delete — so a
+            // wallet-login session for the removed wallet dies with the link
+            // (a NEW wallet-login cannot reach this account either:
+            // findUserIdByAddress no longer finds the row). The fresh token
+            // is minted after that, carries the bumped version and is the
+            // caller's working session. It is returned whether or not the
+            // switch is ON (see the constant). It CONTINUES this session
+            // (F-253): an unlink is not a sign-in, so it must not move
+            // auth_time forward (else a wallet linked mid-session would count
+            // as linked before it).
             $freshToken = JwtToken::encodeContinuation(
                 $userId,
                 (string) get_user_meta($userId, HandleService::META_HANDLE, true),

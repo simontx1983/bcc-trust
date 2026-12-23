@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Core\Crypto\WalletChallenge;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Core\Wallet\WalletIdentityService;
 use BCC\Trust\Core\REST\AccountCredentialCheck;
+use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\REST\Auth\WalletAuthController;
 use BCC\Trust\Core\REST\MyAccountEndpoint;
 use BCC\Trust\Core\REST\RecoveryEmailEndpoint;
@@ -717,6 +719,35 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertStringContainsString('already has an email address', $err['message']);
         self::assertTrue(self::challengeIsLive(), 'refused before the challenge is spent');
         self::assertSame([], $GLOBALS['__bcc_ph']['mail']);
+    }
+
+    /**
+     * The "proven" mark can't be read: "try again", not "you already have an
+     * email address", and nothing is spent or changed.
+     */
+    public function testAnUnreadableEmailMarkIsTryAgainOnBothRecoveryEmailRoutes(): void
+    {
+        $GLOBALS['__bcc_ph']['meta'][self::USER][AuthSupport::META_EMAIL_VERIFIED] = '0';
+        $sig = self::sign(WalletChallenge::PURPOSE_VERIFY);
+        $otp = PendingEmailService::stage(self::USER, 'first@example.com', PendingEmailService::PURPOSE_RECOVERY);
+        UserMetaRepository::$unreadableKeys[AuthSupport::META_EMAIL_VERIFIED] = true;
+
+        foreach ([
+            ['requestRecoveryEmail', ['email' => 'first@example.com'] + self::walletProof($sig)],
+            ['verifyRecoveryEmail', ['code' => $otp]],
+        ] as [$route, $params]) {
+            [$status, $err] = self::call([new RecoveryEmailEndpoint(), $route], $params);
+            self::assertSame(503, $status, $route);
+            self::assertSame('bcc_unavailable', $err['code'] ?? null, $route);
+            self::assertStringContainsString('try again', $err['message'] ?? '', $route);
+        }
+        self::assertTrue(self::challengeIsLive(), 'the signature can be used again');
+        self::assertSame([], $GLOBALS['__bcc_ph']['mail']);
+        self::assertSame('me@example.com', $GLOBALS['__bcc_ph']['users'][self::USER]['email']);
+
+        UserMetaRepository::$unreadableKeys = [];
+        [$status] = self::call([new RecoveryEmailEndpoint(), 'verifyRecoveryEmail'], ['code' => $otp]);
+        self::assertSame(200, $status, 'the same code works afterwards');
     }
 
     public function testRecoveryEmailNeedsAnEstablishedWalletToo(): void

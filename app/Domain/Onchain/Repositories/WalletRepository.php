@@ -546,6 +546,36 @@ final class WalletRepository
     }
 
     /**
+     * getById() for a caller that must tell "no such wallet" (null) from "could
+     * not read".
+     *
+     * @return WalletWithChain|null
+     * @throws RepositoryReadFailure
+     */
+    public static function getByIdOrThrow(int $walletLinkId): ?object
+    {
+        global $wpdb;
+        $table  = self::table();
+        $chains = ChainRepository::table();
+
+        /** @var WalletWithChain|null */
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT w.id, w.user_id, w.post_id, w.wallet_address, w.chain_id, w.wallet_type,
+                        w.label, w.verified_at, w.is_primary, w.created_at,
+                        c.slug AS chain_slug, c.name AS chain_name, c.chain_type, c.explorer_url
+                 FROM {$table} w
+                 JOIN {$chains} c ON c.id = w.chain_id
+                 WHERE w.id = %d
+                 LIMIT 1",
+                $walletLinkId
+            ),
+            __FUNCTION__,
+            true
+        );
+    }
+
+    /**
      * Find wallet link ID by user, chain, and address. Used by unlink flows.
      */
     public static function findIdByUserChainAddress(int $userId, int $chainId, string $walletAddress): int

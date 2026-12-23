@@ -66,8 +66,13 @@ final class WalletRemovalLockIntegrationTest extends TestCase
         $GLOBALS['__bcc_pg'] = [
             'viewer' => self::MEMBER,
             'users'  => [self::MEMBER => ['login' => 'walletonly', 'handle' => 'walletonly', 'name' => 'Wallet Only']],
-            'meta'   => [self::MEMBER => [AuthSupport::META_EMAIL_VERIFIED => '0']],
         ];
+        $this->first->delete('wp_usermeta', ['user_id' => self::MEMBER]);
+        self::assertNotFalse($this->first->insert('wp_usermeta', [
+            'user_id'    => self::MEMBER,
+            'meta_key'   => AuthSupport::META_EMAIL_VERIFIED,
+            'meta_value' => '0',
+        ]), 'fixture: email mark ' . $this->first->last_error);
 
         // The removal reads the wallet's points rows first.
         if ($this->first->get_var($this->first->prepare('SHOW TABLES LIKE %s', SignalRepository::table())) !== SignalRepository::table()) {
@@ -82,6 +87,7 @@ final class WalletRemovalLockIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb'] = $this->first;
         $this->first->clearFaultInjection();
+        $this->first->delete('wp_usermeta', ['user_id' => self::MEMBER]);
         $this->first->query("DELETE FROM `" . ChainRepository::table() . "` WHERE slug LIKE 'removal-test-%'");
         $this->otherConnection->close();
         parent::tearDown();
@@ -198,7 +204,7 @@ final class WalletRemovalLockIntegrationTest extends TestCase
         $this->wallet($this->activeChain);
 
         $free = null;
-        $this->before('get_row', function () use (&$free): void {
+        $this->before('query', function () use (&$free): void {
             $free = $this->otherConnectionGetsTheLock();
         });
 
@@ -249,6 +255,23 @@ final class WalletRemovalLockIntegrationTest extends TestCase
         self::assertSame(WalletLinkWriteService::UNAVAILABLE, self::remove($a));
         self::assertSame(1, $this->first->injectedFailures, 'the count did fail');
         self::assertSame([$a, $b], $this->left());
+    }
+
+    /** An unreadable wallet is not an absent one, and an unreadable email mark is not a proven address. */
+    public function testAnUnreadableWalletOrEmailMarkRefusesTheRemoval(): void
+    {
+        $a = $this->wallet($this->activeChain);
+        $b = $this->wallet($this->activeChain);
+
+        foreach (['/WHERE w\.id = /', '/FROM\s+`?wp_usermeta/'] as $read) {
+            $this->first->failQueriesMatching = $read;
+            self::assertSame(WalletLinkWriteService::UNAVAILABLE, self::remove($a), $read);
+            self::assertSame(1, $this->first->injectedFailures, $read . ' did fail');
+            $this->first->clearFaultInjection();
+        }
+        self::assertSame([$a, $b], $this->left());
+        self::assertNull(WalletRepository::getByIdOrThrow($b + 1000), 'an absent wallet is null');
+        self::assertSame($a, (int) WalletRepository::getByIdOrThrow($a)?->id);
     }
 
     /** Before the delete there is a job that finishes the clean-up, or there is no delete. */
