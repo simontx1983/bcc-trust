@@ -6,6 +6,7 @@
  *   - GET  /auth/nonce         — authed wallet-signature challenge
  *   - POST /auth/wallet-link   — verify signature + link wallet to user
  *   - GET  /auth/wallet-nonce  — anonymous wallet-signature challenge
+ *   - POST /auth/wallet-nonce  — the same, with a text of its own per request
  *   - POST /auth/wallet-login  — verify signature → resolve user → JWT
  *   - POST /auth/wallet-signup — verify signature → create user + link → JWT
  *
@@ -149,6 +150,32 @@ final class WalletAuthController
             ]
         );
 
+        // POST /auth/wallet-nonce — a sign-in text of its own for this
+        // request. Its `nonce` is the code that wallet-login and
+        // wallet-signup take. The GET above stays for a website that doesn't
+        // send the code yet. One limit for both.
+        register_rest_route(
+            AuthSupport::ROUTE_NAMESPACE,
+            '/auth/wallet-nonce',
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => [$instance, 'walletOwnNonce'],
+                'permission_callback' => '__return_true',
+                'args' => [
+                    'chain_slug' => [
+                        'required'          => true,
+                        'type'              => 'string',
+                        'sanitize_callback' => 'sanitize_text_field',
+                    ],
+                    'wallet_address' => [
+                        'required'          => true,
+                        'type'              => 'string',
+                        'sanitize_callback' => 'sanitize_text_field',
+                    ],
+                ],
+            ]
+        );
+
         // POST /auth/wallet-login — verify a signature, look up the user
         // the wallet is linked to, mint + return a JWT. The
         // wallet-as-credential equivalent of /auth/login.
@@ -168,6 +195,11 @@ final class WalletAuthController
                     'signature' => [
                         'required' => true,
                         'type'     => 'string',
+                    ],
+                    // The code of an own text (POST /auth/wallet-nonce). No
+                    // type on purpose: see ownCode().
+                    'nonce' => [
+                        'required' => false,
                     ],
                     'extra' => [
                         'required' => false,
@@ -198,6 +230,9 @@ final class WalletAuthController
                     'signature' => [
                         'required' => true,
                         'type'     => 'string',
+                    ],
+                    'nonce' => [
+                        'required' => false, // as at wallet-login
                     ],
                     'handle' => [
                         'required'          => true,
@@ -457,12 +492,24 @@ final class WalletAuthController
         return $response;
     }
 
+    /** GET /auth/wallet-nonce: the text all requests for this address share. */
     public function walletNonce(WP_REST_Request $request): WP_REST_Response
+    {
+        return self::noStore(self::signInText($request, false));
+    }
+
+    /** POST /auth/wallet-nonce: a text of its own, named by its `nonce`. */
+    public function walletOwnNonce(WP_REST_Request $request): WP_REST_Response
+    {
+        return self::noStore(self::signInText($request, true));
+    }
+
+    private static function signInText(WP_REST_Request $request, bool $own): WP_REST_Response
     {
         // IP-bucketed throttle (Throttle::allow buckets unauthenticated
         // callers by client IP). The authed sibling (/auth/nonce) uses a
         // user-keyed bucket; the two routes therefore never starve each
-        // other under a partial DoS.
+        // other under a partial DoS. GET and POST count together.
         if (!\BCC\Core\Security\Throttle::allow('wallet_nonce_anon', AuthSupport::WALLET_NONCE_RATE_LIMIT, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please wait.', 429);
         }
@@ -488,13 +535,16 @@ final class WalletAuthController
             return ApiResponse::error('bcc_invalid_request', 'Invalid wallet address format.', 400);
         }
 
-        $challenge = WalletIdentityService::generateAnonymousChallenge(
-            $chainSlug,
-            $chainId,
-            $walletAddress
-        );
+        $challenge = $own
+            ? WalletIdentityService::issueOwnSignInText($chainSlug, $chainId, $walletAddress)
+            : WalletIdentityService::generateAnonymousChallenge($chainSlug, $chainId, $walletAddress);
+        if ($challenge === null) {
+            // Not stored, so it could never be used.
+            Logger::error('[bcc-trust] wallet-nonce: the sign-in text could not be stored', ['chain' => $chainSlug]);
+            return ApiResponse::error('bcc_unavailable', 'Temporary database error — please try again in a moment.', 503);
+        }
 
-        $response = ApiResponse::ok([
+        return ApiResponse::ok([
             'nonce'          => $challenge['nonce'],
             'message'        => $challenge['message'],
             'chain_slug'     => $challenge['chain_slug'],
@@ -502,12 +552,84 @@ final class WalletAuthController
             'wallet_address' => $challenge['wallet_address'],
             'expires_at'     => AuthSupport::toIso8601($challenge['expires_at']),
         ]);
+    }
+
+    /** Nothing these routes answer may be kept by a cache, refusals included. */
+    private static function noStore(WP_REST_Response $response): WP_REST_Response
+    {
         $response->header('Cache-Control', 'no-store');
 
         return $response;
     }
 
+    /**
+     * The code of an own text (POST /auth/wallet-nonce) sent with a sign-in or
+     * sign-up. Null ONLY when the field is absent: that is a website that
+     * doesn't send it yet, and the shared text is used. A field that is there
+     * but holds something else answers '' and is refused like an unknown code;
+     * it never falls back. So the field has no declared type (WordPress would
+     * answer a wrong one in its own words), and it is taken from the body
+     * only.
+     */
+    private static function ownCode(WP_REST_Request $request): ?string
+    {
+        if (!$request->has_param('nonce')) {
+            return null;
+        }
+        $code = ($request->get_json_params() ?? $request->get_body_params())['nonce'] ?? null;
+
+        return is_string($code) ? $code : '';
+    }
+
+    /**
+     * The texts a signature may be checked against. With a code: that one
+     * text, with this try already counted, or nothing. Without: the shared
+     * ones, and a log line so we can see when nobody uses this way any more.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function textsToCheck(?string $code, string $walletAddress, string $route): array
+    {
+        if ($code !== null) {
+            $text = WalletIdentityService::countOwnSignInTry($code, $walletAddress, AuthSupport::WALLET_LOGIN_CHALLENGE_MAX_FAILURES);
+
+            return $text === null ? [] : [$text];
+        }
+
+        $texts = WalletIdentityService::peekAnonymousChallenges($walletAddress);
+        if ($texts !== []) {
+            Logger::info('[bcc-trust] wallet sign-in text without a code', ['route' => $route]);
+        }
+
+        return $texts;
+    }
+
+    /** Use up the text a signature was right for. False: somebody else did, go no further. */
+    private static function useUpText(?string $code, string $walletAddress, int $chainId): bool
+    {
+        $text = $code === null
+            ? WalletIdentityService::consumeAnonymousChallenge($walletAddress, $chainId)
+            : WalletIdentityService::consumeOwnSignInText($code, $walletAddress, $chainId);
+
+        return $text !== null;
+    }
+
+    /** One answer for every reason a text can't be used. */
+    private static function textGone(): WP_REST_Response
+    {
+        return ApiResponse::error(
+            'bcc_invalid_request',
+            'Challenge not found or expired. Please request a new nonce.',
+            400
+        );
+    }
+
     public function walletLogin(WP_REST_Request $request): WP_REST_Response
+    {
+        return self::noStore(self::signIn($request));
+    }
+
+    private static function signIn(WP_REST_Request $request): WP_REST_Response
     {
         $walletAddress = (string) $request->get_param('wallet_address');
         $signature     = wp_strip_all_tags(wp_unslash((string) $request->get_param('signature')));
@@ -525,13 +647,11 @@ final class WalletAuthController
         // picks the one it was made for; only that one is consumed —
         // atomically, so a replay or a concurrent duplicate still loses. Chain
         // metadata comes from the stored challenge, never caller input.
-        $candidates = WalletIdentityService::peekAnonymousChallenges($walletAddress);
+        // With a code there is one candidate, and its try is counted here.
+        $code       = self::ownCode($request);
+        $candidates = self::textsToCheck($code, $walletAddress, 'login');
         if ($candidates === []) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Challenge not found or expired. Please request a new nonce.',
-                400
-            );
+            return self::textGone();
         }
 
         // Throttle per WALLET (+ a route-wide ceiling), BEFORE the CPU-bound
@@ -564,19 +684,21 @@ final class WalletAuthController
             return ApiResponse::error('bcc_rate_limited', 'Too many login attempts.', 429);
         }
 
-        $candidates = self::candidatesUnderAttemptCap($candidates, $walletAddress);
+        if ($code === null) {
+            $candidates = self::candidatesUnderAttemptCap($candidates, $walletAddress);
+        }
         if ($candidates === []) {
             AuthSupport::releaseIdentityAttempt('wallet_login', $identity);
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Challenge not found or expired. Please request a new nonce.',
-                400
-            );
+            return self::textGone();
         }
 
         $match = self::verifiedCandidate($candidates, $walletAddress, $signature, $extra);
         if ($match === null) {
             AuthSupport::releaseIdentityAttempt('wallet_login', $identity);
+            if ($code !== null) {
+                Logger::warning('[bcc-trust] wallet-login signature invalid, own text');
+                return ApiResponse::error('bcc_signature_invalid', 'Signature verification failed.', 401);
+            }
             self::recordFailedSignature($candidates, $walletAddress);
             Logger::warning('[bcc-trust] wallet-login signature invalid', [
                 'address'    => $walletAddress,
@@ -586,15 +708,11 @@ final class WalletAuthController
         }
         [, $chain] = $match;
 
-        if (WalletIdentityService::consumeAnonymousChallenge($walletAddress, (int) $chain->id) === null) {
+        if (!self::useUpText($code, $walletAddress, (int) $chain->id)) {
             // Replayed, or a concurrent request with the same signature won
             // (and that one is the sign-in that counts).
             AuthSupport::releaseIdentityAttempt('wallet_login', $identity);
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Challenge not found or expired. Please request a new nonce.',
-                400
-            );
+            return self::textGone();
         }
 
         // For Polkadot, swap to the canonical prefix-0 SS58 form. The
@@ -651,7 +769,7 @@ final class WalletAuthController
 
         do_action('bcc_user_login', $userId);
 
-        $response = ApiResponse::ok([
+        return ApiResponse::ok([
             'user_id'          => $userId,
             'handle'           => $handle,
             'token'            => $token,
@@ -663,12 +781,14 @@ final class WalletAuthController
             'suspended'        => AuthSupport::resolveSuspended($userId),
             'can_moderate'     => AuthSupport::resolveCanModerate($userId),
         ]);
-        $response->header('Cache-Control', 'no-store');
-
-        return $response;
     }
 
     public function walletSignup(WP_REST_Request $request): WP_REST_Response
+    {
+        return self::noStore(self::signUp($request));
+    }
+
+    private static function signUp(WP_REST_Request $request): WP_REST_Response
     {
         if (!\BCC\Core\Security\Throttle::allow('wallet_signup', AuthSupport::WALLET_SIGNUP_RATE_LIMIT, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many signups. Please wait.', 429);
@@ -700,21 +820,18 @@ final class WalletAuthController
         // F-25: verify BEFORE consuming (see walletLogin). The signature picks
         // the live challenge it was made for, which also resolves the chain;
         // nothing is consumed until every cheap check below has passed.
-        $candidates = WalletIdentityService::peekAnonymousChallenges($walletAddress);
+        $code       = self::ownCode($request);
+        $candidates = self::textsToCheck($code, $walletAddress, 'signup');
         if ($candidates === []) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Challenge not found or expired. Please request a new nonce.',
-                400
-            );
+            return self::textGone();
         }
 
         $match = self::verifiedCandidate($candidates, $walletAddress, $signature, $extra);
         if ($match === null) {
-            Logger::warning('[bcc-trust] wallet-signup signature invalid', [
-                'address'    => $walletAddress,
-                'candidates' => count($candidates),
-            ]);
+            Logger::warning(
+                '[bcc-trust] wallet-signup signature invalid' . ($code !== null ? ', own text' : ''),
+                $code !== null ? [] : ['address' => $walletAddress, 'candidates' => count($candidates)]
+            );
             return ApiResponse::error('bcc_signature_invalid', 'Signature verification failed.', 401);
         }
         [, $chain] = $match;
@@ -795,12 +912,8 @@ final class WalletAuthController
             return ApiResponse::error('bcc_conflict', 'An account with that email already exists.', 409);
         }
 
-        if (WalletIdentityService::consumeAnonymousChallenge($walletAddress, (int) $chain->id) === null) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Challenge not found or expired. Please request a new nonce.',
-                400
-            );
+        if (!self::useUpText($code, $walletAddress, (int) $chain->id)) {
+            return self::textGone();
         }
 
         // For Polkadot, swap to the canonical prefix-0 SS58 form so the
@@ -949,7 +1062,7 @@ final class WalletAuthController
 
         do_action('bcc_user_signup', $userIdInt, $handle);
 
-        $response = ApiResponse::ok([
+        return ApiResponse::ok([
             'user_id'          => $userIdInt,
             'handle'           => $handle,
             'token'            => $token,
@@ -961,10 +1074,8 @@ final class WalletAuthController
             'suspended'        => AuthSupport::resolveSuspended($userIdInt),
             'can_moderate'     => AuthSupport::resolveCanModerate($userIdInt),
         ], 201);
-        $response->header('Cache-Control', 'no-store');
-
-        return $response;
     }
+
     /**
      * The live anonymous challenge this signature was made for, with its
      * chain — or null when it verifies against none of them (F-25).
