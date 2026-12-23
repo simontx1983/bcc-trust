@@ -203,6 +203,34 @@ final class DelegationEligibilityTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_deleg_fixture']['fetch_calls']);
     }
 
+    /**
+     * The sweep treats "no wallet here" apart from "delegates nothing": only
+     * the first comes from our own tables alone (MissingWalletStop).
+     *
+     * @param list<string> $addresses
+     */
+    #[DataProvider('walletsAndWhetherThereIsOne')]
+    public function testTheVerdictSaysWhetherThereWasAWalletAtAll(array $addresses, bool $noWallet): void
+    {
+        $this->withWallets($addresses);
+        foreach ($addresses as $address) {
+            $this->withResponse($address, []);
+        }
+
+        $verdict = $this->verdictFor(self::config());
+
+        self::assertTrue($verdict->isIneligible());
+        self::assertSame($noWallet, $verdict->noWallet);
+    }
+
+    /** @return iterable<string, array{list<string>, bool}> */
+    public static function walletsAndWhetherThereIsOne(): iterable
+    {
+        yield 'none' => [[], true];
+        yield 'one in another chain\'s form' => [['osmo1' . str_repeat('q', 38)], true];
+        yield 'one that delegates nothing' => [['cosmos1' . str_repeat('q', 38)], false];
+    }
+
     // ── A FAILED wallet read is not an empty wallet list ─────────────
 
     /**

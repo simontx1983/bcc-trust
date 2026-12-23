@@ -46,6 +46,7 @@ namespace BCC\Trust\Tests\Integration {
     use BCC\Trust\Onchain\Repositories\CollectionRepository;
     use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
     use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
+    use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
     use BCC\Trust\Onchain\Repositories\WalletRepository;
     use BCC\Trust\Onchain\Services\HoldingsService;
     use BCC\Trust\Onchain\Services\MissingWalletStop;
@@ -556,6 +557,136 @@ namespace BCC\Trust\Tests\Integration {
             }
         }
 
+        /**
+         * The same count over every community at once. A community the checks
+         * leave alone must not be in it: nobody ever goes from there, so it
+         * would hold back all the others for good.
+         */
+        public function testTheWideCountHasExactlyTheCommunitiesTheChecksActOn(): void
+        {
+            $cosmos   = $this->chainId('cosmos');
+            $ethereum = $this->chainId('ethereum');
+            $off      = $this->chainId('osmosis');
+            $this->insertCollection(self::COLLECTION, $cosmos, self::CONTRACT);
+            $wpdb = $GLOBALS['wpdb'];
+            $wpdb->query('UPDATE `' . ChainRepository::table() . "` SET is_active = 0 WHERE id = {$off}");
+            try {
+                $holders = static fn (int $chain, array $more = []): array => $more + [
+                    GatedGroupRepository::META_KIND => GatedGroupRepository::KIND_HOLDERS,
+                    GatedGroupRepository::META_CHAIN_ID => $chain,
+                    GatedGroupRepository::META_CONTRACT => 'x',
+                ];
+                $delegators = static fn (int $chain, array $more = []): array => $more + [
+                    ValidatorGroupRepository::META_KIND => ValidatorGroupRepository::KIND_DELEGATORS,
+                    ValidatorGroupRepository::META_CHAIN_ID => $chain,
+                    ValidatorGroupRepository::META_VALIDATOR_ID => 7,
+                    ValidatorGroupRepository::META_OPERATOR => 'cosmosvaloper1x',
+                ];
+                $this->insertCommunity(1, $holders($cosmos));
+                $this->insertCommunity(2, $holders($ethereum));
+                $this->insertCommunity(3, $holders($off)); // the holder check needs no chain for this
+                $this->insertCommunity(4, $holders($cosmos, [GatedGroupRepository::META_COLLECTION => self::COLLECTION]));
+                $this->insertCommunity(5, $holders($cosmos, [GatedGroupRepository::META_COLLECTION => 999999])); // that row is gone
+                $this->insertCommunity(6, $holders($ethereum, [GatedGroupRepository::META_COLLECTION => self::COLLECTION])); // two chains
+                $this->insertCommunity(7, $holders($cosmos), 'draft');
+                $this->insertCommunity(8, $holders($cosmos, [GatedGroupRepository::META_CONTRACT => '']));
+                $this->insertCommunity(9, $holders(999999));
+                $this->insertCommunity(11, $delegators($cosmos));
+                $this->insertCommunity(12, $delegators($off));      // no delegations can be read
+                $this->insertCommunity(13, $delegators($ethereum)); // nor here
+                $this->insertCommunity(14, $delegators($cosmos), 'trash');
+                $this->insertCommunity(15, $delegators($cosmos, [ValidatorGroupRepository::META_VALIDATOR_ID => 0]));
+                $this->insertCommunity(16, $delegators($cosmos, [ValidatorGroupRepository::META_OPERATOR => '']));
+
+                // In every community: its own two members (the second is staff), one
+                // who is in all of them, one with a wallet everywhere, and the owner.
+                $both = 95000;
+                $safe = 95001;
+                foreach ([$cosmos => self::cosmosAddress(1), $ethereum => self::EVM_WALLET, $off => Bech32::encode('osmo', str_repeat('a', 20))] as $chain => $address) {
+                    $this->insertWallet($safe, $chain, $address);
+                }
+                $this->insertWallet($both, $cosmos, Bech32::encode('osmo', str_repeat('b', 20))); // another chain's form
+                for ($group = 1; $group <= 16; $group++) {
+                    foreach ([1000 + $group => 'member', 2000 + $group => 'member_manager', $both => 'member', $safe => 'member', self::OWNER => 'member_owner', 3000 + $group => 'banned'] as $user => $status) {
+                        $wpdb->query('INSERT INTO `' . $this->members() . "` (gm_user_id, gm_group_id, gm_user_status) VALUES ({$user}, {$group}, '{$status}')");
+                    }
+                }
+
+                $expect = [MissingWalletStop::HOLDERS => [1 => $cosmos, 2 => $ethereum, 3 => $off, 4 => $cosmos, 5 => $cosmos], MissingWalletStop::DELEGATORS => [11 => $cosmos]];
+                foreach ($expect as $check => $communities) {
+                    $rows   = [];
+                    $people = [];
+                    foreach ($communities as $group => $chain) {
+                        foreach ([1000 + $group, 2000 + $group, $both] as $user) {
+                            $rows[] = [$chain, $group, $user];
+                        }
+                        $people[$chain] = ($people[$chain] ?? 2) + 2;
+
+                        // One by one they give the same answer.
+                        self::assertSame([1000 + $group, 2000 + $group, $both], MissingWalletStop::withoutWalletOrThrow($group, $chain));
+                    }
+                    $counts = WalletRepository::countRemovablePeopleByChainOrThrow($check);
+                    $found  = array_map('array_values', MissingWalletStop::withoutWalletEverywhereOrThrow($check, array_keys($counts['chains'])));
+
+                    self::assertEqualsCanonicalizing($rows, $found, $check);
+                    ksort($people);
+                    ksort($counts['chains']);
+                    self::assertSame(['all' => 2 + 2 * count($communities), 'chains' => $people], $counts, $check);
+                }
+                self::assertCount(12, MissingWalletStop::withoutWalletEverywhereOrThrow(MissingWalletStop::HOLDERS, [$cosmos, $off]), 'only the chains asked about');
+
+                $wpdb->failQueriesMatching = self::tableRegex($this->members());
+                foreach ([
+                    static fn () => MissingWalletStop::withoutWalletEverywhereOrThrow(MissingWalletStop::HOLDERS, [$cosmos]),
+                    static fn () => WalletRepository::countRemovablePeopleByChainOrThrow(MissingWalletStop::HOLDERS),
+                ] as $read) {
+                    try {
+                        $read();
+                        self::fail('a read that did not run must not look like an answer');
+                    } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+                    }
+                }
+            } finally {
+                $wpdb->clearFaultInjection();
+                $wpdb->query('UPDATE `' . ChainRepository::table() . "` SET is_active = 1 WHERE id = {$off}");
+            }
+        }
+
+        /** @param array<string, int|string> $meta */
+        private function insertCommunity(int $id, array $meta, string $status = 'publish'): void
+        {
+            $wpdb = $GLOBALS['wpdb'];
+            $wpdb->query($wpdb->prepare(
+                "INSERT INTO `{$wpdb->posts}` (ID, post_title, post_name, post_type, post_status) VALUES (%d, 'c', 'c', 'peepso-group', %s)",
+                $id,
+                $status
+            ));
+            foreach ($meta as $key => $value) {
+                $wpdb->query($wpdb->prepare("INSERT INTO `{$wpdb->postmeta}` (post_id, meta_key, meta_value) VALUES (%d, %s, %s)", $id, $key, (string) $value));
+            }
+        }
+
+        /** No community here is over a limit of its own. */
+        public function testManySmallCommunitiesDoNotEmptyWhenTheWalletTableBreaks(): void
+        {
+            $cosmos = $this->chainId('cosmos');
+            for ($group = 1; $group <= 5; $group++) {
+                $this->insertCommunity($group, [
+                    GatedGroupRepository::META_KIND => GatedGroupRepository::KIND_HOLDERS,
+                    GatedGroupRepository::META_CHAIN_ID => $cosmos,
+                    GatedGroupRepository::META_CONTRACT => 'x',
+                ]);
+                for ($i = 0; $i < 4; $i++) {
+                    $GLOBALS['wpdb']->query('INSERT INTO `' . $this->members() . '` (gm_user_id, gm_group_id, gm_user_status) VALUES (' . (1000 + 4 * $group + $i) . ", {$group}, 'member')");
+                }
+            }
+
+            $stats = self::service()->sweep();
+
+            self::assertSame([0, 20], [$stats['revoked'], $stats['held_no_wallet']]);
+            self::assertSame(['everything', 'chain'], array_column(MissingWalletStop::stopped(), 'stopped'));
+        }
+
         public function testAWalletTableThatLostItsRowsEmptiesNoCommunity(): void
         {
             $this->seedGroup(20);
@@ -570,14 +701,16 @@ namespace BCC\Trust\Tests\Integration {
             self::assertSame(20, $stats['held_no_wallet']);
             self::assertCount(20, $this->remainingMembers());
             self::assertSame(0, $this->revokeAuditRows());
-            $stopped = MissingWalletStop::stoppedCommunities();
-            self::assertSame([self::GROUP, 20, 20], [$stopped[0]['group_id'], $stopped[0]['members'], $stopped[0]['without_wallet']]);
+            self::assertSame(
+                [['everything', null, 20, 20], ['chain', null, 20, 20], ['community', self::GROUP, 20, 20]],
+                array_map(static fn (array $e): array => [$e['stopped'], $e['group_id'], $e['members'], $e['without_wallet']], MissingWalletStop::stopped())
+            );
 
             // The rows are back: it leaves the list, and the check goes on as before.
             $wpdb->query("INSERT INTO `{$links}` SELECT * FROM wsu_saved");
             $wpdb->query('DROP TEMPORARY TABLE wsu_saved');
             self::assertSame(20, self::service()->sweep()['revoked'], 'complete zeros, asked and answered');
-            self::assertSame([], MissingWalletStop::stoppedCommunities());
+            self::assertSame([], MissingWalletStop::stopped());
         }
 
         public function testAFailedTokenStandardQueryIsUnknown(): void

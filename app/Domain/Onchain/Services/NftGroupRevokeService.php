@@ -219,7 +219,7 @@ final class NftGroupRevokeService
         try {
             $stop = new MissingWalletStop(MissingWalletStop::HOLDERS);
 
-            return array_replace($this->runSweep($stop), $stop->stats());
+            return array_replace($this->runSweep($stop), $stop->finish());
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::SWEEP_LOCK);
         }

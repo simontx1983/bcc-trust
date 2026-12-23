@@ -38,6 +38,20 @@ namespace {
             return $GLOBALS['__bcc_vsweep']['options'][$name] ?? $default;
         }
     }
+    if (!function_exists('wp_cache_delete')) {
+        function wp_cache_delete(int|string $key, string $group = ''): bool
+        {
+            return true;
+        }
+        function wp_cache_get(int|string $key, string $group = ''): mixed
+        {
+            return false;
+        }
+        function wp_cache_set(int|string $key, mixed $data, string $group = '', int $expire = 0): bool
+        {
+            return true;
+        }
+    }
     if (!function_exists('update_option')) {
         function update_option(string $name, mixed $value, mixed $autoload = null): bool
         {
@@ -148,6 +162,33 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(WalletRepository::class, false)) {
         final class WalletRepository
         {
+            public const MEMBERS_WITHOUT_WALLET_MAX = 5000;
+
+            /**
+             * @param array<int, object|null> $chains
+             * @return list<array{chain_id: int, group_id: int, user_id: int}>
+             */
+            public static function removableWithoutWalletOnChainsOrThrow(string $kind, array $chains): array
+            {
+                $rows = [];
+                foreach (array_keys($GLOBALS['__bcc_vsweep']['groups']) as $groupId) {
+                    foreach (self::removableMembersWithoutWalletOrThrow($groupId, 8, null) as $user) {
+                        $rows[] = ['chain_id' => 8, 'group_id' => $groupId, 'user_id' => $user];
+                    }
+                }
+                return $rows;
+            }
+
+            /** @return array{all: int, chains: array<int, int>} */
+            public static function countRemovablePeopleByChainOrThrow(string $kind): array
+            {
+                $people = count(array_unique(array_merge(...array_map(
+                    self::removable(...),
+                    array_keys($GLOBALS['__bcc_vsweep']['groups'])
+                ))));
+                return ['all' => $people, 'chains' => [8 => $people]];
+            }
+
             /** @return list<int> */
             public static function removableMembersWithoutWalletOrThrow(int $groupId, int $chainId, ?object $chain): array
             {

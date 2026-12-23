@@ -140,7 +140,7 @@ final class ValidatorGroupRevokeService
         try {
             $stop = new MissingWalletStop(MissingWalletStop::DELEGATORS);
 
-            return array_replace($this->runSweep($stop), $stop->stats());
+            return array_replace($this->runSweep($stop), $stop->finish());
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::SWEEP_LOCK);
         }
@@ -367,7 +367,9 @@ final class ValidatorGroupRevokeService
      * re-delegation (NO opt-out of any kind is written).
      *
      * Returns true only on a real removal (owner-refusal /
-     * PeepSo-absence returns false → no audit row).
+     * PeepSo-absence returns false → no audit row). Somebody who was gone
+     * already answers false too, and the walk then passes over one member
+     * until the next rotation: it counts them as still listed.
      */
     private function revokeMember(int $userId, int $groupId, ValidatorGatedGroupConfig $config, DelegationVerdict $verdict): bool
     {

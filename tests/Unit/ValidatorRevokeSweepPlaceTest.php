@@ -231,6 +231,22 @@ final class ValidatorRevokeSweepPlaceTest extends TestCase
         self::assertSame([1], self::members(self::GROUP), 'the owner stays');
     }
 
+    /** PeepSo's leave() would also say yes, and a banned member must stay banned. */
+    public function testWhoIsBannedWhileTheyAreCheckedIsNotRemoved(): void
+    {
+        self::group(self::GROUP, [11, 12]);
+        $GLOBALS['__bcc_vsweep']['leaves']   = [11, 12];
+        $GLOBALS['__bcc_vsweep']['on_check'] = static function (int $user): void {
+            if ($user === 11) {
+                $GLOBALS['__bcc_vsweep']['groups'][self::GROUP][1][1] = 'banned';
+            }
+        };
+
+        self::assertSame(1, $this->sweep()['revoked']);
+        self::assertSame([1, 11], self::members(self::GROUP));
+        self::assertSame([['validator_group_revoked', 12, 'reverification_ineligible']], $GLOBALS['__bcc_vsweep']['audit']);
+    }
+
     // ── many at once without a wallet ({@see MissingWalletStop}) ────────
 
     public function testManyMembersAtOnceWithoutAWalletStayAndEveryOtherReasonGoesOn(): void

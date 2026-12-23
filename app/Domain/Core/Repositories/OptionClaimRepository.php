@@ -175,14 +175,15 @@ final class OptionClaimRepository
     }
 
     /**
-     * Invalidate every cached view of one option after a raw-SQL write.
+     * Invalidate every cached view of one option: after a raw-SQL write, or
+     * before a read that must see what another process has written since.
      *
      * Mirrors `PageOwnershipAligner::freshPending()`: the value itself, the
      * `notoptions` miss-list (without this, an option created by the INSERT
      * above still reads as absent through get_option for the rest of the
      * request) and an autoloaded copy.
      */
-    private static function forgetOptionCache(string $key): void
+    public static function forgetOptionCache(string $key): void
     {
         wp_cache_delete($key, 'options');
 

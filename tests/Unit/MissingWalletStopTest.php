@@ -56,16 +56,16 @@ final class MissingWalletStopTest extends TestCase
      *
      * @return list<int> the members, 1001 first; the first $without have no wallet
      */
-    private function community(int $members, int $without, int $groupId = self::GROUP): array
+    private function community(int $members, int $without, int $groupId = self::GROUP, int $from = 1001, int $chain = self::CHAIN): array
     {
-        \BccRevokeWorld::$gateConfigs[$groupId] = new GatedGroupConfig($groupId, self::CHAIN, 'SYMBOL', 1, 55);
-        $ids = range(1001, 1000 + $members);
+        \BccRevokeWorld::$gateConfigs[$groupId] = new GatedGroupConfig($groupId, $chain, 'SYMBOL', 1, 55);
+        $ids = range($from, $from + $members - 1);
         \BccRevokeWorld::$members[$groupId] = [(object) ['user_id' => self::OWNER, 'role' => 'member_owner']];
         foreach ($ids as $i => $user) {
             \BccRevokeWorld::$members[$groupId][] = (object) ['user_id' => $user, 'role' => 'member'];
             unset(\BccRevokeWorld::$wallets[$user]);
             if ($i >= $without) {
-                self::link($user);
+                self::link($user, chain: $chain);
             }
         }
 
@@ -82,9 +82,9 @@ final class MissingWalletStopTest extends TestCase
         }
     }
 
-    private static function link(int $user, string $prefix = 'cosmos'): void
+    private static function link(int $user, string $prefix = 'cosmos', int $chain = self::CHAIN): void
     {
-        \BccRevokeWorld::linkWallet($user, $user, self::CHAIN, $prefix . '1' . str_pad((string) $user, 38, 'q', STR_PAD_LEFT));
+        \BccRevokeWorld::linkWallet($user, $user, $chain, $prefix . '1' . str_pad((string) $user, 38, 'q', STR_PAD_LEFT));
     }
 
     /** @param list<int> $users */
@@ -118,18 +118,43 @@ final class MissingWalletStopTest extends TestCase
     /** @return list<int> */
     private function stoppedIds(): array
     {
-        return array_column(MissingWalletStop::stoppedCommunities(), 'group_id');
+        return array_values(array_filter(array_column(MissingWalletStop::stopped(), 'group_id')));
+    }
+
+    /** @return array<string, mixed> its entry */
+    private static function stoppedCommunity(int $groupId = self::GROUP): array
+    {
+        $entries = array_values(array_filter(MissingWalletStop::stopped(), static fn (array $e): bool => $e['group_id'] === $groupId));
+        self::assertCount(1, $entries);
+
+        return $entries[0];
+    }
+
+    /** @return list<string> the levels it was logged for */
+    private static function loggedStops(): array
+    {
+        $lines = array_filter(Logger::$lines, static fn (array $l): bool => str_contains($l['message'], 'community check stopped'));
+
+        return array_values(array_map(static fn (array $l): string => $l['context']['stopped'], $lines));
+    }
+
+    /** Ten communities of four, each with members of its own, and nobody has a wallet. */
+    private function tenSmallOnes(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->community(4, 4, self::GROUP + $i, 2001 + 4 * $i);
+        }
     }
 
     /**
      * @param array<string, string> $assoc
      * @return string|null why it ended early
      */
-    private function cli(string $command, array $assoc = ['check' => 'holders', 'approver' => 'Phillip'], int $groupId = self::GROUP): ?string
+    private function cli(string $command, array $assoc = ['check' => 'holders', 'approver' => 'Phillip'], ?int $groupId = self::GROUP): ?string
     {
         \WP_CLI::$out = [];
         try {
-            (new CommunityWalletStopCommand())->{$command}([(string) $groupId], $assoc);
+            (new CommunityWalletStopCommand())->{$command}($groupId === null ? [] : [(string) $groupId], $assoc);
         } catch (\BccCliHalt $halt) {
             return $halt->getMessage();
         }
@@ -162,7 +187,7 @@ final class MissingWalletStopTest extends TestCase
             self::assertSame(array_slice($ids, $without), $this->stillIn());
             self::assertSame($without, $stats['revoked']);
             self::assertSame(0, $stats['held_no_wallet']);
-            self::assertSame([], MissingWalletStop::stoppedCommunities());
+            self::assertSame([], MissingWalletStop::stopped());
             self::assertSame(array_fill(0, $without, 'no_wallet_on_chain'), array_column(array_column(\BccRevokeWorld::$audit, 'meta'), 'reason'));
             return;
         }
@@ -171,9 +196,9 @@ final class MissingWalletStopTest extends TestCase
         self::assertSame(0, $stats['revoked']);
         self::assertSame($without, $stats['held_no_wallet']);
         self::assertSame([], \BccRevokeWorld::$audit);
-        [$entry] = MissingWalletStop::stoppedCommunities();
+        $entry = self::stoppedCommunity();
         self::assertSame(['holders', self::GROUP, $members, $without, 0], [$entry['check'], $entry['group_id'], $entry['members'], $entry['without_wallet'], $entry['allowed']]);
-        self::assertCount(1, array_filter(Logger::$lines, static fn (array $l): bool => str_contains($l['message'], 'community check stopped')));
+        self::assertSame(['community', 'chain', 'everything'], self::loggedStops(), 'it is all there is, so it is too many at every level');
     }
 
     public function testModeratorsAndManagersAreCountedAndWhoIsNotAMemberIsNot(): void
@@ -187,7 +212,7 @@ final class MissingWalletStopTest extends TestCase
         $this->sweep();
 
         self::assertSame($ids, $this->stillIn());
-        self::assertSame(19, MissingWalletStop::stoppedCommunities()[0]['members']);
+        self::assertSame(19, MissingWalletStop::stopped()[0]['members']);
     }
 
     public function testACommunityThatCouldNotBeCountedLosesNobodyAndTheRunSaysSo(): void
@@ -201,7 +226,7 @@ final class MissingWalletStopTest extends TestCase
         self::assertSame(1, $stats['wallet_counts_failed']);
         self::assertSame(2, $stats['held_no_wallet']);
         self::assertSame('stopped', $this->recheck($ids[0]));
-        self::assertSame([], MissingWalletStop::stoppedCommunities(), 'nothing is known about it');
+        self::assertSame([], MissingWalletStop::stopped(), 'nothing is known about it');
 
         \BccRevokeWorld::$failWalletCount = false;
         self::assertSame(2, $this->sweep()['revoked']);
@@ -246,6 +271,111 @@ final class MissingWalletStopTest extends TestCase
         self::assertSame('no_wallet_on_chain', \BccRevokeWorld::$audit[0]['meta']['reason']);
     }
 
+    // ── a chain, and everything ─────────────────────────────────────────
+
+    /** Four of four is never too many by itself. Ten times four is. */
+    public function testManySmallCommunitiesTogetherAreTooMany(): void
+    {
+        $this->tenSmallOnes();
+
+        $stats = $this->sweep();
+
+        self::assertSame([0, 40], [$stats['revoked'], $stats['held_no_wallet']]);
+        self::assertSame([['chain', null, self::CHAIN, 40, 40, null], ['everything', null, null, 40, 40, null]], self::levels());
+        self::assertSame(['chain', 'everything'], self::loggedStops(), 'not once per community');
+        self::assertSame(1, \BccRevokeWorld::$wideReads, 'read once per run');
+        self::assertSame('stopped', $this->recheck(2001));
+
+        // The wallets are back, and nobody asks about anybody any more.
+        for ($user = 2001; $user <= 2040; $user++) {
+            self::link($user);
+        }
+        $this->sweep();
+        self::assertSame([], MissingWalletStop::stopped());
+    }
+
+    /** @return list<array{string, int|null, int|null, int, int|string, int|null}> chains first */
+    private static function levels(): array
+    {
+        $rows = array_map(
+            static fn (array $e): array => [$e['stopped'], $e['group_id'], $e['chain_id'], $e['members'], $e['without_wallet'], $e['allowed']],
+            MissingWalletStop::stopped()
+        );
+        sort($rows);
+
+        return $rows;
+    }
+
+    public function testOneBrokenChainDoesNotHoldBackTheOthers(): void
+    {
+        \BccRevokeWorld::seedChain(9, 'osmosis', 'cosmos');
+        $broken = [...$this->community(4, 4, 7001, 2001), ...$this->community(4, 4, 7002, 2011)];
+        $fine   = $this->community(100, 1, 7003, 3001, 9);
+
+        self::assertSame(1, $this->sweep()['revoked']);
+
+        self::assertSame($broken, [...$this->stillIn(7001), ...$this->stillIn(7002)]);
+        self::assertSame(array_slice($fine, 1), $this->stillIn(7003));
+        self::assertSame([['chain', null, self::CHAIN, 8, 8, null]], self::levels());
+    }
+
+    public function testSomebodyInFiveCommunitiesIsOnePerson(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->community(4, 2, self::GROUP + $i);
+        }
+
+        self::assertSame(10, $this->sweep()['revoked'], 'ten memberships, but two people');
+        self::assertSame([], MissingWalletStop::stopped());
+    }
+
+    public function testWhoLosesTheirWalletAfterTheWideCountIsNotCovered(): void
+    {
+        $this->community(20, 1);
+        $small = $this->community(4, 0, self::GROUP + 1, 2001);
+        $stop  = new MissingWalletStop(MissingWalletStop::HOLDERS);
+        self::assertTrue($stop->mayRemove(1001, self::GROUP, self::CHAIN));
+
+        self::unlink($small);
+
+        self::assertFalse($stop->mayRemove($small[0], self::GROUP + 1, self::CHAIN), 'four of four alone would pass');
+    }
+
+    public function testWithoutTheWideCountNobodyGoesNotEvenWithAPermission(): void
+    {
+        $ids = $this->community(20, 6);
+        $this->sweep();
+        \WP_CLI::$onConfirm = static function (): void {};
+        $this->cli('allow');
+        self::unlink([$ids[10]]);
+        $this->community(4, 1, self::GROUP + 1, 2001);
+        \BccRevokeWorld::$failWideCount = true;
+
+        $stats = $this->sweep();
+
+        self::assertSame([0, 1], [$stats['revoked'], $stats['wallet_counts_failed']], 'tried once, not once per community');
+        self::assertContains('chain', array_column(MissingWalletStop::stopped(), 'stopped'), 'nothing new is known');
+
+        \BccRevokeWorld::$failWideCount = false;
+        self::assertSame(8, $this->sweep()['revoked']);
+    }
+
+    /** The list is cut off, so no chain can be judged by it, and staff see that it is not a count. */
+    public function testMoreThanTheListHoldsStopsEverything(): void
+    {
+        $this->community(30000, 5001);
+        $this->community(4, 1, self::GROUP + 1, 50001);
+        $stop = new MissingWalletStop(MissingWalletStop::HOLDERS);
+
+        self::assertFalse($stop->mayRemove(50001, self::GROUP + 1, self::CHAIN));
+
+        self::assertSame([['everything', null, null, 30004, 'more than 5000 (the list ends there)', null]], self::levels());
+        $this->cli('list_');
+        self::assertStringStartsWith('All communities (holders): more than 5000 (the list ends there) of 30004 members have no wallet, stopped since ', \WP_CLI::$out[0]);
+        self::assertTrue(end(Logger::$lines)['context']['more']);
+        self::assertStringContainsString('More than 5000 have no wallet on this chain', (string) $this->cli('allow', ['chain' => '8', 'check' => 'holders', 'approver' => 'Phillip'], null));
+    }
+
     // ── one run, and the next ───────────────────────────────────────────
 
     public function testWhoLosesTheirWalletAfterTheCountIsNotCovered(): void
@@ -258,7 +388,7 @@ final class MissingWalletStopTest extends TestCase
 
         self::assertTrue($stop->mayRemove($ids[1], self::GROUP, self::CHAIN));
         self::assertFalse($stop->mayRemove($ids[2], self::GROUP, self::CHAIN));
-        self::assertSame(['held_no_wallet' => 1, 'wallet_counts_failed' => 0], $stop->stats());
+        self::assertSame(['held_no_wallet' => 1, 'wallet_counts_failed' => 0], $stop->finish());
     }
 
     public function testARunThatWasCutOffIsCountedAgain(): void
@@ -287,8 +417,8 @@ final class MissingWalletStopTest extends TestCase
 
         $this->sweep();
 
-        self::assertSame(gmdate('c', 1000), MissingWalletStop::stoppedCommunities()[0]['stopped_since']);
-        self::assertCount(1, array_filter(Logger::$lines, static fn (array $l): bool => str_contains($l['message'], 'community check stopped')));
+        self::assertSame(gmdate('c', 1000), self::stoppedCommunity()['stopped_since']);
+        self::assertSame(['community', 'chain', 'everything'], self::loggedStops());
     }
 
     public function testACommunityLeavesTheListByItselfOnceTheWalletsAreBack(): void
@@ -302,7 +432,7 @@ final class MissingWalletStopTest extends TestCase
         // Nobody without a wallet is met any more, so nobody asks.
         self::assertSame(0, $this->sweep()['held_no_wallet']);
 
-        self::assertSame([], MissingWalletStop::stoppedCommunities());
+        self::assertSame([], MissingWalletStop::stopped());
         self::assertSame([], \BccRevokeWorld::$options[self::OPTION]['stopped']);
         self::assertSame($ids, $this->stillIn());
     }
@@ -413,10 +543,10 @@ final class MissingWalletStopTest extends TestCase
 
         self::assertNull($this->cli('allow'));
 
-        self::assertContains('Member ids: 1001, 1002, 1003, 1004, 1005, 1006', \WP_CLI::$out);
+        self::assertSame('Community 7001: 6 of 20 members have no wallet on its chain. Member ids: 1001, 1002, 1003, 1004, 1005, 1006', \WP_CLI::$out[0]);
         self::assertSame(['acquire:' . NftGroupRevokeService::SWEEP_LOCK, 'release:' . NftGroupRevokeService::SWEEP_LOCK], AdvisoryLock::$calls);
         self::assertSame([1002, 1003, 1004, 1005, 1006], \BccRevokeWorld::$options[self::OPTION]['allowed'][self::GROUP]['ids']);
-        self::assertSame(5, MissingWalletStop::stoppedCommunities()[0]['allowed']);
+        self::assertSame(5, self::stoppedCommunity()['allowed']);
         self::assertSame(['community_wallet_stop_allowed', self::GROUP, 5, 'Phillip'], [
             \BccRevokeWorld::$audit[0]['action'], \BccRevokeWorld::$audit[0]['target_id'],
             \BccRevokeWorld::$audit[0]['meta']['members'], \BccRevokeWorld::$audit[0]['meta']['approver'],
@@ -462,7 +592,116 @@ final class MissingWalletStopTest extends TestCase
         self::assertSame(6, $stats['revoked']);
         self::assertSame(6, $stats['held_no_wallet']);
         self::assertSame(array_slice($ids, 6, 14), $this->stillIn());
-        self::assertSame(6, MissingWalletStop::stoppedCommunities()[0]['without_wallet'], 'counted without those who may go');
+        self::assertSame(6, self::stoppedCommunity()['without_wallet'], 'counted without those who may go');
+    }
+
+    /** The named are out of both numbers: 5 of the other 10, not 5 of 20. */
+    public function testThePermittedDoNotMakeTheOthersLookFew(): void
+    {
+        $ids = $this->community(20, 10);
+        $this->sweep();
+        \WP_CLI::$onConfirm = static function (): void {};
+        $this->cli('allow');
+        self::unlink(array_slice($ids, 10, 5));
+
+        self::assertSame(10, $this->sweep()['revoked']);
+
+        self::assertSame(array_slice($ids, 10), $this->stillIn());
+        self::assertSame([10, 5], [self::stoppedCommunity()['members'], self::stoppedCommunity()['without_wallet']]);
+    }
+
+    /**
+     * Five people have a permission in the big community, but none for the
+     * two small ones they are also in. They count on both sides there.
+     */
+    #[DataProvider('chainSizes')]
+    public function testAPermissionForOneCommunityDoesNotCoverAnother(int $people, bool $stopped): void
+    {
+        $this->community(3, 3, 6001, 1001);
+        $this->community(2, 2, 6002, 1004);
+        $this->community($people, 6);
+        $this->sweep();
+        \WP_CLI::$onConfirm = static function (): void {};
+        $this->cli('allow');
+
+        self::assertSame($stopped ? 6 : 11, $this->sweep()['revoked']);
+        self::assertSame($stopped ? [1001, 1002, 1003] : [], $this->stillIn(6001));
+    }
+
+    /** @return iterable<string, array{int, bool}> the sixth is out of the total, the five are not */
+    public static function chainSizes(): iterable
+    {
+        yield '5 of 19' => [20, true];
+        yield '5 of 21' => [22, false];
+    }
+
+    public function testAWholeChainCanBeAllowed(): void
+    {
+        $this->tenSmallOnes();
+        $late = $this->community(20, 0, 7100, 3001);
+        $this->sweep();
+        AdvisoryLock::reset();
+        \WP_CLI::$onConfirm = static function (): void { self::link(2001); };
+
+        self::assertNull($this->cli('allow', ['chain' => '8', 'check' => 'holders', 'approver' => 'Phillip'], null));
+
+        self::assertSame('Chain 8: 40 of 60 people in its communities have no wallet there.', \WP_CLI::$out[0]);
+        self::assertSame('Community 7001: 4 of 4 members have no wallet on its chain. Member ids: 2001, 2002, 2003, 2004', \WP_CLI::$out[1]);
+        self::assertStringStartsWith('Success: 39 members may be removed until ', end(\WP_CLI::$out));
+        self::assertSame([8, 'chain', 39, 10], [
+            \BccRevokeWorld::$audit[0]['target_id'], \BccRevokeWorld::$audit[0]['target_type'],
+            \BccRevokeWorld::$audit[0]['meta']['members'], \BccRevokeWorld::$audit[0]['meta']['communities'],
+        ]);
+
+        // Six others on that chain lose theirs: they were not shown.
+        self::unlink(array_slice($late, 0, 6));
+        self::assertSame(39, $this->sweep()['revoked']);
+        self::assertSame($late, $this->stillIn(7100));
+        self::assertSame([2001], $this->stillIn(7001));
+    }
+
+    public function testAPermissionKeepsItsEndAndGoesWithItsLastMember(): void
+    {
+        $ids = $this->community(20, 6);
+        $this->sweep();
+        \WP_CLI::$onConfirm = static function (): void {};
+        $this->cli('allow');
+        $until = time() + 1000;
+        \BccRevokeWorld::$options[self::OPTION]['allowed'][self::GROUP]['until'] = $until;
+        \BccRevokeWorld::$refusedLeaves = $ids;
+        self::link($ids[0]);
+
+        $this->sweep();
+        self::assertSame(['ids' => array_slice($ids, 1, 5), 'until' => $until], \BccRevokeWorld::$options[self::OPTION]['allowed'][self::GROUP]);
+        self::assertSame([], MissingWalletStop::stopped(), 'only permitted people are left');
+
+        array_map(self::link(...), array_slice($ids, 1, 5));
+        $this->sweep(); // meets nobody without a wallet
+        self::assertSame([], \BccRevokeWorld::$options[self::OPTION]['allowed']);
+    }
+
+    /** The check's process read the option before the yes was given. */
+    public function testAYesGivenSinceTheOptionWasLastReadIsNotLost(): void
+    {
+        $this->community(20, 6);
+        $this->sweep();
+        $old = \BccRevokeWorld::$options[self::OPTION];
+        \WP_CLI::$onConfirm = static function (): void {};
+        $this->cli('allow');
+        \BccRevokeWorld::$cachedOptions[self::OPTION] = $old;
+
+        self::assertSame(6, $this->sweep()['revoked']);
+    }
+
+    public function testAYesThatWasNotStoredIsNotReportedAsOne(): void
+    {
+        $this->community(20, 6);
+        $this->sweep();
+        \WP_CLI::$onConfirm = static function (): void {};
+        \BccRevokeWorld::$failOptionWrite = true;
+
+        self::assertSame('The permission could not be stored. Please try again.', $this->cli('allow'));
+        self::assertSame([], \BccRevokeWorld::$audit);
     }
 
     public function testAPermissionEnds(): void
@@ -476,7 +715,7 @@ final class MissingWalletStopTest extends TestCase
 
         \BccRevokeWorld::$options[self::OPTION]['allowed'][self::GROUP]['until'] = time();
 
-        self::assertSame(0, MissingWalletStop::stoppedCommunities()[0]['allowed']);
+        self::assertSame(0, self::stoppedCommunity()['allowed']);
         self::assertSame(0, $this->sweep()['revoked']);
         self::assertSame($ids, $this->stillIn());
     }
@@ -497,6 +736,9 @@ final class MissingWalletStopTest extends TestCase
         foreach ([['check' => 'holders'], ['approver' => 'Phillip'], ['check' => 'both', 'approver' => 'Phillip'], ['check' => 'holders', 'approver' => ' ']] as $assoc) {
             self::assertStringStartsWith('Usage:', (string) $this->cli('allow', $assoc));
         }
+        self::assertStringStartsWith('Usage:', (string) $this->cli('allow', groupId: null));
+        self::assertStringStartsWith('Usage:', (string) $this->cli('allow', ['chain' => '8', 'check' => 'holders', 'approver' => 'Phillip']), 'one or the other');
+        self::assertStringStartsWith('Usage:', (string) $this->cli('allow', ['chain' => 'all', 'check' => 'holders', 'approver' => 'Phillip'], null));
         self::assertStringContainsString('is not one of the holders check', (string) $this->cli('allow', groupId: 4711));
 
         AdvisoryLock::reset();
@@ -527,7 +769,7 @@ final class MissingWalletStopTest extends TestCase
     {
         self::assertSame([], MissingWalletStop::addNotification([]));
         self::assertNull($this->cli('list_'));
-        self::assertSame(['Success: No community is stopped.'], \WP_CLI::$out);
+        self::assertSame(['Success: Nothing is stopped.'], \WP_CLI::$out);
 
         $this->community(20, 6);
         $this->sweep();
@@ -535,15 +777,15 @@ final class MissingWalletStopTest extends TestCase
         $health = MissingWalletStop::addHealth(['other' => 1]);
         self::assertSame(1, $health['other']);
         self::assertSame(
-            ['check', 'group_id', 'members', 'without_wallet', 'stopped_since', 'allowed'],
-            array_keys($health['communities_stopped_missing_wallets'][0])
+            ['check' => 'holders', 'stopped' => 'community', 'group_id' => self::GROUP, 'chain_id' => self::CHAIN, 'members' => 20, 'without_wallet' => 6],
+            array_slice($health['communities_stopped_missing_wallets'][2], 0, 6)
         );
         [$kept, $item] = MissingWalletStop::addNotification([['id' => 'x']]);
         self::assertSame(['id' => 'x'], $kept);
         self::assertSame(['id', 'source', 'level', 'message'], array_keys($item));
-        self::assertStringStartsWith('1 community has unusually many members', $item['message']);
+        self::assertStringNotContainsString('7001', $item['message']);
 
         $this->cli('list_');
-        self::assertStringStartsWith('Community 7001 (holders): 6 of 20 members have no wallet, stopped since ', \WP_CLI::$out[0]);
+        self::assertStringStartsWith('Community 7001 (holders): 6 of 20 members have no wallet, stopped since ', \WP_CLI::$out[2]);
     }
 }

@@ -409,6 +409,110 @@ final class WalletRepository
     }
 
     /**
+     * removableMembersWithoutWalletOrThrow() for every community of one check
+     * on these chains: the same people, the same question about a wallet.
+     *
+     * @param string $kind GatedGroupRepository::KIND_HOLDERS or ValidatorGroupRepository::KIND_DELEGATORS
+     * @param non-empty-array<int, object|null> $chains chain id => its row, or null when there is none
+     * @return list<array{chain_id: int, group_id: int, user_id: int}> one more
+     *         than MEMBERS_WITHOUT_WALLET_MAX when there are more than that
+     * @throws RepositoryReadFailure
+     */
+    public static function removableWithoutWalletOnChainsOrThrow(string $kind, array $chains): array
+    {
+        global $wpdb;
+        $table       = self::table();
+        $members     = $wpdb->prefix . 'peepso_group_members';
+        $communities = self::communitiesSql($kind);
+        $in          = implode(',', array_fill(0, count($chains), '%d'));
+
+        $ownForm = '';
+        $forms   = [];
+        foreach ($chains as $chainId => $chain) {
+            $start = $chain !== null ? WalletAddressValidator::ownStart($chain) : null;
+            if ($start !== null) {
+                $ownForm .= ' WHEN %d THEN l.wallet_address LIKE BINARY %s';
+                array_push($forms, $chainId, $wpdb->esc_like($start) . '%');
+            }
+        }
+        if ($ownForm !== '') {
+            $ownForm = "AND CASE l.chain_id {$ownForm} ELSE 1 END";
+        }
+
+        $rows = self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT DISTINCT g.chain_id, g.group_id, gm.gm_user_id AS user_id
+                   FROM ({$communities}) g
+             INNER JOIN {$members} gm ON gm.gm_group_id = g.group_id
+                  WHERE g.chain_id IN ({$in})
+                    AND gm.gm_user_status LIKE %s AND gm.gm_user_status <> 'member_owner'
+                    AND gm.gm_user_id > 0
+                    AND NOT EXISTS (
+                        SELECT 1 FROM {$table} l
+                         WHERE l.user_id = gm.gm_user_id AND l.chain_id = g.chain_id AND l.verified_at IS NOT NULL {$ownForm}
+                    )
+                  LIMIT %d",
+                ...[...array_keys($chains), $wpdb->esc_like('member') . '%', ...$forms, self::MEMBERS_WITHOUT_WALLET_MAX + 1]
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        return array_map(static fn (object $row): array => [
+            'chain_id' => (int) ($row->chain_id ?? 0),
+            'group_id' => (int) ($row->group_id ?? 0),
+            'user_id'  => (int) ($row->user_id ?? 0),
+        ], $rows);
+    }
+
+    /**
+     * How many different people one check could remove: on each chain it has a
+     * community on, and altogether. Somebody in five communities is one.
+     *
+     * @param string $kind as above
+     * @return array{all: int, chains: array<int, int>}
+     * @throws RepositoryReadFailure
+     */
+    public static function countRemovablePeopleByChainOrThrow(string $kind): array
+    {
+        global $wpdb;
+        $members     = $wpdb->prefix . 'peepso_group_members';
+        $communities = self::communitiesSql($kind);
+
+        $rows = self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT g.chain_id, COUNT(DISTINCT gm.gm_user_id) AS people
+                   FROM ({$communities}) g
+             INNER JOIN {$members} gm ON gm.gm_group_id = g.group_id
+                  WHERE gm.gm_user_status LIKE %s AND gm.gm_user_status <> 'member_owner'
+                    AND gm.gm_user_id > 0
+               GROUP BY g.chain_id WITH ROLLUP",
+                $wpdb->esc_like('member') . '%'
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        $out = ['all' => 0, 'chains' => []];
+        foreach ($rows as $row) {
+            if (($row->chain_id ?? null) === null) {
+                $out['all'] = (int) ($row->people ?? 0); // the ROLLUP row
+            } else {
+                $out['chains'][(int) $row->chain_id] = (int) ($row->people ?? 0);
+            }
+        }
+
+        return $out;
+    }
+
+    private static function communitiesSql(string $kind): string
+    {
+        return $kind === GatedGroupRepository::KIND_HOLDERS
+            ? GatedGroupRepository::communitiesWithWalletRuleSql()
+            : ValidatorGroupRepository::communitiesWithWalletRuleSql();
+    }
+
+    /**
      * Bounded list of user_ids with at least one verified wallet. Powers
      * the §G1 /members directory's "Wallet verified" filter pill — the
      * caller pre-resolves the verified set, then intersects with other
