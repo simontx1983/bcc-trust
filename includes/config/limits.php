@@ -70,6 +70,17 @@ define('BCC_TRUST_RATE_WINDOW_POST_DELETE', 600);
 define('BCC_TRUST_RATE_LIMIT_BLOG_COVER_UPLOAD', 5);
 define('BCC_TRUST_RATE_WINDOW_BLOG_COVER_UPLOAD', 60);
 
+// Editing an article (PostsEndpoint::updateBlog), per account.
+//
+// The editor sends one request per save and keeps its drafts in the
+// browser, so a writer who saves every few seconds stays below both. An
+// edit that takes pictures out of the text can cost one search through
+// all texts per picture, so the shared `me_write` budget is too wide.
+define('BCC_TRUST_RATE_LIMIT_BLOG_EDIT', 20);
+define('BCC_TRUST_RATE_WINDOW_BLOG_EDIT', 60);
+define('BCC_TRUST_RATE_LIMIT_BLOG_EDIT_HOURLY', 120);
+define('BCC_TRUST_RATE_WINDOW_BLOG_EDIT_HOURLY', 3600);
+
 // Profile avatar + cover uploads (MyProfileEndpoint, F-58). One per-user
 // budget shared by both routes: each upload is a file write plus PeepSo's
 // multi-size resize, and they were unthrottled, so a script could fill the

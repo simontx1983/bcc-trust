@@ -80,7 +80,6 @@ final class SelfWriteRateLimitTest extends TestCase
         yield 'PATCH /me/profile/fields/{key}/visibility'  => [MyProfileFieldsEndpoint::class, 'patchVisibility'];
         yield 'DELETE /me/push-subscriptions/{id}'         => [MyPushSubscriptionEndpoint::class, 'revoke'];
         yield 'DELETE /me/reviews/{id}'                    => [PostsEndpoint::class, 'removeReview'];
-        yield 'PATCH /posts/{id}'                          => [PostsEndpoint::class, 'updateBlog'];
     }
 
     /** @param class-string $class */

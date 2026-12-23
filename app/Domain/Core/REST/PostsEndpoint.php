@@ -908,9 +908,13 @@ final class PostsEndpoint
         if ($viewerId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
-        // The shared per-account write budget, taken before any work.
-        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $viewerId)) {
-            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        // Per account and before any work. The minute comes first, so a
+        // refused burst does not spend the hour.
+        if (!\BCC\Core\Security\Throttle::allow('blog_edit', BCC_TRUST_RATE_LIMIT_BLOG_EDIT, BCC_TRUST_RATE_WINDOW_BLOG_EDIT, 'blog_edit:' . $viewerId)) {
+            return ApiResponse::error('bcc_rate_limited', 'You are saving very often. Please try again in a moment.', 429);
+        }
+        if (!\BCC\Core\Security\Throttle::allow('blog_edit_hourly', BCC_TRUST_RATE_LIMIT_BLOG_EDIT_HOURLY, BCC_TRUST_RATE_WINDOW_BLOG_EDIT_HOURLY, 'blog_edit_hourly:' . $viewerId)) {
+            return ApiResponse::error('bcc_rate_limited', 'You have saved very often in the last hour. Please try again later.', 429);
         }
 
         $postId = (int) $request->get_param('id');
