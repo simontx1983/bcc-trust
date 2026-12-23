@@ -1968,7 +1968,13 @@ add_action('plugins_loaded', function (): void {
         \BCC\Trust\Onchain\Services\WalletRemovalCleanup::HOOK,
         [\BCC\Trust\Onchain\Services\WalletRemovalCleanup::class, 'run'],
         10,
-        4
+        5
+    );
+    add_action(
+        \BCC\Trust\Onchain\Services\WalletRemovalCommunityCheck::HOOK,
+        [\BCC\Trust\Onchain\Services\WalletRemovalCommunityCheck::class, 'run'],
+        10,
+        3
     );
 
     // Bounded backoff for the Helius subscribe/unsubscribe async jobs.

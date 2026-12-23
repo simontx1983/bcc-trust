@@ -98,6 +98,23 @@ final class ValidatorGroupGateTest extends TestCase
         self::assertSame([[self::USER_ID, self::GROUP_ID]], $GLOBALS['__bcc_valgate_fixture']['cleared']);
     }
 
+    /** The delegation may have been that wallet's. */
+    public function testAWalletRemovedWhileTheChainWasAskedMakesNoMember(): void
+    {
+        $GLOBALS['__bcc_valgate_fixture']['verdict']     = DelegationVerdict::eligible(1.0, 25.0);
+        $GLOBALS['__bcc_valgate_fixture']['still_there'] = false;
+
+        $result = $this->service()->joinIfEligible(self::USER_ID, self::GROUP_ID);
+
+        self::assertSame(JoinResult::CODE_VERIFY_UNAVAILABLE, $result->code, 'trying again gives the right answer');
+        self::assertNoMembershipWritten();
+        self::assertSame([], $GLOBALS['__bcc_valgate_fixture']['cleared']);
+        self::assertSame(
+            ['before', 'asked', [[501 => 8], self::USER_ID, 8]],
+            $GLOBALS['__bcc_valgate_fixture']['wallet_looks']
+        );
+    }
+
     public function testUnknownVerdictFailsClosedAndWritesNothing(): void
     {
         // LCD outage: we cannot prove the delegation. Never admit.

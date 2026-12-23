@@ -374,7 +374,7 @@ final class WalletUnlinkSessionTest extends TestCase
         self::assertSame('This wallet was not removed. Please try again.', $body['error']['message'] ?? null, 'true even when some claims were already revoked');
         self::assertSame(self::OWNER, WalletRepository::findUserIdByAddress(self::CHAIN, self::ADDRESS), 'the wallet is still linked');
         self::assertSame(
-            ['job:bcc_wallet_removal_cleanup:[' . self::OWNER . ',501,[77],0]', 'revoke:wallet_unlinked:' . self::ADDRESS . ':' . self::CHAIN],
+            ['job:bcc_wallet_removal_cleanup:[' . self::OWNER . ',501,[77],0,' . self::CHAIN . ']', 'revoke:wallet_unlinked:' . self::ADDRESS . ':' . self::CHAIN],
             $GLOBALS['__bcc_wu']['side_effects'],
             'no delete, NFT cleanup, audit or mail; the job finds the wallet still linked and ends'
         );

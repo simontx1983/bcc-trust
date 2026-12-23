@@ -25,6 +25,8 @@ use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Repositories\UserMetaSwapRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
 use BCC\Trust\Onchain\ValueObjects\GatedGroupConfig;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
@@ -118,6 +120,8 @@ final class NftGroupGateService {
             return JoinResult::identityUnresolved($config->minBalance);
         }
 
+        $wallets = $this->walletsNow($userId);
+
         // Three-outcome verdict. JOIN fails CLOSED: on UNKNOWN (provider
         // outage, unavailable chain, failed read, incomplete evidence, or
         // the join budget running out) we refuse to add the user — never
@@ -141,6 +145,11 @@ final class NftGroupGateService {
                 $config->minBalance,
                 $verdict->bestKnownBalance ?? 0
             );
+        }
+
+        // Asking the provider took a while: the wallets must still be there.
+        if (!$this->walletsAreStillThere($wallets, $userId, $config->chainId)) {
+            return JoinResult::verifyUnavailable($config->minBalance);
         }
 
         // Honor the writer's verdict: false = PeepSo absent OR an existing
@@ -278,6 +287,7 @@ final class NftGroupGateService {
             return ['joined' => 0, 'skipped' => 0];
         }
 
+        $wallets  = $this->walletsNow($userId);
         $eligible = $this->findEligibleGroups($userId);
         if ($eligible === []) {
             return ['joined' => 0, 'skipped' => 0];
@@ -291,6 +301,9 @@ final class NftGroupGateService {
             // members, so a true return here is a real state transition
             // (modulo a benign concurrent-writer race that PeepSo's UNIQUE
             // KEY collapses to a no-op).
+            if (!$this->walletsAreStillThere($wallets, $userId, $cfg->chainId)) {
+                continue;
+            }
             $ok = \BCC\Core\PeepSo\PeepSoGroupWriter::join($userId, $cfg->groupId);
             if (!$ok) {
                 continue;
@@ -356,6 +369,43 @@ final class NftGroupGateService {
             $map[$groupId] = $now;
             return $map;
         });
+    }
+
+    /**
+     * The member's verified wallets, for a join gate to compare after it has
+     * asked a provider ({@see walletsAreStillThere()}).
+     *
+     * @return array<int, int>|null link id => chain id; null: could not be read
+     */
+    public function walletsNow(int $userId): ?array {
+        try {
+            $wallets = WalletRepository::getForUserOrThrow($userId, null, true);
+        } catch (RepositoryReadFailure) {
+            return null; // Logged where it failed.
+        }
+
+        $out = [];
+        foreach ($wallets as $wallet) {
+            $out[(int) $wallet->id] = (int) $wallet->chain_id;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Right before a member is added: is every wallet they had on this chain
+     * still linked? The answer they got may rest on any of them. False too
+     * when either look could not be read.
+     *
+     * @param array<int, int>|null $before {@see walletsNow()} from before the provider was asked
+     */
+    public function walletsAreStillThere(?array $before, int $userId, int $chainId): bool {
+        if ($before === null) {
+            return false;
+        }
+        $now = $this->walletsNow($userId);
+
+        return $now !== null && array_diff_key(array_intersect($before, [$chainId]), $now) === [];
     }
 
     /**

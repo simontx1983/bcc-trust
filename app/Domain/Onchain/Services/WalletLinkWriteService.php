@@ -196,7 +196,7 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
                 }
             }
 
-            if (!self::storeCleanup($userId, $walletLinkId, (string) ($wallet->wallet_address ?? ''), (string) ($wallet->chain_slug ?? ''))) {
+            if (!self::storeCleanup($userId, $walletLinkId, (string) ($wallet->wallet_address ?? ''), (string) ($wallet->chain_slug ?? ''), (int) ($wallet->chain_id ?? 0))) {
                 return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
             }
 
@@ -256,13 +256,14 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
     }
 
     /** False when the points could not be read or the job was not stored. */
-    private static function storeCleanup(int $userId, int $walletLinkId, string $walletAddress, string $chainSlug): bool
+    private static function storeCleanup(int $userId, int $walletLinkId, string $walletAddress, string $chainSlug, int $chainId): bool
     {
         try {
             $stored = WalletRemovalCleanup::store(
                 $userId,
                 $walletLinkId,
-                SignalRepository::idsForWalletOrThrow($userId, $walletAddress, $chainSlug)
+                SignalRepository::idsForWalletOrThrow($userId, $walletAddress, $chainSlug),
+                $chainId
             );
             $reason = 'the job was not accepted';
         } catch (\Throwable $e) {

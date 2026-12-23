@@ -1604,6 +1604,40 @@ final class DelegatorGroupIntegrationTest extends TestCase
         }
     }
 
+    /**
+     * The check of one member after they removed a wallet: under the sweep's
+     * lock, so together they are one removal, one record and one notice.
+     */
+    public function testAMemberWhoRemovedTheirWalletIsCheckedOnceAndToldOnce(): void
+    {
+        global $wpdb;
+        $groupId = $this->createdGroup('10');
+        $this->addMembers($groupId, 2000, 2, 50.0);
+        $service = OnchainPlugin::instance()->validatorGroupRevokeService();
+        self::assertSame('kept', $service->recheckMember(2000, $groupId), 'control: it qualifies');
+
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id = %d", 2000));
+
+        $other = $this->secondSession();
+        try {
+            self::assertSame(1, $this->lockIn($other, ValidatorGroupRevokeService::SWEEP_LOCK));
+            self::assertSame('locked', $service->recheckMember(2000, $groupId));
+            self::assertSame('member', $this->memberStatus(2000, $groupId));
+        } finally {
+            $other->close();
+        }
+
+        self::assertSame('revoked', $service->recheckMember(2000, $groupId));
+        self::assertSame('not_member', $service->recheckMember(2000, $groupId));
+        $service->sweep();
+
+        self::assertNull($this->memberStatus(2000, $groupId));
+        self::assertSame('member', $this->memberStatus(2001, $groupId));
+        self::assertSame(1, $this->auditCount('validator_group_revoked'));
+        self::assertCount(1, $this->storedNotices());
+        self::assertSame('owner', $service->recheckMember(self::OPERATOR, $groupId));
+    }
+
     public function testAMemberWhoAlreadyLeftIsNotToldTheyWereRemoved(): void
     {
         $groupId = $this->createdGroup('10');

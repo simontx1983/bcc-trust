@@ -125,6 +125,8 @@ return [
         // The clean-up after a member removed a wallet (WalletRemovalCleanup).
         // Fire-once, scheduled WITH args.
         'bcc_wallet_removal_cleanup',
+        // Its check of one member in one community (WalletRemovalCommunityCheck).
+        'bcc_wallet_removal_community_check',
         // F-14: same-tick continuation of a budget-cut claim re-verify sweep.
         'bcc_onchain_claim_reverify_continue',
         // Validator relationships: the one-off align of one page a minute

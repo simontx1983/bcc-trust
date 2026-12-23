@@ -123,6 +123,16 @@ final class NftGroupRevokeService
     public const RECHECK_HOOK = 'bcc_gated_group_member_recheck';
 
     /**
+     * The answers of a one-member check that say nothing about the member,
+     * so it is worth asking again: a regular check is running, there was no
+     * answer, or PeepSo did not carry the removal out.
+     */
+    public const RECHECK_AGAIN = ['locked', 'unknown', 'busy'];
+
+    /** Seconds until such a check is made again, one entry per repeat. Then the regular check is left. */
+    public const RECHECK_WAIT = [120, 600, 3600];
+
+    /**
      * F-278 (review INFO 1): how long after a first zero from a source that
      * can lag the second zero must come before the member is removed. That
      * source trails a transfer-in by minutes, not hours, so a zero this much
@@ -361,15 +371,20 @@ final class NftGroupRevokeService
      *
      * 'stopped': the member has no wallet on the chain, but too many others
      * don't either ({@see MissingWalletStop}). Not worth a retry: the sweep
-     * comes back to them.
+     * comes back to them. Not asked after the member removed a wallet: then
+     * a missing wallet is their own doing, not a fault.
      *
-     * @return 'revoked'|'kept'|'unknown'|'awaiting_second_zero'|'stopped'|'not_member'|'owner'|'not_holder_group'|'unresolved'|'locked'
+     * 'busy': they should go, and are still a member.
+     *
+     * @param bool $walletRemoved the member has just removed a wallet on this chain
+     * @return 'revoked'|'busy'|'kept'|'unknown'|'awaiting_second_zero'|'stopped'|'not_member'|'owner'|'not_holder_group'|'unresolved'|'locked'
      */
-    public function recheckMember(int $userId, int $groupId): string
+    public function recheckMember(int $userId, int $groupId, bool $walletRemoved = false): string
     {
         if ($userId <= 0 || $groupId <= 0) {
             return 'not_member';
         }
+        $via = $walletRemoved ? 'wallet_removed' : 'holding_lost_recheck';
         if (!\BCC\Core\DB\AdvisoryLock::acquire(self::SWEEP_LOCK, 0)) {
             return 'locked';
         }
@@ -390,12 +405,13 @@ final class NftGroupRevokeService
             $chainId  = self::chainForWalletRule($config, $identity);
             $stop     = new MissingWalletStop(MissingWalletStop::HOLDERS);
             if ($chainId !== null && self::membersWithoutWallet([$userId], $chainId) === [$userId]) {
-                if (!$stop->mayRemove($userId, $groupId, $chainId)) {
+                if (!$walletRemoved && !$stop->mayRemove($userId, $groupId, $chainId)) {
                     return 'stopped';
                 }
                 $verdict = self::noWalletVerdict($config);
                 return $this->removalIsConfirmed($userId, $groupId, $verdict)
-                    && $this->revokeMember($userId, $groupId, $config, $verdict, 'holding_lost_recheck') ? 'revoked' : 'kept';
+                    ? $this->removeNow($userId, $groupId, $config, $verdict, $via)
+                    : 'kept';
             }
             if (!$identity->isResolved()) {
                 return 'unresolved';
@@ -407,14 +423,14 @@ final class NftGroupRevokeService
             $verdict = $this->verdictForMember($userId, $identity->chainSlug(), $identity->canonical(), $config, $budget);
             $this->forgetFirstZeroIfHeld($userId, $groupId, $verdict);
 
-            if ($verdict->noWallet && !$stop->mayRemove($userId, $groupId, $config->chainId)) {
+            if ($verdict->noWallet && !$walletRemoved && !$stop->mayRemove($userId, $groupId, $config->chainId)) {
                 return 'stopped';
             }
             if ($verdict->isIneligible()) {
                 if (!$this->removalIsConfirmed($userId, $groupId, $verdict)) {
                     return 'awaiting_second_zero';
                 }
-                return $this->revokeMember($userId, $groupId, $config, $verdict, 'holding_lost_recheck') ? 'revoked' : 'kept';
+                return $this->removeNow($userId, $groupId, $config, $verdict, $via);
             }
             return $verdict->isUnknown() ? 'unknown' : 'kept';
         } finally {
@@ -771,6 +787,16 @@ final class NftGroupRevokeService
         );
 
         return true;
+    }
+
+    /** @return 'revoked'|'busy'|'not_member' */
+    private function removeNow(int $userId, int $groupId, GatedGroupConfig $config, EligibilityVerdict $verdict, string $via): string
+    {
+        if ($this->revokeMember($userId, $groupId, $config, $verdict, $via)) {
+            return 'revoked';
+        }
+
+        return str_starts_with((string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId), 'member') ? 'busy' : 'not_member';
     }
 
     private function isOwnerRole(string $role): bool

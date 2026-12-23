@@ -73,6 +73,17 @@ namespace BCC\Core\Permissions {
 }
 
 namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(WalletRepository::class, false)) {
+        class WalletRepository
+        {
+            /** @return list<object> */
+            public static function getForUserOrThrow(int $userId, ?string $walletType = null, bool $verifiedOnly = false): array
+            {
+                return [];
+            }
+        }
+    }
+
     if (!class_exists(GatedGroupRepository::class, false)) {
         class GatedGroupRepository
         {

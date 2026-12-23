@@ -24,6 +24,7 @@ final class WalletRemovalCleanupTest extends TestCase
     private const MEMBER = 7;
     private const LINK   = 501;
     private const POINTS = [77];
+    private const CHAIN  = 4;
 
     protected function setUp(): void
     {
@@ -38,7 +39,7 @@ final class WalletRemovalCleanupTest extends TestCase
     private static function attempt(int $attempt = 0): void
     {
         \CleanupWorld::$steps = [];
-        WalletRemovalCleanup::run(self::MEMBER, self::LINK, self::POINTS, $attempt);
+        WalletRemovalCleanup::run(self::MEMBER, self::LINK, self::POINTS, $attempt, self::CHAIN);
     }
 
     /** The waiting attempts, and how many seconds from now. @return array<int, int> */
@@ -47,7 +48,8 @@ final class WalletRemovalCleanupTest extends TestCase
         $out = [];
         foreach (\CleanupWorld::$jobs as $key => $at) {
             self::assertStringStartsWith('bcc_wallet_removal_cleanup [7,501,[77],', $key);
-            $out[(int) rtrim(substr($key, strrpos($key, ',') + 1), ']')] = $at - time();
+            self::assertStringEndsWith(',4]', $key, 'the chain goes along with every attempt');
+            $out[(int) explode(',', $key)[3]] = $at - time();
         }
 
         return $out;
@@ -57,19 +59,19 @@ final class WalletRemovalCleanupTest extends TestCase
 
     public function testItIsStoredOnceAndASecondTryCounts(): void
     {
-        self::assertTrue(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS));
-        self::assertTrue(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS), 'refused by WordPress, and already waiting');
+        self::assertTrue(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS, self::CHAIN));
+        self::assertTrue(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS, self::CHAIN), 'refused by WordPress, and already waiting');
         self::assertSame([0], array_keys(self::waiting()));
     }
 
     public function testWhatWordPressDidNotTakeIsNotStored(): void
     {
         \CleanupWorld::$refuseJobs = true;
-        self::assertFalse(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS));
+        self::assertFalse(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS, self::CHAIN));
 
         // Control: a job for another wallet doesn't count.
-        \CleanupWorld::$jobs = [\CleanupWorld::key(WalletRemovalCleanup::HOOK, [self::MEMBER, 999, self::POINTS, 0]) => time()];
-        self::assertFalse(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS));
+        \CleanupWorld::$jobs = [\CleanupWorld::key(WalletRemovalCleanup::HOOK, [self::MEMBER, 999, self::POINTS, 0, self::CHAIN]) => time()];
+        self::assertFalse(WalletRemovalCleanup::store(self::MEMBER, self::LINK, self::POINTS, self::CHAIN));
     }
 
     // ── one round ───────────────────────────────────────────────────────
@@ -82,6 +84,7 @@ final class WalletRemovalCleanupTest extends TestCase
             'stored', 'link',
             'holdings:501', 'selections:501:7', 'delegations:501', 'collections:501', 'validators:501', 'data-read-back',
             'points:77:7', 'points-read-back',
+            'groups:7:4',
             'account', 'wallets', 'bcc_trust_quest_signal_revoke:7:connect_wallet', 'quest-read-back', 'page', 'bonus:70:7',
         ], \CleanupWorld::$steps, 'the next attempt is stored before anything else');
         self::assertSame([], self::waiting());
@@ -91,10 +94,10 @@ final class WalletRemovalCleanupTest extends TestCase
     /** @return iterable<string, array{string, string}> */
     public static function troubles(): iterable
     {
-        foreach (['holdings:501', 'data-read-back', 'points:77:7', 'points-read-back', 'account', 'wallets', 'quest-read-back', 'page', 'bonus:70:7'] as $step) {
+        foreach (['holdings:501', 'data-read-back', 'points:77:7', 'points-read-back', 'groups:7:4', 'account', 'wallets', 'quest-read-back', 'page', 'bonus:70:7'] as $step) {
             yield $step . ' fails' => [$step, 'failing'];
         }
-        foreach (['data-read-back', 'points-read-back', 'quest-read-back'] as $step) {
+        foreach (['data-read-back', 'points-read-back', 'groups:7:4', 'quest-read-back'] as $step) {
             yield $step . ' finds something' => [$step, 'left'];
         }
     }
@@ -147,6 +150,15 @@ final class WalletRemovalCleanupTest extends TestCase
         \CleanupWorld::$errors = [];
         self::attempt();
         self::assertSame([], \CleanupWorld::$errors);
+    }
+
+    /** Such a job was stored by the release before this one. */
+    public function testAJobStoredWithoutTheChainStillRuns(): void
+    {
+        WalletRemovalCleanup::run(self::MEMBER, self::LINK, self::POINTS, 0);
+
+        self::assertContains('groups:7:0', \CleanupWorld::$steps);
+        self::assertSame([], \CleanupWorld::$jobs);
     }
 
     // ── when it stops ───────────────────────────────────────────────────
