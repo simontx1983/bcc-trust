@@ -28,6 +28,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Services\CommunitySettingsService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
@@ -85,12 +86,12 @@ final class MyGroupsEndpoint
                     'name' => [
                         'required'          => true,
                         'type'              => 'string',
-                        'sanitize_callback' => 'sanitize_text_field',
+                        'sanitize_callback' => [CommunitySettingsService::class, 'cleanName'],
                     ],
                     'description' => [
                         'required'          => false,
                         'type'              => 'string',
-                        'sanitize_callback' => 'wp_kses_post',
+                        'sanitize_callback' => [CommunitySettingsService::class, 'cleanDescription'],
                     ],
                     'privacy' => [
                         'required'          => false,
@@ -472,32 +473,16 @@ final class MyGroupsEndpoint
             return self::createDenyResponse($decision->reason);
         }
 
-        $name         = trim((string) $request->get_param('name'));
-        $description  = trim((string) $request->get_param('description'));
+        $name         = CommunitySettingsService::cleanName($request->get_param('name'));
+        $description  = CommunitySettingsService::cleanDescription($request->get_param('description'));
         $privacyRaw   = (string) ($request->get_param('privacy') ?: 'open');
         $trustMinRaw  = (int) $request->get_param('trust_min');
         $chainSlug    = (string) $request->get_param('chain');
 
-        if ($name === '' || strlen($name) < 3) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Community name must be at least 3 characters.',
-                400
-            );
-        }
-        if (mb_strlen($name) > 100) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Community name must be 100 characters or fewer.',
-                400
-            );
-        }
-        if (mb_strlen($description) > 2000) {
-            return ApiResponse::error(
-                'bcc_invalid_request',
-                'Description must be 2000 characters or fewer.',
-                400
-            );
+        // The same rules as when staff edit a community.
+        $problem = CommunitySettingsService::textProblem($name, $description);
+        if ($problem !== null) {
+            return ApiResponse::error('bcc_invalid_request', $problem['message'], 400);
         }
 
         // Chain tag — required, immutable. Resolve slug → id at the
