@@ -30,6 +30,9 @@ namespace BCC\Trust\Tests\Stubs {
         /** @var list<int>|null the non-open group ids, or null for "cannot prove" */
         public static ?array $nonOpenGroups = [];
 
+        /** @var list<int> groups that are NOT published; every other group is */
+        public static array $unpublishedGroups = [];
+
         public static bool $peepSoUserLoaded = true;
 
         public static function reset(): void
@@ -37,6 +40,7 @@ namespace BCC\Trust\Tests\Stubs {
             self::$postMeta         = [];
             self::$profileAcc       = [];
             self::$nonOpenGroups    = [];
+            self::$unpublishedGroups = [];
             self::$peepSoUserLoaded = true;
         }
     }
@@ -101,6 +105,12 @@ namespace BCC\Core\Repositories {
             public static function getNonOpenGroupIdsStrict(): ?array
             {
                 return \BCC\Trust\Tests\Stubs\PublicOnlyFakes::$nonOpenGroups;
+            }
+
+            /** @param list<int> $groupIds */
+            public static function allPublishedOrUnknown(array $groupIds): ?bool
+            {
+                return array_intersect($groupIds, \BCC\Trust\Tests\Stubs\PublicOnlyFakes::$unpublishedGroups) === [];
             }
         }
     }
