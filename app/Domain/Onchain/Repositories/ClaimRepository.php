@@ -1605,8 +1605,12 @@ class ClaimRepository {
 
     /**
      * The revoke itself, with NO transaction control of its own: lock the
-     * claim row, find the page mirrors it alone grants, flip both to
-     * revoked. The callers own the transaction.
+     * claim row, flip it to revoked, and settle each page mirror that carries
+     * it. The callers own the transaction.
+     *
+     * A user has ONE mirror per page, however many claims hold it. When the
+     * claim it carries ends and another one still holds the page, the mirror
+     * is rewritten to that claim; only without one does it end too.
      *
      * @return array{revoked: bool, user_id: int, entity_type: string, entity_id: int, claim_role: string, mirror_page_ids: list<int>, bound_page_ids: list<int>}
      * @throws RepositoryReadFailure on a failed read
@@ -1640,15 +1644,14 @@ class ClaimRepository {
             $mirrorPages = [];
             $boundPages  = self::boundPageIds($entityType, $entityId);
             foreach ($boundPages as $pageId) {
-                if (self::otherVerifiedClaimBoundToPage($userId, $claimId, $pageId)) {
-                    continue; // the user still holds this page through another claim
-                }
+                $left = self::claimLeftOnPage($userId, $claimId, $pageId, (string) $claim->claim_role, (string) $claim->wallet_address);
                 /** @var list<object{id: numeric-string}> $mirrors */
                 $mirrors = self::runRead($wpdb->prepare(
                     "SELECT id FROM {$table}
                       WHERE user_id = %d AND entity_type = 'page' AND entity_id = %d
                         AND status = 'verified'
-                        AND wallet_address = %s AND chain_id = %d AND claim_role = %s",
+                        AND wallet_address = %s AND chain_id = %d AND claim_role = %s
+                      FOR UPDATE",
                     $userId,
                     $pageId,
                     (string) $claim->wallet_address,
@@ -1656,6 +1659,10 @@ class ClaimRepository {
                     (string) $claim->claim_role
                 ), __FUNCTION__, true);
                 foreach ($mirrors as $m) {
+                    if ($left !== null) {
+                        self::pointMirrorAt((int) $m->id, $left);
+                        continue; // the user still holds this page through $left
+                    }
                     $mirrorIds[]   = (int) $m->id;
                     $mirrorPages[] = $pageId;
                 }
@@ -1839,7 +1846,7 @@ class ClaimRepository {
             return false;
         }
 
-        return self::otherVerifiedClaimBoundToPage($userId, 0, $pageId);
+        return self::verifiedClaimsBoundToPage($userId, 0, $pageId) > 0;
     }
 
     /**
@@ -2444,14 +2451,69 @@ class ClaimRepository {
     }
 
     /**
-     * Does the user hold another VERIFIED validator/collection claim that is
-     * bound to this page? Then the page mirror stays. Read FAIL-CLOSED.
+     * The claim that keeps the user's page mirror when $endingClaimId ends,
+     * or null when the page is lost. Only an OWNER claim keeps an owner's
+     * mirror (a holder never holds a page); a holder's mirror may stay with
+     * any claim, an owner one first.
      *
+     * A claim on another wallet comes first: the claims a removed wallet
+     * proved end one after the other, so the rest of them follow. Then the
+     * oldest. Read FAIL-CLOSED and locked, so it cannot end underneath.
+     *
+     * @return object{wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, verified_by: numeric-string|null}|null
      * @throws RepositoryReadFailure
      */
-    private static function otherVerifiedClaimBoundToPage(int $userId, int $exceptClaimId, int $pageId): bool
+    private static function claimLeftOnPage(int $userId, int $endingClaimId, int $pageId, string $endingRole, string $endingWallet): ?object
     {
-        return self::verifiedClaimsBoundToPage($userId, $exceptClaimId, $pageId) > 0;
+        global $wpdb;
+        $table = self::table();
+        [$roleSql, $roleArgs] = self::roleCondition(
+            'cl.claim_role',
+            \BCC\Trust\Onchain\Services\PageClaimRolePolicy::isOwnerRole($endingRole)
+                ? \BCC\Trust\Onchain\Services\PageClaimRolePolicy::OWNER_ROLES
+                : \BCC\Trust\Onchain\Services\PageClaimRolePolicy::ENTITY_CLAIM_ROLES
+        );
+
+        /** @var list<object{wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, verified_by: numeric-string|null}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT cl.wallet_address, cl.chain_id, cl.claim_role, cl.verified_at, cl.verification_method, cl.verified_by
+               FROM {$table} cl
+              WHERE cl.user_id = %d AND cl.id <> %d AND cl.status = 'verified' AND {$roleSql}
+                AND " . self::boundToPageSql($pageId) . "
+              ORDER BY (cl.claim_role = 'holder') ASC, (cl.wallet_address = %s) ASC, cl.id ASC
+              LIMIT 1 FOR UPDATE",
+            $userId,
+            $endingClaimId,
+            ...[...$roleArgs, $endingWallet]
+        ), __FUNCTION__, true);
+
+        return $rows[0] ?? null;
+    }
+
+    /**
+     * Make a page mirror carry $claim: its wallet, chain, role and how it was
+     * proven. The caller holds the row's lock.
+     *
+     * @param object{wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, verified_by: numeric-string|null} $claim
+     * @throws \RuntimeException on a failed write
+     */
+    private static function pointMirrorAt(int $mirrorId, object $claim): void
+    {
+        global $wpdb;
+        $wpdb->last_error = '';
+
+        $ok = $wpdb->update(self::table(), [
+            'wallet_address'      => $claim->wallet_address,
+            'chain_id'            => (int) $claim->chain_id,
+            'claim_role'          => $claim->claim_role,
+            'verified_at'         => $claim->verified_at,
+            'verification_method' => $claim->verification_method,
+            'verified_by'         => $claim->verified_by === null ? null : (int) $claim->verified_by,
+        ], ['id' => $mirrorId]);
+        // 0 rows is fine: a second claim on the same wallet changes nothing.
+        if ($ok === false || self::lastReadError() !== '') {
+            throw new \RuntimeException('page mirror UPDATE failed: ' . (string) $wpdb->last_error);
+        }
     }
 
     /**
@@ -2484,22 +2546,39 @@ class ClaimRepository {
     private static function verifiedClaimsBoundToPage(?int $userId, int $exceptClaimId, int $pageId): int
     {
         global $wpdb;
-        $table       = self::table();
-        $wallets     = \BCC\Core\DB\DB::table('wallet_links');
-        $validators  = \BCC\Core\DB\DB::table('onchain_validators');
-        $collections = \BCC\Core\DB\DB::table('onchain_collections');
+        $table = self::table();
 
         $who = $userId !== null
             ? $wpdb->prepare('cl.user_id = %d AND cl.id <> %d', $userId, $exceptClaimId)
             : "cl.claim_role IN ('operator','creator')";
 
         /** @var list<object{n: numeric-string}> $rows */
-        $rows = self::runRead($wpdb->prepare(
+        $rows = self::runRead(
             "SELECT COUNT(*) AS n
                FROM {$table} cl
               WHERE {$who}
                 AND cl.status = 'verified'
-                AND (
+                AND " . self::boundToPageSql($pageId),
+            __FUNCTION__,
+            true
+        );
+
+        return (int) ($rows[0]->n ?? 0);
+    }
+
+    /**
+     * SQL: is the claim `cl` bound to $pageId, by the wallet link of its
+     * validator or collection, or by the page's validator placeholder?
+     */
+    private static function boundToPageSql(int $pageId): string
+    {
+        global $wpdb;
+        $wallets     = \BCC\Core\DB\DB::table('wallet_links');
+        $validators  = \BCC\Core\DB\DB::table('onchain_validators');
+        $collections = \BCC\Core\DB\DB::table('onchain_collections');
+
+        return $wpdb->prepare(
+            "(
                      (cl.entity_type = 'validator' AND (
                           EXISTS (SELECT 1 FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
                                    WHERE v.id = cl.entity_id AND w.post_id = %d)
@@ -2514,9 +2593,7 @@ class ClaimRepository {
             $pageId,
             $pageId,
             $pageId
-        ), __FUNCTION__, true);
-
-        return (int) ($rows[0]->n ?? 0);
+        );
     }
 
     /**
