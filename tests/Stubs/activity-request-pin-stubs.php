@@ -80,6 +80,19 @@ namespace BCC\Trust\Core\Services\Feed {
         }
     }
 
+    if (!function_exists(__NAMESPACE__ . '\\wp_slash')) {
+        /**
+         * As WordPress: strings get slashes, other values stay.
+         *
+         * @param array<string, mixed> $value
+         * @return array<string, mixed>
+         */
+        function wp_slash(array $value): array
+        {
+            return array_map(static fn ($v) => is_string($v) ? addslashes($v) : $v, $value);
+        }
+    }
+
     if (!function_exists(__NAMESPACE__ . '\\is_wp_error')) {
         /** @param mixed $thing */
         function is_wp_error($thing): bool

@@ -22,6 +22,8 @@
  *                      shows posts asks for a PUBLISHED one. Only
  *                      permanent deletion removes the row
  *                      (UserLifecycleService::onActivityPostDelete).
+ *                      The article does leave the cached signed-out Hot
+ *                      page at once, as a deleted post does.
  *
  *   publish → publish — edit-of-published. WordPress's default
  *                       wp_save_post_revision fires automatically on
@@ -42,7 +44,7 @@
  * Idempotency: each branch is safe to re-run. The activity-row insert
  * (downstream of the bcc_blog_post_created event) has its own
  * idempotency check in ActivityStreamWriter::handleBlogPostCreated;
- * the un-publish branch writes nothing.
+ * the un-publish branch writes no row.
  *
  * §1 compliance: this is a Service. It does NOT touch `$wpdb`
  * directly. All DB access flows through PeepSoActivityWriter
@@ -55,6 +57,7 @@
 namespace BCC\Trust\Core\Services\Feed;
 
 use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Services\PostsService;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
@@ -219,13 +222,28 @@ final class BlogStatusTransitionHandler
      * the feeds, the Blog tab, the permalink, comments and reactions all
      * check the backing post, as they do for a trashed status post.
      *
-     * The lookup is for the log line only.
+     * The shared signed-out Hot page is the exception: it is a finished
+     * page in the cache and checks nothing. So the article is taken off it
+     * here, with the same clean-up a delete uses (Plugin.php,
+     * `bcc_post_deleted`). It reads only the cache, and a failure never
+     * stops the unpublish: the page then expires by itself.
      */
     private function onUnpublish(int $postId): void
     {
+        $actId = $this->activityWriter->findActIdForExternal('blog', $postId);
+
         Logger::info('[BlogStatusTransitionHandler] blog unpublished; its activity row stays', [
             'post_id' => $postId,
-            'act_id'  => $this->activityWriter->findActIdForExternal('blog', $postId),
+            'act_id'  => $actId,
         ]);
+
+        try {
+            Plugin::instance()->feedRankingService()->forgetDeletedPost($actId);
+        } catch (\Throwable $e) {
+            Logger::warning('[BlogStatusTransitionHandler] hot-feed refresh after unpublish failed', [
+                'act_id' => $actId,
+                'error'  => $e->getMessage(),
+            ]);
+        }
     }
 }
