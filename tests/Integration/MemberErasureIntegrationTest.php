@@ -56,6 +56,11 @@ final class MemberErasureIntegrationTest extends TestCase
             self::insert($wpdb->usermeta, ['user_id' => $id, 'meta_key' => HandleService::META_HANDLE, 'meta_value' => $handle]);
         }
 
+        // The page they voted on has a score already; recalculating it would add the row.
+        self::insert(TableRegistry::scores(), [
+            'page_id' => MemberSelfPageService::selfPageId(self::OTHER), 'category_id' => 0, 'page_owner_id' => self::OTHER, 'reputation_tier' => 'neutral',
+        ]);
+
         // Only the two events of a deletion: the rest of register() is not this test's.
         $service = (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor();
         \add_action('delete_user', [$service, 'onUserDelete']);
@@ -80,13 +85,13 @@ final class MemberErasureIntegrationTest extends TestCase
         $before = self::rowsPerTable();
         $bob    = self::rowsOf(self::BOB);
         foreach (MemberErasureSteps::places() as [$table, $column]) {
-            self::assertGreaterThan(0, self::count($table, $column, self::ALICE), "{$table}.{$column} was not filled");
+            self::assertGreaterThan(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column} was not filled");
         }
 
         self::assertTrue($ourCode ? MemberErasure::deleteAccount(self::ALICE) : \wp_delete_user(self::ALICE));
 
         foreach (MemberErasureSteps::places() as [$table, $column]) {
-            self::assertSame(0, self::count($table, $column, self::ALICE), "{$table}.{$column}");
+            self::assertSame(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column}");
         }
         self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
         self::assertSame($bob, self::rowsOf(self::BOB), "another member's rows are unchanged");
@@ -145,12 +150,12 @@ final class MemberErasureIntegrationTest extends TestCase
         $wpdb->clearFaultInjection();
         $row = (new MemberErasureRepository())->find(self::ALICE);
         self::assertSame(['patterns' => 'failed'], $row['open_steps'] ?? null);
-        self::assertSame(1, self::count($patterns, 'user_id', self::ALICE));
+        self::assertSame(1, self::rowCount($patterns, 'user_id', self::ALICE));
 
         $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
         MemberErasureJob::run();
 
-        self::assertSame(0, self::count($patterns, 'user_id', self::ALICE));
+        self::assertSame(0, self::rowCount($patterns, 'user_id', self::ALICE));
         self::assertNull((new MemberErasureRepository())->find(self::ALICE)['next_run_at'] ?? null);
     }
 
@@ -170,7 +175,7 @@ final class MemberErasureIntegrationTest extends TestCase
         $wpdb->failQueriesMatching = '/^DELETE FROM `' . $reports . '` WHERE `reported_id`/';
         self::assertFalse(DisputeRepository::deleteForUser(self::ALICE));
         $wpdb->clearFaultInjection();
-        self::assertSame(1, self::count($reports, 'reporter_id', self::ALICE), 'the first delete was taken back');
+        self::assertSame(1, self::rowCount($reports, 'reporter_id', self::ALICE), 'the first delete was taken back');
 
         self::assertTrue(DisputeRepository::cleanupForDeletedUser(self::ALICE)['committed']);
         self::assertTrue(DisputeRepository::deleteForUser(self::ALICE));
@@ -269,7 +274,7 @@ final class MemberErasureIntegrationTest extends TestCase
             static fn (): ?int => $repository->deleteBatch(TableRegistry::patterns(), 'user_id', self::ALICE, 2),
             range(1, 4)
         ));
-        self::assertSame(1, self::count(TableRegistry::patterns(), 'user_id', self::BOB));
+        self::assertSame(1, self::rowCount(TableRegistry::patterns(), 'user_id', self::BOB));
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
@@ -293,7 +298,7 @@ final class MemberErasureIntegrationTest extends TestCase
         ]);
         self::insert(TableRegistry::trustAttestations(), ['attestor_user_id' => self::OTHER, 'target_kind' => 'user_profile', 'target_id' => $userId]);
         self::insert(TableRegistry::scores(), [
-            'page_id' => MemberSelfPageService::selfPageId($userId), 'category_id' => 0, 'page_owner_id' => $userId,
+            'page_id' => MemberSelfPageService::selfPageId($userId), 'category_id' => 0, 'page_owner_id' => $userId, 'reputation_tier' => 'neutral',
         ]);
         self::insert(TableRegistry::votes(), [
             'voter_user_id' => $userId, 'page_id' => MemberSelfPageService::selfPageId(self::OTHER), 'vote_type' => 1, 'status' => 1,
@@ -337,7 +342,7 @@ final class MemberErasureIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($table, $values), $table . ': ' . $wpdb->last_error);
     }
 
-    private static function count(string $table, string $column, int $userId): int
+    private static function rowCount(string $table, string $column, int $userId): int
     {
         return (new MemberErasureRepository())->countRows($table, $column, $userId);
     }
