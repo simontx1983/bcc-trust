@@ -64,7 +64,6 @@ final class SelfWriteRateLimitTest extends TestCase
     public static function routes(): iterable
     {
         yield 'POST /me/celebrations/consume'             => [CelebrationsEndpoint::class, 'consume'];
-        yield 'POST /me/conversations/{id}/read'           => [MessagesEndpoint::class, 'markRead'];
         yield 'POST /me/halls/{id}/primary'                => [HallsEndpoint::class, 'setPrimary'];
         yield 'DELETE /me/halls/primary'                   => [HallsEndpoint::class, 'clearPrimary'];
         yield 'PATCH /me/handle'                           => [OnboardingEndpoint::class, 'updateHandle'];

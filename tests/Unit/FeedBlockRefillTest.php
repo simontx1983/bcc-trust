@@ -32,6 +32,9 @@ final class FeedBlockRefillTest extends TestCase
     private const BLOCKED = 42;
     private const OTHER   = 43;
 
+    /** @var mixed */
+    private $priorWpdb;
+
     /** @var list<?string> cursors the fetch was called with */
     private array $reads = [];
 
@@ -41,12 +44,16 @@ final class FeedBlockRefillTest extends TestCase
         PeepSoBlockRepository::$blocking  = [[self::VIEWER, self::BLOCKED]];
         PeepSoBlockRepository::$readFails = false;
         $this->reads = [];
+        $this->priorWpdb = $GLOBALS['wpdb'] ?? null;
+        require_once dirname(__DIR__) . '/Support/SuspensionWpdb.php';
+        \BCC\Trust\Tests\Support\SuspensionWpdb::install();
     }
 
     protected function tearDown(): void
     {
         PeepSoBlockRepository::$blocking  = [];
         PeepSoBlockRepository::$readFails = false;
+        $GLOBALS['wpdb'] = $this->priorWpdb;
         parent::tearDown();
     }
 

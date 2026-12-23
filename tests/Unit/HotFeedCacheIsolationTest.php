@@ -63,6 +63,8 @@ final class HotFeedCacheIsolationTest extends TestCase
         parent::setUp();
         \BccHotFeedCacheStore::reset();
         PeepSoBlockRepository::reset();
+        require_once dirname(__DIR__) . '/Support/SuspensionWpdb.php';
+        \BCC\Trust\Tests\Support\SuspensionWpdb::install();
         require_once CoreSibling::require('src/Contracts/ActivityReadFailedException.php');
     }
 

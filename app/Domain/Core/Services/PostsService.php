@@ -2200,7 +2200,7 @@ final class PostsService
      *   feed_id: string,
      *   post_id: int,
      *   act_id: int,
-     *   photo_id: int
+     *   photo_id: numeric-string
      * }|array{error: string, message: string, data?: array<string, mixed>}
      */
     public function createPhotoPost(
@@ -2304,7 +2304,8 @@ final class PostsService
             'feed_id'  => 'feed_' . $actId,
             'post_id'  => $postId,
             'act_id'   => $actId,
-            'photo_id' => $photoId,
+            // Text: PeepSo numbers photos past what a JSON number keeps exact.
+            'photo_id' => (string) $photoId,
         ];
     }
 

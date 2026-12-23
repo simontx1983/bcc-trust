@@ -49,6 +49,8 @@ final class FeedPostVisibilityWiringTest extends TestCase
         require_once __DIR__ . '/../Stubs/feed-f02-wiring-stubs.php';
         // F-451: the room-membership read (this suite only).
         require_once __DIR__ . '/../Stubs/permalink-room-membership-stubs.php';
+        require_once dirname(__DIR__) . '/Support/SuspensionWpdb.php';
+        \BCC\Trust\Tests\Support\SuspensionWpdb::install();
         $GLOBALS['__bcc_f02feed'] = [
             'is_admin'         => false,
             'friend_ids'       => [],

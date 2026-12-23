@@ -103,7 +103,7 @@ final class CommentStokeEndpoint
         // the suspension admin-bypass: a suspended member, admin
         // included, cannot stoke (either direction of the toggle).
         // Throttle stays FIRST (throttle-before-credentials rule).
-        // Mirrors StokeEndpoint / ReactionsEndpoint.
+        // Mirrors StokeEndpoint.
         if (!\BCC\Core\Permissions\Permissions::is_not_suspended($userId, false)) {
             return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403);
         }

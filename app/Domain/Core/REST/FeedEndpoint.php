@@ -378,24 +378,58 @@ final class FeedEndpoint
         $viewerId = get_current_user_id();
 
         try {
-            $item = Plugin::instance()->feedRankingService()->getActivityById($actId, $viewerId, $exclusions);
+            $item    = Plugin::instance()->feedRankingService()->getActivityById($actId, $viewerId, $exclusions);
+            $article = $item !== null && self::isArticle($item) ? self::articleText($item, $actId) : null;
         } catch (ActivityReadFailedException) {
             // A read that did not run is not "not found": a 404 here would
             // tell the client the post is gone.
             return FeedUnavailable::response(FeedUnavailable::POST_MESSAGE);
         }
-        if ($item === null) {
+        // An article whose group tags could not be read is refused exactly as
+        // a missing post is: nobody knows who may read it.
+        if ($item === null || (self::isArticle($item) && $article === null)) {
             return ApiResponse::error('bcc_not_found', 'Post not found.', 404);
         }
 
-        // Single post only: the list feeds do not carry this and pay nothing.
-        $item['indexable'] = self::mayBeIndexed($item);
+        // Single post only: the list feeds carry neither of these and pay
+        // nothing. An article a signed-out reader gets only the summary of is
+        // not for search engines either.
+        if ($article !== null) {
+            $item['body'] = array_merge(is_array($item['body'] ?? null) ? $item['body'] : [], [
+                'full_text'  => $article['full_text'],
+                'updated_at' => $article['updated_at'],
+            ]);
+        }
+        $item['indexable'] = ($article === null || $article['open_to_everyone']) && self::mayBeIndexed($item);
 
         $response = ApiResponse::ok($item);
         $response->header('Cache-Control', 'private, max-age=15');
         $response->header('Vary', 'Authorization, Cookie');
 
         return $response;
+    }
+
+    /** @param array<string, mixed> $item a hydrated feed item */
+    private static function isArticle(array $item): bool
+    {
+        return ($item['post_kind'] ?? null) === 'blog_excerpt';
+    }
+
+    /**
+     * What the article's own page adds to the summary
+     * ({@see \BCC\Trust\Core\Services\BlogService::articlePageText()}).
+     *
+     * @param array<string, mixed> $item a hydrated article this reader may open
+     * @return array{full_text: string, updated_at: ?string, open_to_everyone: bool}|null
+     */
+    private static function articleText(array $item, int $actId): ?array
+    {
+        $postId   = $item['external_id'] ?? null;
+        $postedAt = $item['posted_at'] ?? null;
+
+        return is_int($postId) && is_string($postedAt)
+            ? Plugin::instance()->blogService()->articlePageText($postId, $actId, $postedAt)
+            : null;
     }
 
     /**

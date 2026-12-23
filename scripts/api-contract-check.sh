@@ -392,7 +392,6 @@ run_t2() {
     t2_check "/wp-json/bcc/v1/disputes/panel"         "GET disputes/panel"
     t2_check "/wp-json/bcc/v1/wallets"                "GET wallets"
     t2_check "/wp-json/bcc/v1/onchain/1"              "GET onchain/{page_id}"
-    t2_check "/wp-json/bcc/v1/endorsements/mine"      "GET endorsements/mine"
     t2_check "/wp-json/bcc/v1/nft-selections"         "GET nft-selections"
     t2_check "/wp-json/bcc-trust/v1/github/status"    "GET github/status"
     t2_check "/wp-json/bcc-trust/v1/x/status"         "GET x/status"

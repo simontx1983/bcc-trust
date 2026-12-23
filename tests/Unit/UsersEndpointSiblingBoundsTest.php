@@ -22,15 +22,15 @@ use PHPUnit\Framework\TestCase;
  *   /users/:handle/endorsements  limit     documented max 50   unbounded
  *   /users/:handle/reviews       per_page  documented max 50   unbounded
  *   /users/:handle/disputes      per_page  documented max 50   unbounded
- *   /users/:handle/shift-log     weeks     documented max 104  unbounded
  *
  * `absint` made each worse than an absent check by rewriting invalid input
  * into valid input — `absint('-5') === 5`.
  *
  * ── ⚠ EACH CAP IS ITS OWN NUMBER ────────────────────────────────────────
- * `weeks` is 104, not 50. Enforcing one shared number would silently halve a
- * documented two-year window, so the tests below assert each route against
- * the constant the contract documents for THAT route.
+ * The tests below assert each route against the constant the contract
+ * documents for THAT route, never a shared number. (`/users/:handle/shift-log`,
+ * the one route with a different cap, 104 weeks, was removed; the profile
+ * payload carries its shift log.)
  *
  * ── ⚠ WHY SOURCE TESTS ──────────────────────────────────────────────────
  * These handlers reach `Plugin::instance()`, `UserSlugResolver`, `Throttle`
@@ -100,7 +100,6 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
         yield 'blog'                => ['blog'];
         yield 'activity'            => ['activity'];
         yield 'endorsements'        => ['endorsements'];
-        yield 'shiftLog'            => ['shiftLog'];
         yield 'reviews + disputes'  => ['handleListEndpoint'];
     }
 
@@ -124,7 +123,7 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
 
     /**
      * Each route enforces the cap the contract documents for IT — not a
-     * shared number. `weeks` is the one that would be silently halved.
+     * shared number.
      *
      * @param string $function
      * @param string $constant
@@ -148,7 +147,6 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
         yield 'activity -> 50'      => ['activity', 'self::ACTIVITY_MAX_LIMIT'];
         yield 'endorsements -> 50'  => ['endorsements', 'self::ENDORSEMENTS_MAX_LIMIT'];
         yield 'lists -> 50'         => ['handleListEndpoint', 'self::LIST_MAX_PER_PAGE'];
-        yield 'shift-log -> 104'    => ['shiftLog', 'self::MAX_WEEKS'];
     }
 
     /** The documented numbers themselves, so a drift in either direction fails. */
@@ -161,7 +159,6 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
             'ACTIVITY_MAX_LIMIT'     => 50,
             'ENDORSEMENTS_MAX_LIMIT' => 50,
             'LIST_MAX_PER_PAGE'      => 50,
-            'MAX_WEEKS'              => 104,
         ] as $name => $value) {
             self::assertMatchesRegularExpression(
                 '/const\s+' . $name . '\s*=\s*' . $value . ';/',
@@ -219,7 +216,7 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
     {
         $body = self::body($function);
 
-        foreach (['$limit < 1', '$weeks < 1', '$page < 1', '$perPage < 1'] as $clamp) {
+        foreach (['$limit < 1', '$page < 1', '$perPage < 1'] as $clamp) {
             self::assertStringNotContainsString(
                 $clamp,
                 $body,
@@ -244,7 +241,7 @@ final class UsersEndpointSiblingBoundsTest extends TestCase
         // over a whole file measures its history as much as this change, so
         // it would have had to be re-tuned by whoever added the next
         // unrelated refusal — for no gain.
-        foreach (['badLimit', 'badBound', 'badPagination'] as $producer) {
+        foreach (['badLimit', 'badPagination'] as $producer) {
             $body = self::body($producer);
             self::assertStringContainsString(
                 "'bcc_invalid_request'",

@@ -190,7 +190,7 @@ namespace BCC\Core\PeepSo {
             public static function createSelfPhotoPost(int $authorId, array $file, string $caption, int $groupId = 0, string $visibility = 'members_only'): array
             {
                 \bcc_puball_record_writer('photo', $authorId, $groupId, $visibility);
-                return ['ok' => true, 'post_id' => 101, 'act_id' => 202, 'photo_id' => 303];
+                return ['ok' => true, 'post_id' => 101, 'act_id' => 202, 'photo_id' => 4000000000000000007];
             }
         }
     }

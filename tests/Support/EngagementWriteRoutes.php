@@ -46,8 +46,6 @@ final class EngagementWriteRoutes
      * @var list<array{file: string, method: string, writes: list<string>, noReactions: bool}>
      */
     public const HANDLERS = [
-        ['file' => 'ReactionsEndpoint.php',    'method' => 'setReaction',    'writes' => ['PeepSoReactionWriter::setReaction('],    'noReactions' => true],
-        ['file' => 'ReactionsEndpoint.php',    'method' => 'removeReaction', 'writes' => ['PeepSoReactionWriter::removeReaction('], 'noReactions' => true],
         ['file' => 'StokeEndpoint.php',        'method' => 'addStoke',       'writes' => ['->addStoke('],                           'noReactions' => true],
         ['file' => 'StokeEndpoint.php',        'method' => 'removeStoke',    'writes' => ['->removeStoke('],                        'noReactions' => true],
         ['file' => 'HelpfulMarkEndpoint.php',  'method' => 'handle',         'writes' => ['->addMark(', '->removeMark('],           'noReactions' => true],

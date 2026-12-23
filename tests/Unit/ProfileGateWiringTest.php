@@ -78,7 +78,6 @@ final class ProfileGateWiringTest extends TestCase
             'activity',
             'endorsements',
             'handleListEndpoint',
-            'shiftLog',
         ],
         'UserAlbumsEndpoint.php'      => ['getList'],
         'UserAlbumPhotosEndpoint.php' => ['getList'],
