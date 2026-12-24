@@ -182,7 +182,7 @@ class VoteEligibilityChecker {
      * Only the rules a downvote has on top of any review. The caller asks
      * `can_review` first. The daily limit is not part of the answer.
      *
-     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null, vouch_min_days: int|null}
      */
     public function downvotePermission(int $voterId, int $pageId): array {
         $points = null;

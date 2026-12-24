@@ -43,7 +43,7 @@ use wpdb;
  *   revoked_at: string|null
  * }
  */
-final class AttestationRepository
+class AttestationRepository
 {
     use GuardsReadFailures;
 
@@ -1465,14 +1465,78 @@ final class AttestationRepository
             if (!is_object($row)) {
                 continue;
             }
-            $out[] = (object) [
-                'attestor_user_id' => (int) ($row->attestor_user_id ?? 0),
-                'weight_at_time'   => (float) ($row->weight_at_time ?? 0),
-                'created_at'       => (string) ($row->created_at ?? ''),
-                'reaffirmed_at'    => isset($row->reaffirmed_at) ? (string) $row->reaffirmed_at : null,
-            ];
+            $out[] = self::synthesisRow($row);
         }
         return $out;
+    }
+
+    /**
+     * For the members who hold an active vouch or backing from somebody who
+     * joined after $joinedBy: their active rows WITHOUT those. A member
+     * nobody new has vouched for is not in the answer; one with only new
+     * givers is, with an empty list. An unknown join date counts as new.
+     *
+     * One query for all of them, and normally it finds nothing.
+     *
+     * @param list<int> $memberIds
+     * @param string    $joinedBy  UTC, `Y-m-d H:i:s` (wp_users.user_registered is UTC)
+     * @return array<int, list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string}>> by member id
+     * @throws RepositoryReadFailure when the read did not run, or did not get every row
+     */
+    public function listActiveWithoutNewGivers(array $memberIds, string $joinedBy): array
+    {
+        $ids = array_values(array_unique($memberIds));
+        if ($ids === []) {
+            return [];
+        }
+
+        /** @var wpdb $wpdb */
+        global $wpdb;
+        $table        = TableRegistry::trustAttestations();
+        $users        = $wpdb->users;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $limit        = self::SYNTHESIS_MAX_ROWS * count($ids);
+
+        $sql = 'SELECT a.target_id, a.attestor_user_id, a.weight_at_time, a.created_at, a.reaffirmed_at,'
+            . ' (g.user_registered IS NOT NULL AND g.user_registered <= %s) AS giver_counts'
+            . " FROM `{$table}` a"
+            . " LEFT JOIN `{$users}` g ON g.ID = a.attestor_user_id"
+            . " WHERE a.target_kind = 'user_profile' AND a.target_id IN ({$placeholders}) AND a.revoked_at IS NULL"
+            . ' AND EXISTS ('
+            . "SELECT 1 FROM `{$table}` n"
+            . " LEFT JOIN `{$users}` ng ON ng.ID = n.attestor_user_id"
+            . " WHERE n.target_kind = 'user_profile' AND n.target_id = a.target_id AND n.revoked_at IS NULL"
+            . ' AND (ng.user_registered IS NULL OR ng.user_registered > %s))'
+            . ' ORDER BY a.id ASC'
+            . ' LIMIT %d';
+
+        /** @phpstan-ignore-next-line argument.type */
+        $rows = self::runRead((string) $wpdb->prepare($sql, $joinedBy, ...[...$ids, $joinedBy, $limit]), __FUNCTION__, true);
+        if (count($rows) >= $limit) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'more rows than the limit');
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $memberId = (int) ($row->target_id ?? 0);
+            $out[$memberId] ??= [];
+            if ((int) ($row->giver_counts ?? 0) !== 1) {
+                continue;
+            }
+            $out[$memberId][] = self::synthesisRow($row);
+        }
+        return $out;
+    }
+
+    /** @return object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string} */
+    private static function synthesisRow(object $row): object
+    {
+        return (object) [
+            'attestor_user_id' => (int) ($row->attestor_user_id ?? 0),
+            'weight_at_time'   => (float) ($row->weight_at_time ?? 0),
+            'created_at'       => (string) ($row->created_at ?? ''),
+            'reaffirmed_at'    => isset($row->reaffirmed_at) ? (string) $row->reaffirmed_at : null,
+        ];
     }
 
     /**

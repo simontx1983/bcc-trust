@@ -23,12 +23,51 @@ namespace BCC\Trust\Core\Support {
 
 namespace BCC\Trust\Tests\Stubs {
 
+    use BCC\Trust\Core\Repositories\AttestationRepository;
+    use BCC\Trust\Core\Repositories\ReputationRepository;
     use BCC\Trust\Core\Repositories\ScoreRepository;
+    use BCC\Trust\Core\Services\AttestationScoreSynthesis;
     use BCC\Trust\Core\Services\MemberSelfPageService;
     use BCC\Trust\Core\Services\TrustScoreService;
     use BCC\Trust\Core\Services\VotingPoints;
     use BCC\Trust\Core\ValueObjects\PageScore;
     use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
+    /** Vouches of the members somebody new has vouched for. Everybody else is not listed. */
+    final class StoredVouchesRepository extends AttestationRepository
+    {
+        /** @var array<int, list<object>> member id => the rows that count */
+        public array $withoutNewGivers = [];
+
+        /** @var list<array{list<int>, string}> member ids and join-date limit of every read */
+        public array $asked = [];
+
+        public bool $fail = false;
+
+        public function listActiveWithoutNewGivers(array $memberIds, string $joinedBy): array
+        {
+            $this->asked[] = [$memberIds, $joinedBy];
+            if ($this->fail) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+            }
+            return array_intersect_key($this->withoutNewGivers, array_flip($memberIds));
+        }
+    }
+
+    final class StoredTiersRepository extends ReputationRepository
+    {
+        /** @var array<int, string>|null null = could not be read */
+        public ?array $tiers = [];
+
+        public function __construct()
+        {
+        }
+
+        public function getTiersForUsersOrUnknown(array $userIds): ?array
+        {
+            return $this->tiers === null ? null : array_intersect_key($this->tiers, array_flip($userIds));
+        }
+    }
 
     /** Score rows by member. A member without one has no score row. */
     final class StoredPointsRepository extends ScoreRepository
@@ -54,8 +93,14 @@ namespace BCC\Trust\Tests\Stubs {
 
         public int $singleReads = 0;
 
+        public readonly StoredVouchesRepository $vouches;
+
+        public readonly StoredTiersRepository $tiers;
+
         public function __construct()
         {
+            $this->vouches = new StoredVouchesRepository();
+            $this->tiers   = new StoredTiersRepository();
         }
 
         /** Everybody has enough, for suites about something else. */
@@ -68,7 +113,11 @@ namespace BCC\Trust\Tests\Stubs {
 
         public function points(): VotingPoints
         {
-            return new VotingPoints($this);
+            $synthesis = (new \ReflectionClass(AttestationScoreSynthesis::class))->newInstanceWithoutConstructor();
+            (new \ReflectionProperty($synthesis, 'attestationRepo'))->setValue($synthesis, $this->vouches);
+            (new \ReflectionProperty($synthesis, 'reputationRepo'))->setValue($synthesis, $this->tiers);
+
+            return new VotingPoints($this, $synthesis);
         }
 
         public function getByPageIdOrFail(int $pageId, ?int $categoryId = null): ?PageScore

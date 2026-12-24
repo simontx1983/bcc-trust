@@ -71,6 +71,10 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         DisputeRepository::install();
         self::assertSame('', $wpdb->last_error);
         $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bcc\\_rl\\_%'");
+        if (!function_exists('bcc_trust_create_trust_attestations_table')) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
+        }
+        \bcc_trust_create_trust_attestations_table();
         foreach ([TableRegistry::votes(), TableRegistry::scores(), TableRegistry::userInfo(), TableRegistry::scoreVelocity(), DisputeRepository::disputes_table()] as $table) {
             self::assertNotFalse($wpdb->query("TRUNCATE TABLE `{$table}`"), $wpdb->last_error);
         }
@@ -432,7 +436,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     private function gates(int $pageId, int $voteType): void
     {
         wp_cache_set('eligibility_' . self::VOTER . '_' . $voteType, new VoteEligibilityCacheEntry(is_eligible: true, reason: null), 'bcc_trust', 120);
-        $checker = new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository())) extends VoteEligibilityChecker {
+        $checker = new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository(), \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis())) extends VoteEligibilityChecker {
             protected function enforceRateLimit(): void {}
         };
         (new \ReflectionMethod(VoteEligibilityChecker::class, 'assertVoterGates'))->invoke($checker, self::VOTER, $pageId, $voteType);

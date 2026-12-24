@@ -69,7 +69,7 @@ final class VotingPointsTest extends TestCase
         $one = $this->scores->points()->forMember(self::MEMBER);
         self::assertEqualsWithDelta($exact, $one->points, 1e-9);
         self::assertSame($enough, $one->enough);
-        self::assertSame(['points' => $shown, 'minimum' => 3.0], $one->toArray());
+        self::assertSame(['points' => $shown, 'minimum' => 3.0, 'vouch_min_days' => 7], $one->toArray());
 
         self::assertEquals($one, $this->scores->points()->forMembers([self::MEMBER])[self::MEMBER], 'both reads, one rule');
     }
@@ -112,6 +112,99 @@ final class VotingPointsTest extends TestCase
         $this->scores->points()->forMember(self::MEMBER);
     }
 
+    /** @return array<string, array{array<string, float>, list<float>, float}> stored parts, weights that count, points */
+    public static function newGivers(): array
+    {
+        return [
+            'only new givers'                        => [['attestation_bonus' => 4.0], [], 0.0],
+            'the others still count'                 => [['attestation_bonus' => 5.0], [1.25, 0.75], 2.0],
+            'never more than the score holds'        => [['attestation_bonus' => 1.5], [2.0], 1.5],
+            'reviews and penalties are left alone'   => [['positive_score' => 5.0, 'attestation_bonus' => 4.0, 'penalty_adjustment' => -1.0], [], 2.0],
+            'three givers still get the 1.3'         => [['attestation_bonus' => 9.0], [1.0, 1.0, 1.0], 3.9],
+        ];
+    }
+
+    /**
+     * @param array<string, float> $parts
+     * @param list<float>          $weights
+     */
+    #[DataProvider('newGivers')]
+    public function testAVouchFromANewMemberDoesNotCountYet(array $parts, array $weights, float $expected): void
+    {
+        require_once dirname(__DIR__, 2) . '/includes/config/attestation.php';
+        $this->scores->parts = [self::MEMBER => $parts, 42 => $parts];
+        $this->scores->vouches->withoutNewGivers[self::MEMBER] = self::vouches($weights);
+
+        self::assertEqualsWithDelta($expected, $this->scores->points()->forMember(self::MEMBER)->points, 1e-9);
+        $both = $this->scores->points()->forMembers([self::MEMBER, 42]);
+        self::assertEqualsWithDelta($expected, $both[self::MEMBER]->points, 1e-9);
+        self::assertEqualsWithDelta(
+            ($parts['positive_score'] ?? 0.0) * 0.6 + $parts['attestation_bonus'] + ($parts['penalty_adjustment'] ?? 0.0),
+            $both[42]->points,
+            1e-9,
+            'nobody new vouched for this member: the stored points'
+        );
+    }
+
+    /** The cap on Elite givers is the one the score uses. */
+    public function testTheEliteCapStillApplies(): void
+    {
+        require_once dirname(__DIR__, 2) . '/includes/config/attestation.php';
+        $this->scores->parts[self::MEMBER] = ['attestation_bonus' => 20.0];
+        $this->scores->vouches->withoutNewGivers[self::MEMBER] = self::vouches([10.0, 1.0]);
+        $this->scores->tiers->tiers = [1 => 'elite', 2 => 'trusted'];
+
+        self::assertEqualsWithDelta(5.4, $this->scores->points()->forMember(self::MEMBER)->points, 1e-9);
+    }
+
+    public function testVouchesAreReadOnceAndOnlyForMembersWhoHaveSome(): void
+    {
+        $this->scores->parts = [41 => ['attestation_bonus' => 4.0], 42 => ['positive_score' => 9.0], 43 => ['attestation_bonus' => 1.0]];
+        $before = time();
+        $this->scores->points()->forMembers([41, 42, 43, 44]);
+        $after = time();
+
+        self::assertCount(1, $this->scores->vouches->asked);
+        [$members, $joinedBy] = $this->scores->vouches->asked[0];
+        self::assertSame([41, 43], $members);
+        self::assertGreaterThanOrEqual(gmdate('Y-m-d H:i:s', $before - 7 * 86400), $joinedBy);
+        self::assertLessThanOrEqual(gmdate('Y-m-d H:i:s', $after - 7 * 86400), $joinedBy);
+
+        $this->scores->points()->forMember(42);
+        $this->scores->points()->forMember(44);
+        self::assertCount(1, $this->scores->vouches->asked, 'no vouch points, nothing to ask');
+    }
+
+    public function testVouchesThatCannotBeReadAreAFailedRead(): void
+    {
+        $this->scores->parts[self::MEMBER] = ['attestation_bonus' => 9.0];
+        $this->scores->vouches->withoutNewGivers[self::MEMBER] = self::vouches([9.0]);
+
+        foreach (['the vouches', 'the tiers'] as $unread) {
+            $this->scores->vouches->fail = $unread === 'the vouches';
+            $this->scores->tiers->tiers  = $unread === 'the tiers' ? null : [];
+            foreach (['forMember' => self::MEMBER, 'forMembers' => [self::MEMBER]] as $method => $argument) {
+                try {
+                    $this->scores->points()->{$method}($argument);
+                    self::fail("{$method} must not answer without {$unread}");
+                } catch (RepositoryReadFailure) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param list<float> $weights
+     * @return list<object> given today, by members 1, 2, 3, ...
+     */
+    private static function vouches(array $weights): array
+    {
+        return array_map(static fn (int $i, float $weight): object => (object) [
+            'attestor_user_id' => $i + 1, 'weight_at_time' => $weight, 'created_at' => gmdate('Y-m-d H:i:s'), 'reaffirmed_at' => null,
+        ], array_keys($weights), $weights);
+    }
+
     public function testTheMinimumIsReadEachTime(): void
     {
         $this->scores->parts[self::MEMBER] = ['attestation_bonus' => 3.4];
@@ -121,7 +214,7 @@ final class VotingPointsTest extends TestCase
         self::setOption(['minimum' => '3.5', 'changed_at' => '2026-12-24 10:00:00', 'changed_by' => 7]);
 
         self::assertFalse($points->forMember(self::MEMBER)->enough);
-        self::assertSame(['points' => 3.4, 'minimum' => 3.5], $points->forMembers([self::MEMBER])[self::MEMBER]->toArray());
+        self::assertSame(['points' => 3.4, 'minimum' => 3.5, 'vouch_min_days' => 7], $points->forMembers([self::MEMBER])[self::MEMBER]->toArray());
         self::assertSame(['at' => '2026-12-24 10:00:00', 'by' => 7], VotingPointsSettings::lastChange());
     }
 
@@ -162,7 +255,7 @@ final class VotingPointsTest extends TestCase
     {
         $entry = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
 
-        self::assertSame($entry + ['points' => 4.2, 'minimum' => 3.0], VotingPointsDTO::onEntry($entry, new VotingPointsDTO(4.25, 3.0)));
-        self::assertSame($entry + ['points' => null, 'minimum' => null], VotingPointsDTO::onEntry($entry, null));
+        self::assertSame($entry + ['points' => 4.2, 'minimum' => 3.0, 'vouch_min_days' => 7], VotingPointsDTO::onEntry($entry, new VotingPointsDTO(4.25, 3.0)));
+        self::assertSame($entry + ['points' => null, 'minimum' => null, 'vouch_min_days' => null], VotingPointsDTO::onEntry($entry, null));
     }
 }

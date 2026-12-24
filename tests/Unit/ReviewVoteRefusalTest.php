@@ -89,7 +89,7 @@ final class ReviewVoteRefusalTest extends TestCase
         self::assertSame(403, $response->get_status());
         self::assertSame('bcc_forbidden', $response->get_data()['error']['code']);
         self::assertSame(
-            ['reason' => 'points_required', 'points' => 2.9, 'minimum' => 3.5],
+            ['reason' => 'points_required', 'points' => 2.9, 'minimum' => 3.5, 'vouch_min_days' => 7],
             $response->get_data()['error']['data']
         );
     }

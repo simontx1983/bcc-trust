@@ -59,7 +59,7 @@ if (!defined('ABSPATH')) {
  *     opened_at: string,
  *     binding_earliest_at: string,
  *     expires_at: string,
- *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, can_vote: array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}},
+ *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, can_vote: array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null, vouch_min_days: int|null}},
  *     awaiting_staff?: bool,
  *     outcome?: string|null,
  *     downvote_gone?: bool,
@@ -427,7 +427,7 @@ class DisputeVoteService
      * The voter rules only (assertMayVote()): the 24 h wait and the two
      * changes are `can_change`.
      *
-     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null, vouch_min_days: int|null}
      */
     private function votePermission(DisputeCoreDTO $dispute, int $viewerId): array
     {
