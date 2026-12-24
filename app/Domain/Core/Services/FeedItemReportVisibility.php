@@ -143,6 +143,58 @@ class FeedItemReportVisibility
      */
     public function canSee(int $viewerId, object $activity): bool
     {
+        return $this->decide($viewerId, $activity, false);
+    }
+
+    /**
+     * {@see canSee()} for a caller that holds only the act id: the post's
+     * row when `$viewerId` may see it, else null (no such post, a comment,
+     * a post they may not see, or a check that could not run).
+     *
+     * The same rule at a lower cost, for a path that runs once per rendered
+     * post (the view beacon). The row is read once, with the post's audience
+     * (§F-02) and "not a comment" asked in that same statement, so the two
+     * reads canSee() spends on them are not repeated. An ordinary public
+     * post outside a community takes three reads in all: the row, the hidden
+     * list, the group facts.
+     *
+     * A row the audience withholds is looked up once more without it and
+     * handed to canSee(): inside a community the community's rule decides,
+     * not the author's profile level ({@see audienceAllows()}).
+     *
+     * ⚠ $viewerId must be the request's user, as for canSee(): the admin
+     * exemption is read for the current user.
+     */
+    public function visibleRow(int $viewerId, int $actId): ?object
+    {
+        if ($actId <= 0) {
+            return null;
+        }
+
+        [$friendIds, $enforce] = ProfileAccess::postVisibilityArgs($viewerId);
+
+        $activity = PeepSoActivityRepository::getById($actId, null, $friendIds, $enforce, $viewerId, topLevelOnly: true);
+        if ($activity !== null) {
+            return $this->decide($viewerId, $activity, true) ? $activity : null;
+        }
+        if (!$enforce) {
+            return null; // nothing was withheld by an audience: no such post
+        }
+
+        $activity = PeepSoActivityRepository::getById($actId);
+
+        return $activity !== null && $this->canSee($viewerId, $activity) ? $activity : null;
+    }
+
+    /**
+     * The rule behind canSee() and visibleRow().
+     *
+     * @param bool $askedInRead true ONLY for a row that came back from a
+     *        read which itself left out comments and enforced the audience
+     *        for this viewer: those two questions are then answered.
+     */
+    private function decide(int $viewerId, object $activity, bool $askedInRead): bool
+    {
         $actId  = (int) ($activity->act_id ?? 0);
         $postId = (int) ($activity->act_external_id ?? 0);
         if ($actId <= 0 || $postId <= 0) {
@@ -185,7 +237,7 @@ class FeedItemReportVisibility
         // a missing id gets 404. Refused here, so no caller of canSee() can be
         // handed one. (bcc-core #140's top-level-only read would do the same,
         // but is not in production yet; this works on any core.)
-        if (FeedItemGate::isCommentAct($actId, $this->comments())) {
+        if (!$askedInRead && FeedItemGate::isCommentAct($actId, $this->comments())) {
             return false;
         }
         if (!$this->isLive($activity)) {
@@ -212,7 +264,7 @@ class FeedItemReportVisibility
             return false;
         }
 
-        return self::audienceAllows($viewerId, $actId, $postId, $groupFacts);
+        return $askedInRead || self::audienceAllows($viewerId, $actId, $postId, $groupFacts);
     }
 
     /**
