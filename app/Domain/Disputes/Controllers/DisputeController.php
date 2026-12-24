@@ -8,6 +8,7 @@ use BCC\Core\Permissions\Permissions;
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Disputes\DisputesPlugin;
@@ -20,7 +21,9 @@ use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeDecisionException;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
+use BCC\Trust\Disputes\Services\DisputeRoomService;
 use BCC\Trust\Disputes\Services\DisputeVoteException;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -60,6 +63,18 @@ class DisputeController
             'methods'             => WP_REST_Server::READABLE,
             'callback'            => [$this, 'mine'],
             'permission_callback' => function () { return is_user_logged_in() && Permissions::is_not_suspended(null, false); },
+        ]);
+
+        // The dispute room: what the viewer may vote on, and the ended ones
+        // they voted on.
+        register_rest_route(self::NS, '/disputes/open', [
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => [$this, 'open_disputes'],
+            'permission_callback' => function () { return is_user_logged_in() && Permissions::is_not_suspended(null, false); },
+            'args'                => [
+                'cursor' => ['required' => false, 'type' => 'string', 'default' => ''],
+                'limit'  => ['required' => false, 'type' => 'integer', 'minimum' => 1, 'maximum' => DisputeRoomService::MAX_LIMIT, 'default' => DisputeRoomService::MAX_LIMIT],
+            ],
         ]);
 
         // Community dispute vote (Rank Phase 6 — rides the poll engine).
@@ -348,6 +363,26 @@ class DisputeController
         return $response;
     }
 
+    // ── The dispute room ──────────────────────────────────────────────────────
+
+    /** GET /disputes/open. A list that can't be read is a 503, never an empty one. */
+    public function open_disputes(WP_REST_Request $req): WP_REST_Response
+    {
+        try {
+            $room = DisputesPlugin::instance()->disputeRoomService()->forMember(
+                get_current_user_id(),
+                (string) $req->get_param('cursor'),
+                (int) $req->get_param('limit')
+            );
+        } catch (DisputeVoteException $e) {
+            return $this->disputeVoteError($e);
+        } catch (RepositoryReadFailure) {
+            return $this->noStore(ApiResponse::error('bcc_unavailable', MemberTargetAccess::UNAVAILABLE_MESSAGE, 503));
+        }
+
+        return $this->noStore(ApiResponse::ok($room));
+    }
+
     // ── Community dispute vote (poll engine) ──────────────────────────────────
 
     /**
@@ -405,9 +440,10 @@ class DisputeController
     }
 
     /**
-     * GET /disputes/{id}/vote — the viewer's C10-safe vote state. Open:
-     * status + windows + own-ballot facts ONLY (no tallies). Closed:
-     * `awaiting_staff`, then outcome + the counted tally once decided.
+     * GET /disputes/{id}/vote — the viewer's C10-safe vote state, and the
+     * text for those who may read it. Open: status + windows + own-ballot
+     * facts ONLY (no tallies). Closed: `awaiting_staff`, then outcome + the
+     * counted tally once decided, for those who may know them.
      */
     public function get_dispute_vote(WP_REST_Request $req): WP_REST_Response
     {

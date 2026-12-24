@@ -121,8 +121,51 @@ namespace BCC\Trust\Tests\Stubs {
         /** Had the writer already taken the downvote back? null = unreadable. */
         public ?bool $downvoteGone = false;
 
+        /** @var list<int> members who may not open the page */
+        public array $pageHiddenFrom = [];
+
+        /** Is the downvote still on the page? */
+        public bool $downvoteShown = true;
+
+        public bool $admin = false;
+
+        /** The reads that fail: 'dispute', 'page', 'case'. @var list<string> */
+        public array $unreadable = [];
+
+        private function read(string $what): void
+        {
+            if (in_array($what, $this->unreadable, true)) {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, $what, 'simulated');
+            }
+        }
+
+        protected function pageSeenBy(int $pageId, int $viewerId): ?array
+        {
+            $this->read('page');
+            return in_array($viewerId, $this->pageHiddenFrom, true)
+                ? null
+                : ['kind' => 'validator', 'title' => "Page {$pageId}", 'url' => "/v/page-{$pageId}"];
+        }
+
+        protected function caseText(DisputeCoreDTO $dispute): array
+        {
+            $this->read('case');
+            return [
+                'reason'       => 'The reason',
+                'evidence_url' => null,
+                'filed_at'     => '2026-08-01T00:00:00Z',
+                'downvote'     => $this->downvoteShown ? ['text' => 'The downvote'] : null,
+            ];
+        }
+
+        protected function viewerIsAdmin(): bool
+        {
+            return $this->admin;
+        }
+
         protected function getDispute(int $disputeId): ?DisputeCoreDTO
         {
+            $this->read('dispute');
             return $this->disputes[$disputeId] ?? null;
         }
 

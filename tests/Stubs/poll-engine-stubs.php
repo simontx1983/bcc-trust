@@ -212,8 +212,14 @@ class InMemoryBallotRepository extends BallotRepository
         return null;
     }
 
+    /** Set to make getLatestForVoter() fail, as a failed SELECT does. */
+    public bool $latestReadFails = false;
+
     public function getLatestForVoter(int $pollId, int $voterId): ?object
     {
+        if ($this->latestReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
         $latest = null;
         foreach ($this->rows as $row) {
             if ((int) $row->poll_id === $pollId && (int) $row->voter_user_id === $voterId) {
