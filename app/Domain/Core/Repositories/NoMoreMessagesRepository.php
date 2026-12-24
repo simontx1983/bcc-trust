@@ -40,12 +40,19 @@ class NoMoreMessagesRepository
         ), __FUNCTION__) !== [];
     }
 
-    /** @throws RepositoryReadFailure when the read did not run */
-    public function count(): int
+    /**
+     * The number of the newest row, 0 without rows. It stands for "how many
+     * codes": rows are only added, so it is that count or a little more, and
+     * the database finds it without reading the table. Rows somebody deletes
+     * by hand still count.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function highestId(): int
     {
-        $rows = $this->read('SELECT COUNT(*) AS n FROM ' . TableRegistry::noMoreMessages(), __FUNCTION__);
+        $rows = $this->read('SELECT MAX(id) AS highest FROM ' . TableRegistry::noMoreMessages(), __FUNCTION__);
 
-        return (int) ($rows[0]->n ?? 0);
+        return (int) ($rows[0]->highest ?? 0);
     }
 
     /**

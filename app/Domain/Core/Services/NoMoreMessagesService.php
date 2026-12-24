@@ -35,9 +35,9 @@ final class NoMoreMessagesService
     public const PRESSES_PER_NETWORK = 30;
     /** New codes per hour from everybody together. */
     public const NEW_CODES_PER_HOUR = 300;
-    /** Codes kept in all. A few more fit if several arrive in the same moment. */
-    public const MOST_CODES = 10000;
-    /** From here on the log says that the list is filling up. */
+    /** Codes kept in all, a few more or fewer if several arrive in the same moment. */
+    public const MOST_CODES = 100000;
+    /** Far more than are expected. From here on the log says once an hour that the list is filling up. */
     public const WARN_AT_CODES = 8000;
 
     public const PAGE_SIZE = 500;
@@ -79,7 +79,7 @@ final class NoMoreMessagesService
                 return self::LIMITED;
             }
 
-            $stored = $this->repository->count();
+            $stored = $this->repository->highestId();
             if ($stored >= self::MOST_CODES) {
                 self::logOncePerHour('full', '[NoMoreMessages] the list is full; nothing more is saved', $stored);
                 return self::UNAVAILABLE;

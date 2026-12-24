@@ -48,9 +48,9 @@ final class NoMoreMessagesServiceTest extends TestCase
                 return in_array($code, $this->codes, true);
             }
 
-            public function count(): int
+            public function highestId(): int
             {
-                $this->failAt('count');
+                $this->failAt('highestId');
                 return $this->count ?? count($this->codes);
             }
 
@@ -205,14 +205,14 @@ final class NoMoreMessagesServiceTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_nmm']['log'], 'the 7,999th code');
 
         (new NoMoreMessagesService(self::repository([], 7999)))->save(self::CODE, self::NETWORK);
-        self::assertSame([['warning', '[NoMoreMessages] the list is filling up', ['stored' => 8000, 'most' => 10000]]], $GLOBALS['__bcc_nmm']['log']);
+        self::assertSame([['warning', '[NoMoreMessages] the list is filling up', ['stored' => 8000, 'most' => 100000]]], $GLOBALS['__bcc_nmm']['log']);
     }
 
     /** @return iterable<string, array{string}> */
     public static function failures(): iterable
     {
         yield 'looking for the code' => ['has'];
-        yield 'counting'             => ['count'];
+        yield 'counting'             => ['highestId'];
         yield 'writing'              => ['add'];
     }
 

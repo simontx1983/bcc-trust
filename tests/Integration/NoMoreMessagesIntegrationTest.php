@@ -41,6 +41,13 @@ final class NoMoreMessagesIntegrationTest extends TestCase
         parent::tearDown();
     }
 
+    private static function rows(): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . TableRegistry::noMoreMessages());
+    }
+
     public function testTheTableHoldsACodeAndATimeAndNothingElse(): void
     {
         global $wpdb;
@@ -65,7 +72,7 @@ final class NoMoreMessagesIntegrationTest extends TestCase
 
         self::assertTrue($repository->has('0123456789ab'));
         self::assertFalse($repository->has('ba9876543210'));
-        self::assertSame(1, $repository->count());
+        self::assertSame(1, self::rows());
         self::assertSame('2026-12-24 10:00:00', $repository->after(0, 10)[0]['created_at']);
     }
 
@@ -83,6 +90,21 @@ final class NoMoreMessagesIntegrationTest extends TestCase
         self::assertSame($codes, array_column([...$first, ...$rest], 'code'));
     }
 
+    public function testTheLimitIsReadFromTheNewestRowWithoutReadingTheTable(): void
+    {
+        global $wpdb;
+        $repository = new NoMoreMessagesRepository();
+
+        self::assertSame(0, $repository->highestId(), 'no rows');
+        foreach (range(1, 3) as $n) {
+            $repository->add(sprintf('%012x', $n), '2026-12-24 10:00:00');
+        }
+        self::assertSame($repository->after(0, 10)[2]['id'], $repository->highestId());
+
+        $plan = (array) $wpdb->get_results('EXPLAIN SELECT MAX(id) AS highest FROM ' . TableRegistry::noMoreMessages());
+        self::assertSame('Select tables optimized away', $plan[0]->Extra);
+    }
+
     public function testAWriteThatFailsIsNotSaved(): void
     {
         global $wpdb;
@@ -91,7 +113,7 @@ final class NoMoreMessagesIntegrationTest extends TestCase
         self::assertFalse((new NoMoreMessagesRepository())->add('0123456789ab', '2026-12-24 10:00:00'));
 
         $wpdb->clearFaultInjection();
-        self::assertSame(0, (new NoMoreMessagesRepository())->count());
+        self::assertSame(0, self::rows());
     }
 
     public function testAReadThatFailsIsNoAnswer(): void
@@ -102,7 +124,7 @@ final class NoMoreMessagesIntegrationTest extends TestCase
 
         foreach ([
             static fn () => $repository->has('0123456789ab'),
-            static fn () => $repository->count(),
+            static fn () => $repository->highestId(),
             static fn () => $repository->after(0, 10),
         ] as $read) {
             try {
@@ -129,7 +151,7 @@ final class NoMoreMessagesIntegrationTest extends TestCase
         self::assertSame(NoMoreMessagesService::SAVED, $service->save(sprintf('%012x', 1), $network), 'one already saved');
         self::assertSame(NoMoreMessagesService::SAVED, $service->save('ffffffffffff', str_repeat('1e', 32)), 'another network');
 
-        self::assertSame(31, (new NoMoreMessagesRepository())->count());
+        self::assertSame(31, self::rows());
         $names = (array) $wpdb->get_col("SELECT option_name FROM {$wpdb->options}");
         self::assertStringNotContainsString($network, implode(' ', $names), 'not even the fingerprint is stored as it is');
         $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%'");

@@ -4,8 +4,8 @@
  * pressed.
  *
  * A code and the time, and nothing else: no address, no IP address, no
- * browser. Rows are only ever added, 10,000 at most
- * (NoMoreMessagesService::MOST_CODES).
+ * browser. Rows are only ever added, about
+ * 100,000 at most (NoMoreMessagesService::MOST_CODES).
  *
  * `id` gives the owner's list a fixed order to page through; the unique key
  * makes a second press harmless.

@@ -51,7 +51,7 @@ final class NoMoreMessagesEndpointTest extends TestCase
                 return in_array($code, $this->codes, true);
             }
 
-            public function count(): int
+            public function highestId(): int
             {
                 return count($this->codes);
             }
@@ -209,6 +209,22 @@ final class NoMoreMessagesEndpointTest extends TestCase
             (new ReflectionClassConstant(OAuthController::class, 'OAUTH_BRIDGE_MAX_SKEW_SECONDS'))->getValue(),
             SiteRequestSignature::MAX_SKEW_SECONDS
         );
+    }
+
+    public function testWithoutTheSecretNoSignatureIsValid(): void
+    {
+        $body    = (string) json_encode(['code' => self::CODE, 'network' => '']);
+        $time    = (string) time();
+        $request = new WP_REST_Request();
+        $request->set_body($body);
+        $request->set_header('X-Bcc-Site-Timestamp', $time);
+        $request->set_header('X-Bcc-Site-Signature', hash_hmac(
+            'sha256',
+            $time . "\n" . $body,
+            hash_hmac('sha256', SiteRequestSignature::NO_MORE_MESSAGES, '')
+        ));
+
+        self::assertFalse(SiteRequestSignature::isValid(SiteRequestSignature::NO_MORE_MESSAGES, $request));
     }
 
     public function testWithoutTheSecretNothingIsSavedAndTheLogNamesTheConstant(): void
