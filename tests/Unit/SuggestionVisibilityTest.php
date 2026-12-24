@@ -259,6 +259,20 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame([[701, 702]], $GLOBALS['__bcc_sp']['through'], 'left out of the read itself');
     }
 
+    /** Watched by 701, who shows it: 703 (whom the viewer watches) and 713 (whom they don't), both hiding theirs. */
+    public function testSomebodyWhoHidesTheirWatchlistIsNotSuggestedThroughSomebodyElse(): void
+    {
+        $this->watchlists();
+        $GLOBALS['__bcc_sp']['watches'][701] = [703, 713, 711];
+        self::hideWatchlist(713);
+        self::visible([701, 702, 703, 711, 712, 713]);
+
+        self::assertSame([711], array_column($this->suggestions(), 'id'));
+
+        unset(UserMetaRepository::$rows[713]);
+        self::assertEqualsCanonicalizing([711, 713], array_column($this->suggestions(), 'id'), 'control: 713 shows it again');
+    }
+
     public function testTheyCountAgainOnceTheyShowIt(): void
     {
         $this->watchlists();
