@@ -203,6 +203,15 @@ class DisputeController
             return $this->error('upvote_not_disputable', 'Only downvotes can be disputed.', 400);
         }
 
+        // Only a downvote that counts now: the ones list_votes() offers.
+        try {
+            if (\BCC\Trust\Core\Plugin::instance()->voteRepository()->shownDownvoteText($vote_id) === null) {
+                return $this->createDisputeFailure('vote_no_longer_active');
+            }
+        } catch (RepositoryReadFailure) {
+            return $this->createDisputeFailure('tx_failed');
+        }
+
         // One active dispute per vote
         if (DisputeRepository::hasActiveDisputeForVote($vote_id)) {
             return $this->error('already_disputed', 'This vote already has an active dispute.', 409);

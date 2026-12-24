@@ -542,11 +542,34 @@ final class DisputeRoomIntegrationTest extends TestCase
     #[DataProvider('refusedDisputes')]
     public function testARefusedDisputeLeavesNothingBehind(int $page, array $vote, int $status, string $code): void
     {
-        $answer = $this->submit($this->vote($page, $vote));
+        $this->assertNoDispute($this->vote($page, $vote), $status, $code);
+    }
+
+    private function assertNoDispute(int $vote, int $status, string $code): void
+    {
+        $answer = $this->submit($vote);
 
         self::assertSame([$status, $code], [$answer->get_status(), $answer->get_data()['error']['code']]);
         self::assertSame('0', (string) $GLOBALS['wpdb']->get_var('SELECT COUNT(*) FROM `' . DisputeRepository::disputes_table() . '`'));
         self::assertSame([], $GLOBALS['bcc_scheduled']);
+    }
+
+    #[DataProvider('ownPages')]
+    public function testADownvoteThatDoesNotCountCannotBeDisputed(int $page): void
+    {
+        $vote = $this->vote($page);
+        $this->hideVote($vote);
+
+        $this->assertNoDispute($vote, 410, 'vote_no_longer_active');
+    }
+
+    public function testADownvoteThatCannotBeCheckedIsNotDisputed(): void
+    {
+        $vote = $this->vote(self::OWN);
+        $GLOBALS['wpdb']->failQueriesMatching = '/SELECT v\.explanation, v\.reason/';
+
+        $this->assertNoDispute($vote, 503, 'db_transient');
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
