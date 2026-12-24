@@ -142,7 +142,7 @@ class VoteEligibilityChecker {
      */
     public static function assertNoAcceptedDispute(int $voterId, int $pageId, bool $lock): void {
         if (DisputeRepository::acceptedAgainstVoter($voterId, $pageId, $lock)) {
-            throw new VoteEligibilityException(VoteRepository::DOWNVOTE_AFTER_DISPUTE);
+            throw VoteEligibilityException::downvoteAfterDispute();
         }
     }
 

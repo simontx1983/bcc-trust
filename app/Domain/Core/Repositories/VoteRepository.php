@@ -174,9 +174,6 @@ class VoteRepository {
      */
     public const STATUS_MODERATION_REMOVED = 3;
 
-    /** What a member is told who tries to downvote again after an accepted dispute. */
-    public const DOWNVOTE_AFTER_DISPUTE = "You can't downvote this page again. BCC staff decided your earlier downvote was unfair.";
-
     /** How long a moderation-removed vote stays restorable before purge. */
     public const MODERATION_RESTORE_WINDOW_DAYS = 90;
 
@@ -2051,7 +2048,7 @@ class VoteRepository {
             && (int) $existing->status === self::STATUS_DISPUTE_REMOVED
             && (int) $voteData['vote_type'] === -1
         ) {
-            throw new \BCC\Trust\Core\Exceptions\VoteEligibilityException( self::DOWNVOTE_AFTER_DISPUTE );
+            throw \BCC\Trust\Core\Exceptions\VoteEligibilityException::downvoteAfterDispute();
         }
 
         // ── Case B2: Moderation-removed row (status = 3) ─────────────────────
