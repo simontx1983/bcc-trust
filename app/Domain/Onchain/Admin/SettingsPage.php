@@ -151,7 +151,7 @@ class SettingsPage
 
             <h2>Score Breakdown Reference</h2>
             <p>Per-wallet score maximum: <strong>40 points</strong></p>
-            <p>Total on-chain bonus per user: <strong>capped at <?php echo (int) BCC_ONCHAIN_MAX_TOTAL_BONUS; ?> points</strong> regardless of how many wallets are connected.</p>
+            <p>Total on-chain bonus per user: <strong>capped at <?php echo (int) BCC_ONCHAIN_MAX_TOTAL_BONUS; ?> points</strong> regardless of how many wallets are connected. On each network the best wallet counts. An unused wallet brings no points.</p>
             <table class="widefat striped" style="max-width:700px">
                 <thead>
                     <tr><th>Signal</th><th>Condition</th><th>Points</th></tr>
