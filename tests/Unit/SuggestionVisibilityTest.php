@@ -105,6 +105,20 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertCount(1, $GLOBALS['__bcc_fv']['constructed'], 'one query when the first chunk is enough');
     }
 
+    public function testAMemberWhoChangesTheirVisibilityCountsSoAtTheNextRead(): void
+    {
+        self::visible([21, 22]);
+        $ids = static fn (): array => array_column(self::rank(self::pool([21 => 9.0, 22 => 8.0]), 2), 'id');
+
+        self::assertSame([21, 22], $ids());
+
+        unset($GLOBALS['__bcc_fv']['visible'][21]);
+        self::assertSame([22], $ids());
+
+        $GLOBALS['__bcc_fv']['visible'][21] = true;
+        self::assertSame([21, 22], $ids());
+    }
+
     // ── the cold-start top-up ───────────────────────────────────────────
 
     public function testTheColdStartTopUpNeverOffersAHiddenMember(): void

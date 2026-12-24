@@ -98,6 +98,21 @@ final class ReviewReplyServiceTest extends TestCase
         \ReplyWorld::$validatorOperators[self::VALIDATOR_PAGE] = $operator;
     }
 
+    /** The same viewer reads the tab again after the reply's author closed or opened their profile. */
+    public function testAnAuthorWhoChangesTheirVisibilityIsShownSoAtTheNextRead(): void
+    {
+        $shown = static fn (): array => ReviewReplyService::shownAuthors([self::MEMBER, self::OPERATOR], false);
+        $both  = [self::MEMBER => ReviewReplyService::SHOWN_AS_AUTHOR, self::OPERATOR => ReviewReplyService::SHOWN_AS_AUTHOR];
+
+        self::assertSame($both, $shown());
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::MEMBER]);
+        self::assertSame([self::OPERATOR => ReviewReplyService::SHOWN_AS_AUTHOR], $shown());
+
+        $GLOBALS['__bcc_fv']['visible'][self::MEMBER] = true;
+        self::assertSame($both, $shown());
+    }
+
     // ── who may reply ───────────────────────────────────────────────────
 
     public function testTheReviewedMemberRepliesAndTheReviewerIsBelled(): void
