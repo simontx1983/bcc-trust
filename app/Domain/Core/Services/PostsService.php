@@ -716,14 +716,23 @@ final class PostsService
      * F-391: a refusal by a rate limit (the daily downvote cap, the general
      * vote limit) is bcc_rate_limited, which the endpoint answers 429. The
      * RateLimiter recorded the denial, so the Envelope adds the time left.
-     * Every other refusal stays bcc_forbidden 403.
+     * Every other refusal stays bcc_forbidden 403. The one for a downvote
+     * after an accepted dispute also sends a reason, so that clients can tell
+     * it from the others.
      *
-     * @return array{error: string, message: string}
+     * @return array{error: string, message: string, data?: array{reason: string}}
      */
     private static function reviewVoteRefusal(\BCC\Trust\Core\Exceptions\VoteEligibilityException $e): array
     {
         if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::RATE_LIMITED) {
             return ['error' => 'bcc_rate_limited', 'message' => $e->getMessage()];
+        }
+        if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::DOWNVOTE_AFTER_DISPUTE) {
+            return [
+                'error'   => 'bcc_forbidden',
+                'message' => $e->getMessage(),
+                'data'    => ['reason' => 'downvote_after_dispute'],
+            ];
         }
         return [
             'error'   => 'bcc_forbidden',
