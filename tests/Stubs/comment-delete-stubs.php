@@ -501,6 +501,21 @@ namespace BCC\Trust\Core {
                 };
             }
 
+            /** No marks, in HelpfulMarkRepository's own answer shape. */
+            public function helpfulMarkRepository(): object
+            {
+                return new class {
+                    /**
+                     * @param list<int> $actIds
+                     * @return array<int, array{helpful_count: int, viewer_has_marked: bool}>
+                     */
+                    public function statesByActIds(array $actIds, int $viewerId): array
+                    {
+                        return array_fill_keys($actIds, ['helpful_count' => 0, 'viewer_has_marked' => false]);
+                    }
+                };
+            }
+
             public function groupsService(): object
             {
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$groupsService
