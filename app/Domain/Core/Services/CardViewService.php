@@ -2862,15 +2862,14 @@ final class CardViewService
      * §4.4 can_open_dispute for a member self-page. Owner-only: a
      * non-owner viewer never gets the dispute entry point (returns
      * not_applicable, the locked member-card shape). The owner gets
-     * allow() iff their self-page carries a contestable active downvote
-     * (vote_type=-1, status=1), else a not-yet-applicable denial so the
+     * allow() iff their self-page carries a downvote they can dispute
+     * (one GET /disputes/votes/:page_id lists), else a not-yet-applicable denial so the
      * FE can hide the entry point until there is something to contest.
      *
      * id-duality: the downvote read keys on the member's self-page id
      * (MemberSelfPageService::selfPageId), where votes/scores live — not
      * the raw user id. ScoreRepository / VoteRepository are self-page
-     * aware (Architecture A), so this is the same predicate the
-     * DisputeController enforces per-vote, surfaced page-scoped.
+     * aware (Architecture A).
      *
      * @return Permission
      */

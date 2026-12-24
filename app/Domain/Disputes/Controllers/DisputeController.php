@@ -270,8 +270,9 @@ class DisputeController
         ]);
     }
 
-    // ── List votes for a page ─────────────────────────────────────────────────
+    // ── The downvotes an owner can dispute ────────────────────────────────────
 
+    /** GET /disputes/votes/:page_id. A list that can't be read is a 503, never an empty one. */
     public function list_votes(WP_REST_Request $req): WP_REST_Response
     {
         $page_id         = (int) $req->get_param('page_id');
@@ -281,41 +282,30 @@ class DisputeController
             return $this->error('forbidden', 'Access denied.', 403);
         }
 
-        if (!ServiceLocator::hasRealService(TrustReadServiceInterface::class)) {
-            CoreLogger::error('[bcc-disputes] ' .'trust_read_service_missing', [
-                'page_id' => $page_id,
-                'operation' => 'list_votes',
-            ]);
-
-            return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
-        }
-
-        $service  = ServiceLocator::resolveTrustReadService();
         $page     = max(1, (int) $req->get_param('page'));
         $per_page = min(100, max(1, (int) ($req->get_param('per_page') ?: 50)));
         $offset   = ($page - 1) * $per_page;
 
-        // Pagination pushed into the DB query — only the requested page is fetched.
-        $total = $service->countActiveVotesForPage($page_id);
-        $votes = $service->getActiveVotesForPage($page_id, $per_page, $offset);
+        $repo = \BCC\Trust\Core\Plugin::instance()->voteRepository();
+        try {
+            $total = $repo->countDisputableForPage($page_id);
+            $votes = $repo->disputableForPage($page_id, $per_page, $offset);
+        } catch (RepositoryReadFailure) {
+            return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
+        }
 
-        $voteIds = array_map(static fn(array $vote): int => (int) $vote['id'], $votes);
-        $disputedVoteIds = DisputeRepository::getDisputedVoteIds($voteIds);
-
-        $names = self::visibleNames(
-            array_map(static fn(array $vote): int => (int) ($vote['voter_user_id'] ?? 0), $votes),
-            $current_user_id
-        );
+        $disputedVoteIds = DisputeRepository::getDisputedVoteIds(array_column($votes, 'id'));
+        $names           = self::visibleNames(array_column($votes, 'voter_user_id'), $current_user_id);
 
         $response = ApiResponse::ok(array_map(function (array $vote) use ($disputedVoteIds, $names) {
             return [
-                'id' => (int) $vote['id'],
-                'voter_name' => $names[(int) ($vote['voter_user_id'] ?? 0)] ?? 'Unknown',
-                'vote_type' => (int) $vote['vote_type'] > 0 ? 'upvote' : 'downvote',
-                'weight' => round((float) $vote['weight'], 2),
-                'reason' => $vote['reason'] ?? '',
-                'date' => $vote['created_at'] ?? null,
-                'already_disputed' => isset($disputedVoteIds[(int) $vote['id']]),
+                'id' => $vote['id'],
+                'voter_name' => $names[$vote['voter_user_id']] ?? 'Unknown',
+                'vote_type' => 'downvote',
+                'weight' => round($vote['weight'], 2),
+                'reason' => $vote['reason'],
+                'date' => $vote['created_at'],
+                'already_disputed' => isset($disputedVoteIds[$vote['id']]),
             ];
         }, $votes));
         $response->header('X-WP-Total', (string) $total);

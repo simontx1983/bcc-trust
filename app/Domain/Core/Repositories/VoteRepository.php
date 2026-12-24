@@ -1538,6 +1538,62 @@ class VoteRepository {
     }
 
     /**
+     * A downvote that counts now: active, and not hidden by staff. AND it
+     * into a WHERE clause; `$alias` is the votes table's alias there.
+     */
+    private function countingDownvote(string $alias): string
+    {
+        return "{$alias}.status = 1 AND {$alias}.vote_type < 0 AND " . $this->hiddenReviewExclusion($alias);
+    }
+
+    /**
+     * How many downvotes disputableForPage() has for this page.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public function countDisputableForPage(int $pageId): int
+    {
+        global $wpdb;
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(*) FROM {$this->table} v
+              WHERE v.page_id = %d AND " . $this->countingDownvote('v'),
+            $pageId
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * The downvotes the owner of a page may choose from to open a dispute,
+     * newest first.
+     *
+     * @return list<array{id: int, voter_user_id: int, weight: float, reason: string, created_at: string|null}>
+     * @throws RepositoryReadFailure
+     */
+    public function disputableForPage(int $pageId, int $limit, int $offset): array
+    {
+        global $wpdb;
+
+        /** @var list<object{id: numeric-string, voter_user_id: numeric-string, weight: numeric-string, reason: string|null, created_at: string|null}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT v.id, v.voter_user_id, v.weight, v.reason, v.created_at FROM {$this->table} v
+              WHERE v.page_id = %d AND " . $this->countingDownvote('v') . '
+              ORDER BY v.created_at DESC, v.id DESC
+              LIMIT %d OFFSET %d',
+            $pageId,
+            $limit,
+            $offset
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): array => [
+            'id'            => (int) $row->id,
+            'voter_user_id' => (int) $row->voter_user_id,
+            'weight'        => (float) $row->weight,
+            'reason'        => (string) $row->reason,
+            'created_at'    => $row->created_at,
+        ], $rows);
+    }
+
+    /**
      * The text of a downvote that is on the page now, or null when there is
      * none: taken back, changed, removed, or hidden by staff. `text` is null
      * for a downvote without words. As a review is shown: the long text, else
@@ -1552,8 +1608,7 @@ class VoteRepository {
 
         $row = self::runReadRow((string) $wpdb->prepare(
             "SELECT v.explanation, v.reason FROM {$this->table} v
-              WHERE v.id = %d AND v.status = 1 AND v.vote_type < 0
-                AND " . $this->hiddenReviewExclusion('v') . '
+              WHERE v.id = %d AND " . $this->countingDownvote('v') . '
               LIMIT 1',
             $voteId
         ), __FUNCTION__, true);
@@ -2863,16 +2918,11 @@ class VoteRepository {
     }
 
     /**
-     * Whether a page carries at least one active (contestable) downvote
-     * — an `vote_type = -1`, `status = 1` row. Feeds the §4.4
-     * `can_open_dispute` gate on the owner's own card: the dispute
-     * entry point only makes sense when there is a live downvote to
-     * contest. Bounded by the existing (page_id, status) index + an
-     * explicit LIMIT 1 (existence check, not a count).
-     *
-     * Mirrors the active-downvote predicate the DisputeController write
-     * path enforces per-vote (vote_type < 0, vote active); this is the
-     * page-scoped "any contestable downvote?" read for the view-model.
+     * Whether disputableForPage() has anything for this page. Feeds the §4.4
+     * `can_open_dispute` gate on the owner's own card: the dispute entry
+     * point only makes sense when there is a downvote to dispute. Display
+     * only, so a read that did not run is "no". Bounded by the existing
+     * (page_id, status) index and LIMIT 1.
      */
     public function hasActiveDownvoteForPage(int $pageId): bool
     {
@@ -2882,16 +2932,12 @@ class VoteRepository {
 
         global $wpdb;
 
-        $existing = $wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$this->table}
-             WHERE page_id = %d
-               AND vote_type = -1
-               AND status = 1
-             LIMIT 1",
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT v.id FROM {$this->table} v
+              WHERE v.page_id = %d AND " . $this->countingDownvote('v') . '
+              LIMIT 1',
             $pageId
-        ));
-
-        return (bool) $existing;
+        ), __FUNCTION__, false) !== null;
     }
 
     /**

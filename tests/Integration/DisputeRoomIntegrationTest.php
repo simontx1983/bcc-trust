@@ -9,8 +9,10 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Core\Services\TrustScoreService;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Disputes\Controllers\DisputeController;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
@@ -31,14 +33,15 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
 require_once __DIR__ . '/PeepSoActivitiesTable.php';
 
 /**
- * The dispute room on real tables: the real services, repositories and SQL.
- * Doubled are only the session, users and PeepSo's profile level
+ * The dispute room, and opening a dispute, on real tables: the real
+ * controller, services, repositories and SQL. Doubled are only the session, users and PeepSo's profile level
  * (tests/Stubs/attestor-visibility-stubs.php).
  */
 #[Group('integration')]
 #[Group('mariadb')]
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
+#[CoversClass(DisputeController::class)]
 #[CoversClass(DisputeRoomRepository::class)]
 #[CoversClass(DisputeRoomService::class)]
 #[CoversClass(DisputeSubjects::class)]
@@ -85,13 +88,23 @@ final class DisputeRoomIntegrationTest extends TestCase
         if (!defined('DB_NAME')) {
             define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
         }
+        // bcc-trust.php defines these; the harness does not load it. Same values.
+        foreach (['BCC_DISPUTES_MAX_PER_PAGE' => 3, 'BCC_DISPUTES_REPORTER_MAX_ACTIVE' => 5] as $name => $value) {
+            if (!defined($name)) {
+                define($name, $value);
+            }
+        }
+        $GLOBALS['bcc_scheduled'] = [];
         $GLOBALS['__bcc_pg'] = ['viewer' => self::VIEWER, 'users' => [], 'meta' => [], 'profile_acc' => [self::PRIVATE_MEMBER => 40]];
         $GLOBALS['__bcc_test_caps']         = [];
         $GLOBALS['__bcc_test_object_cache'] = [];
         $wpdb->clearFaultInjection();
 
         $cache = new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache');
-        $cache->setValue(null, ['bcc.resolve.trust_read_service' => Plugin::instance()->trustReadService()] + (array) $cache->getValue());
+        $cache->setValue(null, [
+            'bcc.resolve.trust_read_service'  => Plugin::instance()->trustReadService(),
+            'bcc.resolve.page_owner_resolver' => new PageOwnerResolver(),
+        ] + (array) $cache->getValue());
 
         DisputeRepository::install();
         foreach (['polls', 'ballots', 'hidden-activities'] as $schema) {
@@ -416,7 +429,146 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame('dispute_not_found', $this->refusal('viewerState', $id)->reason);
     }
 
+    // ── the owner: which downvote, and opening the dispute ───────────────
+
+    /** @return array<string, array{int}> */
+    public static function ownPages(): array
+    {
+        return ['a page' => [self::OWN], 'a member' => [MemberSelfPageService::ID_BASE + self::VIEWER]];
+    }
+
+    #[DataProvider('ownPages')]
+    public function testTheOwnerChoosesFromTheDownvotesThatCount(int $page): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $old  = $this->vote($page, ['created_at' => '2026-01-01 00:00:00']);
+        $new  = $this->vote($page, ['created_at' => '2026-01-03 00:00:00', 'reason' => null]);
+        $same = $this->vote($page, ['created_at' => '2026-01-03 00:00:00', 'reason' => '']);
+        $this->vote($page, ['created_at' => '2026-01-04 00:00:00', 'vote_type' => 1]);
+        $this->vote($page, ['created_at' => '2026-01-05 00:00:00', 'status' => 0]);
+        $this->vote(self::PAGE, ['created_at' => '2026-01-06 00:00:00']);
+        $this->hideVote($this->vote($page, ['created_at' => '2026-01-07 00:00:00', 'reason' => 'hidden words']));
+
+        $all = $this->disputable($page);
+
+        self::assertSame(200, $all->get_status());
+        self::assertSame([
+            ['id' => $same, 'voter_name' => 'Name 961003', 'vote_type' => 'downvote', 'weight' => 1.0, 'reason' => '', 'date' => '2026-01-03 00:00:00', 'already_disputed' => false],
+            ['id' => $new, 'voter_name' => 'Name 961003', 'vote_type' => 'downvote', 'weight' => 1.0, 'reason' => '', 'date' => '2026-01-03 00:00:00', 'already_disputed' => false],
+            ['id' => $old, 'voter_name' => 'Name 961003', 'vote_type' => 'downvote', 'weight' => 1.0, 'reason' => 'downtime', 'date' => '2026-01-01 00:00:00', 'already_disputed' => false],
+        ], $all->get_data()['data']);
+        self::assertSame(['3', '1'], $this->totals($all));
+
+        // More than fit: the headers say so, and the next page has the rest.
+        $first = $this->disputable($page, ['per_page' => 2]);
+        $next  = $this->disputable($page, ['per_page' => 2, 'page' => 2]);
+        self::assertSame([$same, $new], array_column($first->get_data()['data'], 'id'));
+        self::assertSame([$old], array_column($next->get_data()['data'], 'id'));
+        self::assertSame([['3', '2'], ['3', '2']], [$this->totals($first), $this->totals($next)]);
+
+        // Staff show the review again.
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_hidden_activities`");
+        self::assertSame('hidden words', $this->disputable($page)->get_data()['data'][0]['reason']);
+    }
+
+    #[DataProvider('ownPages')]
+    public function testAPageWhoseOnlyDownvoteIsHiddenHasNothingToDispute(int $page): void
+    {
+        $votes = new VoteRepository();
+        $this->vote($page, ['vote_type' => 1]);
+        $only = $this->vote($page);
+        self::assertTrue($votes->hasActiveDownvoteForPage($page));
+
+        $this->hideVote($only);
+
+        self::assertFalse($votes->hasActiveDownvoteForPage($page));
+        self::assertSame([], $this->disputable($page)->get_data()['data']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function disputableReads(): array
+    {
+        return ['the count' => ['/SELECT COUNT\(\*\) FROM \S*bcc_trust_votes v/'], 'the rows' => ['/SELECT v\.id, v\.voter_user_id/']];
+    }
+
+    #[DataProvider('disputableReads')]
+    public function testDownvotesThatCannotBeReadAreNotAnEmptyList(string $read): void
+    {
+        $this->vote(self::OWN);
+        $GLOBALS['wpdb']->failQueriesMatching = $read;
+
+        $answer = $this->disputable(self::OWN);
+
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
+        self::assertSame(503, $answer->get_status());
+        self::assertSame('trust_service_unavailable', $answer->get_data()['error']['code']);
+    }
+
+    #[DataProvider('ownPages')]
+    public function testTheOwnerOpensADispute(int $page): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $vote = $this->vote($page);
+
+        $answer = $this->submit($vote);
+
+        self::assertSame(200, $answer->get_status(), (string) json_encode($answer->get_data()));
+        $id  = $answer->get_data()['data']['dispute_id'];
+        $row = $wpdb->get_row('SELECT vote_id, page_id, reporter_id, voter_id, reason, status FROM `' . DisputeRepository::disputes_table() . "` WHERE id = {$id}", ARRAY_A);
+        self::assertSame(
+            ['vote_id' => (string) $vote, 'page_id' => (string) $page, 'reporter_id' => (string) self::VIEWER, 'voter_id' => (string) self::WRITER, 'reason' => 'Why this downvote is unfair', 'status' => 'reviewing'],
+            array_map('strval', (array) $row)
+        );
+        self::assertSame('open', $wpdb->get_var('SELECT status FROM `' . TableRegistry::polls() . "` WHERE subject_type = 'dispute' AND subject_id = {$id}"));
+        self::assertSame(
+            [[$id, self::WRITER, $page]],
+            array_column(array_filter($GLOBALS['bcc_scheduled'], static fn (array $job): bool => $job['hook'] === 'bcc_disputes_email_voter_opened'), 'args')
+        );
+        self::assertTrue($this->disputable($page)->get_data()['data'][0]['already_disputed']);
+    }
+
+    /** @return array<string, array{int, array<string, int>, int, string}> */
+    public static function refusedDisputes(): array
+    {
+        return [
+            'somebody else\'s page'    => [self::PAGE, [], 403, 'not_page_owner'],
+            'somebody else\'s profile' => [MemberSelfPageService::ID_BASE + self::OPEN_MEMBER, [], 403, 'not_page_owner'],
+            'an upvote'                => [self::OWN, ['vote_type' => 1], 400, 'upvote_not_disputable'],
+            'a downvote taken back'    => [self::OWN, ['status' => 0], 404, 'vote_not_found'],
+        ];
+    }
+
+    /** @param array<string, int> $vote */
+    #[DataProvider('refusedDisputes')]
+    public function testARefusedDisputeLeavesNothingBehind(int $page, array $vote, int $status, string $code): void
+    {
+        $answer = $this->submit($this->vote($page, $vote));
+
+        self::assertSame([$status, $code], [$answer->get_status(), $answer->get_data()['error']['code']]);
+        self::assertSame('0', (string) $GLOBALS['wpdb']->get_var('SELECT COUNT(*) FROM `' . DisputeRepository::disputes_table() . '`'));
+        self::assertSame([], $GLOBALS['bcc_scheduled']);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
+
+    /** @param array<string, int> $query */
+    private function disputable(int $page, array $query = []): \WP_REST_Response
+    {
+        $GLOBALS['__bcc_test_object_cache'] = [];
+
+        return (new DisputeController())->list_votes(new \WP_REST_Request(['page_id' => $page] + $query));
+    }
+
+    /** @return array{string, string} */
+    private function totals(\WP_REST_Response $response): array
+    {
+        return [$response->get_headers()['X-WP-Total'], $response->get_headers()['X-WP-TotalPages']];
+    }
+
+    private function submit(int $voteId): \WP_REST_Response
+    {
+        return (new DisputeController())->submit(new \WP_REST_Request(['vote_id' => $voteId, 'reason' => 'Why this downvote is unfair']));
+    }
 
     private function votes(): DisputeVoteService
     {
@@ -450,19 +602,27 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::fail("{$method} must be refused");
     }
 
+    /** @param array<string, int|string|null> $vote */
+    private function vote(int $page, array $vote = []): int
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $this->insert(TableRegistry::votes(), $vote + [
+            'voter_user_id' => self::WRITER, 'page_id' => $page, 'vote_type' => -1, 'status' => 1,
+            'reason' => 'downtime', 'explanation' => 'It was down for a week.', 'created_at' => '2026-01-01 00:00:00',
+            'category_id' => (int) $wpdb->get_var('SELECT COALESCE(MAX(id), 0) + 1 FROM `' . TableRegistry::votes() . '`'),
+        ]);
+
+        return (int) $wpdb->insert_id;
+    }
+
     /**
      * @param array<string, int|string>      $vote
      * @param array<string, string>          $poll
      */
     private function dispute(int $page, int $endsInDays, int $filer = self::FILER, int $writer = self::WRITER, string $status = 'reviewing', array $vote = [], array $poll = []): int
     {
-        $wpdb = $GLOBALS['wpdb'];
-        $this->insert(TableRegistry::votes(), $vote + [
-            'voter_user_id' => $writer, 'page_id' => $page, 'vote_type' => -1, 'status' => 1,
-            'reason' => 'downtime', 'explanation' => 'It was down for a week.', 'created_at' => '2026-01-01 00:00:00',
-            'category_id' => (int) $wpdb->get_var('SELECT COALESCE(MAX(id), 0) + 1 FROM `' . TableRegistry::votes() . '`'),
-        ]);
-        $voteId = (int) $wpdb->insert_id;
+        $wpdb   = $GLOBALS['wpdb'];
+        $voteId = $this->vote($page, $vote + ['voter_user_id' => $writer]);
         $this->insert(DisputeRepository::disputes_table(), [
             'vote_id' => $voteId, 'page_id' => $page, 'reporter_id' => $filer, 'voter_id' => $writer,
             'reason' => 'Why it is unfair', 'evidence_url' => 'https://example.test/proof', 'status' => $status, 'created_at' => '2026-01-01 00:00:00',
@@ -491,8 +651,12 @@ final class DisputeRoomIntegrationTest extends TestCase
     /** Staff hide the review the dispute is about. */
     private function hideReview(int $disputeId): void
     {
+        $this->hideVote((int) $GLOBALS['wpdb']->get_var('SELECT vote_id FROM `' . DisputeRepository::disputes_table() . "` WHERE id = {$disputeId}"));
+    }
+
+    private function hideVote(int $vote): void
+    {
         $wpdb = $GLOBALS['wpdb'];
-        $vote = (int) $wpdb->get_var('SELECT vote_id FROM `' . DisputeRepository::disputes_table() . "` WHERE id = {$disputeId}");
         $this->insert($wpdb->posts, ['ID' => self::HIDDEN_POST, 'post_type' => 'peepso-post', 'post_status' => 'publish']);
         $this->insert($wpdb->postmeta, ['post_id' => self::HIDDEN_POST, 'meta_key' => '_bcc_activity_module', 'meta_value' => 'review']);
         $this->insert($wpdb->postmeta, ['post_id' => self::HIDDEN_POST, 'meta_key' => '_bcc_activity_sidecar_id', 'meta_value' => (string) $vote]);
@@ -527,7 +691,7 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->query('UPDATE `' . TableRegistry::scores() . '` SET total_score = ' . TrustScoreService::formulaSql() . " WHERE page_owner_id = {$user}"), $wpdb->last_error);
     }
 
-    /** @param array<string, float|int|string> $row */
+    /** @param array<string, float|int|string|null> $row */
     private function insert(string $table, array $row): void
     {
         self::assertNotFalse($GLOBALS['wpdb']->insert($table, $row), $table . ': ' . $GLOBALS['wpdb']->last_error);
@@ -548,6 +712,7 @@ final class DisputeRoomIntegrationTest extends TestCase
             [TableRegistry::votes(), "voter_user_id IN ({$users})"],
             [TableRegistry::rankState(), "user_id IN ({$users})"],
             [TableRegistry::scores(), "page_owner_id IN ({$users})"],
+            [$wpdb->options, "option_name LIKE '\\\\_transient\\\\_%bcc\\\\_rl\\\\_%'"], // one dispute a minute
         ] as [$table, $where]) {
             $wpdb->query("DELETE FROM `{$table}` WHERE {$where}");
         }
