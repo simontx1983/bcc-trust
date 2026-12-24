@@ -16,10 +16,9 @@ declare(strict_types=1);
  *   1. PeepSo gates that helper behind tags_enable=1; BCC's mention
  *      pipeline must work regardless of PeepSo's UI toggle.
  *   2. PeepSo's filter `peepso_tags_parser` could theoretically rewrite
- *      the regex; BCC owns its parsing surface, so we pin to the
- *      known-good shape PeepSo's after_save_post handler also pins to
- *      (its own filter call lives behind `apply_filters` but the BCC
- *      validator runs upstream of that — same regex, no double-shift).
+ *      the regex; BCC owns its parsing surface.
+ *   3. It differs from PeepSo's on purpose: a name with its own brackets
+ *      is taken whole ({@see self::TOKEN_REGEX}).
  *
  * @package BCC\Trust\Core\Services\Mentions
  * @since v1.5 (Phase 1d — @-mention autocomplete)
@@ -36,8 +35,9 @@ final class MentionExtractor
     /**
      * PeepSo ends the name at the first ")". A stored name can hold a pair of
      * brackets itself, "(Jane (CEO) Doe)", so a name whose brackets close on
-     * the same line is taken whole; any other ends as PeepSo ends it. At most
-     * 20 parts, so that no text can make the match run away.
+     * the same line is taken whole; any other ends as PeepSo ends it. One
+     * level of brackets: "(A ((B)) C)" is such an other name. At most 20
+     * parts, so that no text can make the match run away.
      */
     public const TOKEN_REGEX = '/@peepso_user_([a-z]*\d+)(?:\((?:[^()\r\n]++|\([^()\r\n]*+\)){1,20}+\)|\([^)]+\))?/i';
 
