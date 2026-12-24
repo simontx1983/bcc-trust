@@ -398,62 +398,6 @@ final class WatchingRepository
     }
 
     /**
-     * Bulk-resolve follow_id → card_handle for a small set of
-     * follow_ids. Used by the §C3 batch aggregator to enrich the
-     * top-3 cards in the bcc_watch_batch_emitted event payload so
-     * subscribers (feed writer, notification dispatcher) don't
-     * re-fetch handles for content the aggregator already touched.
-     *
-     * Resolution: bcc_handle preferred; PublicIdentity fallback
-     * ('member-{id}'), never user_login.
-     *
-     * Bounded by LIMIT 50 — the §C3 contract caps top-cards
-     * display at 3, and even allowing for a generous future cap
-     * 50 is well above realistic per-batch cardinality.
-     *
-     * @param list<int> $followIds
-     * @return array<int, string> follow_id => handle
-     */
-    public function findHandlesForFollowIds(array $followIds): array
-    {
-        if ($followIds === []) {
-            return [];
-        }
-
-        global $wpdb;
-        $follows  = $wpdb->prefix . 'peepso_user_followers';
-        $users    = $wpdb->users;
-        $usermeta = $wpdb->usermeta;
-
-        $placeholders = implode(',', array_fill(0, count($followIds), '%d'));
-
-        /** @var list<object{follow_id: int|numeric-string, bcc_handle: string|null, user_id: int|numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT uf.uf_id              AS follow_id,
-                    handle.meta_value     AS bcc_handle,
-                    uf.uf_passive_user_id AS user_id
-               FROM {$follows} uf
-               INNER JOIN {$users} u
-                  ON u.ID = uf.uf_passive_user_id
-               LEFT JOIN {$usermeta} handle
-                  ON handle.user_id = uf.uf_passive_user_id
-                 AND handle.meta_key = 'bcc_handle'
-              WHERE uf.uf_id IN ({$placeholders})
-              LIMIT 50",
-            ...$followIds
-        ));
-
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $map[(int) $row->follow_id] = \BCC\Trust\Core\Support\PublicIdentity::handle(
-                (int) $row->user_id,
-                $row->bcc_handle
-            );
-        }
-        return $map;
-    }
-
-    /**
      * Tier-distribution rollup for the §N9 watchlist identity-snapshot.
      *
      * GROUP BY tier_at_watch on the active-follows table left-joined to

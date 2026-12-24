@@ -24,6 +24,7 @@
  *   act_lookups list<array{module:string,post:int}>
  *   claims      array<string, object>  "<type>|<entityId>|<userId>" => claim row
  *   logs        list<array{level:string,msg:string}>
+ *   batches     list<array{int,string,int,int}>  WatchBatchRepository::record() calls
  */
 
 declare(strict_types=1);
@@ -158,6 +159,12 @@ namespace BCC\Trust\Core\Repositories {
     if (!class_exists(WatchBatchRepository::class, false)) {
         final class WatchBatchRepository
         {
+            public function record(int $userId, string $batchId, int $cardCount, int $moreCount): int
+            {
+                $GLOBALS['__bcc_replay']['batches'][] = [$userId, $batchId, $cardCount, $moreCount];
+
+                return count($GLOBALS['__bcc_replay']['batches']);
+            }
         }
     }
 

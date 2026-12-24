@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Tests\Support\BlockedPairs;
 use BCC\Trust\Tests\Support\EngagementWriteRoutes;
 use BCC\Trust\Tests\Support\GateOrder;
@@ -779,6 +781,85 @@ final class GroupInteractionGateTest extends TestCase
 
         self::assertNull((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT));
         self::assertNull((self::GATE)::check(self::USER, self::AUDIENCE_COMMENT_ACT));
+    }
+
+    // ── An automatic watch post, while its author hides their watchlist ──
+
+    /** Every post is a watch post of POSTER's, who hides their watchlist. */
+    private function hideThePostersWatchPosts(): void
+    {
+        $this->suspendThePoster();
+        SuspendedMembers::$suspended = [];
+        foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+            $GLOBALS['__bcc_gig']['acts'][$act]['module'] = (int) WatchPostVisibility::MODULE_ID;
+        }
+        UserMetaRepository::$rows = [self::POSTER => ['bcc_privacy_watching_hidden' => ['1']]];
+    }
+
+    /** @return iterable<string, array{string, int}> as above, but for the comment whose post has no activity row to ask */
+    public static function actsOfAWatchPost(): iterable
+    {
+        foreach (self::actsOfASuspendedMembersPost() as $what => [$method, $actId]) {
+            if ($actId !== self::PLAIN_COMMENT_ACT) {
+                yield $what => [$method, $actId];
+            }
+        }
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testAHiddenWatchPostAnswersAsAnUnknownAct(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+
+        self::assertSame(
+            self::refusal((self::GATE)::$method(self::USER, self::UNKNOWN_ACT)),
+            self::refusal((self::GATE)::$method(self::USER, $actId))
+        );
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testAnUnreadableWatchlistSwitchCountsAsHidden(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+        UserMetaRepository::$rows       = [];
+        UserMetaRepository::$unreadable = [self::POSTER => true];
+
+        self::assertSame(404, (self::GATE)::$method(self::USER, $actId)?->get_status());
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testTheMemberAnAdminAndEveryoneAfterwardsMayReactToAWatchPost(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+        foreach ([self::POSTER, self::ADMIN] as $allowed) {
+            $GLOBALS['__bcc_gig']['members'][$allowed . ':' . self::GROUP] = true;
+            self::assertNull((self::GATE)::$method($allowed, $actId), "member {$allowed}");
+        }
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true), 'one\'s own reaction can be taken back');
+
+        UserMetaRepository::$rows = [];
+        self::assertNull((self::GATE)::$method(self::USER, $actId), 'the switch is off again');
+    }
+
+    /** The switch is about the watch posts: every other kind of post by the same member keeps its reactions. */
+    #[DataProvider('actsOfAWatchPost')]
+    public function testTheSwitchTouchesNoOtherKindOfPost(string $method, int $actId): void
+    {
+        $modules = array_diff(
+            array_map('intval', \BCC\Core\Feed\FeedItemNormalizer::publicFeedModuleIds()),
+            [(int) WatchPostVisibility::MODULE_ID]
+        );
+        self::assertNotSame([], $modules);
+
+        $this->hideThePostersWatchPosts();
+        foreach ($modules as $module) {
+            foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+                $GLOBALS['__bcc_gig']['acts'][$act]['module'] = $module;
+            }
+            UserMetaRepository::$reads = [];
+            self::assertNull((self::GATE)::$method(self::USER, $actId), "module {$module}");
+            self::assertSame([], UserMetaRepository::$reads, "module {$module}: the switches are not even read");
+        }
     }
 
     // ── Blocks, in either direction ─────────────────────────────────────

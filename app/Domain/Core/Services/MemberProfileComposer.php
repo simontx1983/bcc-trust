@@ -35,8 +35,10 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
 use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
@@ -327,7 +329,9 @@ final class MemberProfileComposer
         $base['live_shift'] = self::buildLiveShift($userId, $viewerId);
 
         // ── Tabs — counts for the on-file strip.
-        $base['tabs'] = self::buildTabs($base);
+        //   The switches are read here, not taken from $base: that block is
+        //   the member's own and is absent for everybody else.
+        $base['tabs'] = self::buildTabs($base, PrivacySettings::readProfile($userId));
 
         // ── Reviews / disputes — empty for V1; lazy endpoints land later.
         //   The page only consumes them inside their tabs (which show
@@ -1068,7 +1072,9 @@ final class MemberProfileComposer
             // ⚠ Through hiddenFromRow(), which owns the row-to-item
             // conversion, so this call site does not restate which column
             // holds the author or which module number means a claim.
-            if (PageClaimVisibility::hiddenFromRow($row, $viewerId)) {
+            if (PageClaimVisibility::hiddenFromRow($row, $viewerId)
+                || WatchPostVisibility::hiddenFromRow($row, $viewerId)
+            ) {
                 continue;
             }
 
@@ -1119,12 +1125,12 @@ final class MemberProfileComposer
      * tab strip so the "Reviews · Private" pattern can render).
      *
      * @param array<string, mixed> $base
+     * @param array<string, bool> $privacy the member's switches; one that could not be read is on
      * @return list<array{key: string, label: string, count: int, hidden: bool}>
      */
-    private static function buildTabs(array $base): array
+    private static function buildTabs(array $base, array $privacy): array
     {
         $counts  = isset($base['counts']) && is_array($base['counts']) ? $base['counts'] : [];
-        $privacy = isset($base['privacy']) && is_array($base['privacy']) ? $base['privacy'] : [];
         $isSelf  = isset($base['is_self']) && $base['is_self'] === true;
 
         $hideFor = static function (string $key) use ($privacy, $isSelf): bool {

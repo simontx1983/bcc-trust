@@ -316,15 +316,6 @@
     }
   },
   "primary_hall": null,
-  "privacy": {
-    "delegations_hidden": false,
-    "disputes_hidden": false,
-    "email_hidden": false,
-    "follower_count_hidden": false,
-    "real_name_hidden": false,
-    "reviews_hidden": false,
-    "watching_hidden": false
-  },
   "rank": null,
   "rank_label": null,
   "reputation_tier": "neutral",

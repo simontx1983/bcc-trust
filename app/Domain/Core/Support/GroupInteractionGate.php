@@ -65,8 +65,8 @@ final class GroupInteractionGate
      * reaction: {@see unlessBlocked()}, asked last.
      *
      * @param bool $takingBackOwn the viewer HAS a reaction here and is taking
-     *        it back: allowed while the post's author is suspended
-     *        ({@see hiddenBySuspension()}) and whatever the blocks. Every
+     *        it back: allowed while the post is hidden for its author's sake
+     *        ({@see hiddenByItsAuthor()}) and whatever the blocks. Every
      *        other check still applies.
      */
     public static function check(int $userId, int $actId, bool $takingBackOwn = false): ?WP_REST_Response
@@ -94,8 +94,9 @@ final class GroupInteractionGate
             return self::checkPost($userId, $postId, self::NOT_FOUND_POST, $groupFacts);
         }
 
-        $postAuthorId = self::postAuthorId($postActId, $postId);
-        if (self::hiddenBySuspension($userId, $postAuthorId)) {
+        $post         = self::postRow($postActId);
+        $postAuthorId = self::postAuthorId($post, $postId);
+        if (self::hiddenByItsAuthor($userId, $postAuthorId, $post)) {
             return self::notFound();
         }
 
@@ -167,8 +168,9 @@ final class GroupInteractionGate
             return self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts);
         }
 
-        $postAuthorId = self::postAuthorId($parentActId, $parentPostId);
-        if (self::hiddenBySuspension($userId, $postAuthorId)) {
+        $post         = self::postRow($parentActId);
+        $postAuthorId = self::postAuthorId($post, $parentPostId);
+        if (self::hiddenByItsAuthor($userId, $postAuthorId, $post)) {
             return $notFound;
         }
 
@@ -188,20 +190,30 @@ final class GroupInteractionGate
      * lasts, and neither do the comments under it. The rule, its exceptions
      * and its fail-open posture are
      * {@see ProfileAccess::suspendedAuthorsHiddenFrom()}.
+     *
+     * The same for an automatic watch post while its author hides their
+     * watchlist: {@see WatchPostVisibility}.
      */
-    private static function hiddenBySuspension(int $userId, int $postAuthorId): bool
+    private static function hiddenByItsAuthor(int $userId, int $postAuthorId, ?object $post): bool
     {
-        return ProfileAccess::suspendedAuthorsHiddenFrom([$postAuthorId], $userId) !== [];
+        return ProfileAccess::suspendedAuthorsHiddenFrom([$postAuthorId], $userId) !== []
+            || ($post !== null && WatchPostVisibility::hiddenFromRow($post, $userId));
+    }
+
+    /** The POST's activity row; null when it has none ($postActId 0). */
+    private static function postRow(int $postActId): ?object
+    {
+        return $postActId > 0 ? PeepSoActivityRepository::getById($postActId) : null;
     }
 
     /**
      * The post's author: the ACTIVITY's, as in the feeds. A comment whose
-     * parent post has no activity row to ask ($postActId 0) falls back to the
-     * post's own author.
+     * parent post has no activity row to ask falls back to the post's own
+     * author.
      */
-    private static function postAuthorId(int $postActId, int $postId): int
+    private static function postAuthorId(?object $post, int $postId): int
     {
-        $authorId = $postActId > 0 ? PeepSoActivityRepository::getAuthorId($postActId) : 0;
+        $authorId = (int) ($post->act_user_id ?? 0);
 
         return $authorId > 0 ? $authorId : (int) get_post_field('post_author', $postId);
     }

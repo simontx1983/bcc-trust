@@ -240,7 +240,7 @@ final class HotFeedAuthoredPeekTest extends TestCase
     {
         $rows = [];
         foreach ($kinds as [$id, $kind]) {
-            $rows[] = ['id' => $id, 'post_kind' => $kind];
+            $rows[] = ['id' => $id, 'post_kind' => $kind, 'author' => ['id' => 42]];
         }
         $GLOBALS['__bcc_f02feed']['feed_rows'] = $rows;
     }

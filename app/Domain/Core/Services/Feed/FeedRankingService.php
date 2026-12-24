@@ -52,6 +52,7 @@ use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 
 if (!defined('ABSPATH')) {
@@ -1738,6 +1739,9 @@ final class FeedRankingService
      * already says so, and a member who never touched a switch is
      * unaffected because absent meta means SHOWN.
      *
+     * The automatic watch posts leave the same way while the member hides
+     * their watchlist ({@see WatchPostVisibility}).
+     *
      * ⚠ Only these two sections have a module of their own. About,
      * Verifications, Halls and Operator are profile CONTENT, not activity
      * kinds, so no wall row corresponds to them; Disputes posts
@@ -1755,6 +1759,9 @@ final class FeedRankingService
         }
         if (ProfileSectionVisibility::hides(ProfileSectionVisibility::SECTION_REVIEWS, $authorId, $viewerId)) {
             $hiddenKinds[] = 'review';
+        }
+        if (WatchPostVisibility::hides($authorId, $viewerId)) {
+            $hiddenKinds[] = WatchPostVisibility::KIND;
         }
         if ($hiddenKinds === []) {
             return null;
@@ -2080,7 +2087,21 @@ final class FeedRankingService
             // The root loader already applies it for a real viewer; this is
             // for the shared hot payload, built for nobody.
             self::keepRepostRootsVisibleOrNull(...),
+            // An automatic watch post, and a repost of one, follows its
+            // author's "Hide my watchlist" switch.
+            self::keepVisibleWatchPosts(...),
         ];
+    }
+
+    /**
+     * {@see WatchPostVisibility::keepVisible()}, which never fails a page.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function keepVisibleWatchPosts(array $items, int $viewerId): array
+    {
+        return WatchPostVisibility::keepVisible($items, $viewerId, self::withoutRepostRoot(...));
     }
 
     /**
