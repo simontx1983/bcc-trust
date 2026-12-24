@@ -207,8 +207,8 @@ final class ProfileSectionVisibility
     }
 
     /**
-     * Which of these members switched $section off, asked in one read (one
-     * per UserMetaRepository::BATCH_MAX members for a longer list). For a
+     * Which of these members switched $section off, asked in batches
+     * ({@see ProfileAccess::showFlagsOrUnknown()}), never one by one. For a
      * PUBLIC list of many members' work: no owner or admin exemption, so the
      * answer is the same whoever asks.
      *
@@ -227,16 +227,14 @@ final class ProfileSectionVisibility
         if ($ownerIds === []) {
             return [];
         }
-        foreach (array_chunk($ownerIds, UserMetaRepository::BATCH_MAX) as $chunk) {
-            if (UserMetaRepository::valuesOrUnknown($chunk, [$metaKey]) === null) {
-                return null;
-            }
+        $shown = ProfileAccess::showFlagsOrUnknown($ownerIds, $metaKey);
+        if ($shown === null) {
+            return null;
         }
 
-        // Answered from the memo the reads above filled.
         return array_values(array_filter(
             $ownerIds,
-            static fn (int $id): bool => self::showFlagOrUnknown($id, $metaKey) !== true
+            static fn (int $id): bool => !$shown[$id]
         ));
     }
 

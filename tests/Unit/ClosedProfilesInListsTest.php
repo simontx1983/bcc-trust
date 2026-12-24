@@ -136,7 +136,7 @@ final class ClosedProfilesInListsTest extends TestCase
             self::assertSame('Review by ' . $item['author']['id'], $item['text']);
             self::assertSame(self::expected($item['author']['id'], $mayOpen), $item['author']);
         }
-        self::assertCount($viewer === self::ADMIN ? 0 : 1, $GLOBALS['__bcc_fv']['constructed'], 'one read for the page');
+        self::assertOneVisibilityRead($viewer);
     }
 
     public function testAnAuthorWhoNoLongerExistsIsSkippedAsBefore(): void
@@ -179,7 +179,7 @@ final class ClosedProfilesInListsTest extends TestCase
             $card = in_array($id, $mayOpen, true) ? ['id' => $id, 'card_kind' => 'member'] : null;
             self::assertSame(array_merge(self::expected($id, $mayOpen), $roster, ['card' => $card]), $item);
         }
-        self::assertCount($viewer === self::ADMIN ? 0 : 1, $GLOBALS['__bcc_fv']['constructed'], 'one read for the page');
+        self::assertOneVisibilityRead($viewer);
     }
 
     /** The owner of an OPEN community sees every member, so the rule is asked for them too. */
@@ -232,7 +232,7 @@ final class ClosedProfilesInListsTest extends TestCase
             unset($item[$dateKey]);
             self::assertSame(self::expected($id, $mayOpen), $item);
         }
-        self::assertCount($actor === self::ADMIN ? 0 : 1, $GLOBALS['__bcc_fv']['constructed'], 'one read for the page');
+        self::assertOneVisibilityRead($actor);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
@@ -243,6 +243,16 @@ final class ClosedProfilesInListsTest extends TestCase
         $visible = [self::OPEN => true, self::BLOCKER => $viewer !== self::VIEWER, self::MEMBERS => $viewer > 0];
         $GLOBALS['__bcc_fv']        = ['visible' => array_filter($visible), 'admin' => $viewer === self::ADMIN, 'constructed' => []];
         $GLOBALS['__bcc_fv_viewer'] = $viewer;
+    }
+
+    /** One read for the page, by profile visibility and not by the search opt-out; none for an administrator. */
+    private static function assertOneVisibilityRead(int $viewer): void
+    {
+        $reads = $GLOBALS['__bcc_fv']['constructed'];
+        self::assertCount($viewer === self::ADMIN ? 0 : 1, $reads);
+        foreach ($reads as $read) {
+            self::assertTrue($read['args']['_bcc_ignore_search_optout'] ?? false, 'these lists are not a search');
+        }
     }
 
     /** @return array<string, mixed> */
