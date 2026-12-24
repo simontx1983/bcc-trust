@@ -190,7 +190,7 @@ final class ContentReportRepository
      *
      * @var list<string>
      */
-    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply'];
+    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply', 'comment'];
 
     /**
      * Queue kind → numeric `peepso_activities.act_module_id`.
@@ -407,13 +407,20 @@ final class ContentReportRepository
             $joinSql .= " LEFT JOIN {$activities} pa
                             ON pa.act_id = r.target_id
                            AND r.target_kind = 'feed_item' ";
-            $conditions[] = 'pa.act_module_id = %d';
-            $params[]     = self::KIND_TO_MODULE_ID[$postKind];
+            // PeepSo gives a comment the module of a status post, so only the
+            // post it hangs under tells the two apart.
+            if ($postKind === 'comment') {
+                $conditions[] = 'pa.act_comment_object_id > 0';
+            } else {
+                $conditions[] = 'pa.act_module_id = %d';
+                $params[]     = self::KIND_TO_MODULE_ID[$postKind];
+            }
 
             // status and gif share module 1 — a `peepso_giphy` post-meta
             // on the backing wp_post marks the GIF ones (same layer-2
             // discrimination as FeedHydrationPipeline / GifRepository).
             if ($postKind === 'status' || $postKind === 'gif') {
+                $conditions[] = 'pa.act_comment_object_id = 0';
                 $joinSql .= " LEFT JOIN {$wpdb->postmeta} gifmeta
                                 ON gifmeta.post_id  = pa.act_external_id
                                AND gifmeta.meta_key = %s ";

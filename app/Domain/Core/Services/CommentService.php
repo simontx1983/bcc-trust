@@ -200,6 +200,51 @@ final class CommentService
      */
     private function openThread(int $actId, int $viewerId): object|array
     {
+        $parent = $this->threadBeforeBlocks($actId, $viewerId);
+        if (is_array($parent)) {
+            return $parent;
+        }
+
+        // Asked last, so blocks that cannot be read never answer instead of a
+        // refusal above.
+        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($blocked === null) {
+            return self::THREAD_UNAVAILABLE;
+        }
+
+        return $parent;
+    }
+
+    /**
+     * Whose comment this is, when `$reporterId` may report it, else null: it
+     * is no comment, it is gone or hidden, its thread is not one they may
+     * read, or that could not be checked.
+     *
+     * Blocks are left out on purpose: they don't stop a report, as with posts
+     * ({@see FeedItemReportVisibility}).
+     */
+    public function reportableAuthorId(int $commentActId, int $reporterId): ?int
+    {
+        $meta = $this->commentRepo->getCommentMeta($commentActId);
+        if ($meta === null || self::hiddenByModeration($commentActId) !== false) {
+            return null;
+        }
+        $thread = $this->threadBeforeBlocks((int) ($meta->parent_act_id ?? 0), $reporterId);
+
+        return is_array($thread) ? null : (int) $meta->author_id;
+    }
+
+    /**
+     * {@see openThread()} without the reader's blocks.
+     *
+     * @return object|array{error: string, message: string}
+     * @phpstan-return ActivityRow|array{error: string, message: string}
+     */
+    private function threadBeforeBlocks(int $actId, int $viewerId): object|array
+    {
         $parent = PeepSoActivityRepository::getById($actId);
         // F-265: a deleted (trashed) or moderation-hidden post is gone from
         // every feed and its permalink; its thread is too. Same answer as an
@@ -241,16 +286,6 @@ final class CommentService
                 $parent,
                 ['error' => 'bcc_forbidden', 'message' => 'You do not have access to this discussion.']
             );
-        }
-
-        // Asked last, so blocks that cannot be read never answer instead of a
-        // refusal above.
-        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
-        if ($blocked === true) {
-            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
-        }
-        if ($blocked === null) {
-            return self::THREAD_UNAVAILABLE;
         }
 
         return $parent;
@@ -1008,6 +1043,12 @@ final class CommentService
                     'allowed'     => $viewerId > 0 && ($deletesAny || $viewerId === $authorId),
                     'unlock_hint' => null,
                 ],
+                // As on a post: any signed-in member but the author.
+                // ContentReportService decides.
+                'can_report' => [
+                    'allowed'     => $viewerId > 0 && $viewerId !== $authorId,
+                    'unlock_hint' => $viewerId > 0 ? null : 'Sign in to report.',
+                ],
             ],
         ];
 
@@ -1165,7 +1206,7 @@ final class CommentService
      * @param array<string, mixed> $media
      * @return array<string, mixed>|null
      */
-    private static function shapeMedia(array $media): ?array
+    public static function shapeMedia(array $media): ?array
     {
         $kind = isset($media['kind']) && is_string($media['kind']) ? $media['kind'] : '';
         $url  = isset($media['url']) && is_string($media['url']) ? $media['url'] : '';

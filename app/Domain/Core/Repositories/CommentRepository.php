@@ -155,9 +155,15 @@ final class CommentRepository
             // Runtime rows are stdClass ($wpdb->get_results), so the write is
             // fine — only the CommentRow object-shape annotation is read-only.
             /** @phpstan-ignore-next-line assign.propertyReadOnly */
-            $row->body = trim(str_replace(PeepSoCommentWriter::EMPTY_BODY_PLACEHOLDER, '', $row->body));
+            $row->body = self::withoutPlaceholder($row->body);
         }
         return $row;
+    }
+
+    /** A comment's stored text without the stand-in of a comment that is only a picture. */
+    public static function withoutPlaceholder(string $body): string
+    {
+        return trim(str_replace(PeepSoCommentWriter::EMPTY_BODY_PLACEHOLDER, '', $body));
     }
 
     /**
@@ -602,11 +608,71 @@ final class CommentRepository
 
         $out = [];
         foreach ($rows as $r) {
-            $decoded = json_decode((string) $r->meta_value, true);
-            if (is_array($decoded) && isset($decoded['kind'])) {
-                $out[(int) $r->post_id] = $decoded;
+            $media = self::decodeMedia($r->meta_value);
+            if ($media !== null) {
+                $out[(int) $r->post_id] = $media;
             }
         }
+        return $out;
+    }
+
+    /** @return array<string, mixed>|null null = no attachment, or a malformed one */
+    private static function decodeMedia(?string $stored): ?array
+    {
+        $decoded = json_decode((string) $stored, true);
+
+        return is_array($decoded) && isset($decoded['kind']) ? $decoded : null;
+    }
+
+    /**
+     * Which of these activities are comments, each with the post it is under
+     * and its attachment. For the staff queue, so deleted and hidden comments
+     * are answered too. Anything that is not a comment is absent.
+     *
+     * @param list<int> $actIds
+     * @return array<int, array{parent_act_id: int, parent_author_id: int, media: array<string, mixed>|null}>
+     *         by the comment's act_id; 0 for a post that no longer exists
+     * @throws RepositoryReadFailure when the read did not run: "not a comment"
+     *         would show it as a post
+     */
+    public function commentsAmong(array $actIds): array
+    {
+        $ids = array_values(array_unique(array_filter($actIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        global $wpdb;
+        $activities = self::activitiesTable();
+
+        /** @var list<object{act_id: numeric-string, parent_act_id: numeric-string, parent_author_id: numeric-string, media: string|null}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT a.act_id,
+                    COALESCE(pa.act_id, 0)      AS parent_act_id,
+                    COALESCE(pp.post_author, 0) AS parent_author_id,
+                    pm_media.meta_value         AS media
+               FROM {$activities} a
+               LEFT JOIN {$activities} pa
+                      ON pa.act_external_id = a.act_comment_object_id
+                     AND pa.act_module_id   = a.act_comment_module_id
+               LEFT JOIN {$wpdb->posts} pp ON pp.ID = a.act_comment_object_id
+               LEFT JOIN {$wpdb->postmeta} pm_media
+                      ON pm_media.post_id  = a.act_external_id
+                     AND pm_media.meta_key = %s
+              WHERE a.act_id IN (" . implode(',', array_fill(0, count($ids), '%d')) . ')
+                AND a.act_comment_object_id > 0',
+            self::MEDIA_META_KEY,
+            ...$ids
+        ), __FUNCTION__, true);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row->act_id] = [
+                'parent_act_id'    => (int) $row->parent_act_id,
+                'parent_author_id' => (int) $row->parent_author_id,
+                'media'            => self::decodeMedia($row->media),
+            ];
+        }
+
         return $out;
     }
 

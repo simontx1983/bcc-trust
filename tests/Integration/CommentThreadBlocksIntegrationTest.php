@@ -7,8 +7,13 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Services\AutoHideService;
 use BCC\Trust\Core\Services\CommentService;
+use BCC\Trust\Core\Services\ContentReportService;
+use BCC\Trust\Core\Services\ModerationQueueService;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Rank\Services\RankCredibilityGate;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -23,12 +28,17 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
  * service, repositories and rows. The list, its reply counts and the post's
  * comment count leave out the same comments, and the number of statements does
  * not grow with the page. No reader's count enters the shared hot page.
+ *
+ * And a comment on its way out of the thread: reported, hidden, in the staff
+ * queue, restored.
  */
 #[Group('integration')]
 #[Group('mariadb')]
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 #[CoversClass(CommentService::class)]
+#[CoversClass(ContentReportService::class)]
+#[CoversClass(ModerationQueueService::class)]
 final class CommentThreadBlocksIntegrationTest extends TestCase
 {
     use PeepSoBlocksTableFixture;
@@ -240,7 +250,130 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         self::assertSame([false, false], $offered(0), 'signed out');
     }
 
+    /** As on a post: a signed-in member, on what somebody else wrote. */
+    public function testReportIsOfferedOnOtherPeoplesComments(): void
+    {
+        $this->comment(0, self::OTHER);
+        $offered = fn (int $viewer): array => $this->thread($viewer)[0]['permissions']['can_report'];
+
+        self::assertSame(['allowed' => true, 'unlock_hint' => null], $offered(self::POSTER));
+        self::assertSame(['allowed' => false, 'unlock_hint' => null], $offered(self::OTHER));
+        self::assertSame(['allowed' => false, 'unlock_hint' => 'Sign in to report.'], $offered(0));
+    }
+
+    // ── reported ─────────────────────────────────────────────────────
+
+    /** Its own number is what is reported, counted, hidden and restored; the post is untouched. */
+    public function testThreeReportsHideACommentUntilStaffRestoreIt(): void
+    {
+        $this->comment(0, self::BLOCKED);
+        $this->comment(1, self::BLOCKED);
+        $queue = Plugin::instance()->moderationQueueService();
+        $shown = ['comment_979610' => 0, 'comment_979611' => 0];
+
+        self::assertSame(
+            ['error' => 'bcc_invalid_request', 'message' => "You can't report your own comment."],
+            $this->report(self::BLOCKED, self::FIRST)
+        );
+        $reports = [];
+        foreach ([self::OTHER, self::POSTER, self::VIEWER] as $reporter) { // VIEWER has blocked its writer
+            self::assertSame($shown, $this->replyCounts(0), 'not hidden yet');
+            $filed = $this->report($reporter, self::FIRST);
+            self::assertSame('created', $filed['status'] ?? null, (string) ($filed['message'] ?? ''));
+            $reports[] = $filed['report_id'];
+        }
+        self::assertSame(['comment_979611' => 0], $this->replyCounts(0), 'the other comment stays');
+        self::assertSame('bcc_not_found', $this->report(self::OTHER + 1, self::FIRST)['error'] ?? null, 'nobody sees it any more');
+
+        $restored = $queue->resolve($reports[0], ModerationQueueService::ACTION_RESTORE, self::POSTER);
+        self::assertTrue($restored['ok'] ?? false);
+        self::assertSame($shown, $this->replyCounts(0));
+
+        $undone = $queue->undo((string) ($restored['undo']['token'] ?? ''), self::POSTER);
+        self::assertTrue($undone['ok'] ?? false);
+        self::assertSame(['comment_979611' => 0], $this->replyCounts(0), 'the restore undone');
+    }
+
+    /** Staff see a comment as one: its text or picture, its writer, and a link to the post it is under. */
+    public function testTheStaffQueueShowsAReportedComment(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::BLOCKED);
+        $this->comment(1, self::BLOCKED, 0);
+        $picture = ['kind' => 'photo', 'url' => 'https://example.test/a.jpg', 'width' => 4, 'height' => 3];
+        update_post_meta(self::FIRST + 1, CommentRepository::MEDIA_META_KEY, (string) json_encode($picture + ['attachment_id' => 12]));
+        self::assertNotFalse($wpdb->update(
+            $wpdb->posts,
+            ['post_excerpt' => '', 'post_content' => \BCC\Core\PeepSo\PeepSoCommentWriter::EMPTY_BODY_PLACEHOLDER],
+            ['ID' => self::FIRST + 1]
+        ));
+        foreach ([self::POST, self::FIRST, self::FIRST + 1] as $reported) {
+            self::assertTrue($this->report(self::OTHER, $reported)['ok'] ?? false);
+        }
+
+        $all = $this->queue();
+        self::assertSame('status', $all[self::POST]['target']['post_kind']);
+        self::assertNull($all[self::POST]['target']['media']);
+        self::assertNotSame('', $all[self::POST]['target']['post_url']);
+        foreach ([self::FIRST => ['text', null], self::FIRST + 1 => ['', $picture]] as $id => [$text, $media]) {
+            $target = $all[$id]['target'];
+            self::assertSame(
+                ['comment', $text, $media, self::BLOCKED, $all[self::POST]['target']['post_url']],
+                [$target['post_kind'], $target['preview'], $target['media'], $target['author_id'], $target['post_url']]
+            );
+        }
+        self::assertSame(
+            [(string) self::POST],
+            $wpdb->get_col('SELECT act_id FROM ' . TableRegistry::postShortcodes() . ' WHERE act_id BETWEEN 979600 AND 979699'),
+            'a comment gets no link of its own'
+        );
+
+        self::assertSame([self::FIRST, self::FIRST + 1], array_keys($this->queue('comment')));
+        self::assertSame([self::POST], array_keys($this->queue('status')));
+    }
+
+    /** A comment must not pass for a post because a read failed. */
+    public function testTheStaffQueueWaitsWhenCommentsCannotBeTold(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::BLOCKED);
+        self::assertTrue($this->report(self::OTHER, self::FIRST)['ok'] ?? false);
+
+        $wpdb->failQueriesMatching = '/AS parent_author_id/';
+        $this->expectException(RepositoryReadFailure::class);
+        $this->queue();
+    }
+
     // ── fixture ──────────────────────────────────────────────────────
+
+    /**
+     * POST /me/reports, and then what its listener does. Every reporter here
+     * is credible: who is has its own suite.
+     *
+     * @return array<string, mixed>
+     */
+    private function report(int $reporter, int $actId): array
+    {
+        $filed = Plugin::instance()->contentReportService()->fileReport($reporter, 'feed_item', $actId, 'spam', '');
+        if (isset($filed['report_id'])) {
+            $credible = $this->createStub(RankCredibilityGate::class);
+            $credible->method('isCredible')->willReturn(true);
+            (new AutoHideService(Plugin::instance()->contentReportRepository(), Plugin::instance()->hiddenActivityRepository(), $credible))
+                ->onContentReported($reporter, 'feed_item', $actId, $filed['report_id'], 'spam');
+        }
+
+        return $filed;
+    }
+
+    /** @return array<int, array<string, mixed>> this suite's rows, by what was reported */
+    private function queue(?string $kind = null): array
+    {
+        $items = Plugin::instance()->moderationQueueService()->getQueue(0, 1, 50, ['post_kind' => $kind])['items'];
+        $items = array_combine(array_map(static fn (array $item): int => $item['target']['target_id'], $items), $items);
+        ksort($items);
+
+        return array_filter($items, static fn (int $id): bool => $id >= self::POST && $id < self::POST + 100, ARRAY_FILTER_USE_KEY);
+    }
 
     /** @return array<string, int> comment id => reply count, by id */
     private function replyCounts(int $viewer, string $sort = 'new'): array
@@ -303,6 +436,8 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         ) DEFAULT CHARSET=utf8mb4"), $wpdb->last_error);
         require_once dirname(__DIR__, 2) . '/includes/database/schema-hidden-activities.php';
         bcc_trust_create_hidden_activities_table();
+        require_once dirname(__DIR__, 2) . '/includes/database/schema-post-shortcodes.php';
+        bcc_trust_create_post_shortcodes_table();
         \BCC\Trust\Core\Database\TableRegistry::flushExistenceCache();
     }
 
@@ -316,6 +451,9 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
             "{$wpdb->posts} WHERE ID BETWEEN 979600 AND 979699",
             "{$wpdb->postmeta} WHERE post_id BETWEEN 979600 AND 979699",
             "{$acts} WHERE act_id BETWEEN 979600 AND 979699",
+            TableRegistry::contentReports() . ' WHERE target_id BETWEEN 979600 AND 979699',
+            TableRegistry::hiddenActivities() . ' WHERE act_id BETWEEN 979600 AND 979699',
+            TableRegistry::postShortcodes() . ' WHERE act_id BETWEEN 979600 AND 979699',
         ] as $rows) {
             self::assertNotFalse($wpdb->query("DELETE FROM {$rows}"), $wpdb->last_error);
         }

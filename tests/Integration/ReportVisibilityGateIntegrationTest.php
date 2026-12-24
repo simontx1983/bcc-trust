@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -138,15 +139,13 @@ final class ReportVisibilityGateIntegrationTest extends TestCase
     }
 
     /**
-     * A COMMENT act id is not a feed item, so reporting it as one is the
-     * missing id's 404 — for a member of the secret group as much as for a
-     * stranger. Before, its row passed every check as if it were a public
-     * post (same module as a status, no group on its own wp_post), and the
-     * report was FILED. Real SQL end to end: the comment row is a real
+     * A comment goes by the rule of its thread, never by its own row: that
+     * one says nothing about the group (same module as a status, no group on
+     * its own wp_post). Real SQL end to end: the comment row is a real
      * `peepso_activities` row with `act_comment_object_id` set, found by the
      * real CommentRepository::getCommentMeta().
      */
-    public function testACommentUnderASecretGroupPostIsTheMissingIds404EvenForAMember(): void
+    public function testACommentUnderASecretGroupPostIsReportedByItsMembersOnly(): void
     {
         $this->groupPost(privacy: 2, visibility: 'members_only');
         $this->seedComment();
@@ -157,20 +156,20 @@ final class ReportVisibilityGateIntegrationTest extends TestCase
 
         $this->join('member');
         self::assertSame(['author_id' => self::AUTHOR], $this->resolve(self::ACT_ID), 'the member can report the POST');
-        self::assertSame($missing, $this->resolve(self::COMMENT_ACT), 'but the comment is not a feed item');
+        self::assertSame(['author_id' => self::COMMENTER, 'comment' => true], $this->resolve(self::COMMENT_ACT), 'and its comment');
     }
 
-    /**
-     * Under a closed group's TEASER post, which a non-member may report: the
-     * post is reportable, its comment still is not a feed item.
-     */
-    public function testACommentUnderAReportableTeaserPostIsNotAFeedItemEither(): void
+    /** A closed group's TEASER post is shown to a non-member and may be reported; its thread is the members'. */
+    public function testACommentUnderAReportableTeaserPostIsStillTheMembersToReport(): void
     {
         $this->groupPost(privacy: 1, visibility: 'public_group');
         $this->seedComment();
 
         self::assertSame(['author_id' => self::AUTHOR], $this->resolve(self::ACT_ID), 'the post is reportable');
         self::assertSame(['error' => 'bcc_not_found', 'message' => 'Not found.'], $this->resolve(self::COMMENT_ACT));
+
+        $this->join('member');
+        self::assertSame(['author_id' => self::COMMENTER, 'comment' => true], $this->resolve(self::COMMENT_ACT));
     }
 
     /**
@@ -258,6 +257,8 @@ final class ReportVisibilityGateIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_group_members', [
             'gm_user_id' => self::REPORTER, 'gm_group_id' => self::GROUP_ID, 'gm_user_status' => $status,
         ]), $wpdb->last_error);
+        // The plugin's own service remembers a membership for the whole request; joining starts a new one.
+        (new \ReflectionProperty(Plugin::class, 'groupsService'))->setValue(Plugin::instance(), null);
     }
 
     /**
