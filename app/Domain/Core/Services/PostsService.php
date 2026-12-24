@@ -1485,6 +1485,12 @@ final class PostsService
             return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
         }
 
+        // A deleted article stays deleted: one in the trash answers like a
+        // missing id, whoever deleted it (same as getBlogForEdit).
+        if ($post->post_status === 'trash') {
+            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
+        }
+
         // Defense-in-depth: confirm the post is actually a blog (not a
         // status / review / pull-batch). post_type is PeepSo's canonical
         // `peepso-post` (status posts AND blog posts share this CPT —

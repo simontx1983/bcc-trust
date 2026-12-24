@@ -711,13 +711,15 @@ final class BlogService
      * Same discriminator and ownership rule as PostsService::updateBlog: the
      * canonical `peepso-post` CPT plus the `_bcc_activity_module='blog'` meta
      * marker. A status or review post (shared CPT), a foreign post type and
-     * another member's article are all null, drafts included.
+     * another member's article are all null, drafts included. So is an
+     * article in the trash: a deleted article stays deleted.
      */
     private static function ownArticle(int $postId, int $authorId): ?\WP_Post
     {
         $post = $postId > 0 ? get_post($postId) : null;
         if (!$post instanceof \WP_Post
             || $post->post_type !== 'peepso-post'
+            || $post->post_status === 'trash'
             || get_post_meta($postId, '_bcc_activity_module', true) !== 'blog'
             || (int) $post->post_author !== $authorId
         ) {
