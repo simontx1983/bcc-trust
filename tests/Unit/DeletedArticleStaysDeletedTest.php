@@ -15,7 +15,8 @@ use ReflectionClass;
 
 /**
  * A deleted article stays deleted: `GET /posts/:id` and `PATCH /posts/:id`
- * answer its author exactly as they answer an id that does not exist.
+ * answer its author exactly as they answer an id that does not exist. So they
+ * do in every state but draft and published.
  *
  * Both routes, the services, the publish hook and the limiter are the real
  * ones; article-daily-limit-stubs.php is the world around them.
@@ -84,6 +85,29 @@ final class DeletedArticleStaysDeletedTest extends TestCase
         $this->delete($id);
 
         $this->assertSameAnswer($this->load(self::MISSING), $this->load($id));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherStates(): iterable
+    {
+        foreach (['trash', 'pending', 'private', 'future', 'auto-draft'] as $state) {
+            yield $state => [$state];
+        }
+    }
+
+    #[DataProvider('otherStates')]
+    public function testOnlyADraftOrAPublishedArticleIsTheAuthorsToOpen(string $state): void
+    {
+        $id = $this->article('publish');
+        wp_update_post(['ID' => $id, 'post_status' => $state]);
+        $rows = $this->stored();
+
+        $this->assertSameAnswer($this->load(self::MISSING), $this->load($id));
+        foreach ([['status' => 'publish'], ['status' => 'draft'], ['content' => 'New text']] as $fields) {
+            $this->assertSameAnswer($this->edit(self::MISSING, $fields), $this->edit($id, $fields));
+        }
+        self::assertEquals($rows, $this->stored());
+        self::assertSame($state, $this->stateOf($id));
     }
 
     /** With the day full, a deleted draft must not answer "5 new articles a day". */
