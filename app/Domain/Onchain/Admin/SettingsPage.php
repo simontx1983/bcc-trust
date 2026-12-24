@@ -185,7 +185,7 @@ class SettingsPage
 
             <h2>What Counts</h2>
             <p><strong>Ethereum:</strong> only successful transactions the wallet sent itself, from its oldest 1,000. At most one contract per 30 days.</p>
-            <p><strong>Solana:</strong> transactions that name the wallet, up to 5,000. Contracts are not counted.</p>
+            <p><strong>Solana:</strong> successful transactions among the newest 5,000 that name the wallet. Contracts are not counted.</p>
 
             <hr>
 
