@@ -280,10 +280,13 @@ class SignalFetcher
     /** Only what the wallet sent itself, and what worked, is counted. */
     private static function sentAndSucceeded(\stdClass $tx, string $address): bool
     {
-        return strcasecmp((string) ($tx->from ?? ''), $address) === 0
-            && ($tx->isError ?? '') !== '1'
+        $from = $tx->from ?? null;
+
+        return is_string($from)
+            && strcasecmp($from, $address) === 0
+            && in_array($tx->isError ?? null, ['0', 0], true)
             // Empty for the oldest blocks, which had no receipt status.
-            && ($tx->txreceipt_status ?? '') !== '0';
+            && !in_array($tx->txreceipt_status ?? null, ['0', 0], true);
     }
 
     // ── Solana ────────────────────────────────────────────────────────────────
