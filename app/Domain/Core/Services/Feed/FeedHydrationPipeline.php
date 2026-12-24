@@ -47,6 +47,7 @@ use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
@@ -1871,6 +1872,10 @@ final class FeedHydrationPipeline
      * source of truth for "can this viewer read this group's
      * content."
      *
+     * A signed-in reader's count leaves out the comments their thread leaves
+     * out (blocks, GroupInteractionGate::hideBlockedFor()). ⚠ The shared hot
+     * page is hydrated for viewer 0, so no reader's count can enter it.
+     *
      * Other defensive posture: if the repo returns no counts
      * (peepso deactivated, or genuinely zero comments page-wide),
      * every item just gets `comment_count: 0`. The frontend's count
@@ -1897,7 +1902,7 @@ final class FeedHydrationPipeline
         }
         $countsByParent = $extIds === []
             ? []
-            : $this->commentRepo->countsByParentPostIds($extIds);
+            : $this->commentRepo->countsByParentPostIds($extIds, GroupInteractionGate::hideBlockedFor($viewerId));
 
         $hydrated = [];
         foreach ($items as $item) {

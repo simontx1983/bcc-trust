@@ -37,6 +37,7 @@ use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Repositories\CommentRepository;
@@ -47,6 +48,7 @@ use BCC\Trust\Core\Services\AuthorBadgeResolver;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -65,6 +67,12 @@ final class CommentService
 
     /** §3.3.12 — same per-post mention cap as PostsService. */
     public const MENTIONS_PER_COMMENT_MAX = 10;
+
+    /** A read this answer depends on did not run: retryable (503). */
+    private const THREAD_UNAVAILABLE = [
+        'error'   => 'bcc_unavailable',
+        'message' => 'Comments are temporarily unavailable. Please try again.',
+    ];
 
     /**
      * Group-membership statuses that allow a viewer to read content
@@ -161,14 +169,17 @@ final class CommentService
      * or a members-only post in a group they are not in) answers EXACTLY like
      * a missing id, so the refusal never confirms the post exists. Only a
      * post the viewer can see keeps the 403, whose hint ("join the group")
-     * reveals nothing they don't already know.
+     * reveals nothing they don't already know. A post by a member blocked
+     * either way is not one they can see (GroupInteractionGate::blockedFrom()).
      *
      * @param  array{error: string, message: string} $forbidden
      * @return array{error: string, message: string}
      */
     private function refuseParent(int $viewerId, object $parent, array $forbidden): array
     {
-        if (!$this->visibility()->canSee($viewerId, $parent)) {
+        if (!$this->visibility()->canSee($viewerId, $parent)
+            || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0)) === true
+        ) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
 
@@ -183,6 +194,11 @@ final class CommentService
      * member of the parent post's group; non-members get
      * `bcc_forbidden` so the drawer can surface a "Join group to
      * read comments" hint.
+     *
+     * Blocks count in both directions: the thread of a post by a member
+     * blocked either way answers as an unknown post, and under any other post
+     * the comments of blocked members are left out, for everyone but a site
+     * admin. A reply to a comment that is left out stays, at the top level.
      *
      * @return array{
      *   ok: true,
@@ -243,15 +259,32 @@ final class CommentService
             );
         }
 
+        // Asked last, so blocks that cannot be read never answer instead of a
+        // refusal above.
+        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($blocked === null) {
+            return self::THREAD_UNAVAILABLE;
+        }
+        $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
+
         [$cursorKey, $cursorActId] = self::decodeCursor($cursor ?? '', $sort);
 
-        $rows = $this->commentRepo->listByParentPostId(
-            $parentPostId,
-            $sort,
-            $cursorKey,
-            $cursorActId,
-            $limit
-        );
+        try {
+            $rows = $this->commentRepo->listByParentPostId(
+                $parentPostId,
+                $sort,
+                $cursorKey,
+                $cursorActId,
+                $limit,
+                $hideBlockedFor
+            );
+        } catch (RepositoryReadFailure) {
+            // Never an empty thread: that looks entirely normal.
+            return self::THREAD_UNAVAILABLE;
+        }
 
         // Batch-resolve author badge fields (reputation_tier,
         // rank_label, reputation_tier) for every author on the page in
@@ -328,7 +361,7 @@ final class CommentService
         // drill control past the visual-indent cap.
         $replyCountMap = $commentActIds === []
             ? []
-            : $this->commentRepo->replyCountsByParentActIds($commentActIds);
+            : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor);
 
         // The texts with their mentions (§3.3.12), one lookup for the page.
         $textMap = [];
@@ -476,6 +509,15 @@ final class CommentService
             );
         }
 
+        // A post by a member blocked either way: the same 404 as its thread.
+        // Blocks that cannot be read ($unreadable) are answered only right
+        // before the write, after every refusal that would have come anyway.
+        $blocked = GroupInteractionGate::blockedFrom($authorId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        $unreadable = $blocked === null;
+
         // F-274: PeepSo's PERMANENT refusals, answered as what they are and
         // BEFORE the burst seatbelt below, so retrying a "no" never spends a
         // throttle slot. They used to surface only as add_comment() → FALSE,
@@ -518,7 +560,8 @@ final class CommentService
         // BEFORE the write so a bad/cross-post parent is rejected without
         // orphaning a comment. The parent must be a live comment on THIS
         // same parent post; replying across posts or to a deleted comment
-        // is bcc_invalid_request.
+        // is bcc_invalid_request. A comment the thread leaves out for this
+        // member answers as a deleted one.
         $parentActId = null;
         if ($parentId !== null && trim($parentId) !== '') {
             $parentActId = self::parseCommentId(trim($parentId));
@@ -529,9 +572,18 @@ final class CommentService
             if ($parentMeta === null) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
+            $blocked = GroupInteractionGate::blockedFrom($authorId, 0, (int) $parentMeta->author_id);
+            if ($blocked === true) {
+                return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
+            }
             if ((int) $parentMeta->parent_post_id !== $parentPostId) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'You can only reply within the same discussion.'];
             }
+            $unreadable = $unreadable || $blocked === null;
+        }
+
+        if ($unreadable) {
+            return self::THREAD_UNAVAILABLE;
         }
 
         $newCommentPostId = PeepSoCommentWriter::addComment($parentPostId, $authorId, $trimmed, $parentModuleId, $hasMedia);
@@ -656,11 +708,13 @@ final class CommentService
         if ((int) $meta->author_id !== $viewerId) {
             // F-47: someone else's comment on a post this viewer cannot see
             // (or under a feed_id that is not its parent) reads as
-            // NOT FOUND, so comment ids cannot be probed for existence.
+            // NOT FOUND, so comment ids cannot be probed for existence. So
+            // does one the thread leaves out for this viewer (a block).
             $parent = PeepSoActivityRepository::getById($parentActId);
             if ($parent === null
                 || (int) $parent->act_external_id !== (int) $meta->parent_post_id
                 || !$this->visibility()->canSee($viewerId, $parent)
+                || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0), (int) $meta->author_id) === true
             ) {
                 return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
             }

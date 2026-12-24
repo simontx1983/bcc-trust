@@ -16,6 +16,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+
 /**
  * Announcement reads — REAL SQL against a REAL engine.
  *
@@ -63,6 +65,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(AnnouncementRepository::class)]
 final class AnnouncementRepositoryIntegrationTest extends TestCase
 {
+    use PeepSoBlocksTableFixture;
+
     private const POSTS    = 'wp_bcc_annrepo_posts';
     private const META     = 'wp_bcc_annrepo_meta';
     private const COMMENTS = 'wp_bcc_annrepo_comments';
@@ -125,6 +129,7 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
             'CREATE TABLE `' . self::COMMENTS . '` (
                 comment_ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
                 comment_post_ID BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
                 comment_content TEXT NOT NULL,
                 comment_approved VARCHAR(20) NOT NULL DEFAULT \'1\',
                 comment_type VARCHAR(20) NOT NULL DEFAULT \'comment\',
@@ -143,6 +148,7 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
         foreach ([self::COMMENTS, self::META, self::POSTS] as $t) {
             $wpdb->query('DROP TABLE IF EXISTS `' . $t . '`');
         }
+        $this->removePeepSoBlocksTable();
     }
 
     /**
@@ -710,16 +716,53 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
             'comment_approved' => 'spam', 'comment_type' => AnnouncementPostType::COMMENT_TYPE,
         ]);
 
-        $counts = $this->repo->commentCountsFor([$a, $b]);
+        $counts = $this->repo->commentCountsFor([$a, $b], 0);
 
         self::assertSame(3, $counts[$a] ?? null, 'approved + pending (tombstone-bearing) only');
         self::assertArrayNotHasKey($b, $counts, 'an id with no comments is ABSENT, never a fabricated zero');
     }
 
+    /** The count is what the reader's thread shows: blocks count both ways, tombstones too. */
+    public function testCommentCountsLeaveOutTheReadersBlockedMembers(): void
+    {
+        global $wpdb;
+        [$reader, $blocked, $blocker, $other] = [979401, 979402, 979403, 979404];
+        $this->ensurePeepSoBlocksTable();
+        $this->seedBlock($reader, $blocked);
+        $this->seedBlock($blocker, $reader);
+        $this->seedBlock(979405, $other); // someone else's
+
+        $a = $this->seed('mixed');
+        $b = $this->seed('only a blocked member');
+        foreach ([[$a, $other, '1'], [$a, $blocked, '1'], [$a, $blocker, '0'], [$a, $reader, '1'], [$b, $blocked, '1']] as [$on, $author, $approved]) {
+            self::assertNotFalse($wpdb->insert(self::COMMENTS, [
+                'comment_post_ID' => $on, 'user_id' => $author, 'comment_content' => 'x',
+                'comment_approved' => $approved, 'comment_type' => AnnouncementPostType::COMMENT_TYPE,
+            ]), $wpdb->last_error);
+        }
+
+        $wpdb->resetQueryCount();
+        self::assertSame([$a => 2], $this->repo->commentCountsFor([$a, $b], $reader), 'and none left is an absent id');
+        self::assertSame(1, $wpdb->queryCount);
+        self::assertSame([$a => 4, $b => 1], $this->repo->commentCountsFor([$a, $b], 0));
+        self::assertSame([$a => 4, $b => 1], $this->repo->commentCountsFor([$a, $b], $other));
+        self::assertSame([$a => 3, $b => 1], $this->repo->commentCountsFor([$a, $b], $blocked));
+
+        $wpdb->failQueriesMatching = '/peepso_blocks/';
+        try {
+            $this->repo->commentCountsFor([$a], $reader);
+            self::fail('blocks that cannot be read gave a count');
+        } catch (RepositoryException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+    }
+
     public function testCommentCountsHandleAnEmptyAndHostileIdList(): void
     {
-        self::assertSame([], $this->repo->commentCountsFor([]));
-        self::assertSame([], $this->repo->commentCountsFor([0, -1]));
+        self::assertSame([], $this->repo->commentCountsFor([], 0));
+        self::assertSame([], $this->repo->commentCountsFor([0, -1], 0));
     }
 
     // ── 6. Fail-closed — MUST-NOT-HAPPEN #2 ──────────────────────────────
@@ -757,13 +800,13 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
         global $wpdb;
 
         $a = $this->seed('present');
-        self::assertSame([], $this->repo->commentCountsFor([$a]));
+        self::assertSame([], $this->repo->commentCountsFor([$a], 0));
 
         $wpdb->query('DROP TABLE `' . self::COMMENTS . '`');
 
         $threw = false;
         try {
-            $this->repo->commentCountsFor([$a]);
+            $this->repo->commentCountsFor([$a], 0);
         } catch (RepositoryException) {
             $threw = true;
         }

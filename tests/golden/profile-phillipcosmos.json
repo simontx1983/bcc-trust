@@ -280,13 +280,8 @@
   "is_self": false,
   "joined_at": "2026-06-08T13:08:08Z",
   "links": {
-    "activity": "/u/phillipcosmos/activity",
-    "blog": "/u/phillipcosmos/blog",
-    "disputes": "/u/phillipcosmos/disputes",
-    "network": "/u/phillipcosmos/network",
     "reviews": "/u/phillipcosmos/reviews",
-    "self": "/u/phillipcosmos",
-    "watching": "/u/phillipcosmos/watching"
+    "self": "/u/phillipcosmos"
   },
   "live_shift": [],
   "member_state": "new_member",

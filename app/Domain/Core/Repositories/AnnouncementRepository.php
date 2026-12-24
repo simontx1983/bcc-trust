@@ -560,11 +560,16 @@ final class AnnouncementRepository
      * ABSENT from the map, not zero — the caller supplies the zero, so a
      * missing key and a measured zero cannot be confused.
      *
+     * Counts what AnnouncementCommentRepository::listForAnnouncement() lists
+     * for the same $hideBlockedFor, tombstones included.
+     *
      * @param list<int> $announcementIds
+     * @param int $hideBlockedFor {@see CommentRepository::withoutBlockedSql()};
+     *        0 = every comment. Required, so a caller has to decide.
      * @return array<int, int>
      * @throws RepositoryException when the read fails
      */
-    public function commentCountsFor(array $announcementIds): array
+    public function commentCountsFor(array $announcementIds, int $hideBlockedFor): array
     {
         $ids = array_values(array_unique(array_filter(
             array_map('intval', $announcementIds),
@@ -585,12 +590,16 @@ final class AnnouncementRepository
             self::COMMENT_COUNT_APPROVED_STATES
         );
 
-        $sql = 'SELECT comment_post_ID AS announcement_id, COUNT(*) AS c
-                  FROM ' . $this->commentsTable . '
-                 WHERE comment_post_ID IN (' . $idIn . ')
-                   AND comment_type = %s
-                   AND comment_approved IN (' . $stateIn . ')
-                 GROUP BY comment_post_ID';
+        [$notBlocked, $blockParams] = CommentRepository::withoutBlockedSql('cm.user_id', $hideBlockedFor);
+        $andNotBlocked = $notBlocked === '' ? '' : ' AND ' . $notBlocked;
+        array_push($params, ...$blockParams);
+
+        $sql = 'SELECT cm.comment_post_ID AS announcement_id, COUNT(*) AS c
+                  FROM ' . $this->commentsTable . ' cm
+                 WHERE cm.comment_post_ID IN (' . $idIn . ')
+                   AND cm.comment_type = %s
+                   AND cm.comment_approved IN (' . $stateIn . ')' . $andNotBlocked . '
+                 GROUP BY cm.comment_post_ID';
 
         $wpdb->last_error = '';
         $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params));
