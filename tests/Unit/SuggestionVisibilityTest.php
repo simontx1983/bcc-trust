@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\SuspensionRepository;
 use BCC\Trust\Core\Repositories\UserSyncRepository;
@@ -225,6 +226,102 @@ final class SuggestionVisibilityTest extends TestCase
             self::assertStringNotContainsStringIgnoringCase('validator', (string) ($reason['label'] ?? ''), "member {$row['id']}");
             self::assertStringNotContainsStringIgnoringCase('backs', (string) ($reason['label'] ?? ''), "member {$row['id']}");
         }
+    }
+
+    // ── followees who hide their watchlist ──────────────────────────────
+
+    /** 701 and 702 show their watchlist, 703 hides it. 703 alone watches 712. */
+    private function watchlists(): void
+    {
+        $GLOBALS['__bcc_sp']['watches'] = [701 => [711], 702 => [711], 703 => [711, 712]];
+        $GLOBALS['__bcc_sv']['users']   = [701 => 'h701', 702 => 'h702', 703 => 'h703'];
+        self::hideWatchlist(703);
+        self::visible([701, 702, 703, 711, 712]);
+    }
+
+    private static function hideWatchlist(int ...$ids): void
+    {
+        foreach ($ids as $id) {
+            UserMetaRepository::$rows[$id]['bcc_privacy_watching_hidden'] = ['1'];
+        }
+    }
+
+    public function testAFolloweeWhoHidesTheirWatchlistIsNotCountedNorShownAndSuggestsNobody(): void
+    {
+        $this->watchlists();
+
+        $rows = $this->suggestions();
+
+        self::assertSame([711], array_column($rows, 'id'), '712 is known through 703 alone');
+        $reason = $rows[0]['suggestion_reason'];
+        self::assertSame('Watched by 2 you watch', $reason['label']);
+        self::assertSame(['h701', 'h702'], array_column($reason['avatars'], 'handle'));
+        self::assertSame([[701, 702]], $GLOBALS['__bcc_sp']['through'], 'left out of the read itself');
+    }
+
+    public function testTheyCountAgainOnceTheyShowIt(): void
+    {
+        $this->watchlists();
+        UserMetaRepository::$rows = [];
+
+        $rows = $this->suggestions();
+
+        self::assertSame([711, 712], array_column($rows, 'id'));
+        self::assertSame('Watched by 3 you watch', $rows[0]['suggestion_reason']['label']);
+    }
+
+    public function testWhenEveryFolloweeHidesItNothingIsAsked(): void
+    {
+        $this->watchlists();
+        self::hideWatchlist(701, 702);
+
+        self::assertSame([], $this->suggestions());
+        self::assertSame([], $GLOBALS['__bcc_sp']['through'] ?? []);
+    }
+
+    /** One switch that cannot be read is enough. The other sources go on. */
+    public function testUnreadableSwitchesLeaveTheWholeSourceOutAndNothingElse(): void
+    {
+        $this->watchlists();
+        $GLOBALS['__bcc_sp']['followers'] = [721];
+        self::visible([701, 702, 703, 711, 712, 721]);
+        UserMetaRepository::$unreadable = [702 => true];
+
+        $rows = $this->suggestions();
+
+        self::assertSame([721], array_column($rows, 'id'));
+        self::assertSame('follows_you', $rows[0]['suggestion_reason']['code']);
+        self::assertSame([], $GLOBALS['__bcc_sp']['through'] ?? []);
+    }
+
+    /** Its method has no list to take: no "Watched by" at all, and no fatal. */
+    public function testAnOlderCoreGivesNoSecondDegreeSuggestions(): void
+    {
+        eval('namespace BCC\Core\Repositories; final class PeepSoFollowerRepository {
+            public static function getFollowing(int $userId, int $limit = 200): array { return [701]; }
+            public static function getFollowers(int $userId, int $limit = 200): array { return [721]; }
+            public static function getSecondDegreeCandidatesWithSamples(int $viewerId, int $limit = 200, int $followCap = 200): array {
+                return [711 => ["count" => 1, "sample_ids" => [701]]];
+            }
+        }');
+        self::visible([701, 711, 721]);
+
+        self::assertSame([721], array_column($this->suggestions(), 'id'));
+    }
+
+    /** One read for the followees and one for the candidates, however many there are. */
+    public function testTheSwitchesAreReadInTwoBatches(): void
+    {
+        $GLOBALS['__bcc_sp']['watches'] = array_fill_keys(range(1001, 1060), range(2001, 2040));
+        self::visible(range(1001, 2040));
+        UserMetaRepository::$memoize = true;
+
+        self::assertCount(10, $this->suggestions());
+        $switchReads = array_filter(
+            UserMetaRepository::$reads,
+            static fn (array $read): bool => in_array('bcc_privacy_watching_hidden', $read['keys'], true)
+        );
+        self::assertSame([60, 40], array_values(array_map(static fn (array $read): int => count($read['users']), $switchReads)));
     }
 
     public function testTheReasonIsTheHighestContributingSignal(): void

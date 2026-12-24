@@ -15,7 +15,10 @@
  * Fixture ($GLOBALS['__bcc_sp'], reset by the test's setUp/tearDown):
  *   followers         => list<int>                             members who follow the viewer
  *   shared_validators => array<int, array{shared_count: int}>  members backing a validator the viewer backs
- * Every other source is empty, nobody is blocked, and nobody is followed.
+ *   watches           => array<int, list<int>>                 optional: the viewer's followees => whom each of them
+ *                                                              watches; newest first
+ *   through           => list<list<int>|null>                  filled: the list each second-degree read was given
+ * Every other source is empty and nobody is blocked.
  *
  * Suggestions never read shared validators (owner ruling, 2026-12-18). The
  * DelegationRepository fake is how a test says "this member shares a
@@ -32,7 +35,7 @@ namespace BCC\Core\Repositories {
             /** @return list<int> */
             public static function getFollowing(int $userId, int $limit = 200): array
             {
-                return [];
+                return array_keys($GLOBALS['__bcc_sp']['watches'] ?? []);
             }
 
             /** @return list<int> */
@@ -41,10 +44,36 @@ namespace BCC\Core\Repositories {
                 return $GLOBALS['__bcc_sp']['followers'];
             }
 
-            /** @return array<int, array{count: int, sample_ids: list<int>}> */
-            public static function getSecondDegreeCandidatesWithSamples(int $userId, int $limit = 200): array
-            {
-                return [];
+            /**
+             * As the real one: nobody outside $throughIds counts for anything.
+             *
+             * @param list<int>|null $throughIds
+             * @return array<int, array{count: int, sample_ids: list<int>}>
+             */
+            public static function getSecondDegreeCandidatesWithSamples(
+                int $viewerId,
+                int $limit = 200,
+                int $followCap = 200,
+                ?array $throughIds = null
+            ): array {
+                unset($viewerId, $followCap);
+                $GLOBALS['__bcc_sp']['through'][] = $throughIds;
+
+                $out = [];
+                foreach ($GLOBALS['__bcc_sp']['watches'] ?? [] as $followee => $watched) {
+                    if ($throughIds !== null && !in_array($followee, $throughIds, true)) {
+                        continue;
+                    }
+                    foreach ($watched as $candidate) {
+                        $out[$candidate]['count']        = ($out[$candidate]['count'] ?? 0) + 1;
+                        $out[$candidate]['sample_ids'] ??= [];
+                        if (count($out[$candidate]['sample_ids']) < 3) {
+                            $out[$candidate]['sample_ids'][] = $followee;
+                        }
+                    }
+                }
+
+                return array_slice($out, 0, $limit, true);
             }
         }
     }
