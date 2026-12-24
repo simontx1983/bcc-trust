@@ -309,6 +309,19 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame([721], array_column($this->suggestions(), 'id'));
     }
 
+    /** bcc-core takes at most 500 ids. Somebody who watches more still gets suggestions. */
+    public function testAViewerWhoWatchesMoreMembersThanTheListHoldsStillGetsThem(): void
+    {
+        $GLOBALS['__bcc_sp']['watches'] = array_fill_keys(range(1001, 1600), [2001]);
+        self::hideWatchlist(1001);
+        self::visible(range(1001, 2001));
+
+        $rows = $this->suggestions();
+
+        self::assertSame([2001], array_column($rows, 'id'));
+        self::assertSame('Watched by 199 you watch', $rows[0]['suggestion_reason']['label'], 'the newest 200, less the one who hides');
+    }
+
     /** One read for the followees and one for the candidates, however many there are. */
     public function testTheSwitchesAreReadInTwoBatches(): void
     {

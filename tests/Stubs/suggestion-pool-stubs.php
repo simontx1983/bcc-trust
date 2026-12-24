@@ -35,7 +35,7 @@ namespace BCC\Core\Repositories {
             /** @return list<int> */
             public static function getFollowing(int $userId, int $limit = 200): array
             {
-                return array_keys($GLOBALS['__bcc_sp']['watches'] ?? []);
+                return array_slice(array_keys($GLOBALS['__bcc_sp']['watches'] ?? []), 0, $limit);
             }
 
             /** @return list<int> */
@@ -45,7 +45,8 @@ namespace BCC\Core\Repositories {
             }
 
             /**
-             * As the real one: nobody outside $throughIds counts for anything.
+             * As the real one: nobody outside $throughIds counts for anything,
+             * and a list of more than 500 answers nobody.
              *
              * @param list<int>|null $throughIds
              * @return array<int, array{count: int, sample_ids: list<int>}>
@@ -59,6 +60,9 @@ namespace BCC\Core\Repositories {
                 unset($viewerId, $followCap);
                 $GLOBALS['__bcc_sp']['through'][] = $throughIds;
 
+                if ($throughIds !== null && count($throughIds) > 500) {
+                    return [];
+                }
                 $out = [];
                 foreach ($GLOBALS['__bcc_sp']['watches'] ?? [] as $followee => $watched) {
                     if ($throughIds !== null && !in_array($followee, $throughIds, true)) {
