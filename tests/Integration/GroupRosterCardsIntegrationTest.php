@@ -161,6 +161,39 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     }
 
     /**
+     * The tile of a member whose profile this viewer may not open carries the
+     * basics only; every other tile, and the administrator's view, carries the
+     * full summary. Real verification rows, so an empty field is a choice.
+     */
+    public function testATileCarriesOnlyTheBasicsWhereTheProfileIsClosed(): void
+    {
+        global $wpdb;
+        $open = self::MEMBER_BASE + 1;
+        foreach ([$open, self::HIDDEN] as $id) {
+            self::assertNotFalse($wpdb->insert(\BCC\Trust\Core\Database\TableRegistry::userVerifications(), [
+                'user_id' => $id, 'type' => 'x', 'provider_id' => 'x' . $id, 'provider_username' => 'x_' . $id,
+                'status' => 'active', 'verified_at' => gmdate('Y-m-d H:i:s'),
+            ]), $wpdb->last_error);
+        }
+
+        $byId = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . $open, $byId[$open]['verifications']['x_username']);
+        self::assertSame('2026-01-01T00:00:00Z', $byId[$open]['joined_at']);
+
+        $summary = Plugin::instance()->userViewService()->getSummary(self::HIDDEN, self::VIEWER);
+        self::assertIsArray($summary);
+        self::assertSame('x_' . self::HIDDEN, $summary['verifications']['x_username'], 'there is something to leave out');
+        $tile = $byId[self::HIDDEN];
+        unset($tile['role'], $tile['role_label'], $tile['card']);
+        self::assertSame(\BCC\Trust\Core\Services\UserViewService::basicSummary($summary), $tile);
+
+        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_test_caps']   = ['manage_options'];
+        $asAdmin = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . self::HIDDEN, $asAdmin[self::HIDDEN]['verifications']['x_username']);
+    }
+
+    /**
      * An open roster leaves out the member this viewer may not see, as before;
      * the group's OWNER sees that member's tile but, like in the directory,
      * not their card.
@@ -317,6 +350,12 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
+
+        $wpdb->query($wpdb->prepare(
+            'DELETE FROM ' . \BCC\Trust\Core\Database\TableRegistry::userVerifications() . ' WHERE user_id BETWEEN %d AND %d',
+            self::OWNER,
+            self::MEMBER_BASE + 15
+        ));
 
         $mentor = self::MEMBER_BASE + 1;
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = 'bcc_mentor_opt_in'", $mentor));

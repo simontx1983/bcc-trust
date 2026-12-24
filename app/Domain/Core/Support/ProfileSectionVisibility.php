@@ -207,14 +207,15 @@ final class ProfileSectionVisibility
     }
 
     /**
-     * Which of these members switched $section off, asked in one read. For a
+     * Which of these members switched $section off, asked in one read (one
+     * per UserMetaRepository::BATCH_MAX members for a longer list). For a
      * PUBLIC list of many members' work: no owner or admin exemption, so the
      * answer is the same whoever asks.
      *
      * NULL = the read cannot be trusted, or $section has no switch of its own
      * here. A list must not treat that as "nobody".
      *
-     * @param list<int> $ownerIds at most UserMetaRepository's batch bound
+     * @param list<int> $ownerIds bounded by the caller
      * @return list<int>|null
      */
     public static function switchedOffAmongOrUnknown(string $section, array $ownerIds): ?array
@@ -226,11 +227,13 @@ final class ProfileSectionVisibility
         if ($ownerIds === []) {
             return [];
         }
-        if (UserMetaRepository::valuesOrUnknown($ownerIds, [$metaKey]) === null) {
-            return null;
+        foreach (array_chunk($ownerIds, UserMetaRepository::BATCH_MAX) as $chunk) {
+            if (UserMetaRepository::valuesOrUnknown($chunk, [$metaKey]) === null) {
+                return null;
+            }
         }
 
-        // Answered from the memo the read above filled.
+        // Answered from the memo the reads above filled.
         return array_values(array_filter(
             $ownerIds,
             static fn (int $id): bool => self::showFlagOrUnknown($id, $metaKey) !== true
