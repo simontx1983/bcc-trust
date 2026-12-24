@@ -15,7 +15,9 @@
  *        - reciprocity   : people who follow the viewer but aren't
  *                          followed back (PeepSoFollowerRepository)
  *        - 2nd-degree    : friends-of-friends + mutual-follow counts
- *                          (PeepSoFollowerRepository::getSecondDegreeCandidates)
+ *                          (PeepSoFollowerRepository::getSecondDegreeCandidatesWithSamples),
+ *                          only through followees who show their watchlist
+ *                          ({@see secondDegreeCandidates()})
  *        - co-membership : every group both joined: Halls, holder,
  *                          delegator and member-made groups
  *                          (PeepSoGroupRepository::getCoMembersOfGroups).
@@ -137,7 +139,7 @@ final class SuggestionService
         // WithSamples over the plain count-only variant — the mutual_follows
         // signal below needs a few sample user ids to drive the RSB
         // "Watched by [avatar][avatar] N you watch" UI, not just a number.
-        $secondDeg  = PeepSoFollowerRepository::getSecondDegreeCandidatesWithSamples($viewerId, self::CANDIDATE_POOL_CAP);
+        $secondDeg  = self::secondDegreeCandidates($viewerId, $following);
         $viewerGrp  = PeepSoGroupRepository::getUserMemberGroupIds($viewerId);
         $coMembers  = $viewerGrp === []
             ? []
@@ -233,11 +235,12 @@ final class SuggestionService
         }
 
         // ── 2 (exclusions). Security-sensitive: applied to the pool. ───
-        // Prime user meta for the whole pool before the privacy filter —
-        // isPrivacyOptedOut reads per-candidate user meta, which would be
-        // one uncached query each on a cold cache (the pool can run to
-        // hundreds). One update_meta_cache collapses it.
+        // Prime user meta for the whole pool. isPrivacyOptedOut reads the
+        // switches through PrivacySettings, which update_meta_cache does not
+        // fill, so they are primed on their own: one read, not one per
+        // candidate (the pool can run to hundreds).
         update_meta_cache('user', array_keys($pool));
+        PrivacySettings::prime(array_keys($pool));
         $exclude = $this->buildExclusionSet($viewerId, $following);
         if ($exclude === null) {
             // F-454: a list that must be excluded could not be read. No
@@ -343,6 +346,63 @@ final class SuggestionService
         }
 
         return $items;
+    }
+
+    /**
+     * Who the viewer's followees watch, counted ONLY through followees who
+     * show their watchlist. "Watched by N you watch" says something about
+     * what those N watch, so a followee who hides that (`watching_hidden`)
+     * is no part of it: not of the number, not of the faces, and nobody is
+     * suggested, or moved up, because of them.
+     *
+     * bcc-core counts through exactly the ids it is given, so a followee
+     * whose switch was not read here cannot slip in. One read of the
+     * switches; if it fails, or the bcc-core on this server is too old to
+     * take the list, there are no second-degree candidates at all rather
+     * than unfiltered ones. The other sources go on.
+     *
+     * @param list<int> $following the followees considered, at most CANDIDATE_POOL_CAP
+     * @return array<int, array{count: int, sample_ids: list<int>}>
+     */
+    private static function secondDegreeCandidates(int $viewerId, array $following): array
+    {
+        if ($following === [] || !self::coreCountsThroughAList()) {
+            return [];
+        }
+
+        PrivacySettings::prime($following);
+        $unread  = PrivacySettings::unreadReads();
+        $showing = [];
+        foreach ($following as $id) {
+            if (!PrivacySettings::flag($id, 'watching_hidden')) {
+                $showing[] = $id;
+            }
+            if (PrivacySettings::unreadReads() !== $unread) {
+                return [];
+            }
+        }
+
+        return $showing === [] ? [] : PeepSoFollowerRepository::getSecondDegreeCandidatesWithSamples(
+            $viewerId,
+            self::CANDIDATE_POOL_CAP,
+            throughIds: $showing
+        );
+    }
+
+    /**
+     * Does the bcc-core on this server take the list? An older one would end
+     * in a fatal "unknown named parameter".
+     */
+    private static function coreCountsThroughAList(): bool
+    {
+        $method = new \ReflectionMethod(PeepSoFollowerRepository::class, 'getSecondDegreeCandidatesWithSamples');
+        foreach ($method->getParameters() as $parameter) {
+            if ($parameter->getName() === 'throughIds') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
