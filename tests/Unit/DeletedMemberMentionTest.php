@@ -54,6 +54,12 @@ final class DeletedMemberMentionTest extends TestCase
         return "@peepso_user_{$id}({$name})";
     }
 
+    /** The code as it is sent: the handle in place of the stored name. */
+    private static function sent(int $id, string $handle): string
+    {
+        return "@peepso_user_{$id}({$handle})";
+    }
+
     /** What the website cuts out with String.prototype.substring(). */
     private static function cut(string $text, array $range): string
     {
@@ -74,9 +80,10 @@ final class DeletedMemberMentionTest extends TestCase
 
     public function testTheRangesOfTheOtherMentionsFitTheTextThatIsSent(): void
     {
-        $alice = self::token(self::ALICE, 'Alice');
-        $shown = (new MentionOverlayService())->forText(
-            "🚀 é {$alice}, " . self::token(self::GONE) . " 🎉 {$alice} " . self::token(self::GONE)
+        $stored = self::token(self::ALICE, 'Alice');
+        $alice  = self::sent(self::ALICE, 'alice');
+        $shown  = (new MentionOverlayService())->forText(
+            "🚀 é {$stored}, " . self::token(self::GONE) . " 🎉 {$stored} " . self::token(self::GONE)
         );
 
         self::assertSame("🚀 é {$alice}, Deleted member 🎉 {$alice} Deleted member", $shown['text']);
@@ -113,7 +120,7 @@ final class DeletedMemberMentionTest extends TestCase
     public function testAMemberWithAnAccountKeepsTheMention(array $meta, string $name): void
     {
         MentionWorld::account(8, 'bob', 'Bob Jones', $meta);
-        $text = 'Hi ' . self::token(8);
+        $text = 'Hi ' . self::sent(8, 'bob');
 
         self::assertSame(
             [
@@ -126,7 +133,7 @@ final class DeletedMemberMentionTest extends TestCase
                     'range'        => [3, strlen($text)],
                 ]],
             ],
-            (new MentionOverlayService())->forText($text)
+            (new MentionOverlayService())->forText('Hi ' . self::token(8))
         );
     }
 
@@ -144,7 +151,10 @@ final class DeletedMemberMentionTest extends TestCase
         $this->wpdb->last_result   = [(object) ['ID' => (string) self::GONE]];
         $text = self::token(self::ALICE) . ' and ' . self::token(self::GONE);
 
-        self::assertSame(['text' => $text, 'mentions' => []], (new MentionOverlayService())->forText($text));
+        self::assertSame(
+            ['text' => self::sent(self::ALICE, 'member-7') . ' and ' . self::sent(self::GONE, 'member-404'), 'mentions' => []],
+            (new MentionOverlayService())->forText($text)
+        );
         self::assertCount(1, $this->wpdb->existenceReads);
         self::assertSame([], MentionWorld::$perPersonReads);
     }
@@ -155,7 +165,7 @@ final class DeletedMemberMentionTest extends TestCase
 
         $shown = (new MentionOverlayService())->forText(self::token(self::ALICE) . self::token(self::GONE));
 
-        self::assertSame(self::token(self::ALICE) . 'Deleted member', $shown['text']);
+        self::assertSame(self::sent(self::ALICE, 'alice') . 'Deleted member', $shown['text']);
         self::assertSame([self::ALICE], array_column($shown['mentions'], 'user_id'));
     }
 
@@ -190,7 +200,7 @@ final class DeletedMemberMentionTest extends TestCase
         $shown = (new MentionOverlayService())->forTexts($texts);
 
         self::assertCount(50, $shown);
-        self::assertSame(self::token(self::ALICE) . self::token(8) . str_repeat('Deleted member', 3), $shown[49]['text']);
+        self::assertSame(self::sent(self::ALICE, 'alice') . self::sent(8, 'bob') . str_repeat('Deleted member', 3), $shown[49]['text']);
         self::assertSame([[self::ALICE, 8, self::GONE, 405]], MentionWorld::$primes);
         self::assertSame(['SELECT ID FROM wp_users WHERE ID IN (404,405) LIMIT 2'], $this->wpdb->existenceReads);
         self::assertSame([], MentionWorld::$perPersonReads);
@@ -245,6 +255,7 @@ final class DeletedMemberMentionTest extends TestCase
         self::assertSame(['caption' => 'By Deleted member', 'url' => 'p', 'mentions' => []], $out[1]['body']);
         self::assertSame(['caption' => 'By Deleted member', 'mentions' => []], $out[2]['body']);
         self::assertSame(['caption' => null, 'mentions' => []], $out[3]['body']);
+        $alice = 'By ' . self::sent(self::ALICE, 'alice');
         self::assertSame($alice, $out[4]['body']['text']);
         self::assertSame([[3, strlen($alice)]], array_column($out[4]['body']['mentions'], 'range'));
         self::assertSame($items[5], $out[5], 'articles are not part of this');
@@ -266,7 +277,7 @@ final class DeletedMemberMentionTest extends TestCase
         $page = $service->listByFeedId('feed_300', 0, 'new', null, 20);
 
         self::assertSame(
-            ['I agree with Deleted member', self::token(self::ALICE), 'I agree with Deleted member'],
+            ['I agree with Deleted member', self::sent(self::ALICE, 'alice'), 'I agree with Deleted member'],
             array_column($page['items'], 'body')
         );
         self::assertSame([[], [self::ALICE], []], array_map(
