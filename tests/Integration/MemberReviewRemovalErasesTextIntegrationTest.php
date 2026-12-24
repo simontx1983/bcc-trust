@@ -20,6 +20,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+
 /**
  * A member who removes their own review erases what they wrote.
  *
@@ -43,6 +45,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(VoteService::class)]
 final class MemberReviewRemovalErasesTextIntegrationTest extends TestCase
 {
+    use PeepSoBlocksTableFixture;
+
     private const AUTHOR    = 9841;
     private const OWNER     = 9842;
     private const OTHER     = 9843;
@@ -107,6 +111,7 @@ final class MemberReviewRemovalErasesTextIntegrationTest extends TestCase
 
     protected function tearDown(): void
     {
+        $this->removePeepSoBlocksTable();
         unset($GLOBALS['bcc_itest_current_user']);
     }
 
@@ -204,6 +209,22 @@ final class MemberReviewRemovalErasesTextIntegrationTest extends TestCase
             (new VoteRepository())->getById($id)->explanation,
             'a cached copy of the row still carries the text'
         );
+    }
+
+    /** A block closes a member for a new review (MemberTargetAccess), never for taking one back. */
+    public function testABlockInEitherDirectionDoesNotStopYouTakingYourReviewBack(): void
+    {
+        $this->ensurePeepSoBlocksTable();
+        $this->writeReview(self::AUTHOR, $this->page, self::TEXT);
+        $this->seedBlock(self::OWNER, self::AUTHOR);
+        $this->seedBlock(self::AUTHOR, self::OWNER);
+
+        $this->remove($this->page);
+
+        $row = $this->row(self::AUTHOR, $this->page);
+        self::assertSame(0, (int) $row->status);
+        self::assertNull($row->explanation);
+        self::assertEqualsWithDelta(self::BYSTANDER, $this->positiveScore(), 0.0001);
     }
 
     public function testTheRowAndItsScoreReversalStayAsTheyWere(): void

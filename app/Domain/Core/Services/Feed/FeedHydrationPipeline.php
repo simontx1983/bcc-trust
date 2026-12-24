@@ -47,6 +47,7 @@ use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
@@ -750,9 +751,9 @@ final class FeedHydrationPipeline
         // overlay across the whole page primes the user-meta cache
         // once; per-row resolution is then in-memory.
         //
-        // Range offsets reference the raw stored body text per the
-        // §3.3.12 invariant — the overlay never modifies the text
-        // itself, only emits ranges *into* it.
+        // Range offsets reference the text as sent (§3.3.12 invariant).
+        // It is the stored text, except that a mention of a member whose
+        // account is gone reads "Deleted member".
         return $this->applyMentionOverlay($hydrated);
     }
 
@@ -792,14 +793,17 @@ final class FeedHydrationPipeline
             }
         }
 
-        $overlayByKey = $this->mentionOverlay->buildOverlayBatch($contentByKey);
+        $shownByKey = $this->mentionOverlay->forTexts($contentByKey);
 
         $out = [];
         foreach ($items as $i => $item) {
             $kind = is_string($item['post_kind'] ?? null) ? $item['post_kind'] : '';
             if ($kind === 'status' || $kind === 'photo' || $kind === 'gif') {
                 $body = is_array($item['body'] ?? null) ? $item['body'] : [];
-                $body['mentions'] = $overlayByKey[$i] ?? [];
+                if (isset($shownByKey[$i])) {
+                    $body[$kind === 'status' ? 'text' : 'caption'] = $shownByKey[$i]['text'];
+                }
+                $body['mentions'] = $shownByKey[$i]['mentions'] ?? [];
                 $item['body'] = $body;
             }
             $out[] = $item;
@@ -1868,6 +1872,10 @@ final class FeedHydrationPipeline
      * source of truth for "can this viewer read this group's
      * content."
      *
+     * A signed-in reader's count leaves out the comments their thread leaves
+     * out (blocks, GroupInteractionGate::hideBlockedFor()). ⚠ The shared hot
+     * page is hydrated for viewer 0, so no reader's count can enter it.
+     *
      * Other defensive posture: if the repo returns no counts
      * (peepso deactivated, or genuinely zero comments page-wide),
      * every item just gets `comment_count: 0`. The frontend's count
@@ -1894,7 +1902,7 @@ final class FeedHydrationPipeline
         }
         $countsByParent = $extIds === []
             ? []
-            : $this->commentRepo->countsByParentPostIds($extIds);
+            : $this->commentRepo->countsByParentPostIds($extIds, GroupInteractionGate::hideBlockedFor($viewerId));
 
         $hydrated = [];
         foreach ($items as $item) {

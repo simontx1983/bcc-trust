@@ -30,7 +30,7 @@ namespace BCC\Core\Repositories {
 
                 return $module === null
                     ? null
-                    : (object) ['act_id' => $actId, 'act_module_id' => $module, 'act_external_id' => $actId + 1, 'act_user_id' => (int) ($GLOBALS['__bcc_fig_author'] ?? 0)];
+                    : (object) ['act_id' => $actId, 'act_module_id' => $module, 'act_external_id' => $actId + 1, 'act_status' => (string) ($GLOBALS['__bcc_fig_status'] ?? 'publish'), 'act_user_id' => (int) ($GLOBALS['__bcc_fig_author'] ?? 0)];
             }
         }
     }
@@ -91,6 +91,16 @@ namespace BCC\Trust\Core\Repositories {
             }
         }
     }
+
+    if (!class_exists(__NAMESPACE__ . '\\HiddenActivityRepository', false)) {
+        final class HiddenActivityRepository
+        {
+            public function exists(int $actId): bool
+            {
+                return in_array($actId, (array) ($GLOBALS['__bcc_fig_hidden_acts'] ?? []), true);
+            }
+        }
+    }
 }
 
 namespace BCC\Trust\Core {
@@ -107,6 +117,17 @@ namespace BCC\Trust\Core {
             public function commentRepository(): Repositories\CommentRepository
             {
                 return new Repositories\CommentRepository();
+            }
+
+            public function hiddenActivityRepository(): Repositories\HiddenActivityRepository
+            {
+                return new Repositories\HiddenActivityRepository();
+            }
+
+            /** Never asked here: no post of this world is in a community. */
+            public function groupsService(): Services\GroupsService
+            {
+                return (new \ReflectionClass(Services\GroupsService::class))->newInstanceWithoutConstructor();
             }
         }
     }

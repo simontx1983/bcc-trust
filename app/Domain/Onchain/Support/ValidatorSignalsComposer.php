@@ -22,9 +22,10 @@ if (!defined('ABSPATH')) {
  * block counts that go with it, is
  * {@see ValidatorStatusProjection::servedUptime()}'s decision. Stakes are DECIMAL(30,8) and stay strings to keep
  * Cosmos token precision. When the stored row is hidden by the projection the
- * status reads `unknown` and the rank, stake and delegator figures are null,
- * because they are only written on rows the index returns. An `inactive` or
- * `jailed` validator has no rank either: only the active set is ranked.
+ * status reads `unknown` and the commission, rank, stake and delegator figures
+ * are null: they are as old as that status, and a fresh reading brings them
+ * back. An `inactive` or `jailed` validator has no rank either: only the
+ * active set is ranked.
  *
  * A row on a stopped network ({@see StoppedNetworks}) has no current figures
  * at all: status `unknown`, and uptime, commission, rank, stake and delegator
@@ -70,21 +71,19 @@ final class ValidatorSignalsComposer
      */
     public static function compose(object $row): array
     {
-        $comm   = $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null;
-
         // F-584: the status reads `unknown` while the chain has stopped
         // answering, or once its clean index runs no longer list this
         // validator. F-635: the rank, stake and delegator figures are as old
         // as that status (the index writes them only on rows it returns), so
-        // the same decision serves them as null.
+        // the same decision serves them as null. So is the commission: it may
+        // have changed since (project owner, 2026-12-23).
         $hidden = ValidatorStatusProjection::hidesStoredRow((string) $row->status, (int) $row->chain_id, $row->last_indexed_at);
 
         $signed = ValidatorStatusProjection::servedUptime($row, (string) ($row->chain_type ?? ''), $hidden);
 
-        // A stopped network's stored rates are not current either.
+        // A stopped network's stored figures are not current either.
         if (StoppedNetworks::isStoppedRow($row)) {
             $hidden = true;
-            $comm   = null;
             $signed = ['percent' => null, 'window_blocks' => null, 'missed_blocks' => null];
         }
 
@@ -99,7 +98,7 @@ final class ValidatorSignalsComposer
             // Cosmos: the blocks that figure covers, and how many were missed.
             'uptime_window_blocks' => $signed['window_blocks'],
             'uptime_missed_blocks' => $signed['missed_blocks'],
-            'commission_rate'   => $comm,
+            'commission_rate'   => !$hidden && $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null,
             'voting_power_rank' => !$hidden && !$leftTheSet && $row->voting_power_rank !== null ? (int) $row->voting_power_rank : null,
             'total_stake'       => $hidden ? null : $row->total_stake,
             'self_stake'        => $hidden ? null : $row->self_stake,

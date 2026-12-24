@@ -47,7 +47,7 @@ final class CommentMediaStorageTest extends TestCase
         CommentDeleteFakes::$activities[self::PARENT_ACT] = (object) [
             'act_id'          => self::PARENT_ACT,
             'act_external_id' => self::PARENT_POST,
-            'act_owner_id'    => 20,
+            'act_owner_id'    => 22, // whose stream it is on: not its author
             'act_user_id'     => 20,
             'act_module_id'   => 1,
             'act_status'      => 'publish',

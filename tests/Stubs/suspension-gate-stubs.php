@@ -13,6 +13,7 @@
  *   bypass_args  list<bool>       records $allowAdminBypass per gate call
  *   repo_reached bool             set when GatedGroupRepository is queried
  *   throttled    bool             true → Throttle::allow() returns false (429)
+ *   throttled_actions list<string> the same, for these actions only (optional)
  *   throttle_calls list<array{string,int,int,?string}> records [key, limit, window, bucket key]
  */
 
@@ -25,7 +26,8 @@ namespace BCC\Core\Security {
             public static function allow(string $key, int $limit, int $window, ?string $bucketKey = null): bool
             {
                 $GLOBALS['__bcc_susp_fixture']['throttle_calls'][] = [$key, $limit, $window, $bucketKey];
-                return empty($GLOBALS['__bcc_susp_fixture']['throttled']);
+                return empty($GLOBALS['__bcc_susp_fixture']['throttled'])
+                    && !in_array($key, $GLOBALS['__bcc_susp_fixture']['throttled_actions'] ?? [], true);
             }
         }
     }

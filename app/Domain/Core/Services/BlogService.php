@@ -27,6 +27,7 @@ use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -35,6 +36,7 @@ use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\RestrictedGroups;
@@ -450,7 +452,7 @@ final class BlogService
             || ($viewerId > 0 && $this->mayReadInFull($facts, $authorId, $viewerId, null, $actId, $postedAt));
 
         return [
-            'full_text'        => $full ? (string) $post->post_content : '',
+            'full_text'        => $full ? PlainTextFields::textFromStored((string) $post->post_content) : '',
             'updated_at'       => $full ? self::isoUtc((string) $post->post_modified_gmt) : null,
             'open_to_everyone' => $openToEveryone,
         ];
@@ -660,33 +662,11 @@ final class BlogService
         if ($viewerId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
         }
-        if ($postId <= 0) {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        $post = get_post($postId);
-        if (!$post instanceof \WP_Post) {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        // Same discriminator as updateBlog: the canonical `peepso-post`
-        // CPT plus the `_bcc_activity_module='blog'` meta marker. A
-        // status / review post (shared CPT) or a foreign post type is
-        // "not found" for the blog-edit surface.
-        if ($post->post_type !== 'peepso-post') {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-        $module = get_post_meta($postId, '_bcc_activity_module', true);
-        if (!is_string($module) || $module !== 'blog') {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        // Ownership — only the author may load their own post for
-        // editing (drafts included). Matches updateBlog's gate verbatim.
         // ⚠ EXISTENCE ORACLE (F-47): someone else's post reads as NOT
         // FOUND, byte-identical to a missing id. A 403 here confirmed that
         // an id was another member's blog, including an unpublished draft.
-        if ((int) $post->post_author !== $viewerId) {
+        $post = self::ownArticle($postId, $viewerId);
+        if ($post === null) {
             return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
         }
 
@@ -699,6 +679,52 @@ final class BlogService
         $body['group'] = $this->editGroupBlock($postId);
 
         return $body;
+    }
+
+    /**
+     * Whether publishing this article now would be its first publication:
+     * what the daily limit on new articles counts. Null when that cannot be
+     * read.
+     *
+     * The proof is `_bcc_activity_sidecar_id`. ActivityStreamWriter writes it
+     * when an article is published, in the same request, and nothing removes
+     * it: not unpublishing, not the trash. An article that is published right
+     * now is no first publication either, with or without it.
+     *
+     * An article that isn't this member's answers false: there is nothing to
+     * count, and the edit itself answers "not found".
+     */
+    public function isFirstPublication(int $postId, int $authorId): ?bool
+    {
+        $post = self::ownArticle($postId, $authorId);
+        if ($post === null || $post->post_status === 'publish') {
+            return false;
+        }
+        $read = PostMetaRepository::valuesOrUnknown([$postId], ['_bcc_activity_sidecar_id']);
+
+        return $read === null ? null : ($read[$postId]['_bcc_activity_sidecar_id'] ?? []) === [];
+    }
+
+    /**
+     * The article with this id when it is this member's own, else null.
+     *
+     * Same discriminator and ownership rule as PostsService::updateBlog: the
+     * canonical `peepso-post` CPT plus the `_bcc_activity_module='blog'` meta
+     * marker. A status or review post (shared CPT), a foreign post type and
+     * another member's article are all null, drafts included.
+     */
+    private static function ownArticle(int $postId, int $authorId): ?\WP_Post
+    {
+        $post = $postId > 0 ? get_post($postId) : null;
+        if (!$post instanceof \WP_Post
+            || $post->post_type !== 'peepso-post'
+            || get_post_meta($postId, '_bcc_activity_module', true) !== 'blog'
+            || (int) $post->post_author !== $authorId
+        ) {
+            return null;
+        }
+
+        return $post;
     }
 
     /**
@@ -872,11 +898,13 @@ final class BlogService
             }
         }
 
+        $text = PlainTextFields::textFromStored((string) $post->post_content);
+
         return [
-            'excerpt'         => (string) $post->post_excerpt,
-            'full_text'       => (string) $post->post_content,
+            'excerpt'         => PlainTextFields::textFromStored((string) $post->post_excerpt),
+            'full_text'       => $text,
             'wp_post_id'      => $postId,
-            'title'           => (string) $post->post_title,
+            'title'           => PlainTextFields::textFromStored((string) $post->post_title),
             'category'        => $category,
             'tags'            => $tags,
             'chain_tags'      => $chainRows,
@@ -884,7 +912,7 @@ final class BlogService
             'cover_image_url' => $coverImageUrl,
             'cover_image_id'  => $coverImageId,
             'sources'         => $sources,
-            'reading_minutes' => self::readingMinutes((string) $post->post_content),
+            'reading_minutes' => self::readingMinutes($text),
         ];
     }
 

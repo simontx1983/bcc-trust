@@ -184,7 +184,36 @@ final class MemberCardPrefetcher
             ]
             : null;
 
+        // Which of these members the viewer may review: two statements for
+        // the page (MemberTargetAccess::checkMany), read once and tagged
+        // with the viewer like the decision above.
+        // ⚠ VIEWER-SCOPED, like message_eligibility.
+        $map['review_access'] = $viewerId > 0 && $idList !== []
+            ? [
+                'viewer_id' => $viewerId,
+                'verdicts'  => MemberTargetAccess::checkMany($viewerId, $idList),
+            ]
+            : null;
+
         return $map;
+    }
+
+    /**
+     * May $viewerId review $memberId, from a bundle primeFor() built? A
+     * MemberTargetAccess verdict, or null when the bundle does not cover the
+     * pair (the card then asks for itself).
+     *
+     * @param array<string, mixed>|null $prefetched
+     */
+    public static function reviewAccess(?array $prefetched, int $viewerId, int $memberId): ?string
+    {
+        $entry = $prefetched['review_access'] ?? null;
+        if (!is_array($entry) || ($entry['viewer_id'] ?? null) !== $viewerId || !is_array($entry['verdicts'] ?? null)) {
+            return null;
+        }
+        $verdict = $entry['verdicts'][$memberId] ?? null;
+
+        return is_string($verdict) ? $verdict : null;
     }
 
     /**

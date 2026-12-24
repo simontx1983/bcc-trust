@@ -752,6 +752,10 @@ bcc_trust_create_rank_state_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-digest-sends.php';
 bcc_trust_create_digest_sends_table();
 
+// Handles of deleted accounts: every check whether a handle is free reads it.
+require_once dirname(__DIR__, 2) . '/includes/database/schema-gone-handles.php';
+bcc_trust_create_gone_handles_table();
+
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(
     "CREATE TABLE `wp_options` (

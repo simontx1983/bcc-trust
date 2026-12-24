@@ -6,20 +6,20 @@ declare(strict_types=1);
  * builder.
  *
  * Extracts wire-format @-mention tokens from a raw stored body
- * (status text, photo/gif caption, comment body) and returns the
- * front-end overlay shape:
+ * (status text, photo/gif caption, comment body) and returns the text to
+ * send with the front-end overlay shape:
  *
  *   [{ user_id, handle, display_name, avatar_url, range: [start, end] }]
  *
- * §3.3.12 INVARIANT: range offsets reference the RAW stored content
- * (not post-render, not post-sanitization). Future formatting layers
+ * §3.3.12 INVARIANT: range offsets reference the text as SENT, which is
+ * the stored text, except that a mention of a member whose account is gone
+ * has become the words "Deleted member". Future formatting layers
  * (markdown, emoji, embeds, contentEditable) MUST overlay AROUND these
  * ranges, never through them.
  *
  * **Offset units: UTF-16 code units** (matches JS String.prototype
- * indexing). preg_match_all returns BYTE offsets in PHP; we convert
- * before emitting to avoid an off-by-N footgun any time the caption
- * contains multi-byte UTF-8 characters BEFORE the mention.
+ * indexing), never PHP's byte offsets, which are off by N any time the
+ * text contains multi-byte UTF-8 characters BEFORE the mention.
  *
  * Privacy posture: the overlay does NOT enforce viewer-side privacy.
  * Mentions on already-published posts surface to all viewers who can
@@ -46,6 +46,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Services\Mentions;
 
+use BCC\Trust\Core\Repositories\UserMiniRepository;
+use BCC\Trust\Core\Support\PrivacySettings;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -53,90 +57,140 @@ if (!defined('ABSPATH')) {
 final class MentionOverlayService
 {
     /**
-     * Build the §3.3.12 overlay for a single body string.
-     * Empty on no mentions.
-     *
-     * @return list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>
+     * What stands in a text for a mention of a member whose account is gone.
+     * The same words as bcc-core's PeepSoMemberEraser::DELETED_MEMBER, which
+     * go into the stored text; not read from there, so that a feed doesn't
+     * depend on bcc-core's version.
      */
-    public function buildOverlay(string $content): array
+    public const DELETED_MEMBER = 'Deleted member';
+
+    /**
+     * One text as readers get it; {@see forTexts()}.
+     *
+     * @return array{text: string, mentions: list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>}
+     */
+    public function forText(string $text): array
     {
-        $batch = $this->buildOverlayBatch([0 => $content]);
-        return $batch[0] ?? [];
+        return $this->forTexts([0 => $text])[0];
     }
 
     /**
-     * Batch variant for feed-page hydration. One pass over a
-     * `[postId => content]` map; resolves each user once, primes
-     * usermeta cache once. Returns `[postId => Mention[]]` for IDs
-     * that have at least one mention; absent for IDs with none.
+     * The texts of a page as readers get them, each with its overlay. Every
+     * key given comes back; `mentions` is [] for a text without one.
      *
-     * @param array<int, string> $contentByPostId
-     * @return array<int, list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>>
+     * The members are looked up once for the whole page. A mention of a
+     * member whose account is gone becomes the words DELETED_MEMBER: no "@",
+     * no overlay entry, so no link. The stored text is not touched. Every
+     * other member's mention stays a token with an entry, whatever else is
+     * true of them: the words say "no account" and nothing more.
+     *
+     * @param array<int, string> $textByKey
+     * @return array<int, array{text: string, mentions: list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>}>
      */
-    public function buildOverlayBatch(array $contentByPostId): array
+    public function forTexts(array $textByKey): array
     {
-        if ($contentByPostId === []) {
+        $tokens  = [];
+        $userIds = [];
+        foreach ($textByKey as $key => $text) {
+            $tokens[$key] = MentionExtractor::extract($text);
+            foreach ($tokens[$key] as $token) {
+                $userIds[$token['user_id']] = true;
+            }
+        }
+        $members = self::resolveUsers(array_keys($userIds));
+
+        $out = [];
+        foreach ($textByKey as $key => $text) {
+            $out[$key] = self::compose($text, $tokens[$key], $members);
+        }
+        return $out;
+    }
+
+    /**
+     * Ranges count in the text built here, so words that replace an earlier
+     * token cannot shift a later mention.
+     *
+     * @param list<array{user_id: int, range_start: int, range_end: int}> $tokens
+     * @param array<int, array{user_id: int, handle: string, display_name: string, avatar_url: string}|null> $members {@see resolveUsers()}
+     * @return array{text: string, mentions: list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>}
+     */
+    private static function compose(string $text, array $tokens, array $members): array
+    {
+        $shown    = '';
+        $mentions = [];
+        $cursor   = 0;
+        foreach ($tokens as $token) {
+            $shown .= substr($text, $cursor, $token['range_start'] - $cursor);
+            $cursor = $token['range_end'];
+            $id     = $token['user_id'];
+            if (array_key_exists($id, $members) && $members[$id] === null) {
+                $shown .= self::DELETED_MEMBER;
+                continue;
+            }
+
+            $start  = self::utf16Length($shown);
+            $shown .= substr($text, $token['range_start'], $token['range_end'] - $token['range_start']);
+            if (isset($members[$id])) {
+                $mentions[] = $members[$id] + ['range' => [$start, self::utf16Length($shown)]];
+            }
+        }
+
+        return ['text' => $shown . substr($text, $cursor), 'mentions' => $mentions];
+    }
+
+    /**
+     * The members behind the ids, looked up in one go. null = the account is
+     * gone, proven by a read that ran. An id that could not be read is
+     * absent, and its token stays as it is: a living member never reads as
+     * deleted because a query failed.
+     *
+     * @param list<int> $userIds
+     * @return array<int, array{user_id: int, handle: string, display_name: string, avatar_url: string}|null>
+     */
+    private static function resolveUsers(array $userIds): array
+    {
+        if ($userIds === []) {
             return [];
         }
 
-        $rawByPost = [];
-        $allUserIds = [];
-        foreach ($contentByPostId as $postId => $content) {
-            if (!is_string($content) || $content === '') {
-                continue;
-            }
-            $rows = MentionExtractor::extract($content);
-            if ($rows === []) {
-                continue;
-            }
-            $rawByPost[(int) $postId] = $rows;
-            foreach ($rows as $r) {
-                $allUserIds[$r['user_id']] = true;
+        // The user rows and their meta (`bcc_handle`), one query each.
+        cache_users($userIds);
+        update_meta_cache('user', $userIds);
+
+        // Only the ids that prime did not find cost the extra read. After it
+        // nothing asks WordPress for an account that is gone, which would be
+        // one query per person.
+        $missing = array_values(array_filter(
+            $userIds,
+            static fn (int $id): bool => wp_cache_get($id, 'users') === false
+        ));
+        $existing = [];
+        $unread   = false;
+        if ($missing !== []) {
+            try {
+                $existing = (new UserMiniRepository())->existingIdsStrict($missing);
+            } catch (RepositoryReadFailure) {
+                $unread = true;
             }
         }
-        if ($rawByPost === []) {
-            return [];
-        }
 
-        // Prime usermeta cache once for `bcc_handle` reads — turns the
-        // per-user resolve into an in-memory lookup on the second call.
-        $userIdList = array_keys($allUserIds);
-        if ($userIdList !== []) {
-            update_meta_cache('user', $userIdList);
-        }
-
-        $resolved = [];
-        $out      = [];
-        foreach ($rawByPost as $postId => $rows) {
-            $content = $contentByPostId[$postId];
-            $list    = [];
-            foreach ($rows as $m) {
-                $uid = $m['user_id'];
-                if (!array_key_exists($uid, $resolved)) {
-                    $resolved[$uid] = self::resolveUser($uid);
-                }
-                $u = $resolved[$uid];
-                if ($u === null) {
-                    // User row vanished after the mention was published
-                    // (account deletion). Drop the mention silently —
-                    // the wire token in body is already harmless because
-                    // the link target won't resolve.
-                    continue;
-                }
-
-                $startU16 = self::byteOffsetToUtf16Offset($content, $m['range_start']);
-                $endU16   = self::byteOffsetToUtf16Offset($content, $m['range_end']);
-
-                $list[] = [
-                    'user_id'      => $u['user_id'],
-                    'handle'       => $u['handle'],
-                    'display_name' => $u['display_name'],
-                    'avatar_url'   => $u['avatar_url'],
-                    'range'        => [$startU16, $endU16],
-                ];
+        $out    = [];
+        $living = [];
+        foreach ($userIds as $id) {
+            if (!in_array($id, $missing, true) || isset($existing[$id])) {
+                $living[] = $id;
+            } elseif (!$unread) {
+                $out[$id] = null;
             }
-            if ($list !== []) {
-                $out[$postId] = $list;
+        }
+
+        // "Hide my real name" and the avatars, in one go each.
+        PrivacySettings::prime($living);
+        $avatars = $living === [] ? [] : \BCC\Core\PeepSo\PeepSoMediaCache::avatarUrlBulk($living);
+        foreach ($living as $id) {
+            $member = self::resolveUser($id, $avatars[$id] ?? '');
+            if ($member !== null) {
+                $out[$id] = $member;
             }
         }
         return $out;
@@ -149,7 +203,7 @@ final class MentionOverlayService
      *
      * @return array{user_id: int, handle: string, display_name: string, avatar_url: string}|null
      */
-    private static function resolveUser(int $userId): ?array
+    private static function resolveUser(int $userId, string $avatarUrl): ?array
     {
         if ($userId <= 0) {
             return null;
@@ -164,11 +218,6 @@ final class MentionOverlayService
         $handle      = $identity['handle'];
         $displayName = $identity['display_name'];
 
-        // Cached seam (honors the avatar-change bust hook; the media
-        // cache also collapses repeat mentions of the same user within
-        // the request).
-        $avatarUrl = \BCC\Core\PeepSo\PeepSoMediaCache::avatarUrl($userId);
-
         return [
             'user_id'      => $userId,
             'handle'       => $handle,
@@ -178,33 +227,25 @@ final class MentionOverlayService
     }
 
     /**
-     * Convert a byte offset in $content to a UTF-16 code-unit offset.
+     * Length in UTF-16 code units.
      *
      * Frontends overlay mentions[] via JS String.prototype.substring
      * which is UTF-16 code-unit indexed. Emitting byte offsets would
      * drift any time the prefix contains multi-byte UTF-8 (CJK, emoji,
-     * accented Latin) — silent off-by-N. JS-native offsets keep the
-     * frontend's substring slice exact.
-     *
-     * For BMP-only content (ASCII + most modern Latin), 1 code point
-     * = 1 code unit, so this collapses to mb_strlen. Non-BMP chars
-     * (e.g. some emoji) take 2 code units (surrogate pair), which is
-     * what mb_convert_encoding to UTF-16 captures for free.
+     * accented Latin): silent off-by-N. Non-BMP chars (e.g. some emoji)
+     * take 2 code units (surrogate pair), which converting to UTF-16
+     * captures for free.
      */
-    private static function byteOffsetToUtf16Offset(string $content, int $byteOffset): int
+    private static function utf16Length(string $text): int
     {
-        if ($byteOffset <= 0) {
+        if ($text === '') {
             return 0;
         }
-        $prefix = substr($content, 0, $byteOffset);
-        if ($prefix === '') {
-            return 0;
-        }
-        $utf16 = mb_convert_encoding($prefix, 'UTF-16', 'UTF-8');
+        $utf16 = mb_convert_encoding($text, 'UTF-16', 'UTF-8');
         if (!is_string($utf16)) {
             // Fallback: code-point count (off by 1 per non-BMP char,
             // which is rare enough we accept the soft drift).
-            return mb_strlen($prefix, 'UTF-8');
+            return mb_strlen($text, 'UTF-8');
         }
         return intdiv(strlen($utf16), 2);
     }
