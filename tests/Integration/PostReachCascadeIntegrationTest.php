@@ -59,6 +59,27 @@ final class PostReachCascadeIntegrationTest extends TestCase
         // The recorder asks whether the post is hidden; an unreadable list counts as hidden.
         require_once $base . 'schema-hidden-activities.php';
         bcc_trust_create_hidden_activities_table();
+
+        // And whether the viewer may see it, which joins the author's profile level.
+        global $wpdb;
+        $users = $wpdb->prefix . 'peepso_users';
+        self::$usersWasOurs = (string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $users)) !== $users;
+        // PeepSo-owned table, in the form the other PeepSo fixtures use (not a BCC declaration).
+        $wpdb->query("CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_users` (
+            usr_id BIGINT UNSIGNED NOT NULL,
+            usr_profile_acc TINYINT NOT NULL DEFAULT 10,
+            PRIMARY KEY (usr_id)
+        )");
+    }
+
+    private static bool $usersWasOurs = false;
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$usersWasOurs) {
+            global $wpdb;
+            $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}peepso_users");
+        }
     }
 
     protected function setUp(): void

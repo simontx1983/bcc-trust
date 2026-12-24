@@ -124,16 +124,23 @@ final class SignalFetcherEtherscanAnswerTest extends TestCase
             self::transaction($at + 60, '0x' . $own, self::OTHER, ''),
             ['isError' => '1'] + self::transaction($at + 120, self::ADDR, self::OTHER, ''),
             ['txreceipt_status' => '0'] + self::transaction($at + 180, self::ADDR, self::OTHER, ''),
+            // The same two as numbers, and rows that don't say how it ended.
+            ['isError' => 1] + self::transaction($at + 190, self::ADDR, self::OTHER, ''),
+            ['txreceipt_status' => 0] + self::transaction($at + 200, self::ADDR, self::OTHER, ''),
+            ['isError' => null] + self::transaction($at + 210, self::ADDR, self::OTHER, ''),
+            ['isError' => ['code' => 1]] + self::transaction($at + 220, self::ADDR, self::OTHER, ''),
+            ['from' => ['x' => self::ADDR]] + self::transaction($at + 230, self::ADDR, self::OTHER, ''),
             // Before the Byzantium upgrade there is no receipt status.
             ['txreceipt_status' => ''] + self::transaction($at + 240, self::ADDR, self::OTHER, ''),
+            ['isError' => 0] + self::transaction($at + 260, self::ADDR, self::OTHER, ''),
             self::transaction($at + 300, self::OTHER, self::ADDR, ''),
         ]);
 
         $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
 
         self::assertIsArray($signals);
-        self::assertSame(2, $signals['tx_count']);
-        self::assertSame(2, $signals['raw_data']['tx_count'] ?? null);
+        self::assertSame(3, $signals['tx_count']);
+        self::assertSame(3, $signals['raw_data']['tx_count'] ?? null);
         self::assertSame(100, $signals['wallet_age_days'], 'the age still starts at the first transaction of any kind');
     }
 

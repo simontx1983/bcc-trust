@@ -82,8 +82,8 @@ final class SignalFetcherZeroTxEthereumTest extends TestCase
     {
         $ts = time() - 10 * DAY_IN_SECONDS;
         \EtherscanWorld::respond('1', 'OK', [
-            ['timeStamp' => (string) $ts, 'from' => self::ADDR, 'contractAddress' => ''],
-            ['timeStamp' => (string) ($ts + 60), 'from' => self::ADDR, 'contractAddress' => '0xc0ffee'],
+            ['timeStamp' => (string) $ts, 'from' => self::ADDR, 'contractAddress' => '', 'isError' => '0'],
+            ['timeStamp' => (string) ($ts + 60), 'from' => self::ADDR, 'contractAddress' => '0xc0ffee', 'isError' => '0'],
         ]);
 
         $r = self::fetch();
