@@ -4,6 +4,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Support\ViewerFingerprint;
@@ -29,7 +30,8 @@ if (!defined('ABSPATH')) {
  *
  * ── WHAT IS NOT COUNTED ──────────────────────────────────────────────
  *   - the author's own views of their own post;
- *   - views of a post that does not resolve;
+ *   - views of a post that does not resolve, is not published, or is hidden
+ *     by moderation ({@see FeedItemReportVisibility::isLiveWith()});
  *   - an unrecognised `source` (the whitelist lives on the repository);
  *   - a second view by the same reader of the same post on the same UTC day
  *     is counted as a VIEW but not as a unique viewer.
@@ -102,6 +104,9 @@ final class PostViewRecorder
                 // not admit, is not reach: nothing is counted, and the
                 // beacon still answers its silent 204, so this is no oracle.
                 || !AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)
+                // A draft, a trashed or a moderation-hidden post is on no
+                // feed, so it has no reach. Asked last: it costs a read.
+                || !FeedItemReportVisibility::isLiveWith($activity, Plugin::instance()->hiddenActivityRepository())
             ) {
                 return 'ignored_unknown_post';
             }
@@ -211,6 +216,9 @@ final class PostViewRecorder
                 // not admit, is not reach: nothing is counted, and the
                 // beacon still answers its silent 204, so this is no oracle.
                 || !AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)
+                // A draft, a trashed or a moderation-hidden post is on no
+                // feed, so it has no reach. Asked last: it costs a read.
+                || !FeedItemReportVisibility::isLiveWith($activity, Plugin::instance()->hiddenActivityRepository())
             ) {
                 return 'ignored_unknown_post';
             }

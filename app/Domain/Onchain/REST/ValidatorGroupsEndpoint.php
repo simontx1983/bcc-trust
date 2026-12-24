@@ -408,7 +408,7 @@ final class ValidatorGroupsEndpoint
             'status'            => $hidden
                 ? ValidatorStatusProjection::UNKNOWN
                 : ($row->status !== null && $row->status !== '' ? (string) $row->status : null),
-            'commission'        => !$stopped && $row->commission_rate !== null ? (float) $row->commission_rate : null,
+            'commission'        => !$hidden && $row->commission_rate !== null ? (float) $row->commission_rate : null,
             'total_stake'       => !$hidden && $row->total_stake !== null ? (float) $row->total_stake : null,
             'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
             'min_stake_display' => self::formatMinStakeDisplay($minStake, $row->native_token),

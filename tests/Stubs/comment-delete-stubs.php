@@ -111,13 +111,21 @@ namespace BCC\Core\Repositories {
         }
     }
 
-    // F-47: gateForParent()'s membership read. No row → not a member.
+    // F-47: the membership read behind the comment gate. No row → not a member.
     if (!class_exists(PeepSoGroupRepository::class, false)) {
         final class PeepSoGroupRepository
         {
             public static function getMembershipStatus(int $userId, int $groupId): ?string
             {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$membershipReads[] = [$userId, $groupId];
+
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$memberships[$userId][$groupId] ?? null;
+            }
+
+            /** @param list<int> $groupIds */
+            public static function allPublishedOrUnknown(array $groupIds): ?bool
+            {
+                return array_diff($groupIds, \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$publishedGroups) === [];
             }
         }
     }
@@ -155,6 +163,20 @@ namespace BCC\Trust\Tests\Stubs {
 
         /** @var array<int, array<int, string>> user_id => group_id => gm_user_status */
         public static array $memberships = [];
+
+        /** @var list<array{0: int, 1: int}> every membership read: user_id, group_id */
+        public static array $membershipReads = [];
+
+        /**
+         * The communities that are published. A community that is not here has
+         * no context, as in production, and nobody reads or writes in it.
+         *
+         * @var list<int>
+         */
+        public static array $publishedGroups = [];
+
+        /** The container's groupsService(); null = CommentFakeGroupsService. */
+        public static ?object $groupsService = null;
 
         /**
          * Act ids the §F-02 predicate refuses when enforcement is ON — i.e.
@@ -203,6 +225,9 @@ namespace BCC\Trust\Tests\Stubs {
             self::$activities   = [];
             self::$postMeta     = [];
             self::$memberships  = [];
+            self::$membershipReads = [];
+            self::$publishedGroups = [];
+            self::$groupsService   = null;
             self::$f02Hidden    = [];
             self::$getByIdCalls = [];
             self::$isAdmin      = false;
@@ -224,6 +249,33 @@ namespace BCC\Trust\Tests\Stubs {
             $wpdb = $GLOBALS['wpdb'] ?? null;
             \PHPUnit\Framework\Assert::assertInstanceOf(\BCC\Trust\Tests\Support\PostGroupFactsWpdb::class, $wpdb);
             return $wpdb;
+        }
+    }
+}
+
+namespace BCC\Trust\Tests\Stubs {
+    /** The community rule, from the fixtures above: GroupsService's own answers. */
+    final class CommentFakeGroupsService
+    {
+        /** @return array{isMember: bool}|null */
+        public function resolveGroupAccess(int $viewerId, int $groupId): ?array
+        {
+            if (!in_array($groupId, CommentDeleteFakes::$publishedGroups, true)) {
+                return null;
+            }
+
+            return ['isMember' => $this->status($viewerId, $groupId, \BCC\Trust\Core\Services\CommentService::READ_ALLOWED_STATUSES)];
+        }
+
+        public function viewerCanAuthorInGroup(int $viewerId, int $groupId): bool
+        {
+            return $this->status($viewerId, $groupId, \BCC\Trust\Core\Support\PublicAllPolicy::POSTING_CAPABLE_STATUSES);
+        }
+
+        /** @param list<string> $allowed */
+        private function status(int $viewerId, int $groupId, array $allowed): bool
+        {
+            return in_array(CommentDeleteFakes::$memberships[$viewerId][$groupId] ?? null, $allowed, true);
         }
     }
 }
@@ -379,6 +431,12 @@ namespace BCC\Trust\Core {
             public function commentRepository(): Repositories\CommentRepository
             {
                 return new Repositories\CommentRepository();
+            }
+
+            public function groupsService(): object
+            {
+                return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$groupsService
+                    ?? new \BCC\Trust\Tests\Stubs\CommentFakeGroupsService();
             }
 
             public function userInfoRepository(): \BCC\Trust\Tests\Support\SuspendedMembers

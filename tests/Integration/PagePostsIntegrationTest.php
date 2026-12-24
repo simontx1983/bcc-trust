@@ -1189,6 +1189,11 @@ final class PagePostsIntegrationTest extends TestCase
             'slug' => 'two-chain-first', 'name' => 'Aaa Test Chain', 'chain_type' => 'cosmos',
         ]), 'chain fixture: ' . $wpdb->last_error);
         $second = (int) $wpdb->insert_id;
+        // Both chains answer, so either row would show its commission.
+        foreach ([$this->chainId, $second] as $chainId) {
+            update_option('bcc_onchain_last_success_' . $chainId, time());
+        }
+        \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
 
         try {
             // The later chain name is linked first, so an unordered read picks it.
@@ -1221,6 +1226,10 @@ final class PagePostsIntegrationTest extends TestCase
         } finally {
             $wpdb->query($wpdb->prepare("DELETE FROM `{$wallets}` WHERE post_id = %d", self::PAGE_A));
             $wpdb->query($wpdb->prepare("DELETE FROM `{$chains}` WHERE id = %d", $second));
+            foreach ([$this->chainId, $second] as $chainId) {
+                delete_option('bcc_onchain_last_success_' . $chainId);
+            }
+            \BCC\Trust\Onchain\Support\ValidatorStatusProjection::reset();
         }
     }
 

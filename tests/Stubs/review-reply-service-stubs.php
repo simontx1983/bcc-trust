@@ -109,6 +109,18 @@ namespace {
             return false;
         }
     }
+    if (!function_exists('wp_slash')) {
+        /**
+         * As WordPress: strings get slashes, other values stay.
+         *
+         * @param array<string, mixed> $value
+         * @return array<string, mixed>
+         */
+        function wp_slash(array $value): array
+        {
+            return array_map(static fn ($v) => is_string($v) ? addslashes($v) : $v, $value);
+        }
+    }
     if (!function_exists('wp_update_post')) {
         /** @param array<string, mixed> $post */
         function wp_update_post(array $post, bool $wpError = false): int
@@ -123,10 +135,12 @@ namespace {
                 'post' => $_POST,
             ];
 
-            ReplyWorld::$postContent[$id] = (string) $post['post_content'];
-            ReplyWorld::eachReply(static function (array $r) use ($id, $post): array {
+            // As WordPress: what comes in loses one level of slashes.
+            $saved = stripslashes((string) $post['post_content']);
+            ReplyWorld::$postContent[$id] = $saved;
+            ReplyWorld::eachReply(static function (array $r) use ($id, $saved): array {
                 if ($r['post_id'] === $id) {
-                    $r['body'] = (string) $post['post_content'];
+                    $r['body'] = $saved;
                 }
                 return $r;
             });

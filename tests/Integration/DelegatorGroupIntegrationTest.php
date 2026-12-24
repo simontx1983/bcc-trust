@@ -23,6 +23,7 @@ use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -966,6 +967,41 @@ final class DelegatorGroupIntegrationTest extends TestCase
         self::assertSame('bcc_upstream_unavailable', $response->get_data()['error']['code']);
         self::assertSame(['cosmos1outage'], $GLOBALS['__bcc_lcd_calls'], 'the outage must have been reached');
         self::assertNull($this->memberStatus(701, $groupId));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notPublished(): array
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        return ['unpublish' => ['unpublish'], 'trash' => ['trash'], 'private' => ['private'], 'draft' => ['draft']];
+    }
+
+    /**
+     * On real rows, through the route: a community that is not published
+     * answers a delegator who qualifies exactly like an id that is no
+     * community, without asking the chain. The status is read at the
+     * moment, so publishing it again lets them in at once.
+     */
+    #[DataProvider('notPublished')]
+    public function testJoiningACommunityThatIsNotPublishedAnswersLikeAMissingOne(string $status): void
+    {
+        global $wpdb;
+        $groupId = $this->createdGroup('1');
+        $this->giveWalletDelegating(701, 5.0);
+        $GLOBALS['__bcc_current_user'] = 701;
+        $missing = $this->join(987654321);
+        self::assertSame(400, $missing->get_status(), 'control');
+
+        self::assertSame(1, $wpdb->update($wpdb->posts, ['post_status' => $status], ['ID' => $groupId]));
+        $refused = $this->join($groupId);
+        self::assertSame($missing->get_status(), $refused->get_status());
+        self::assertSame($missing->get_data()['error'], $refused->get_data()['error']);
+        self::assertNull($this->memberStatus(701, $groupId));
+        self::assertSame([], $GLOBALS['__bcc_lcd_calls'], 'the chain is not asked');
+
+        self::assertSame(1, $wpdb->update($wpdb->posts, ['post_status' => 'publish'], ['ID' => $groupId]));
+        self::assertSame(200, $this->join($groupId)->get_status(), 'published again');
+        self::assertSame('member', $this->memberStatus(701, $groupId));
     }
 
     /**

@@ -155,6 +155,21 @@ namespace BCC\Core\Log {
     }
 }
 
+namespace BCC\Trust\Core\Repositories {
+    // HandleService asks it whether a free-looking handle belonged to a
+    // deleted account. In these worlds none did. GoneHandlesTest loads the
+    // real class before this file.
+    if (!class_exists(GoneHandleRepository::class, false)) {
+        final class GoneHandleRepository
+        {
+            public function has(string $fingerprint): bool
+            {
+                return false;
+            }
+        }
+    }
+}
+
 namespace BCC\Core\Mail {
     if (!class_exists(BccMailer::class, false)) {
         final class BccMailer

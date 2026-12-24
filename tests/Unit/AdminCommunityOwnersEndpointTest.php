@@ -13,7 +13,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * E-59: the two routes for communities without an owner. Both are registered
+ * The two routes for communities without an owner. Both are registered
  * with BearerAuth::requireAdmin and check again themselves (anonymous 401,
  * signed-in non-admin 403) before any work; every answer is `no-store`. The
  * stubs cannot serve the service, so a request that ran on fails the test.
@@ -92,9 +92,33 @@ final class AdminCommunityOwnersEndpointTest extends TestCase
     public function testAnAppointmentNeedsAMembersNumber(): void
     {
         self::signIn(true);
-        foreach ([null, 0, -3, 'x'] as $userId) {
-            self::assertSame([400, 'bcc_invalid_request', 'no-store'], self::call('appoint', ['id' => 40, 'user_id' => $userId]));
+        foreach ([null, 0, -7, 'x', '-7', '7x', ' 7', '7.5', 7.5, '', true, [7]] as $userId) {
+            self::assertSame([400, 'bcc_invalid_request', 'no-store'], self::call('appoint', ['id' => 40, 'user_id' => self::sanitized($userId)]), var_export($userId, true));
         }
+    }
+
+    /** ⭐ Read as sent: a sanitizer that made 7 of -7 would name another member. */
+    public function testAMembersNumberReachesTheServiceUnchanged(): void
+    {
+        self::signIn(true);
+        foreach ([7, '7'] as $userId) {
+            try {
+                (new AdminCommunityOwnersEndpoint())->appoint(new \WP_REST_Request(['id' => 40, 'user_id' => self::sanitized($userId)]));
+                self::fail('the service was not reached');
+            } catch (\Error $e) {
+                self::assertStringNotContainsString('the service was not reached', $e->getMessage()); // the stubs can't serve it
+            }
+        }
+    }
+
+    /** What WordPress hands the handler: the value after the argument's own sanitizer. */
+    private static function sanitized(mixed $value): mixed
+    {
+        $GLOBALS['__bcc_cst']['routes'] = [];
+        AdminCommunityOwnersEndpoint::register();
+        $args = array_column($GLOBALS['__bcc_cst']['routes'], 2, 1)['/admin/communities/(?P<id>\d+)/owner']['args'];
+
+        return $args['user_id']['sanitize_callback']($value);
     }
 
     /** @return array<string, array{array<string, mixed>, int}> */
