@@ -406,11 +406,6 @@ class DisputeController
             return $this->disputeVoteError($e);
         }
 
-        CoreLogger::audit('dispute_vote_cast', ['dispute_id' => $dispute_id, 'user_id' => $userId, 'choice' => $choice]);
-        AuditLogger::log('dispute_vote_cast', $dispute_id, [
-            'choice' => $choice,
-        ], 'dispute', $userId);
-
         return $this->noStore(ApiResponse::ok($state));
     }
 
@@ -432,9 +427,6 @@ class DisputeController
         } catch (DisputeVoteException $e) {
             return $this->disputeVoteError($e);
         }
-
-        CoreLogger::audit('dispute_vote_withdrawn', ['dispute_id' => $dispute_id, 'user_id' => $userId]);
-        AuditLogger::log('dispute_vote_withdrawn', $dispute_id, [], 'dispute', $userId);
 
         return $this->noStore(ApiResponse::ok($state));
     }

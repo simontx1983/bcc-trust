@@ -394,7 +394,7 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame(['text' => 'It was down for a week.'], $state['case']['downvote'] ?? null);
         self::assertSame('2026-01-01T00:00:00Z', $state['case']['filed_at'] ?? null);
         self::assertSame('rejected', $state['outcome'] ?? null);
-        self::assertNull($state['tally'] ?? null, 'one voter');
+        self::assertArrayNotHasKey('tally', $state, 'one voter');
         self::assertSame([0, null], [$state['viewer']['changes_left'], $state['viewer']['next_action_at']]);
     }
 
@@ -409,7 +409,10 @@ final class DisputeRoomIntegrationTest extends TestCase
         $state = $this->votes()->viewerState($id, self::VIEWER);
         self::assertSame(['uphold', true, null], [$state['viewer']['my_choice'], $state['viewer']['can_withdraw'], $state['case']]);
 
+        $recorded = 'SELECT COUNT(*) FROM `' . TableRegistry::activity() . "` WHERE action = 'dispute_vote_withdrawn' AND target_type = 'dispute' AND target_id = {$id} AND user_id = " . self::VIEWER;
+        $GLOBALS['wpdb']->query(str_replace('SELECT COUNT(*)', 'DELETE', $recorded));
         self::assertNull($this->votes()->withdraw($id, self::VIEWER)['viewer']['my_choice']);
+        self::assertSame('1', (string) $GLOBALS['wpdb']->get_var($recorded), 'one audit line');
         self::assertSame('dispute_not_found', $this->refusal('viewerState', $id)->reason);
     }
 

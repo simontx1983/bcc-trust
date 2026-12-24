@@ -132,6 +132,20 @@ namespace BCC\Trust\Tests\Stubs {
         /** The reads that fail: 'dispute', 'page', 'case', 'rank'. @var list<string> */
         public array $unreadable = [];
 
+        /** @var list<array{string, int, int, array<string, string>}> action, dispute, voter, details */
+        public array $audited = [];
+
+        /** Runs when the audit line is written: after the vote, before the answer. */
+        public ?\Closure $afterVote = null;
+
+        protected function audit(string $action, int $disputeId, int $voterId, array $details = []): void
+        {
+            $this->audited[] = [$action, $disputeId, $voterId, $details];
+            if ($this->afterVote !== null) {
+                ($this->afterVote)();
+            }
+        }
+
         private function read(string $what): void
         {
             if (in_array($what, $this->unreadable, true)) {
