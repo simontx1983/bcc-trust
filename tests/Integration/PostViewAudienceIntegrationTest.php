@@ -60,18 +60,11 @@ final class PostViewAudienceIntegrationTest extends TestCase
         }
 
         $base = dirname(__DIR__, 2) . '/includes/database/';
-        // Only where no other suite built it: this harness prints "already
-        // exists", and output from a separate process is an error.
-        foreach ([
-            'post-reach-daily'  => ['bcc_trust_post_reach_daily', 'bcc_trust_create_post_reach_daily_table'],
-            'post-view-dedupe'  => ['bcc_trust_post_view_dedupe', 'bcc_trust_create_post_view_dedupe_table'],
-            'hidden-activities' => ['bcc_hidden_activities', 'bcc_trust_create_hidden_activities_table'],
-        ] as $file => [$table, $create]) {
-            if (!self::tableExists($wpdb->prefix . $table)) {
-                require_once $base . 'schema-' . $file . '.php';
-                $create();
-            }
-        }
+        // The hidden-activities table comes from the moderation stubs above.
+        require_once $base . 'schema-post-reach-daily.php';
+        require_once $base . 'schema-post-view-dedupe.php';
+        bcc_trust_create_post_reach_daily_table();
+        bcc_trust_create_post_view_dedupe_table();
         $wpdb->query("DELETE FROM {$wpdb->prefix}bcc_trust_post_reach_daily WHERE post_id = " . self::ACT_ID);
 
         $this->ensure('peepso_users', 'usr_id BIGINT UNSIGNED NOT NULL, usr_profile_acc TINYINT NOT NULL DEFAULT 10, PRIMARY KEY (usr_id)');
@@ -233,19 +226,12 @@ final class PostViewAudienceIntegrationTest extends TestCase
         ]), $wpdb->last_error);
     }
 
-    private static function tableExists(string $table): bool
-    {
-        global $wpdb;
-
-        return (string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table;
-    }
-
     /** A PeepSo-owned table, created only where no other suite built it. */
     private function ensure(string $name, string $columns): void
     {
         global $wpdb;
         $table = $wpdb->prefix . $name;
-        if (self::tableExists($table)) {
+        if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table) {
             return;
         }
         self::assertNotFalse($wpdb->query("CREATE TABLE IF NOT EXISTS `{$table}` ({$columns})"), $wpdb->last_error);
