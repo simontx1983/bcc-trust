@@ -226,8 +226,8 @@ final class DisputeRoomTest extends TestCase
         $state = $this->see(self::MEMBER);
 
         self::assertSame('upheld', $state['outcome']);
-        self::assertArrayHasKey('tally', $state);
-        self::assertNull($state['tally']);
+        self::assertFalse($state['downvote_gone']);
+        self::assertArrayNotHasKey('tally', $state, 'left out, never null');
     }
 
     // ── a page the member may not open ───────────────────────────────
@@ -307,6 +307,41 @@ final class DisputeRoomTest extends TestCase
             self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, self::refusal($request)->kind, $method);
         }
         self::assertSame($before, serialize($this->ballots->rows));
+        self::assertSame([], $this->service->audited);
+    }
+
+    /** The answer is read after the vote is stored. That read can fail; the vote and its audit line stay. */
+    public function testAStoredVoteIsRecordedEvenWhenItsAnswerCannotBeRead(): void
+    {
+        $this->service->afterVote = function (): void {
+            $this->ballots->latestReadFails = true;
+        };
+
+        self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, self::refusal(fn () => $this->service->castOrChange(self::DISPUTE, self::MEMBER, 'uphold'))->kind);
+        $this->ballots->latestReadFails = false;
+        self::assertSame('uphold', $this->see(self::MEMBER)['viewer']['my_choice']);
+
+        $this->ballots->rows[1]->last_action_at = '2026-01-01 00:00:00';
+        self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, self::refusal(fn () => $this->service->withdraw(self::DISPUTE, self::MEMBER))->kind);
+        $this->ballots->latestReadFails = false;
+        self::assertNull($this->see(self::MEMBER)['viewer']['my_choice']);
+
+        self::assertSame([
+            ['dispute_vote_cast', self::DISPUTE, self::MEMBER, ['choice' => 'uphold']],
+            ['dispute_vote_withdrawn', self::DISPUTE, self::MEMBER, []],
+        ], $this->service->audited);
+    }
+
+    /** A vote that was refused was not cast. */
+    public function testARefusedVoteHasNoAuditLine(): void
+    {
+        $this->ballotOf(self::MEMBER);
+        $this->ballots->rows[1]->last_action_at = gmdate('Y-m-d H:i:s');
+
+        self::assertSame(DisputeVoteException::KIND_COOLDOWN, self::refusal(fn () => $this->service->castOrChange(self::DISPUTE, self::MEMBER, 'reject'))->kind);
+        self::assertSame(DisputeVoteException::KIND_COOLDOWN, self::refusal(fn () => $this->service->withdraw(self::DISPUTE, self::MEMBER))->kind);
+        self::assertSame(DisputeVoteException::KIND_FORBIDDEN, self::refusal(fn () => $this->service->castOrChange(self::DISPUTE, self::NEWCOMER, 'uphold'))->kind);
+        self::assertSame([], $this->service->audited);
     }
 
     public function testAPollThatCannotBeReadIsNotAMissingOne(): void

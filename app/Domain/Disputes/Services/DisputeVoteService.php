@@ -43,6 +43,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Disputes\Services;
 
 use BCC\Trust\Core\DTO\VotingPointsDTO;
+use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\Permission;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -81,7 +82,7 @@ if (!defined('ABSPATH')) {
  *     outcome?: string|null,
  *     downvote_gone?: bool,
  *     closed_at?: string|null,
- *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}|null
+ *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}
  * }
  */
 class DisputeVoteService
@@ -177,6 +178,8 @@ class DisputeVoteService
         } catch (\RuntimeException $e) {
             throw $this->mapEngineFailure($e);
         }
+        // Before the answer's last read: that read can fail, the vote is stored.
+        $this->audit('dispute_vote_cast', $disputeId, $voterId, ['choice' => $choice]);
 
         return $this->mapViewerState($dispute, $voterId, $this->engineState($pollId, $voterId), $canVote, $case);
     }
@@ -208,6 +211,7 @@ class DisputeVoteService
         } catch (\RuntimeException $e) {
             throw $this->mapEngineFailure($e);
         }
+        $this->audit('dispute_vote_withdrawn', $disputeId, $voterId);
 
         return $this->mapViewerState($dispute, $voterId, $this->engineState($pollId, $voterId), $canVote, $case);
     }
@@ -705,11 +709,11 @@ class DisputeVoteService
      * a staff decision is carried out, and also when the state could not be
      * read, neither a result nor the counts are sent. Nor are they to a
      * member who may not know them. Below the number of voters a decision
-     * needs, the counts are null: with one or two of them they would say how
-     * somebody voted.
+     * needs, there is no `tally` key: with one or two of them the counts
+     * would say how somebody voted.
      *
      * @param array{closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}} $state
-     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}|null}
+     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
      */
     private function closedVoteView(int $disputeId, array $state, bool $mayKnowResult): array
     {
@@ -731,12 +735,14 @@ class DisputeVoteService
         $view['outcome'] = self::outcomeForViewer($status ?? '');
         if ($view['outcome'] !== null) {
             $view['downvote_gone'] = $gone;
-            $tally         = $state['tally'] ?? ['counted_voters' => 0, 'weight_for' => 0.0, 'weight_against' => 0.0];
-            $view['tally'] = $tally['counted_voters'] < $this->config->quorumVoters ? null : [
-                'counted_voters' => $tally['counted_voters'],
-                'weight_uphold'  => $tally['weight_for'],
-                'weight_reject'  => $tally['weight_against'],
-            ];
+            $tally = $state['tally'] ?? null;
+            if ($tally !== null && $tally['counted_voters'] >= $this->config->quorumVoters) {
+                $view['tally'] = [
+                    'counted_voters' => $tally['counted_voters'],
+                    'weight_uphold'  => $tally['weight_for'],
+                    'weight_reject'  => $tally['weight_against'],
+                ];
+            }
         }
 
         return $view;
@@ -815,6 +821,13 @@ class DisputeVoteService
     }
 
     // ── delegate seams (overridden by unit tests) ────────────────────
+
+    /** @param array{choice?: string} $details */
+    protected function audit(string $action, int $disputeId, int $voterId, array $details = []): void
+    {
+        \BCC\Core\Log\Logger::audit($action, ['dispute_id' => $disputeId, 'user_id' => $voterId] + $details);
+        AuditLogger::log($action, $disputeId, $details, 'dispute', $voterId);
+    }
 
     /** @throws RepositoryReadFailure */
     protected function getDispute(int $disputeId): ?DisputeCoreDTO
