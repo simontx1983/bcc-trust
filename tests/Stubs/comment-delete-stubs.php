@@ -151,6 +151,9 @@ namespace BCC\Trust\Tests\Stubs {
 
         public static bool $writerResult = true;
 
+        /** @var list<array{0: string, 1: int|null, 2: array<string, mixed>, 3: string|null, 4: int|null}> every AuditLogger::log() */
+        public static array $audit = [];
+
         /** What PeepSoCommentWriter::addComment() answers: the new comment's wp_post id (0 = refused). */
         public static int $newCommentPostId = 0;
 
@@ -238,6 +241,7 @@ namespace BCC\Trust\Tests\Stubs {
             self::$actions      = [];
             self::$writerCalls  = [];
             self::$writerResult = true;
+            self::$audit        = [];
             self::$newCommentPostId = 0;
             self::$commentedOn  = [];
             \BCC\Trust\Tests\Support\SuspendedMembers::reset();
@@ -328,6 +332,19 @@ namespace BCC\Core\Permissions {
             public static function is_admin(): bool
             {
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$isAdmin;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Security {
+    if (!class_exists(AuditLogger::class, false)) {
+        final class AuditLogger
+        {
+            /** @param array<string, mixed> $meta */
+            public static function log(string $action, ?int $targetId = null, array $meta = [], ?string $targetType = null, ?int $userId = null): void
+            {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$audit[] = [$action, $targetId, $meta, $targetType, $userId];
             }
         }
     }

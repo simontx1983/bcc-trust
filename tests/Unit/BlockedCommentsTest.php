@@ -205,12 +205,30 @@ final class BlockedCommentsTest extends TestCase
         self::assertSame($this->delete(self::VIEWER, self::NO_COMMENT), $this->delete(self::VIEWER, self::COMMENT));
     }
 
-    /** An admin reads the comment, so is told the same as before: only its author deletes it here. */
-    public function testAnAdminGetsTheAnswerForACommentTheyRead(): void
+    /** An admin reads a comment by somebody they blocked, so they can delete it. */
+    public function testAnAdminDeletesACommentTheyReadDespiteABlockWithItsAuthor(): void
     {
         BlockedPairs::$pairs = [[self::ADMIN, self::COMMENTER]];
 
-        self::assertSame('bcc_forbidden', $this->delete(self::ADMIN, self::COMMENT)['error']);
+        self::assertTrue($this->delete(self::ADMIN, self::COMMENT)['ok'] ?? false);
+        self::assertSame([7000], CommentDeleteFakes::$writerCalls);
+    }
+
+    /** The thread of a post by somebody they blocked is closed to them, so nothing in it can be deleted. */
+    public function testAnAdminCannotDeleteInAThreadTheirBlockCloses(): void
+    {
+        BlockedPairs::$pairs = [[self::ADMIN, self::POSTER]];
+
+        self::assertSame($this->delete(self::ADMIN, self::NO_COMMENT), $this->delete(self::ADMIN, self::COMMENT));
+        self::assertSame([], CommentDeleteFakes::$writerCalls);
+    }
+
+    public function testAnAdminsDeleteWaitsForBlocksThatCannotBeRead(): void
+    {
+        BlockedPairs::$unreadable = true;
+
+        self::assertSame(self::UNAVAILABLE, $this->delete(self::ADMIN, self::COMMENT));
+        self::assertSame([], CommentDeleteFakes::$writerCalls);
     }
 
     /** @param array{0: int, 1: int} $block */
