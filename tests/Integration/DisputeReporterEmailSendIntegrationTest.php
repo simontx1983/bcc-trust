@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
@@ -106,6 +107,47 @@ final class DisputeReporterEmailSendIntegrationTest extends TestCase
         // Even after the stuck-claim cutoff passes.
         self::assertSame(0, DisputeRepository::resetStuckReporterResultClaims('2030-01-01 00:00:00'));
         self::assertSame([], $this->pendingIds());
+    }
+
+    /** The stored page tells a review of a member from a page. */
+    public function testBothResultMailsNameWhatTheDisputeIsAbout(): void
+    {
+        global $wpdb;
+        $GLOBALS['__bcc_users'][9] = 'voter@example.test';
+        $review = MemberSelfPageService::selfPageId(self::REPORTER);
+
+        foreach ([[1, 'your page', 'A page owner'], [$review, 'your profile', 'The member you reviewed']] as [$pageId, $yours, $who]) {
+            $GLOBALS['__bcc_mail'] = [];
+            $id                    = $this->insertCompleted(self::REPORTER, 'rejected');
+            $wpdb->query("UPDATE `{$this->disputes}` SET page_id = {$pageId}, vote_id = {$id} WHERE id = {$id}");
+            self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
+                'dispute_id' => $id, 'decided_by' => 1, 'decided_at' => '2026-01-01 00:00:00', 'decision' => 'rejected', 'vote_outcome' => 'failed',
+            ]), $wpdb->last_error);
+
+            DisputeNotificationService::emailReporterResult($id, self::REPORTER, 'rejected');
+            DisputeNotificationService::emailVoterResult($id, 9, 'rejected', $pageId);
+
+            self::assertCount(2, $GLOBALS['__bcc_mail']);
+            self::assertStringContainsString("The downvote stays on {$yours}.", $GLOBALS['__bcc_mail'][0]['message']);
+            self::assertStringContainsString("{$who} disputed a downvote you gave.", $GLOBALS['__bcc_mail'][1]['message']);
+        }
+    }
+
+    /** The page comes with the job: a dispute that can't be read costs the writer no mail. */
+    public function testTheWriterIsToldEvenWhenTheDisputeCannotBeRead(): void
+    {
+        global $wpdb;
+        $GLOBALS['__bcc_users'][9] = 'voter@example.test';
+        $wpdb->query("DROP TABLE `{$this->disputes}`");
+        $review = MemberSelfPageService::selfPageId(self::REPORTER);
+
+        DisputeNotificationService::emailVoterDisputeOpened(1, 9, $review);
+        DisputeNotificationService::emailVoterResult(1, 9, 'rejected', $review);
+
+        self::assertCount(2, $GLOBALS['__bcc_mail'], 'each of the two once');
+        foreach ($GLOBALS['__bcc_mail'] as $mail) {
+            self::assertStringContainsString('The member you reviewed disputed a downvote you gave.', $mail['message']);
+        }
     }
 
     public function testASecondDeliveryOfTheSameHookSendsNothing(): void

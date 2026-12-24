@@ -155,7 +155,7 @@ final class DisputeResolverTest extends TestCase
     private function mails(): array
     {
         return array_map(
-            static fn (array $call): string => $call[0] . ':' . $call[1][1] . ':' . $call[1][2],
+            static fn (array $call): string => implode(':', [$call[0], ...array_slice($call[1], 1)]),
             \BCC\Trust\Disputes\Services\DisputeNotificationService::$calls
         );
     }
@@ -176,7 +176,7 @@ final class DisputeResolverTest extends TestCase
         $this->assertCallLogged('setAdjudicationStatus', [self::DISPUTE_ID, 'completed']);
         self::assertSame([
             'bcc_disputes_email_reporter_result:29:accepted',
-            'bcc_disputes_email_voter_result:31:accepted',
+            'bcc_disputes_email_voter_result:31:accepted:' . self::PAGE_ID,
         ], $this->mails());
     }
 

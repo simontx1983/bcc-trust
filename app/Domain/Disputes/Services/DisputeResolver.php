@@ -121,7 +121,7 @@ class DisputeResolver
             return false;
         }
 
-        return $this->complete($disputeId, $dispute->reporter_id, $dispute->voter_id, $outcome);
+        return $this->complete($disputeId, $dispute->page_id, $dispute->reporter_id, $dispute->voter_id, $outcome);
     }
 
     /**
@@ -167,7 +167,7 @@ class DisputeResolver
      * The status is written and read back BEFORE anything goes out: if it
      * didn't stick, the sweep repeats the whole step, and the mails go then.
      */
-    public function complete(int $disputeId, int $reporterId, int $voterId, string $outcome): bool
+    public function complete(int $disputeId, int $pageId, int $reporterId, int $voterId, string $outcome): bool
     {
         if (!DisputeRepository::setAdjudicationStatus($disputeId, 'completed')) {
             CoreLogger::error('[bcc-disputes] resolve_status_write_returned_false', ['dispute_id' => $disputeId]);
@@ -188,12 +188,12 @@ class DisputeResolver
 
         // A lost reporter mail is found again by the sweep
         // (resolved_notified_at stays NULL).
-        $this->enqueueMail('bcc_disputes_email_reporter_result', $disputeId, $reporterId, $outcome);
+        $this->enqueueMail('bcc_disputes_email_reporter_result', [$disputeId, $reporterId, $outcome]);
 
         // Courtesy notice, no retry. Someone who took the downvote back
         // themselves gets none: nothing was removed or kept.
         if ($outcome !== self::OUTCOME_DOWNVOTE_GONE) {
-            $this->enqueueMail('bcc_disputes_email_voter_result', $disputeId, $voterId, $outcome);
+            $this->enqueueMail('bcc_disputes_email_voter_result', [$disputeId, $voterId, $outcome, $pageId]);
         }
 
         return true;
@@ -226,18 +226,19 @@ class DisputeResolver
         }
     }
 
-    private function enqueueMail(string $hook, int $disputeId, int $userId, string $outcome): void
+    /** @param array{0: int, 1: int, 2: string, 3?: int} $args dispute, member, outcome, page */
+    private function enqueueMail(string $hook, array $args): void
     {
         try {
-            $queued = DisputeNotificationService::enqueueAsync($hook, [$disputeId, $userId, $outcome]);
+            $queued = DisputeNotificationService::enqueueAsync($hook, $args);
         } catch (\Throwable $e) {
             $queued = false;
         }
         if (!$queued) {
             CoreLogger::error('[bcc-disputes] result_mail_not_queued', [
                 'hook'       => $hook,
-                'dispute_id' => $disputeId,
-                'user_id'    => $userId,
+                'dispute_id' => $args[0],
+                'user_id'    => $args[1],
             ]);
         }
     }

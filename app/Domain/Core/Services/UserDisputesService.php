@@ -33,6 +33,7 @@ use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Services\DisputeSubjects;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -168,17 +169,22 @@ final class UserDisputesService
         $mapped = self::STATUS_MAP[$row->status] ?? self::STATUS_MAP[DisputeStatus::REVIEWING];
 
         $subjectTitle = $row->page_title !== null ? trim($row->page_title) : '';
+        // A dispute about a review of this member. Their review page has no
+        // post, so it has no title, and that doesn't mean it was removed.
+        // Only the member can file it, so nobody else is ever meant here; any
+        // other member's review page would keep the neutral title below.
+        $aboutMember = MemberSelfPageService::ownerOfSelfPage($row->page_id) === $row->reporter_id;
 
         return [
             'id'              => $row->id,
             'status'          => $mapped['status'],
             'status_label'    => $downvoteGone ? 'CLOSED' : $mapped['label'],
-            'subject'         => $subjectTitle !== '' ? $subjectTitle : 'Page removed',
+            'subject'         => $aboutMember
+                ? DisputeSubjects::MEMBER_TITLE
+                : ($subjectTitle !== '' ? $subjectTitle : 'Page removed'),
             'body'            => $row->reason,
-            // Disputes are always page-scoped (they contest a vote on a
-            // page). Kept as a constant so the tab stays in lockstep with
-            // UserReviewsService's scope vocabulary.
-            'scope_label'     => 'PAGE',
+            // The same words as UserReviewsService.
+            'scope_label'     => $aboutMember ? 'MEMBER' : 'PAGE',
             'posted_at_label' => UserReviewsService::relativeLabel($row->created_at, $now),
         ];
     }

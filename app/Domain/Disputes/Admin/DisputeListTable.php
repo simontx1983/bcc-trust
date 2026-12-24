@@ -24,6 +24,9 @@ class DisputeListTable extends WP_List_Table
      */
     private array $voteTypeByDisputeId = [];
 
+    /** @var array<int, string> page id => title, for disputes about a review of a member */
+    private array $memberTitles = [];
+
     public function __construct()
     {
         parent::__construct([
@@ -135,6 +138,7 @@ class DisputeListTable extends WP_List_Table
             $offset
         );
         $this->items = $items;
+        $this->memberTitles = DisputeAdmin::memberTitles(array_map(static fn (AdminDisputeRowDTO $item): int => $item->page_id, $items));
 
         // Batch-enrich with vote data from trust-engine via interface.
         // Enrichment lives in a side-map (voteTypeByDisputeId), not on the DTO,
@@ -177,7 +181,7 @@ class DisputeListTable extends WP_List_Table
                 return $item->id;
 
             case 'page_title':
-                $title = $item->page_title ?: __('(no title)', 'bcc-disputes');
+                $title = $item->page_title ?: ($this->memberTitles[$item->page_id] ?? __('(no title)', 'bcc-disputes'));
                 return sprintf(
                     '%s <span class="description">(#%d)</span>',
                     esc_html($title),
