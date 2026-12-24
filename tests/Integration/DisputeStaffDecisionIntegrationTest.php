@@ -297,7 +297,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
         self::assertSame('removed', $row->downvote_result);
         self::assertNotNull($row->penalty_applied_at);
         self::assertSame([[$id, self::OWNER, 'accepted']], $this->scheduled('bcc_disputes_email_reporter_result'));
-        self::assertSame([[$id, self::VOTER, 'accepted']], $this->scheduled('bcc_disputes_email_voter_result'));
+        self::assertSame([[$id, self::VOTER, 'accepted', $this->page]], $this->scheduled('bcc_disputes_email_voter_result'));
 
         // The same job again, and the sweep's retry of the same step.
         self::assertFalse((new DisputeResolver())->carryOut($decisionId));
@@ -574,7 +574,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
         self::assertSame(self::STAFF, $orphans[0]->decided_by);
         self::assertTrue($orphans[0]->apply_penalty);
         self::assertTrue($this->adjudicateAgain($id, 'accepted'));
-        self::assertTrue((new DisputeResolver())->complete($id, self::OWNER, self::VOTER, 'accepted'));
+        self::assertTrue((new DisputeResolver())->complete($id, $this->page, self::OWNER, self::VOTER, 'accepted'));
 
         self::assertSame(['accepted', 'completed'], $this->state($id));
         self::assertSame(2, $this->voteStatus());

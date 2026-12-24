@@ -1521,7 +1521,8 @@ final class NotificationDispatcher
 
         try {
             $message = $newState === 'disputed'
-                ? 'There is an open dispute on your page. Members vote on it, and BCC staff confirm the result.'
+                ? 'There is an open dispute ' . ($targetKind === 'user_profile' ? 'about a review of you' : 'on your page')
+                    . '. Members vote on it, and BCC staff confirm the result.'
                 : 'Your entity reads as polarizing — reliable operators currently disagree on you.';
 
             // System event — but PeepSoNotificationWriter REJECTS sender

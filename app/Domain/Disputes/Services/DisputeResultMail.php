@@ -26,12 +26,15 @@ final class DisputeResultMail
     private const POINTS = ' This also cost you 5 points.';
 
     /**
-     * To the page owner who opened the dispute.
+     * To the member who opened the dispute: the page's owner, or the member
+     * the review is about.
      *
      * @return array{subject: string, body: string}
      */
-    public static function forReporter(string $outcome, ?DisputeDecisionDTO $decision): array
+    public static function forReporter(string $outcome, ?DisputeDecisionDTO $decision, bool $aboutMember): array
     {
+        $yours = $aboutMember ? 'your profile' : 'your page';
+
         if ($decision?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE) {
             return [
                 'subject' => '[BCC] Your dispute is closed, the downvote is already gone',
@@ -44,9 +47,9 @@ final class DisputeResultMail
             return [
                 'subject' => '[BCC] Your dispute was accepted, the downvote was removed',
                 'body'    => match (self::whoDecided($decision)) {
-                    'confirmed' => 'Members voted that the downvote was unfair, and BCC staff confirmed it. The downvote has been removed and no longer counts for your page.',
-                    'overruled' => 'Members voted to keep the downvote, but BCC staff looked at the case and decided it was unfair. The downvote has been removed and no longer counts for your page.',
-                    'staff'     => 'The vote on your dispute had no clear result, so BCC staff decided. The downvote has been removed and no longer counts for your page.',
+                    'confirmed' => 'Members voted that the downvote was unfair, and BCC staff confirmed it. The downvote has been removed and no longer counts for ' . $yours . '.',
+                    'overruled' => 'Members voted to keep the downvote, but BCC staff looked at the case and decided it was unfair. The downvote has been removed and no longer counts for ' . $yours . '.',
+                    'staff'     => 'The vote on your dispute had no clear result, so BCC staff decided. The downvote has been removed and no longer counts for ' . $yours . '.',
                     default     => 'Your dispute was accepted. The downvote was removed.',
                 },
             ];
@@ -56,7 +59,7 @@ final class DisputeResultMail
             return [
                 'subject' => '[BCC] No decision on your dispute, the downvote stays',
                 'body'    => $decision !== null
-                    ? "The vote on your dispute had no clear result, and BCC staff made no decision either. The downvote stays on your page. You didn't lose any points, and you can open a new dispute."
+                    ? "The vote on your dispute had no clear result, and BCC staff made no decision either. The downvote stays on {$yours}. You didn't lose any points, and you can open a new dispute."
                     : 'No decision on your dispute. The downvote stays.',
             ];
         }
@@ -67,9 +70,9 @@ final class DisputeResultMail
         return [
             'subject' => '[BCC] Your dispute was reviewed, the downvote stays',
             'body'    => match (self::whoDecided($decision)) {
-                'confirmed' => 'Members voted to keep the downvote, and BCC staff confirmed it. The downvote stays on your page.',
-                'overruled' => 'Members voted to remove the downvote, but BCC staff looked at the case and decided to keep it. The downvote stays on your page.',
-                'staff'     => 'The vote on your dispute had no clear result, so BCC staff decided. The downvote stays on your page.',
+                'confirmed' => 'Members voted to keep the downvote, and BCC staff confirmed it. The downvote stays on ' . $yours . '.',
+                'overruled' => 'Members voted to remove the downvote, but BCC staff looked at the case and decided to keep it. The downvote stays on ' . $yours . '.',
+                'staff'     => 'The vote on your dispute had no clear result, so BCC staff decided. The downvote stays on ' . $yours . '.',
                 default     => 'Your dispute was reviewed. The downvote stays.',
             } . $points,
         ];
@@ -81,13 +84,13 @@ final class DisputeResultMail
      *
      * @return array{subject: string, body: string}|null
      */
-    public static function forVoter(string $outcome, ?DisputeDecisionDTO $decision): ?array
+    public static function forVoter(string $outcome, ?DisputeDecisionDTO $decision, bool $aboutMember): ?array
     {
         if ($decision?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE) {
             return null;
         }
 
-        $opening = 'A page owner disputed a downvote you gave. ';
+        $opening = self::whoDisputed($aboutMember) . ' ';
 
         if ($outcome === DisputeStatus::ACCEPTED) {
             return [
@@ -112,6 +115,12 @@ final class DisputeResultMail
                     default     => 'Your downvote stays.',
                 }),
         ];
+    }
+
+    /** Only the page's owner, or the reviewed member, can open a dispute. */
+    public static function whoDisputed(bool $aboutMember): string
+    {
+        return ($aboutMember ? 'The member you reviewed' : 'A page owner') . ' disputed a downvote you gave.';
     }
 
     /** @return 'confirmed'|'overruled'|'staff'|'unknown' */

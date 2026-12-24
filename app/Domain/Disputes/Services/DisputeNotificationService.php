@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Disputes\Services;
 
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
@@ -22,14 +23,16 @@ class DisputeNotificationService
      */
     public static function registerAsyncHandlers(): void
     {
-        // Poll-lifecycle notices to the disputed voter (a dispute party).
-        add_action('bcc_disputes_email_voter_opened', function (int $dispute_id, int $voter_id) {
-            self::emailVoterDisputeOpened($dispute_id, $voter_id);
-        }, 10, 2);
-
-        add_action('bcc_disputes_email_voter_result', function (int $dispute_id, int $voter_id, string $outcome) {
-            self::emailVoterResult($dispute_id, $voter_id, $outcome);
+        // Poll-lifecycle notices to the disputed voter (a dispute party). The
+        // job carries the page, so the words need no read. A job queued before
+        // it did has none, and reads as a page's.
+        add_action('bcc_disputes_email_voter_opened', function (int $dispute_id, int $voter_id, int $page_id = 0) {
+            self::emailVoterDisputeOpened($dispute_id, $voter_id, $page_id);
         }, 10, 3);
+
+        add_action('bcc_disputes_email_voter_result', function (int $dispute_id, int $voter_id, string $outcome, int $page_id = 0) {
+            self::emailVoterResult($dispute_id, $voter_id, $outcome, $page_id);
+        }, 10, 4);
 
         add_action(self::STAFF_WAITING_HOOK, function (int $dispute_id) {
             self::emailStaffWaiting($dispute_id);
@@ -221,7 +224,7 @@ class DisputeNotificationService
      * and the members' vote has opened. Courtesy-only path: fired once
      * from submit, no claim marker, no reconcile sweep. NO tallies.
      */
-    public static function emailVoterDisputeOpened(int $dispute_id, int $voter_id): void
+    public static function emailVoterDisputeOpened(int $dispute_id, int $voter_id, int $page_id): void
     {
         $user = get_userdata($voter_id);
         if (!$user || !$user->user_email) {
@@ -230,9 +233,10 @@ class DisputeNotificationService
 
         $subject = '[BCC] A downvote you gave is under dispute';
         $body    = sprintf(
-            "Hello %s,\n\nA page owner disputed a downvote you gave. Members will now vote on it, and BCC staff confirm the result. "
+            "Hello %s,\n\n%s Members will now vote on it, and BCC staff confirm the result. "
             . "You don't need to do anything. We'll let you know how it ends.\n\nDispute ID: #%d\n",
             PlainTextFields::forMail($user->display_name),
+            DisputeResultMail::whoDisputed(MemberSelfPageService::isSelfPage($page_id)),
             $dispute_id
         );
 
@@ -258,14 +262,14 @@ class DisputeNotificationService
      *         later: the job shows as failed, and only the owner's mail is
      *         found again by the sweep.
      */
-    public static function emailVoterResult(int $dispute_id, int $voter_id, string $outcome): void
+    public static function emailVoterResult(int $dispute_id, int $voter_id, string $outcome, int $page_id): void
     {
         $user = get_userdata($voter_id);
         if (!$user || !$user->user_email) {
             return;
         }
 
-        $mail = DisputeResultMail::forVoter($outcome, DisputeDecisionRepository::findForDispute($dispute_id));
+        $mail = DisputeResultMail::forVoter($outcome, DisputeDecisionRepository::findForDispute($dispute_id), MemberSelfPageService::isSelfPage($page_id));
         if ($mail === null) {
             return;
         }
@@ -408,9 +412,14 @@ class DisputeNotificationService
 
     public static function emailReporterResult(int $disputeId, int $reporterId, string $outcome): void
     {
-        // Read first: when the decision can't be read, nothing is claimed or
+        // Read first: when one of the two can't be read, nothing is claimed or
         // sent, and the job (or the sweep) runs again.
-        $mail = DisputeResultMail::forReporter($outcome, DisputeDecisionRepository::findForDispute($disputeId));
+        $dispute = DisputeRepository::getDisputeByIdOrFail($disputeId);
+        $mail    = DisputeResultMail::forReporter(
+            $outcome,
+            DisputeDecisionRepository::findForDispute($disputeId),
+            MemberSelfPageService::isSelfPage($dispute->page_id ?? 0)
+        );
 
         // Claim-before-send: flip resolved_notified_at from NULL → $ts
         // atomically BEFORE calling wp_mail. Two concurrent AS workers

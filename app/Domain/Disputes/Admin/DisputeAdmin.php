@@ -3,6 +3,9 @@
 namespace BCC\Trust\Disputes\Admin;
 
 use BCC\Trust\Core\Admin\AdminMenus;
+use BCC\Trust\Core\Repositories\UserMiniRepository;
+use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Support\PublicIdentity;
 
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
@@ -26,6 +29,35 @@ class DisputeAdmin
     public static function statusLabel(string $status): string
     {
         return self::STATUSES[$status]['label'] ?? ucfirst($status);
+    }
+
+    /**
+     * Staff only: the title of each dispute here that is about a review of a
+     * member. One read for the whole list, and none without such a dispute. A
+     * member who could not be read is left out.
+     *
+     * @param list<int> $pageIds
+     * @return array<int, string> page id => "Review of @handle"
+     */
+    public static function memberTitles(array $pageIds): array
+    {
+        $members = [];
+        foreach ($pageIds as $pageId) {
+            if (MemberSelfPageService::isSelfPage($pageId)) {
+                $members[$pageId] = MemberSelfPageService::ownerOfSelfPage($pageId);
+            }
+        }
+
+        $rows   = (new UserMiniRepository())->getRowsByIds(array_values($members));
+        $titles = [];
+        foreach ($members as $pageId => $member) {
+            if (isset($rows[$member])) {
+                /* translators: %s: a member's handle */
+                $titles[$pageId] = sprintf(__('Review of @%s', 'bcc-disputes'), PublicIdentity::handle($member, $rows[$member]['handle']));
+            }
+        }
+
+        return $titles;
     }
 
     /** The status in bold and in its colour, as safe HTML. */
@@ -171,7 +203,8 @@ class DisputeAdmin
 
         echo '<table class="widefat striped" style="border:none;">';
         self::detail_row(__('Vote ID', 'bcc-disputes'), '#' . (int) $dispute->vote_id);
-        self::detail_row(__('Page', 'bcc-disputes'), esc_html($dispute->page_title ?: '(no title)') . ' (#' . (int) $dispute->page_id . ')');
+        $title = $dispute->page_title ?: (self::memberTitles([$dispute->page_id])[$dispute->page_id] ?? '(no title)');
+        self::detail_row(__('Page', 'bcc-disputes'), esc_html($title) . ' (#' . (int) $dispute->page_id . ')');
         self::detail_row(__('Voter', 'bcc-disputes'), esc_html($dispute->voter_name ?: 'Unknown') . ' (#' . (int) $dispute->voter_id . ')');
 
         $vote_label = '—';

@@ -7,6 +7,7 @@ use BCC\Core\Log\Logger as CoreLogger;
 use BCC\Core\Permissions\Permissions;
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -22,6 +23,7 @@ use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeDecisionException;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Trust\Disputes\Services\DisputeRoomService;
+use BCC\Trust\Disputes\Services\DisputeSubjects;
 use BCC\Trust\Disputes\Services\DisputeVoteException;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
@@ -186,7 +188,7 @@ class DisputeController
             ['page_id' => (int) $page_id]
         );
         if (!$ownsPage) {
-            return $this->error('not_page_owner', 'Only the page owner can dispute votes.', 403);
+            return $this->error('not_page_owner', 'You can only dispute a downvote on your own page or your own profile.', 403);
         }
 
         // Can't dispute your own vote (shouldn't happen but guard it)
@@ -236,7 +238,7 @@ class DisputeController
         try {
             $notified = DisputeNotificationService::enqueueAsync(
                 'bcc_disputes_email_voter_opened',
-                [$dispute_id, $voter_id]
+                [$dispute_id, $voter_id, $page_id]
             );
         } catch (\Throwable $e) {
             CoreLogger::error('[bcc-disputes] voter_opened_enqueue_failed', [
@@ -577,7 +579,7 @@ class DisputeController
             'id'            => $d->id,
             'vote_id'       => $d->vote_id,
             'page_id'       => $d->page_id,
-            'page_title'    => $d->page_title ?? '',
+            'page_title'    => MemberSelfPageService::isSelfPage($d->page_id) ? DisputeSubjects::OWN_TITLE : ($d->page_title ?? ''),
             'voter_name'    => $names[$d->voter_id] ?? 'Unknown',
             'reporter_name' => $names[$d->reporter_id] ?? null,
             'reason'        => $d->reason,
@@ -885,7 +887,7 @@ class DisputeController
     {
         // Atomic limit check inside transaction returned this error
         if ($dbError === 'dispute_limit_reached') {
-            return $this->error('dispute_limit_reached', 'This page has reached its dispute limit. Please try again later.', 429);
+            return $this->error('dispute_limit_reached', 'This page or profile has reached its dispute limit. Please try again later.', 429);
         }
         if ($dbError === 'reporter_limit_reached') {
             return $this->error('reporter_limit_reached', 'You have too many active disputes. Please wait for existing disputes to resolve.', 429);

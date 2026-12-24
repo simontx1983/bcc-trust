@@ -50,34 +50,44 @@ final class DisputeResultMailTest extends TestCase
     {
         $row = self::decision($decision, $vote);
 
-        self::assertSame($reporter, DisputeResultMail::forReporter($decision, $row)['body']);
-        self::assertSame($voter, DisputeResultMail::forVoter($decision, $row)['body'] ?? null);
+        self::assertSame($reporter, DisputeResultMail::forReporter($decision, $row, false)['body']);
+        self::assertSame($voter, DisputeResultMail::forVoter($decision, $row, false)['body'] ?? null);
+    }
+
+    /** The same sentences about a review of a member, who has a profile and no page. */
+    #[DataProvider('results')]
+    public function testAReviewOfAMemberIsNotCalledAPage(string $decision, string $vote, string $reporter, string $voter): void
+    {
+        $row = self::decision($decision, $vote);
+
+        self::assertSame(str_replace('your page', 'your profile', $reporter), DisputeResultMail::forReporter($decision, $row, true)['body']);
+        self::assertSame(str_replace('A page owner', 'The member you reviewed', $voter), DisputeResultMail::forVoter($decision, $row, true)['body'] ?? null);
     }
 
     public function testThePointsAreNamedOnlyWhenTheyWereTaken(): void
     {
         $taken = self::decision('rejected', 'failed', '2026-12-10 10:00:00');
-        self::assertStringEndsWith(' ' . self::POINTS, DisputeResultMail::forReporter('rejected', $taken)['body']);
-        self::assertStringNotContainsString('points', DisputeResultMail::forVoter('rejected', $taken)['body'] ?? '');
+        self::assertStringEndsWith(' ' . self::POINTS, DisputeResultMail::forReporter('rejected', $taken, false)['body']);
+        self::assertStringNotContainsString('points', DisputeResultMail::forVoter('rejected', $taken, false)['body'] ?? '');
 
         // Chosen, but no score row changed.
         $chosen = self::decision('rejected', 'failed');
-        self::assertStringNotContainsString(self::POINTS, DisputeResultMail::forReporter('rejected', $chosen)['body']);
+        self::assertStringNotContainsString(self::POINTS, DisputeResultMail::forReporter('rejected', $chosen, false)['body']);
 
         // Accepted: that penalty is not the page owner's.
         $accepted = self::decision('accepted', 'passed', '2026-12-10 10:00:00');
-        self::assertStringNotContainsString(self::POINTS, DisputeResultMail::forReporter('accepted', $accepted)['body']);
+        self::assertStringNotContainsString(self::POINTS, DisputeResultMail::forReporter('accepted', $accepted, false)['body']);
     }
 
     public function testADownvoteThatWasAlreadyGone(): void
     {
         foreach (['accepted', 'rejected', 'timeout_no_quorum'] as $decision) {
             $row  = self::decision($decision, 'inconclusive', null, 'gone');
-            $mail = DisputeResultMail::forReporter($decision, $row);
+            $mail = DisputeResultMail::forReporter($decision, $row, false);
 
             self::assertSame('[BCC] Your dispute is closed, the downvote is already gone', $mail['subject']);
             self::assertSame("The member who gave the downvote took it back or changed it before BCC staff's decision was carried out. Nothing is left to decide, and you didn't lose any points.", $mail['body']);
-            self::assertNull(DisputeResultMail::forVoter($decision, $row));
+            self::assertNull(DisputeResultMail::forVoter($decision, $row, false));
         }
     }
 
@@ -94,8 +104,8 @@ final class DisputeResultMailTest extends TestCase
     #[DataProvider('withoutDecision')]
     public function testAnOldResultDoesNotSayWhoDecided(string $status, string $reporter, string $voter): void
     {
-        self::assertSame($reporter, DisputeResultMail::forReporter($status, null)['body']);
-        self::assertSame("A page owner disputed a downvote you gave. {$voter}", DisputeResultMail::forVoter($status, null)['body'] ?? null);
+        self::assertSame($reporter, DisputeResultMail::forReporter($status, null, false)['body']);
+        self::assertSame("A page owner disputed a downvote you gave. {$voter}", DisputeResultMail::forVoter($status, null, false)['body'] ?? null);
         self::assertSame($reporter, PushPayload::forDisputeOutcome(1, ['dispute_id' => 42, 'outcome' => $status])['body']);
     }
 

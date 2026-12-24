@@ -38,6 +38,9 @@ final class DisputeSubjects
     /** The title of a dispute about a review of a member. */
     public const MEMBER_TITLE = 'Review of this member';
 
+    /** The same, in the member's own list: only they can open such a dispute. */
+    public const OWN_TITLE = 'A review of you';
+
     /**
      * Of these pages, the ones the viewer may open. A fixed number of reads,
      * however many pages.
