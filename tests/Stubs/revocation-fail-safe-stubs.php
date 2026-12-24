@@ -84,8 +84,6 @@ namespace {
             /** The count over all communities fails. */
             public static bool $failWideCount = false;
             public static int $wideReads = 0;
-            /** @var list<int> communities deleted or unpublished; null: that can't be read */
-            public static ?array $goneGroups = [];
             /** @var list<int> members PeepSo refuses to remove */
             public static array $refusedLeaves = [];
             /** @var array<int, int> collection id => chain id, for the wallet rule */
@@ -145,6 +143,8 @@ namespace {
             public static array $identities = [];
             /** @var array<int, list<object>> groupId => ordered member rows {user_id, role} */
             public static array $members = [];
+            /** @var array<int, true>|null groups that are not published; null = the read fails */
+            public static ?array $notPublished = [];
             /** @var list<string> "groupId:userId" removals, in order */
             public static array $leaves = [];
             /** @var list<string> "groupId:userId" joins */
@@ -182,7 +182,7 @@ namespace {
                 self::$onWalletPageRead   = null;
                 self::$failWalletCount    = self::$failWideCount = false;
                 self::$wideReads          = 0;
-                self::$goneGroups         = self::$refusedLeaves = [];
+                self::$refusedLeaves      = [];
                 self::$collectionChains   = [];
                 self::$failCollectionRead = false;
                 self::$throwOnGroupList = false;
@@ -215,6 +215,7 @@ namespace {
                 self::$maxRequestsPerRead = 1;
                 self::$fetcherCalls = [];
                 self::$gateConfigs = self::$identities = self::$members = [];
+                self::$notPublished = [];
                 self::$leaves = self::$joins = self::$audit = [];
                 $GLOBALS['__bcc_sched'] = [];
             }
@@ -646,17 +647,22 @@ namespace BCC\Core\Repositories {
             }
 
             /**
+             * The join gate's status read: published groups only, null when
+             * it cannot be read.
+             *
              * @param list<int> $groupIds
              * @return array<int, array{id: int, slug: string, title: string}>|null
              */
             public static function findPublishedIdentitiesOrUnknown(array $groupIds): ?array
             {
-                if (\BccRevokeWorld::$goneGroups === null) {
+                if (\BccRevokeWorld::$notPublished === null) {
                     return null;
                 }
                 $out = [];
-                foreach (array_diff($groupIds, \BccRevokeWorld::$goneGroups) as $gid) {
-                    $out[$gid] = ['id' => $gid, 'slug' => 'g' . $gid, 'title' => 'G'];
+                foreach ($groupIds as $gid) {
+                    if (!isset(\BccRevokeWorld::$notPublished[$gid])) {
+                        $out[$gid] = ['id' => $gid, 'slug' => "group-{$gid}", 'title' => "Group {$gid}"];
+                    }
                 }
 
                 return $out;

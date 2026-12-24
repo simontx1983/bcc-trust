@@ -18,7 +18,8 @@ use ReflectionClass;
  * for up to HOT_CACHE_TTL.
  *
  * Scores and votes still never invalidate this cache (the audit-confirmed
- * F-277 decision); only these three identity/privacy events do.
+ * F-277 decision); only these identity/privacy events do, and a community
+ * that is published or taken offline.
  *
  * The events are wired through FeedRankingService::registerIdentityHooks(),
  * run here against a recording add_action(), and fired.
@@ -123,6 +124,38 @@ final class HotFeedIdentityInvalidationTest extends TestCase
         self::assertSame([[$why, 70]], $GLOBALS['__bcc_forgot']);
         foreach ($ids as $id) {
             self::assertArrayNotHasKey($id, \BccHotFeedCacheStore::$store);
+        }
+    }
+
+    /** @return iterable<string, array{0: string, 1: string, 2: string, 3: bool}> new status, old status, post type, dropped */
+    public static function statusMoves(): iterable
+    {
+        // `unpublish` is the status PeepSo's bulk action writes, `private` an archived Hall's.
+        foreach (['unpublish', 'trash', 'private', 'draft'] as $status) {
+            yield "a community goes from publish to {$status}" => [$status, 'publish', 'peepso-group', true];
+            yield "a community goes from {$status} to publish" => ['publish', $status, 'peepso-group', true];
+        }
+        yield 'an edit of a published community'    => ['publish', 'publish', 'peepso-group', false];
+        yield 'an offline community is trashed'     => ['trash', 'unpublish', 'peepso-group', false];
+        yield 'a post is published'                 => ['publish', 'draft', 'peepso-post', false];
+        yield 'a validator page is taken offline'   => ['draft', 'publish', 'peepso-page', false];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('statusMoves')]
+    public function testACommunityTakenOfflineOrBroughtBackDropsThePages(string $new, string $old, string $type, bool $dropped): void
+    {
+        $ids = self::seedPages();
+        self::wire();
+        $post = new \WP_Post();
+        $post->ID = 5001;
+        $post->post_type = $type;
+        $post->post_status = $new;
+
+        self::fire('transition_post_status', $new, $old, $post);
+
+        self::assertSame($dropped ? [['community_status_changed', 0]] : [], $GLOBALS['__bcc_forgot']);
+        foreach ($ids as $id) {
+            self::assertSame(!$dropped, isset(\BccHotFeedCacheStore::$store[$id]));
         }
     }
 
