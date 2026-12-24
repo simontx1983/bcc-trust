@@ -25,6 +25,7 @@ final class DisputeDecisionException extends \RuntimeException
     public const DOWNVOTE_CHANGED     = 'downvote_changed';
     public const CLEAR_RESULT         = 'clear_result';
     public const PENALTY_NOT_POSSIBLE = 'penalty_not_possible';
+    public const REVIEW_HIDDEN        = 'review_hidden';
     public const UNAVAILABLE          = 'unavailable';
 
     private const MESSAGES = [
@@ -36,6 +37,7 @@ final class DisputeDecisionException extends \RuntimeException
         self::DOWNVOTE_CHANGED     => 'The downvote changed since you opened this case. Look at it again, then decide.',
         self::CLEAR_RESULT         => 'The members\' vote had a clear result, so "No decision" is not possible.',
         self::PENALTY_NOT_POSSIBLE => 'There is no penalty with "No decision".',
+        self::REVIEW_HIDDEN        => "This review is hidden now. Its downvote doesn't count, so nobody gets a penalty.",
         self::UNAVAILABLE          => 'Something needed for this decision could not be checked, so nothing was stored. Please try again.',
     ];
 

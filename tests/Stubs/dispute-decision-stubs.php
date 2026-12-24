@@ -33,6 +33,8 @@ class TestableDisputeDecisionService extends DisputeDecisionService
     public ?DisputeDecisionDTO $stored = null;
     public ?object $downvote = null;
     public bool $downvoteReadFails = false;
+    public bool $hidden = false;
+    public bool $hiddenReadFails = false;
     /** False = another decision was written in between (the unique key). */
     public bool $insertWins = true;
 
@@ -68,6 +70,14 @@ class TestableDisputeDecisionService extends DisputeDecisionService
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
         }
         return $this->downvote;
+    }
+
+    protected function isReviewHidden(int $voteId): bool
+    {
+        if ($this->hiddenReadFails) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
+        return $this->hidden;
     }
 
     protected function insertDecision(array $row): int

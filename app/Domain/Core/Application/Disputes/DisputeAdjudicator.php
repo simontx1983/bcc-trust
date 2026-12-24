@@ -86,6 +86,16 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
     }
 
     /**
+     * Staff may have hidden the review since they decided. Its downvote then
+     * doesn't count, and nobody gets a penalty for it. A read that did not
+     * run throws: nothing is carried out, and the sweep tries again.
+     */
+    private function penaltyApplies(DisputeDecisionDTO $decision, int $voteId): bool
+    {
+        return $decision->apply_penalty && !$this->voteRepository->isReviewHidden($voteId);
+    }
+
+    /**
      * Accept a dispute against a vote.
      *
      * Row-scoped: only the specific $voteId row is removed. Other
@@ -133,6 +143,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                     DisputeDecisionRepository::recordDownvoteResult($decision->id, DisputeDecisionDTO::DOWNVOTE_GONE);
                     return ['claim_acquired' => true, 'removed' => null];
                 }
+                $penalised = $this->penaltyApplies($decision, $voteId);
 
                 // unique_voters is a per-page counter. Only decrement it when
                 // the row we're removing is this voter's LAST active vote on
@@ -167,7 +178,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                 // commit — the vote was gone but a transient DB error
                 // could swallow the penalty, leaving the voter
                 // unpunished.
-                if ($decision->apply_penalty) {
+                if ($penalised) {
                     $this->userInfoRepository->incrementFraudScore($voterId, 5, 'accepted_dispute');
                     DisputeDecisionRepository::markPenaltyApplied($decision->id);
                 }
@@ -278,7 +289,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                     $gone ? DisputeDecisionDTO::DOWNVOTE_GONE : DisputeDecisionDTO::DOWNVOTE_KEPT
                 );
 
-                $penalised = $decision->apply_penalty && !$gone;
+                $penalised = !$gone && $this->penaltyApplies($decision, $voteId);
                 if ($penalised) {
                     // Reputation penalty (-5 points) on the reporter's
                     // self-page (Architecture A). ensureSelfPage is idempotent

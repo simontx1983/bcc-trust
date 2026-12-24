@@ -234,7 +234,7 @@ final class DisputeDecisionServiceTest extends TestCase
     public function testADownvoteThatChangedSinceItWasShownRefusesAndShowsTheNewOne(): void
     {
         $this->vote('passed');
-        $shown = DisputedDownvote::mark($this->service->downvote);
+        $shown = DisputedDownvote::mark($this->service->downvote, $this->service->hidden);
         $this->service->downvote = self::downvote('Now with another text');
 
         $refusal = $this->assertRefused(
@@ -248,10 +248,72 @@ final class DisputeDecisionServiceTest extends TestCase
         self::assertCount(1, $this->service->inserted);
     }
 
+    // ── a review staff have hidden ───────────────────────────────────
+
+    /** @return array<string, array{string, string}> vote, a decision that confirms it */
+    public static function confirmed(): array
+    {
+        return ['remove' => ['passed', 'accepted'], 'keep' => ['failed', 'rejected']];
+    }
+
+    #[DataProvider('confirmed')]
+    public function testWhileTheReviewIsHiddenTheRuleGivesNoPenalty(string $vote, string $decision): void
+    {
+        $this->vote($vote);
+        $this->service->hidden = true;
+
+        $this->decide($decision);
+        self::assertFalse($this->service->inserted[0]['apply_penalty']);
+        self::assertTrue($this->service->inserted[0]['vote_active'], 'hidden is not gone');
+
+        $this->decide($decision, '', false);
+        self::assertFalse($this->service->inserted[1]['apply_penalty']);
+
+        // Shown again before staff decide: the rule is back.
+        $this->service->hidden = false;
+        $this->decide($decision);
+        self::assertTrue($this->service->inserted[2]['apply_penalty']);
+    }
+
+    #[DataProvider('confirmed')]
+    public function testWhileTheReviewIsHiddenAPenaltyCannotBeGiven(string $vote, string $decision): void
+    {
+        $this->vote($vote);
+        $this->service->hidden = true;
+
+        $refusal = $this->assertRefused(DisputeDecisionException::REVIEW_HIDDEN, fn () => $this->decide($decision, 'Clear abuse.', true));
+        self::assertSame("This review is hidden now. Its downvote doesn't count, so nobody gets a penalty.", $refusal->getMessage());
+
+        $this->service->hidden = false;
+        $this->decide($decision, 'Clear abuse.', true);
+        self::assertTrue($this->service->inserted[0]['apply_penalty']);
+    }
+
+    /** Staff opened the page before the change: they look at it again first. */
+    public function testAReviewHiddenOrShownAgainSinceTheCaseWasOpenedIsLookedAtAgain(): void
+    {
+        $this->vote('passed');
+        foreach ([true, false] as $i => $hidden) {
+            $this->service->hidden = !$hidden;
+            $shown                 = $this->service->caseFor(self::DISPUTE, self::STAFF);
+            self::assertSame(!$hidden, $shown['review_hidden']);
+            $this->service->hidden = $hidden;
+
+            $refusal = $this->assertRefused(
+                DisputeDecisionException::DOWNVOTE_CHANGED,
+                fn () => $this->service->decide(self::DISPUTE, self::STAFF, 'accepted', '', null, $shown['downvote_mark'])
+            );
+            self::assertSame($hidden, $refusal->data['downvote']['hidden']);
+
+            $this->service->decide(self::DISPUTE, self::STAFF, 'accepted', '', null, $refusal->data['downvote_mark']);
+            self::assertSame(!$hidden, $this->service->inserted[$i]['apply_penalty']);
+        }
+    }
+
     public function testADownvoteThatIsGoneCanStillBeDecided(): void
     {
         $this->vote('passed');
-        $shown = DisputedDownvote::mark($this->service->downvote);
+        $shown = DisputedDownvote::mark($this->service->downvote, $this->service->hidden);
         $this->service->downvote = null;
 
         $this->assertRefused(
@@ -269,6 +331,7 @@ final class DisputeDecisionServiceTest extends TestCase
         return [
             'the poll'        => [static function (self $t): void { $t->polls->latestReadFails = true; }],
             'the downvote'    => [static function (self $t): void { $t->service->downvoteReadFails = true; }],
+            'whether the review is hidden' => [static function (self $t): void { $t->service->hiddenReadFails = true; }],
             'a conflict check' => [static function (self $t): void { $t->conflicts->teamFails = true; }],
             'the poll result' => [static function (self $t): void {
                 foreach ($t->polls->rows as $row) {
@@ -311,7 +374,7 @@ final class DisputeDecisionServiceTest extends TestCase
 
         self::assertSame(12, $case['vote']['counted_voters'] ?? null);
         self::assertFalse($case['own_case']);
-        self::assertSame(DisputedDownvote::mark($this->service->downvote), $case['downvote_mark']);
+        self::assertSame(DisputedDownvote::mark($this->service->downvote, $this->service->hidden), $case['downvote_mark']);
         self::assertNull($case['decision']);
     }
 
@@ -361,7 +424,7 @@ final class DisputeDecisionServiceTest extends TestCase
             $decision,
             $reason,
             $penalty,
-            DisputedDownvote::mark($this->service->downvote)
+            DisputedDownvote::mark($this->service->downvote, $this->service->hidden)
         );
     }
 

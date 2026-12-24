@@ -85,6 +85,44 @@ final class DisputeDecisionPanelTest extends TestCase
         self::assertStringContainsString('Gone. The member took it back or changed it.', $page);
     }
 
+    /** The sentence takes the place of what the penalty is, and only the decision is left to choose. */
+    public function testWhileTheReviewIsHiddenThePenaltyCannotBeChosen(): void
+    {
+        $sentence                = 'This review is hidden now. Its downvote doesn&#039;t count, so nobody gets a penalty.';
+        $locked                  = '<fieldset style="margin:12px 0;" disabled><legend><strong>Penalty</strong>';
+        $this->service->downvote = self::downvote();
+        $this->service->hidden   = true;
+
+        $page = $this->page('awaiting_staff');
+        self::assertSame(1, substr_count($page, $sentence));
+        self::assertStringContainsString($locked, $page);
+        self::assertStringContainsString('value="none" checked', $page);
+        self::assertSame(1, substr_count($page, ' checked'));
+        self::assertStringNotContainsString('more on their fraud score', $page);
+        foreach (['accepted', 'rejected'] as $decision) {
+            self::assertStringContainsString('name="decision" value="' . $decision . '" required', $page);
+        }
+        self::assertSame(1, substr_count($page, ' disabled'), 'removing and keeping stay possible');
+
+        $this->service->hidden = false;
+        $page = $this->page('awaiting_staff');
+        self::assertStringNotContainsString($sentence, $page);
+        self::assertStringNotContainsString(' disabled', $page);
+        self::assertStringContainsString('value="default" checked', $page);
+        self::assertStringContainsString('more on their fraud score', $page);
+    }
+
+    public function testAHiddenReviewThatCouldNotBeCheckedShowsNoForm(): void
+    {
+        $this->service->downvote        = self::downvote();
+        $this->service->hiddenReadFails = true;
+
+        $page = $this->page('awaiting_staff');
+
+        self::assertStringContainsString('This case could not be read. Reload the page to try again.', $page);
+        self::assertStringNotContainsString('Your decision', $page);
+    }
+
     /** A page's owner or the reviewed member: both sentences fit either. */
     public function testTheFormNamesTheMemberWhoOpenedTheDispute(): void
     {

@@ -35,6 +35,9 @@ if (!defined('ABSPATH')) {
  *
  * A check that could not run refuses the decision.
  *
+ * While staff have hidden the review, its downvote doesn't count, so nobody
+ * gets a penalty. Removing or keeping it works as always.
+ *
  * @phpstan-import-type VoteRow from VoteRepository
  * @phpstan-type VoteFacts array{
  *     outcome: string,
@@ -49,6 +52,7 @@ if (!defined('ABSPATH')) {
  *     decision: DisputeDecisionDTO|null,
  *     vote: VoteFacts|null,
  *     downvote: VoteRow|null,
+ *     review_hidden: bool,
  *     downvote_mark: string,
  *     own_case: bool|null
  * }
@@ -85,6 +89,7 @@ class DisputeDecisionService
         return $this->guarded($disputeId, function () use ($disputeId, $staffId): array {
             $dispute  = $this->lockedDispute($disputeId);
             $downvote = $this->currentDownvote($dispute->vote_id);
+            $hidden   = $downvote !== null && $this->isReviewHidden($dispute->vote_id);
 
             try {
                 $ownCase = $this->conflicts->isPartOfCase($dispute, $staffId);
@@ -107,7 +112,8 @@ class DisputeDecisionService
                 'decision'      => $decision,
                 'vote'          => $vote,
                 'downvote'      => $downvote,
-                'downvote_mark' => DisputedDownvote::mark($downvote),
+                'review_hidden' => $hidden,
+                'downvote_mark' => DisputedDownvote::mark($downvote, $hidden),
                 'own_case'      => $ownCase,
             ];
         });
@@ -117,7 +123,8 @@ class DisputeDecisionService
      * Store the decision, once. The first one wins and is final.
      *
      * @param string    $decision     One of DisputeStatus::STAFF_DECISIONS.
-     * @param bool|null $applyPenalty null = the rule: only when staff confirm a clear vote.
+     * @param bool|null $applyPenalty null = the rule: only when staff confirm a clear vote,
+     *                                and never while the review is hidden.
      * @param string    $downvoteMark DisputedDownvote::mark() of what the staff member was shown.
      * @return int the decision's id
      * @throws DisputeDecisionException
@@ -187,18 +194,23 @@ class DisputeDecisionService
         }
 
         $downvote = $this->currentDownvote($dispute->vote_id);
-        $mark     = DisputedDownvote::mark($downvote);
+        $hidden   = $downvote !== null && $this->isReviewHidden($dispute->vote_id);
+        $mark     = DisputedDownvote::mark($downvote, $hidden);
         if (!hash_equals($mark, $downvoteMark)) {
             throw new DisputeDecisionException(DisputeDecisionException::DOWNVOTE_CHANGED, null, [
                 'downvote_mark' => $mark,
                 'downvote'      => $downvote === null ? null : [
                     'reason'      => $downvote->reason ?? '',
                     'explanation' => $downvote->explanation ?? '',
+                    'hidden'      => $hidden,
                 ],
             ]);
         }
+        if ($hidden && $applyPenalty === true) {
+            throw new DisputeDecisionException(DisputeDecisionException::REVIEW_HIDDEN);
+        }
 
-        $penalty = $applyPenalty ?? $confirms;
+        $penalty = $applyPenalty ?? ($confirms && !$hidden);
         $id      = $this->insertDecision([
             'dispute_id'     => $disputeId,
             'decided_by'     => $staffId,
@@ -335,6 +347,11 @@ class DisputeDecisionService
     protected function currentDownvote(int $voteId): ?object
     {
         return DisputedDownvote::lock($this->votes, $voteId);
+    }
+
+    protected function isReviewHidden(int $voteId): bool
+    {
+        return $this->votes->isReviewHidden($voteId);
     }
 
     /**
