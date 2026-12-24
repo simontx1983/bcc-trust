@@ -774,6 +774,8 @@ final class UsersEndpoint
             'order'   => 'DESC',
             'fields'  => 'ID',
             'count_total' => true,
+            // Rows and total by the current settings (see ProfileAccess::filterVisible()).
+            'cache_results' => false,
         ];
         if ($typeRestrictedIds !== null) {
             $args['include'] = $typeRestrictedIds;
