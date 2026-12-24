@@ -159,6 +159,27 @@ final class DeletedMemberMentionTest extends TestCase
         self::assertSame([self::ALICE], array_column($shown['mentions'], 'user_id'));
     }
 
+    /** "Hide my real name" cannot be read: every mention on the page shows the handle. */
+    public function testAFailedPrivacyReadShowsNoRealName(): void
+    {
+        MentionWorld::account(8, 'bob', 'Bob Jones', ['bcc_privacy_real_name_hidden' => '1']);
+        $names = static fn (): array => array_map(
+            static fn (array $shown): array => array_column($shown['mentions'], 'display_name'),
+            (new MentionOverlayService())->forTexts([self::token(self::ALICE) . self::token(8), self::token(self::ALICE)])
+        );
+
+        UserMetaRepository::$unreadable = [self::ALICE => true, 8 => true];
+        self::assertSame([['@alice', '@bob'], ['@alice']], $names());
+
+        // Only the page's read failed: a member's own read then decides, and
+        // the one it cannot read stays hidden.
+        UserMetaRepository::$unreadable = [8 => true];
+        self::assertSame([['Alice Smith', '@bob'], ['Alice Smith']], $names());
+
+        UserMetaRepository::$unreadable = [];
+        self::assertSame([['Alice Smith', '@bob'], ['Alice Smith']], $names());
+    }
+
     // ── what it costs ──────────────────────────────────────────────────
 
     public function testAPageOfTextsIsOneLookupHoweverOftenAPersonIsNamed(): void
