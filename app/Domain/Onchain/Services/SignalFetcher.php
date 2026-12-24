@@ -13,16 +13,28 @@ use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 
 /**
  * Fetches raw on-chain signals from Etherscan (Ethereum) and Solana public RPC.
+ * No other chain is read here.
  *
  * Required constants (define in wp-config.php):
  *   BCC_ETHERSCAN_API_KEY  — https://etherscan.io/myapikey (free)
+ *
+ * Without the key no Ethereum call is made and Ethereum signals stay empty;
+ * everything else works. A missing key, no answer and a refusal each leave a
+ * warning, once per process, that names neither the key nor a wallet.
  *
  * Solana uses the public mainnet RPC — no key required for basic queries.
  */
 class SignalFetcher
 {
-    const ETHERSCAN_BASE = 'https://api.etherscan.io/api';
+    /** Etherscan's V2 address. Every request must name its chain. */
+    const ETHERSCAN_BASE = 'https://api.etherscan.io/v2/api';
     const HTTP_TIMEOUT   = 10;
+
+    /** Ethereum Mainnet, in Etherscan's `chainid` parameter. */
+    private const ETHERSCAN_CHAIN_ID = 1;
+
+    /** Chains this class has a reader for. */
+    private const READ_CHAINS = ['ethereum', 'solana'];
 
     /** Signatures per getSignaturesForAddress page (the RPC's maximum). */
     private const SOLANA_SIGNATURE_PAGE = 1000;
@@ -33,6 +45,9 @@ class SignalFetcher
      * here has its age reported as a flagged LOWER BOUND.
      */
     private const SOLANA_SIGNATURE_MAX_PAGES = 5;
+
+    /** @var array<string, true> Etherscan problems already logged this process */
+    private static array $etherscanProblemsLogged = [];
 
     /**
      * Resolve Solana RPC URL. Uses BCC_SOLANA_RPC_URL constant if defined,
@@ -51,7 +66,6 @@ class SignalFetcher
         return match ($chain) {
             'ethereum' => (bool) preg_match('/^0x[a-fA-F0-9]{40}$/', $address),
             'solana'   => (bool) preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $address),
-            'cosmos'   => (bool) preg_match('/^[a-z]{1,20}1[a-z0-9]{38,58}$/', $address),
             default    => false,
         };
     }
@@ -67,12 +81,18 @@ class SignalFetcher
      * and should stay available during outages.
      *
      * @param bool $force  Delete transient cache and force a fresh API call.
-     * @return array<string, mixed>|null  Associative array of signal data, or null on API error.
+     * @return array<string, mixed>|null  Associative array of signal data, or null
+     *                                    on API error or for a chain that isn't read.
      */
     public static function fetch(string $address, string $chain, bool $force = false): ?array
     {
+        // Callers pass every linked wallet, whatever its chain.
+        if (!in_array($chain, self::READ_CHAINS, true)) {
+            return null;
+        }
+
         if (!self::validate_address($address, $chain)) {
-            \BCC\Core\Log\Logger::error('[Onchain] Invalid ' . $chain . ' address format: ' . $address);
+            \BCC\Core\Log\Logger::error('[Onchain] Invalid ' . $chain . ' address format');
             return null;
         }
 
@@ -90,7 +110,6 @@ class SignalFetcher
         $result = match ($chain) {
             'ethereum' => self::fetchEthereum($address),
             'solana'   => self::fetchSolana($address),
-            default    => null,
         };
 
         if ( $result !== null ) {
@@ -193,11 +212,12 @@ class SignalFetcher
         $api_key = defined('BCC_ETHERSCAN_API_KEY') ? BCC_ETHERSCAN_API_KEY : '';
 
         if (!$api_key) {
-            \BCC\Core\Log\Logger::error('[Onchain] BCC_ETHERSCAN_API_KEY not defined in wp-config.php');
+            self::logEtherscanProblemOnce('BCC_ETHERSCAN_API_KEY is not set, so Ethereum signals are not read');
             return null;
         }
 
         $all_txs = self::etherscanRequest([
+            'chainid'    => self::ETHERSCAN_CHAIN_ID,
             'module'     => 'account',
             'action'     => 'txlist',
             'address'    => $address,
@@ -356,9 +376,16 @@ class SignalFetcher
     private static function etherscanRequest(array $params): ?array
     {
         $raw = self::etherscanRequestRaw($params);
-        if ($raw !== null && isset($raw->status) && $raw->status === '1' && isset($raw->result) && is_array($raw->result)) {
+        if ($raw === null) {
+            return null;
+        }
+
+        $status = $raw->status ?? null;
+        $result = $raw->result ?? null;
+
+        if ($status === '1' && is_array($result)) {
             /** @var list<\stdClass> */
-            return $raw->result;
+            return $result;
         }
 
         // F-42: an address with NO transactions is a valid, empty answer —
@@ -368,22 +395,52 @@ class SignalFetcher
         // cycle, spending the API budget on the one answer that never
         // changes until the wallet is used. Every OTHER status "0"
         // (NOTOK: rate limit, bad key, bad address) is still a failure.
-        if ($raw !== null
-            && isset($raw->status, $raw->message)
-            && $raw->status === '0'
+        if ($status === '0'
+            && $result === []
+            && isset($raw->message)
             && is_string($raw->message)
             && preg_match('/^No (transactions|records) found$/i', trim($raw->message)) === 1
-            && isset($raw->result)
-            && $raw->result === []
         ) {
             return [];
         }
 
+        self::logEtherscanProblemOnce($status === '0'
+            ? 'Etherscan refused (' . self::refusalReason($result) . ')'
+            : 'Etherscan gave no answer (unreadable)');
+
         return null;
     }
 
+    /**
+     * Our own words for why Etherscan refused. Its text is never logged: it
+     * can repeat what was sent.
+     */
+    private static function refusalReason(mixed $result): string
+    {
+        $text = is_string($result) ? $result : '';
+
+        // The limit first: that text mentions the API key too.
+        return match (true) {
+            preg_match('/limit reached|rate limit/i', $text) === 1       => 'limit reached',
+            preg_match('/api ?key/i', $text) === 1                       => 'key not accepted',
+            stripos($text, 'deprecated') !== false                       => 'old address',
+            stripos($text, 'not supported for this chain') !== false     => 'chain not in the plan',
+            default                                                      => 'other reason',
+        };
+    }
+
+    /** One warning per problem and process: a refresh asks for many wallets. */
+    private static function logEtherscanProblemOnce(string $problem): void
+    {
+        if (isset(self::$etherscanProblemsLogged[$problem])) {
+            return;
+        }
+        self::$etherscanProblemsLogged[$problem] = true;
+        \BCC\Core\Log\Logger::warning('[Onchain] ' . $problem);
+    }
+
     /** @param array<string, mixed> $params */
-    private static function etherscanRequestRaw(array $params): ?object
+    private static function etherscanRequestRaw(array $params): ?\stdClass
     {
         $url      = add_query_arg($params, self::ETHERSCAN_BASE);
 
@@ -398,15 +455,15 @@ class SignalFetcher
         ]);
 
         if (is_wp_error($response)) {
-            \BCC\Core\Log\Logger::error('[Onchain] Etherscan request failed: ' . preg_replace('/apikey=[^&]+/', 'apikey=***', $response->get_error_message()));
+            // The code only: the message can hold the requested address.
+            self::logEtherscanProblemOnce('Etherscan gave no answer (' . $response->get_error_code() . ')');
             return null;
         }
 
-        $body = wp_remote_retrieve_body($response);
-        $json = json_decode($body);
+        $json = json_decode(wp_remote_retrieve_body($response));
 
-        if (json_last_error() !== JSON_ERROR_NONE) {
-            \BCC\Core\Log\Logger::error('[Onchain] Etherscan JSON decode error');
+        if (!$json instanceof \stdClass) {
+            self::logEtherscanProblemOnce('Etherscan gave no answer (unreadable)');
             return null;
         }
 
