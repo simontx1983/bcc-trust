@@ -490,7 +490,8 @@ final class FeedRankingService
      * visibility that changed (MyProfilePrefsEndpoint), and a suspension or
      * unsuspension (UserInfoRepository::notifySuspensionChanged, after the
      * commit), an account kept off public surfaces, and a community that
-     * enters or leaves `publish` ($userId is 0: no one member's change).
+     * enters or leaves `publish` or is deleted while published ($userId is
+     * 0: no one member's change).
      * Here, not inline in Plugin, so a test can register them and fire them.
      *
      * @param callable(string $why, int $userId): void $forget
@@ -530,6 +531,14 @@ final class FeedRankingService
                 $forget('community_status_changed', 0);
             }
         }, 30, 3);
+        // A published community deleted outright has no status change. On
+        // `after_delete_post` the row and its meta are gone, so a rebuild
+        // finds the community missing, which counts as not published.
+        add_action('after_delete_post', static function ($postId, $post) use ($forget): void {
+            if ($post instanceof \WP_Post && $post->post_type === 'peepso-group' && $post->post_status === 'publish') {
+                $forget('community_deleted', 0);
+            }
+        }, 30, 2);
     }
 
     /**

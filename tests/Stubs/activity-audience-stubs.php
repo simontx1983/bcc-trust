@@ -28,6 +28,9 @@
  *
  * Fixture ($GLOBALS['__bcc_aud']):
  *   hidden => list<int>   act ids the predicate refuses when enforcing
+ *   comments => list<int> act ids a top-level-only read leaves out
+ *   missing => list<int>  act ids with no row at all
+ *   post   => int         the backing post id of every row (default: the act id)
  *   calls  => list<array> every read, in order, with its arguments
  *
  * @package BCC\Trust\Tests
@@ -68,7 +71,9 @@ namespace BCC\Core\Repositories {
                 ?array $allowedModuleIds = null,
                 ?array $viewerFriendIds = null,
                 bool $enforcePostVisibility = false,
-                int $viewerId = 0
+                int $viewerId = 0,
+                bool $throwOnReadFailure = false,
+                ?bool $topLevelOnly = null
             ): ?object {
                 $GLOBALS['__bcc_aud']['calls'][] = [
                     'act_id'  => $actId,
@@ -77,6 +82,13 @@ namespace BCC\Core\Repositories {
                     'friends' => $viewerFriendIds,
                     'modules' => $allowedModuleIds,
                 ];
+
+                $fixture = $GLOBALS['__bcc_aud'];
+                if (in_array($actId, $fixture['missing'] ?? [], true)
+                    || ($topLevelOnly === true && in_array($actId, $fixture['comments'] ?? [], true))
+                ) {
+                    return null;
+                }
 
                 if ($enforcePostVisibility
                     && in_array($actId, \bcc_aud_fixture()['hidden'], true)
@@ -88,7 +100,7 @@ namespace BCC\Core\Repositories {
                     'act_id'          => $actId,
                     'act_module_id'   => '1',
                     'act_status'      => 'publish',
-                    'act_external_id' => $actId,
+                    'act_external_id' => $fixture['post'] ?? $actId,
                 ];
             }
         }

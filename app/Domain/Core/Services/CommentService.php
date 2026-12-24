@@ -363,6 +363,13 @@ final class CommentService
             ? []
             : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor);
 
+        // The texts with their mentions (§3.3.12), one lookup for the page.
+        $textMap = [];
+        foreach ($rows as $row) {
+            $textMap[(int) $row->act_id] = (string) $row->body;
+        }
+        $textMap = $textMap === [] ? [] : $this->mentionOverlay->forTexts($textMap);
+
         $items   = [];
         $lastRow = null;
         foreach ($rows as $row) {
@@ -375,7 +382,7 @@ final class CommentService
                 'viewer_has_stoked' => $viewerStoked[$cid] ?? false,
             ];
             $media = $mediaMap[(int) $row->comment_post_id] ?? null;
-            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null);
+            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null);
             $lastRow = $row;
         }
 
@@ -862,15 +869,19 @@ final class CommentService
      *               frontend treats it as 0. `parent_id` rides the row
      *               (`parent_act_id` via the repo's parent join) and is
      *               always emitted (null for a top-level comment).
+     * @param array{text: string, mentions: list<array<string, mixed>>}|null $shown
+     *               The text with its mentions, batched by the list
+     *               ({@see MentionOverlayService::forTexts()}). Null → looked
+     *               up here, for the one comment of the echo.
      * @return array<string, mixed>
      */
-    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null): array
+    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null): array
     {
         $authorId = (int) $row->author_id;
         // Never the login (#517); "Hide my real name" honoured (F-28).
         $authorHandle = $canonicalHandle ?? \BCC\Trust\Core\Support\PublicIdentity::handle($authorId, get_user_meta($authorId, 'bcc_handle', true));
         $displayName  = \BCC\Trust\Core\Support\PublicIdentity::visibleName($authorId, $row->author_display_name, $row->author_login ?? '', $authorHandle, $viewerId);
-        $body         = (string) $row->body;
+        $shown      ??= $this->mentionOverlay->forText((string) $row->body);
 
         $author = [
             'id'           => $authorId,
@@ -909,10 +920,10 @@ final class CommentService
             'comment_id'  => 'comment_' . (int) $row->act_id,
             'feed_id'     => $parentFeedId,
             'author'      => $author,
-            'body'        => $body,
-            // §3.3.12 — overlay extracted from raw body. Always present
-            // (`[]` when no tokens) for shape stability.
-            'mentions'    => $this->mentionOverlay->buildOverlay($body),
+            // §3.3.12 — the text with its overlay. `mentions` is always
+            // present (`[]` when there are none) for shape stability.
+            'body'        => $shown['text'],
+            'mentions'    => $shown['mentions'],
             'posted_at'   => self::toIso8601((string) $row->posted_at),
             'permissions' => [
                 // Author can always delete own; cross-author + admin
