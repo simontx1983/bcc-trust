@@ -29,6 +29,7 @@ use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FeedUnavailable;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -121,7 +122,12 @@ final class GroupsDetailEndpoint
         }
 
         $viewerId = get_current_user_id();
-        $payload  = Plugin::instance()->groupsService()->getGroup($viewerId, $slug);
+        try {
+            $payload = Plugin::instance()->groupsService()->getGroup($viewerId, $slug);
+        } catch (RepositoryReadFailure) {
+            // The same for every slug: nothing had been found yet.
+            return FeedUnavailable::response('This community is temporarily unavailable. Please try again.');
+        }
 
         if ($payload === null) {
             // Per §S defense-in-depth: secret-non-member returns 404 too,

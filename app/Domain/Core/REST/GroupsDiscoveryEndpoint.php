@@ -47,6 +47,7 @@ use BCC\Trust\Core\Repositories\GroupCoverUrlRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\TrustGateMinRepository;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\HallCardFacts;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\GroupType;
@@ -111,25 +112,33 @@ final class GroupsDiscoveryEndpoint
      * An anonymous viewer asking for `mine` gets none: an empty result, not
      * a 401, so the page can render its empty state with a sign-in hint.
      *
-     * @return list<int>
+     * @return list<int>|null null when they could not be read
      */
-    public static function candidateGroupIds(int $viewerId, bool $mineOnly, string $query): array
+    public static function candidateGroupIds(int $viewerId, bool $mineOnly, string $query): ?array
     {
-        $browsable = PeepSoGroupRepository::listBrowsableGroupIds(self::CANDIDATE_LIMIT, $query);
-        if (!$mineOnly) {
+        $browsable = PeepSoGroupRepository::listBrowsableGroupIdsOrUnknown(self::CANDIDATE_LIMIT, $query);
+        if ($browsable === null || !$mineOnly) {
             return $browsable;
         }
         if ($viewerId <= 0 || $browsable === []) {
             return [];
         }
 
-        $memberIds = PeepSoGroupRepository::getUserMemberGroupIds($viewerId, self::CANDIDATE_LIMIT);
+        $memberIds = PeepSoGroupRepository::getUserMemberGroupIdsOrUnknown($viewerId, self::CANDIDATE_LIMIT);
+        if ($memberIds === null) {
+            return null;
+        }
         $allowed   = array_flip($browsable);
 
         return array_values(array_filter(
             $memberIds,
             static fn(int $id): bool => isset($allowed[$id])
         ));
+    }
+
+    private static function unavailable(): WP_REST_Response
+    {
+        return FeedUnavailable::response('Communities are temporarily unavailable. Please try again.');
     }
 
     /**
@@ -150,7 +159,7 @@ final class GroupsDiscoveryEndpoint
      * (the higher id). Both counts are reads getList() already makes for
      * every candidate: posts from GroupActivityHeatService (one batched
      * count, which yields null on a failed read, sorted here as 0) and
-     * members from PeepSoGroupRepository::findManyByIds (one batched
+     * members from PeepSoGroupRepository::findManyByIdsOrUnknown (one batched
      * count). The id makes ties deterministic, so paging is stable; it
      * matches the candidate read's own `ORDER BY p.ID DESC`.
      *
@@ -214,13 +223,21 @@ final class GroupsDiscoveryEndpoint
         // signed-in viewer's empty list went out `public, max-age=60`.
         $perViewer = $mineOnly || $viewerId > 0;
 
+        // A read that did not run is a 503 no cache keeps, never an empty or
+        // shorter list. No candidate is a secret group, so it tells nothing.
         $candidateIds = self::candidateGroupIds($viewerId, $mineOnly, $query);
+        if ($candidateIds === null) {
+            return self::unavailable();
+        }
         if ($candidateIds === []) {
             return $this->respond([], $page, $pageSize, 0, $perViewer);
         }
 
         $resolver = Plugin::instance()->groupContextResolver();
         $contexts = $resolver->forManyGroups($candidateIds);
+        if (!$resolver->couldRead($candidateIds)) {
+            return self::unavailable();
+        }
 
         if ($kind !== null) {
             $contexts = self::filterContextsByKind($contexts, $kind);
@@ -254,7 +271,10 @@ final class GroupsDiscoveryEndpoint
         }
 
         $orderedIds  = array_keys($contexts);
-        $displays    = PeepSoGroupRepository::findManyByIds($orderedIds);
+        $displays    = PeepSoGroupRepository::findManyByIdsOrUnknown($orderedIds);
+        if ($displays === null) {
+            return self::unavailable();
+        }
         $activity    = Plugin::instance()->groupActivityHeatService()->forGroups($orderedIds);
 
         // Cross-domain enrichment: NFT-type cards carry their collection's

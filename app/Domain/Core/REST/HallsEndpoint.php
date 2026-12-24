@@ -29,6 +29,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FeedUnavailable;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -284,7 +285,11 @@ final class HallsEndpoint
         }
 
         $viewerId = get_current_user_id();
-        $payload  = Plugin::instance()->hallsService()->getHall($viewerId, $slug);
+        try {
+            $payload = Plugin::instance()->hallsService()->getHall($viewerId, $slug);
+        } catch (RepositoryReadFailure) {
+            return FeedUnavailable::response('This Hall is temporarily unavailable. Please try again.');
+        }
 
         if ($payload === null) {
             return ApiResponse::error('bcc_not_found', 'Hall not found.', 404);
