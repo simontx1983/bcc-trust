@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Services\CommentService;
@@ -127,6 +128,31 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
             self::assertTrue($hidden->remove(self::FIRST + 1));
         }
         $check($before, 'restored');
+    }
+
+    /** Not knowing whether the table is there is no reason to show a hidden comment. */
+    public function testAnUnreadableTableProbeKeepsAHiddenCommentOut(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::OTHER, 0);
+        $hidden = Plugin::instance()->hiddenActivityRepository();
+        $repo   = Plugin::instance()->commentRepository();
+        self::assertTrue($hidden->add(self::FIRST + 1, 0, 'autohide_threshold'));
+        try {
+            TableRegistry::flushExistenceCache();
+            $wpdb->failQueriesMatching = "/^SHOW TABLES LIKE '[^']*bcc_hidden_activities'$/";
+            $rows    = $repo->listByParentPostId(self::POST, 'new', null, null, 50, 0);
+            $count   = $repo->countsByParentPostIds([self::POST]);
+            $replies = $repo->replyCountsByParentActIds(self::POST, [self::FIRST], 0);
+            self::assertSame(3, $wpdb->injectedFailures, 'the fault must actually have fired, once per read');
+        } finally {
+            $wpdb->clearFaultInjection();
+            self::assertTrue($hidden->remove(self::FIRST + 1));
+        }
+        self::assertSame([self::FIRST], array_map(static fn (object $row): int => (int) $row->act_id, $rows));
+        self::assertSame([self::POST => 1], $count);
+        self::assertSame([], $replies);
     }
 
     /** A page stays full: a hidden comment is left out before the page is cut. */
