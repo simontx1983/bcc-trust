@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\GroupsService;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Tests\Support\CoreSibling;
 use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -323,6 +325,49 @@ final class FeedItemReportVisibilityTest extends TestCase
 
         $GLOBALS['__bcc_apa']['hidden'] = [];
         self::assertTrue($this->gate()->canSee(self::VIEWER, $notice), 'its page admits the viewer');
+    }
+
+    /**
+     * An automatic watch post while its author hides their watchlist is not
+     * visible to another member or signed out, by either entry point. Its
+     * author keeps it, every other post of theirs stays visible, and the post
+     * is back once they show their watchlist again.
+     */
+    public function testAWatchPostFollowsItsAuthorsWatchlistSwitch(): void
+    {
+        $this->post([]);
+        $author = (int) $this->activity()->act_user_id;
+        $watch  = $this->activity(module: WatchPostVisibility::MODULE_ID);
+
+        $GLOBALS['__bcc_aud']['post']   = self::POST;
+        $GLOBALS['__bcc_aud']['author'] = $author;
+        $GLOBALS['__bcc_aud']['module'] = WatchPostVisibility::MODULE_ID;
+        UserMetaRepository::$rows       = [$author => ['bcc_privacy_watching_hidden' => ['1']]];
+
+        foreach ([self::VIEWER, 0] as $viewer) {
+            self::assertFalse($this->gate()->canSee($viewer, $watch), 'viewer ' . $viewer);
+            self::assertNull($this->gate()->visibleRow($viewer, self::ACT), 'viewer ' . $viewer);
+        }
+        self::assertTrue($this->gate()->canSee($author, $watch), 'its author');
+        $GLOBALS['__bcc_aud']['admins'] = [self::VIEWER];
+        self::assertTrue($this->gate()->canSee(self::VIEWER, $watch), 'a site admin, who moderates it');
+        $GLOBALS['__bcc_aud']['admins'] = [];
+        self::assertTrue($this->gate()->canSee(self::VIEWER, $this->activity()), 'another post of theirs');
+
+        UserMetaRepository::$rows = [];
+        self::assertTrue($this->gate()->canSee(self::VIEWER, $watch), 'shown again');
+        self::assertNotNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'shown again');
+    }
+
+    public function testAWatchPostWhoseSwitchCannotBeReadIsNotVisible(): void
+    {
+        $this->post([]);
+        $watch = $this->activity(module: WatchPostVisibility::MODULE_ID);
+
+        UserMetaRepository::$unreadable = [(int) $watch->act_user_id => true];
+
+        self::assertFalse($this->gate()->canSee(self::VIEWER, $watch));
+        self::assertTrue($this->gate()->canSee(self::VIEWER, $this->activity()), 'an ordinary post does not ask');
     }
 
     public function testANonGroupPostIsNotRefusedByTheGroupRule(): void

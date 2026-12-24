@@ -105,51 +105,6 @@ class WatchMetaRepository
     }
 
     /**
-     * Fetch members for many batches in one round-trip. Used by the §A3
-     * feed-body hydrator to compose watch_batch top_cards across a feed
-     * page.
-     *
-     * Rows are returned grouped by batch_id, ordered within each
-     * group by (watched_at ASC, follow_id ASC) — the same order the
-     * §C3 aggregator used to pick the top 3, so the rendered feed
-     * top_cards matches the at-emit-time top_cards exactly.
-     *
-     * Bounded by LIMIT 1000 — covers a feed page of ~50 batches with
-     * ~20 members each.
-     *
-     * @param list<string> $batchIds
-     * @phpstan-return array<string, list<WatchMetaRow>>
-     */
-    public function findManyByBatchIds(array $batchIds): array
-    {
-        if ($batchIds === []) {
-            return [];
-        }
-
-        global $wpdb;
-        $placeholders = implode(',', array_fill(0, count($batchIds), '%s'));
-
-        /** @var list<WatchMetaRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            'SELECT ' . self::COLUMNS . " FROM {$this->table}
-              WHERE batch_id IN ({$placeholders})
-              ORDER BY batch_id ASC, watched_at ASC, follow_id ASC
-              LIMIT 1000",
-            ...$batchIds
-        ));
-
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $bid = (string) $row->batch_id;
-            if (!isset($map[$bid])) {
-                $map[$bid] = [];
-            }
-            $map[$bid][] = $row;
-        }
-        return $map;
-    }
-
-    /**
      * Bulk-stamp a set of follow_ids with a fresh batch_id. Used by
      * the §C3 close path to atomically close a batch in one query.
      *

@@ -464,6 +464,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\UserSlugResolver' => $baseDir . '/app/Domain/Core/Support/UserSlugResolver.php',
     'BCC\\Trust\\Core\\Support\\ViewerFingerprint' => $baseDir . '/app/Domain/Core/Support/ViewerFingerprint.php',
     'BCC\\Trust\\Core\\Support\\WalletAddressValidator' => $baseDir . '/app/Domain/Core/Support/WalletAddressValidator.php',
+    'BCC\\Trust\\Core\\Support\\WatchPostVisibility' => $baseDir . '/app/Domain/Core/Support/WatchPostVisibility.php',
     'BCC\\Trust\\Core\\ValueObjects\\BlogCategory' => $baseDir . '/app/Domain/Core/ValueObjects/BlogCategory.php',
     'BCC\\Trust\\Core\\ValueObjects\\CapabilityDecision' => $baseDir . '/app/Domain/Core/ValueObjects/CapabilityDecision.php',
     'BCC\\Trust\\Core\\ValueObjects\\GroupContext' => $baseDir . '/app/Domain/Core/ValueObjects/GroupContext.php',

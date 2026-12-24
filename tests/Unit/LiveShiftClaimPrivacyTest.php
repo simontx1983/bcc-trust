@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Services\MemberProfileComposer;
 use BCC\Trust\Core\Support\PageClaimVisibility;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -196,6 +198,22 @@ final class LiveShiftClaimPrivacyTest extends TestCase
         ];
 
         self::assertSame([], $this->liveShift(self::MEMBER, self::MEMBER));
+    }
+
+    /** An automatic watch post leaves with its author's watchlist, and comes back with it. */
+    #[DataProvider('otherViewerProvider')]
+    public function testAWatchPostFollowsTheWatchlistSwitch(int $viewerId): void
+    {
+        $this->rows([[1001, self::MOD_STATUS], [1002, WatchPostVisibility::MODULE_ID]]);
+        self::assertSame(['act_1001', 'act_1002'], array_column($this->liveShift(self::MEMBER, $viewerId), 'id'), 'shown');
+
+        UserMetaRepository::$rows[self::MEMBER]['bcc_privacy_watching_hidden'] = ['1'];
+        self::assertSame(['act_1001'], array_column($this->liveShift(self::MEMBER, $viewerId), 'id'), 'hidden');
+        self::assertSame(
+            ['act_1001', 'act_1002'],
+            array_column($this->liveShift(self::MEMBER, self::MEMBER), 'id'),
+            'the member'
+        );
     }
 
     public function testAnEmptyReadStaysEmpty(): void

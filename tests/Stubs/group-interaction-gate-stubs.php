@@ -307,6 +307,14 @@ namespace {
         }
     }
 
+    if (!function_exists('get_current_user_id')) {
+        /** Nobody: the gate asks about the member it is given, never the request's user. */
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
+
     if (!function_exists('get_post_type')) {
         /** @return string|false */
         function get_post_type($post = null)

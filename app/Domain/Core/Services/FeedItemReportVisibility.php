@@ -57,6 +57,7 @@ use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -249,6 +250,12 @@ class FeedItemReportVisibility
         // report cannot tell them it exists. The feeds and the permalink
         // apply the same rule (FeedRankingService::pageFilters()).
         if (!AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)) {
+            return false;
+        }
+        // An automatic watch post while its author hides their watchlist: the
+        // feeds and the permalink leave it out, so it answers as missing here
+        // too, a report and a counted view included.
+        if (WatchPostVisibility::hiddenFromRow($activity, $viewerId)) {
             return false;
         }
 

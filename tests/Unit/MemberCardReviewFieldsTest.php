@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Services\MemberProfileComposer;
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Support\PrivacySettings;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -40,14 +42,15 @@ final class MemberCardReviewFieldsTest extends TestCase
 
     /**
      * @param array<string, mixed> $base
+     * @param array<string, bool>  $privacy the member's own switches
      * @return list<array{key: string, label: string, count: int, hidden: bool}>
      */
-    private function tabs(array $base): array
+    private function tabs(array $base, array $privacy = []): array
     {
         $m = new ReflectionMethod(MemberProfileComposer::class, 'buildTabs');
         $m->setAccessible(true);
         /** @var list<array{key: string, label: string, count: int, hidden: bool}> $out */
-        $out = $m->invoke(null, $base);
+        $out = $m->invoke(null, $base, $privacy);
         return $out;
     }
 
@@ -86,7 +89,6 @@ final class MemberCardReviewFieldsTest extends TestCase
     {
         $tabs = $this->tabs([
             'counts'  => ['reviews_received' => 7, 'reviews_written' => 3],
-            'privacy' => [],
             'is_self' => false,
         ]);
 
@@ -98,9 +100,8 @@ final class MemberCardReviewFieldsTest extends TestCase
     {
         $tabs = $this->tabs([
             'counts'  => ['reviews_received' => 7, 'reviews_written' => 3],
-            'privacy' => ['reviews_hidden' => true],
             'is_self' => false,
-        ]);
+        ], ['reviews_hidden' => true]);
 
         self::assertFalse(
             self::tab($tabs, 'reviews')['hidden'],
@@ -113,10 +114,51 @@ final class MemberCardReviewFieldsTest extends TestCase
     {
         $tabs = $this->tabs([
             'counts'  => ['reviews_received' => 0, 'reviews_written' => 3],
-            'privacy' => ['reviews_hidden' => true],
             'is_self' => true,
-        ]);
+        ], ['reviews_hidden' => true]);
 
         self::assertFalse(self::tab($tabs, 'written')['hidden']);
+    }
+
+    /**
+     * Somebody else's payload has no `privacy` block (it is the member's
+     * own), and the tab strip still says which tabs are private.
+     */
+    public function testAnotherReaderStillSeesWhichTabsArePrivateWithoutThePrivacyBlock(): void
+    {
+        $tabs = $this->tabs(
+            ['counts' => ['watching_size' => 0], 'is_self' => false],
+            ['watching_hidden' => true, 'disputes_hidden' => false, 'delegations_hidden' => true]
+        );
+
+        self::assertTrue(self::tab($tabs, 'watching')['hidden']);
+        self::assertTrue(self::tab($tabs, 'network')['hidden']);
+        self::assertFalse(self::tab($tabs, 'disputes')['hidden']);
+    }
+
+    /** A block that is still in $base decides nothing: the switches are the ones passed in. */
+    public function testTheTabsDoNotReadTheSwitchesFromThePayload(): void
+    {
+        $tabs = $this->tabs(
+            ['counts' => [], 'is_self' => false, 'privacy' => ['watching_hidden' => false]],
+            ['watching_hidden' => true]
+        );
+
+        self::assertTrue(self::tab($tabs, 'watching')['hidden']);
+    }
+
+    /** With the REAL accessor compose() passes in. */
+    public function testASwitchThatCannotBeReadCountsAsPrivate(): void
+    {
+        $member = 990142;
+        UserMetaRepository::$unreadable[$member] = true;
+        try {
+            $tabs = $this->tabs(['counts' => [], 'is_self' => false], PrivacySettings::readProfile($member));
+            foreach (['watching', 'written', 'disputes', 'network'] as $key) {
+                self::assertTrue(self::tab($tabs, $key)['hidden'], $key);
+            }
+        } finally {
+            unset(UserMetaRepository::$unreadable[$member]);
+        }
     }
 }

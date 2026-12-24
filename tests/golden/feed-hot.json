@@ -81,15 +81,8 @@
         "reputation_tier_label": "Trusted"
       },
       "body": {
-        "batch_id": "pb-1-80c5c813",
         "card_count": 1,
-        "more_count": 0,
-        "top_cards": [
-          {
-            "card_handle": "drice",
-            "follow_id": 297
-          }
-        ]
+        "more_count": 0
       },
       "comment_count": 0,
       "external_id": 5048,

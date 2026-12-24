@@ -205,7 +205,6 @@ final class UserViewService
             'halls'               => $halls,
             'wallets'             => self::resolveWallets($userId, $isSelf),
             'counts'              => $this->resolveCounts($userId, $followCounts, $isSelf, $privacy, $prefetched, $viewerId),
-            'privacy'             => $privacy,
             'permissions'         => $this->resolvePermissions($userId, $viewerId, $isSelf),
             // §K1 Phase A — true when the viewer is currently blocking
             // this profile's owner. Drives the "Block"/"Unblock" copy
@@ -216,6 +215,9 @@ final class UserViewService
         ];
 
         if ($isSelf) {
+            // The member's own switches, for their own eyes. Everyone else
+            // gets the RESULT of them (the fields above), never the settings.
+            $payload['privacy']      = $privacy;
             // §O3 living header — composed by LivingService:
             //   - streak_days (peepso_activities walker)
             //   - today (reviews + disputes_signed; solids stub)

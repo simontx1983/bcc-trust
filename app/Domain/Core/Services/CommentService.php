@@ -40,6 +40,7 @@ use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
@@ -243,6 +244,9 @@ final class CommentService
             // That is what this block is for, and why the secret page's
             // announcement sits in it too.
             || PageClaimVisibility::hiddenFromRow($parent, $viewerId)
+            // An automatic watch post while its author hides their watchlist:
+            // gone from the feeds and its permalink, so its thread too.
+            || WatchPostVisibility::hiddenFromRow($parent, $viewerId)
             // A suspended member's post, while the suspension lasts: gone
             // from the feeds and its permalink, so its thread too.
             || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $viewerId) !== []) {
@@ -487,6 +491,9 @@ final class CommentService
             // confirm the post exists (and would let a stranger comment on
             // a claim they cannot read), while the read path answered 404.
             || PageClaimVisibility::hiddenFromRow($parent, $authorId)
+            // An automatic watch post while its author hides their watchlist:
+            // the same 404 as the thread above.
+            || WatchPostVisibility::hiddenFromRow($parent, $authorId)
             // A suspended member's post takes no comments while the
             // suspension lasts: the same 404 as the thread above.
             || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $authorId) !== []) {
