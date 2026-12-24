@@ -24,6 +24,9 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Repositories\ProbesReads;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -38,6 +41,11 @@ if (!defined('ABSPATH')) {
  */
 final class UserMiniRepository
 {
+    use ProbesReads;
+
+    /** Accounts per {@see existingIdsStrict()} call: a full page of 50 texts with 10 mentions each. */
+    public const EXISTING_IDS_MAX = 500;
+
     /**
      * Batched user-mini fetch keyed by user id. Empty / unknown ids
      * are absent from the map; callers default to null.
@@ -94,5 +102,44 @@ final class UserMiniRepository
             ];
         }
         return $out;
+    }
+
+    /**
+     * Which of these accounts exist (wp_users)? One query for all of them.
+     * Read FAIL-CLOSED, as {@see \BCC\Trust\Onchain\Repositories\ClaimRepository::accountExistsStrict()}
+     * does for one account: a failed read THROWS, so "could not read" is
+     * never mistaken for "the account is gone". More than EXISTING_IDS_MAX
+     * ids throw as well: cutting the list would report the rest as gone.
+     *
+     * @param list<int> $userIds
+     * @return array<int, true> the ids that exist, as keys
+     * @throws RepositoryReadFailure
+     */
+    public function existingIdsStrict(array $userIds): array
+    {
+        $ids = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        if (count($ids) > self::EXISTING_IDS_MAX) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'too many ids');
+        }
+
+        global $wpdb;
+        /** @var list<object{ID: numeric-string}>|null $rows */
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            "SELECT ID FROM {$wpdb->users} WHERE ID IN (" . implode(',', array_fill(0, count($ids), '%d')) . ') LIMIT %d',
+            ...[...$ids, count($ids)]
+        ));
+        if ($rows === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the read did not run');
+        }
+
+        $existing = [];
+        foreach ($rows as $row) {
+            $existing[(int) $row->ID] = true;
+        }
+
+        return $existing;
     }
 }
