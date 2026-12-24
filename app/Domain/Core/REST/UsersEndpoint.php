@@ -36,6 +36,7 @@ use BCC\Trust\Core\Support\BoundedIntParam;
 use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\UserSlugResolver;
 use BCC\Trust\Infrastructure\EdgeCache;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -750,6 +751,9 @@ final class UsersEndpoint
                     break;
                 }
             }
+            if ($verifiedAxes !== []) {
+                $intersected = self::withVerificationsShown($intersected);
+            }
             if ($intersected === []) {
                 return self::membersEmptyResponse($page, $perPage, $typeCounts);
             }
@@ -947,6 +951,26 @@ final class UsersEndpoint
         }
 
         return $response;
+    }
+
+    /**
+     * Of $userIds, those who show their Verifications section: the
+     * `verified` filter lists nobody else. The answer is the same for every
+     * viewer, the member and administrators included, and it is applied
+     * before the query, so `total` counts exactly these members. A read that
+     * can't be trusted lists nobody.
+     *
+     * @param list<int> $userIds bounded at 5000 by the verified-id readers
+     * @return list<int>
+     */
+    private static function withVerificationsShown(array $userIds): array
+    {
+        $hidden = ProfileSectionVisibility::switchedOffAmongOrUnknown(
+            ProfileSectionVisibility::SECTION_VERIFICATIONS,
+            $userIds
+        );
+
+        return $hidden === null ? [] : array_values(array_diff($userIds, $hidden));
     }
 
     /**

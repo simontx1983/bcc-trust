@@ -17,6 +17,11 @@
 declare(strict_types=1);
 
 namespace {
+    // The default post audience comes from bcc-core's REAL reader, which reads
+    // user meta through the double in user-meta-repository-double.php.
+    require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Feed/PostVisibilityLevel.php');
+    require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/PeepSo/DefaultPostAudience.php');
+
     if (!function_exists('do_action')) {
         /** Recorded, so "the endpoint announced a change" is assertable. */
         function do_action(string $hook, mixed ...$args): void
