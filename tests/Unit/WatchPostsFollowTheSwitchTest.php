@@ -143,6 +143,20 @@ final class WatchPostsFollowTheSwitchTest extends TestCase
         self::assertSame($stored, json_encode($GLOBALS['__bcc_spf']['cache']), 'no reader rewrites the shared page');
     }
 
+    /** The shared /feed/hot page is stored WITH the post; the switch is applied to what it hands out. */
+    public function testTheHotFeedAppliesTheSwitchToItsStoredPage(): void
+    {
+        $this->setSwitch(self::HIDES, '0');
+        self::assertSame(self::ALL, $this->idsOn('hot', 0));
+        self::assertStringContainsString('"feed_2"', (string) json_encode($GLOBALS['__bcc_spf']['cache']), 'the stored page holds it');
+        $reads = $GLOBALS['__bcc_spf']['reads'];
+
+        $this->setSwitch(self::HIDES, '1');
+        self::assertSame(['feed_1', 'feed_3', 'feed_4'], $this->idsOn('hot', 0), 'signed out');
+        self::assertSame(['feed_1', 'feed_3', 'feed_4'], $this->idsOn('hot', self::READER), 'signed in');
+        self::assertSame($reads, $GLOBALS['__bcc_spf']['reads'], 'both were answered from the stored page');
+    }
+
     #[DataProvider('surfaces')]
     public function testAFailedReadHidesTheWatchPostsAndNothingElse(string $surface): void
     {

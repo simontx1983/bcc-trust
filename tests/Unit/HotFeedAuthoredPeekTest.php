@@ -55,11 +55,32 @@ final class HotFeedAuthoredPeekTest extends TestCase
             'calls'      => [],
             'feed_rows'  => [],
         ];
+        // The rows name their author, as real ones do, so the suspension read
+        // runs. It answers: nobody.
+        $GLOBALS['wpdb'] = new class () {
+            public string $prefix     = 'wp_';
+            public string $last_error = '';
+
+            public function query(string $sql): int
+            {
+                unset($sql);
+
+                return 0;
+            }
+
+            /** @return list<string> */
+            public function get_col(?string $sql): array
+            {
+                unset($sql);
+
+                return [];
+            }
+        };
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_f02feed']);
+        unset($GLOBALS['__bcc_f02feed'], $GLOBALS['wpdb']);
         parent::tearDown();
     }
 
