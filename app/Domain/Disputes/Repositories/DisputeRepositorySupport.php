@@ -126,9 +126,8 @@ final class DisputeRepositorySupport
     /**
      * Increment a generation counter, invalidating all keys that embed it.
      *
-     * CacheGeneration::bump() increments atomically, and re-seeds from the
-     * clock when the key was evicted: Redis INCRBY re-creates a missing key
-     * at 1, and a non-persistent cache's incr fails on it.
+     * CacheGeneration::bump() stores a new number from the clock, also when
+     * the key was evicted.
      */
     public static function bumpGeneration(string $genKey): void
     {

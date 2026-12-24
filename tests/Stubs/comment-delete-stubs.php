@@ -21,6 +21,7 @@ declare(strict_types=1);
 
 namespace {
     require_once dirname(__DIR__) . '/Support/SuspendedMembers.php';
+    require_once __DIR__ . '/blocked-pairs-stubs.php';
 
     if (!function_exists('user_can')) {
         function user_can(int $userId, string $capability): bool
@@ -111,13 +112,21 @@ namespace BCC\Core\Repositories {
         }
     }
 
-    // F-47: gateForParent()'s membership read. No row → not a member.
+    // F-47: the membership read behind the comment gate. No row → not a member.
     if (!class_exists(PeepSoGroupRepository::class, false)) {
         final class PeepSoGroupRepository
         {
             public static function getMembershipStatus(int $userId, int $groupId): ?string
             {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$membershipReads[] = [$userId, $groupId];
+
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$memberships[$userId][$groupId] ?? null;
+            }
+
+            /** @param list<int> $groupIds */
+            public static function allPublishedOrUnknown(array $groupIds): ?bool
+            {
+                return array_diff($groupIds, \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$publishedGroups) === [];
             }
         }
     }
@@ -137,6 +146,9 @@ namespace BCC\Trust\Tests\Stubs {
         /** What PeepSoCommentWriter::addComment() answers: the new comment's wp_post id (0 = refused). */
         public static int $newCommentPostId = 0;
 
+        /** @var list<int> the post each addComment() was asked to comment on */
+        public static array $commentedOn = [];
+
         /** @var array<int, object> act_id => PeepSoActivityRepository::getById() row */
         public static array $activities = [];
 
@@ -155,6 +167,20 @@ namespace BCC\Trust\Tests\Stubs {
 
         /** @var array<int, array<int, string>> user_id => group_id => gm_user_status */
         public static array $memberships = [];
+
+        /** @var list<array{0: int, 1: int}> every membership read: user_id, group_id */
+        public static array $membershipReads = [];
+
+        /**
+         * The communities that are published. A community that is not here has
+         * no context, as in production, and nobody reads or writes in it.
+         *
+         * @var list<int>
+         */
+        public static array $publishedGroups = [];
+
+        /** The container's groupsService(); null = CommentFakeGroupsService. */
+        public static ?object $groupsService = null;
 
         /**
          * Act ids the §F-02 predicate refuses when enforcement is ON — i.e.
@@ -193,20 +219,33 @@ namespace BCC\Trust\Tests\Stubs {
          */
         public static array $listReads = [];
 
+        /** @var list<int> whose blocks each of those reads applied (0 = nobody's) */
+        public static array $listHidesFor = [];
+
+        /** The comment list cannot be read. */
+        public static bool $listUnreadable = false;
+
         public static function reset(): void
         {
             self::$actions      = [];
             self::$writerCalls  = [];
             self::$writerResult = true;
             self::$newCommentPostId = 0;
+            self::$commentedOn  = [];
             \BCC\Trust\Tests\Support\SuspendedMembers::reset();
+            \BCC\Trust\Tests\Support\BlockedPairs::reset();
             self::$activities   = [];
             self::$postMeta     = [];
             self::$memberships  = [];
+            self::$membershipReads = [];
+            self::$publishedGroups = [];
+            self::$groupsService   = null;
             self::$f02Hidden    = [];
             self::$getByIdCalls = [];
             self::$isAdmin      = false;
             self::$listReads    = [];
+            self::$listHidesFor = [];
+            self::$listUnreadable = false;
             self::$commentActs  = [];
 
             // F-461: the comment gate reads a post's group facts from the
@@ -224,6 +263,33 @@ namespace BCC\Trust\Tests\Stubs {
             $wpdb = $GLOBALS['wpdb'] ?? null;
             \PHPUnit\Framework\Assert::assertInstanceOf(\BCC\Trust\Tests\Support\PostGroupFactsWpdb::class, $wpdb);
             return $wpdb;
+        }
+    }
+}
+
+namespace BCC\Trust\Tests\Stubs {
+    /** The community rule, from the fixtures above: GroupsService's own answers. */
+    final class CommentFakeGroupsService
+    {
+        /** @return array{isMember: bool}|null */
+        public function resolveGroupAccess(int $viewerId, int $groupId): ?array
+        {
+            if (!in_array($groupId, CommentDeleteFakes::$publishedGroups, true)) {
+                return null;
+            }
+
+            return ['isMember' => $this->status($viewerId, $groupId, \BCC\Trust\Core\Services\CommentService::READ_ALLOWED_STATUSES)];
+        }
+
+        public function viewerCanAuthorInGroup(int $viewerId, int $groupId): bool
+        {
+            return $this->status($viewerId, $groupId, \BCC\Trust\Core\Support\PublicAllPolicy::POSTING_CAPABLE_STATUSES);
+        }
+
+        /** @param list<string> $allowed */
+        private function status(int $viewerId, int $groupId, array $allowed): bool
+        {
+            return in_array(CommentDeleteFakes::$memberships[$viewerId][$groupId] ?? null, $allowed, true);
         }
     }
 }
@@ -265,6 +331,8 @@ namespace BCC\Core\PeepSo {
         {
             public static function addComment(int $parentPostId, int $authorId, string $content, int $parentModuleId, bool $hasMedia): int
             {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$commentedOn[] = $parentPostId;
+
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$newCommentPostId;
             }
 
@@ -287,7 +355,8 @@ namespace BCC\Trust\Core\Repositories {
             public const SORT_TOP      = 'top';
             public const SORT_RELEVANT = 'relevant';
 
-            public const MEDIA_META_KEY = 'comment_media_key';
+            public const MEDIA_META_KEY  = 'comment_media_key';
+            public const PARENT_META_KEY = 'comment_parent_key';
 
             /** @var array<int, object> act_id => CommentMetaRow-shaped object */
             public array $metaByActId = [];
@@ -329,9 +398,14 @@ namespace BCC\Trust\Core\Repositories {
                 string $sort,
                 ?string $cursorKey,
                 ?int $cursorActId,
-                int $limit
+                int $limit,
+                int $hideBlockedFor
             ): array {
-                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[] = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[]    = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listHidesFor[] = $hideBlockedFor;
+                if (\BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listUnreadable) {
+                    throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'gone');
+                }
 
                 return [];
             }
@@ -379,6 +453,12 @@ namespace BCC\Trust\Core {
             public function commentRepository(): Repositories\CommentRepository
             {
                 return new Repositories\CommentRepository();
+            }
+
+            public function groupsService(): object
+            {
+                return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$groupsService
+                    ?? new \BCC\Trust\Tests\Stubs\CommentFakeGroupsService();
             }
 
             public function userInfoRepository(): \BCC\Trust\Tests\Support\SuspendedMembers

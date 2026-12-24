@@ -18,6 +18,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Rank\Repositories;
 
+use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Database\TableRegistry;
 
 if (!defined('ABSPATH')) {
@@ -167,22 +168,17 @@ class TierDaysRepository
     }
 
     /**
-     * Non-blocking advisory lock serialising the daily snapshot across
-     * PHP processes (DisputeRepository lock pattern).
+     * Zero wait: one daily snapshot at a time across PHP processes. Taken and
+     * released through bcc-core's AdvisoryLock, which owns the name sent to
+     * the database server and logs a lock query that fails.
      */
     public function acquireSnapshotLock(): bool
     {
-        global $wpdb;
-
-        return (int) $wpdb->get_var(
-            $wpdb->prepare('SELECT GET_LOCK(%s, 0)', self::SNAPSHOT_LOCK)
-        ) === 1;
+        return AdvisoryLock::acquire(self::SNAPSHOT_LOCK, 0);
     }
 
     public function releaseSnapshotLock(): void
     {
-        global $wpdb;
-
-        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', self::SNAPSHOT_LOCK));
+        AdvisoryLock::release(self::SNAPSHOT_LOCK);
     }
 }

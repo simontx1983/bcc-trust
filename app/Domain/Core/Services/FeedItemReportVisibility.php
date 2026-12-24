@@ -143,6 +143,58 @@ class FeedItemReportVisibility
      */
     public function canSee(int $viewerId, object $activity): bool
     {
+        return $this->decide($viewerId, $activity, false);
+    }
+
+    /**
+     * {@see canSee()} for a caller that holds only the act id: the post's
+     * row when `$viewerId` may see it, else null (no such post, a comment,
+     * a post they may not see, or a check that could not run).
+     *
+     * The same rule at a lower cost, for a path that runs once per rendered
+     * post (the view beacon). The row is read once, with the post's audience
+     * (§F-02) and "not a comment" asked in that same statement, so the two
+     * reads canSee() spends on them are not repeated. An ordinary public
+     * post outside a community takes three reads in all: the row, the hidden
+     * list, the group facts.
+     *
+     * A row the audience withholds is looked up once more without it and
+     * handed to canSee(): inside a community the community's rule decides,
+     * not the author's profile level ({@see audienceAllows()}).
+     *
+     * ⚠ $viewerId must be the request's user, as for canSee(): the admin
+     * exemption is read for the current user.
+     */
+    public function visibleRow(int $viewerId, int $actId): ?object
+    {
+        if ($actId <= 0) {
+            return null;
+        }
+
+        [$friendIds, $enforce] = ProfileAccess::postVisibilityArgs($viewerId);
+
+        $activity = PeepSoActivityRepository::getById($actId, null, $friendIds, $enforce, $viewerId, topLevelOnly: true);
+        if ($activity !== null) {
+            return $this->decide($viewerId, $activity, true) ? $activity : null;
+        }
+        if (!$enforce) {
+            return null; // nothing was withheld by an audience: no such post
+        }
+
+        $activity = PeepSoActivityRepository::getById($actId);
+
+        return $activity !== null && $this->canSee($viewerId, $activity) ? $activity : null;
+    }
+
+    /**
+     * The rule behind canSee() and visibleRow().
+     *
+     * @param bool $askedInRead true ONLY for a row that came back from a
+     *        read which itself left out comments and enforced the audience
+     *        for this viewer: those two questions are then answered.
+     */
+    private function decide(int $viewerId, object $activity, bool $askedInRead): bool
+    {
         $actId  = (int) ($activity->act_id ?? 0);
         $postId = (int) ($activity->act_external_id ?? 0);
         if ($actId <= 0 || $postId <= 0) {
@@ -185,7 +237,7 @@ class FeedItemReportVisibility
         // a missing id gets 404. Refused here, so no caller of canSee() can be
         // handed one. (bcc-core #140's top-level-only read would do the same,
         // but is not in production yet; this works on any core.)
-        if (FeedItemGate::isCommentAct($actId, $this->comments())) {
+        if (!$askedInRead && FeedItemGate::isCommentAct($actId, $this->comments())) {
             return false;
         }
         if (!$this->isLive($activity)) {
@@ -212,7 +264,7 @@ class FeedItemReportVisibility
             return false;
         }
 
-        return self::audienceAllows($viewerId, $actId, $postId, $groupFacts);
+        return $askedInRead || self::audienceAllows($viewerId, $actId, $postId, $groupFacts);
     }
 
     /**
@@ -635,15 +687,18 @@ class FeedItemReportVisibility
      *
      * ⚠ MIRROR of the syndication tail of bcc-core
      * `ActivityFeedService::isVisibleGlobally()`, which is private — keep
-     * the two in lockstep. The rule: a post deliberately made `public_all`
-     * while its group was ALREADY non-open stays public whatever the group
-     * does later; otherwise the group must still be open now.
+     * the two in lockstep. The rule: the post's group must be published, and
+     * it must be open now, unless the post was deliberately made
+     * `public_all` while the group was ALREADY non-open. While the group is
+     * not published nothing it holds is shown outside it (owner decision,
+     * 2026-12-23).
      *
      * ⚠ FAIL-CLOSED. `getNonOpenGroupIdsStrict()` answers `null` when it
      * cannot prove a complete list (query error, or over its cap), and
      * {@see GroupSyndicationGate::allows()} then admits only the posts
      * recorded as made while non-open. That is deliberately the strict
-     * direction: an unreadable deny-list must not widen what is public.
+     * direction: an unreadable deny-list must not widen what is public. A
+     * group status that cannot be read counts as not published.
      *
      * Reads the MULTI-VALUE form of `peepso_group_id`, as bcc-core does —
      * a post can carry more than one group id, and the single-value read
@@ -664,20 +719,14 @@ class FeedItemReportVisibility
 
         $privacyAtPost = $groupFacts['privacy_at_post'];
         if (GroupSyndicationGate::madeWhileNonOpen($privacyAtPost)) {
-            // A deliberate non-open syndication passes whatever the
-            // group's state is now.
+            // A deliberate non-open syndication: allows() does not need the
+            // deny list for it, so it is not read. It still asks whether
+            // the group is published (one read per group and request). ⚠
+            // Never answer `true` here: that skips the status.
             //
-            // This branch is an OPTIMIZATION, not a rule: allows() checks
-            // madeWhileNonOpen() itself, so removing it changes no answer
-            // - only whether getNonOpenGroupIdsStrict() is read. Kept
-            // because that read is a cache/DB round trip on a permalink
-            // path, and because isVisibleGlobally() has the same early
-            // return and the two are maintained in lockstep.
-            //
-            // Consequence worth knowing: a mutation that deletes this is
-            // EQUIVALENT and survives by construction. That is not a
-            // coverage gap.
-            return true;
+            // Consequence worth knowing: a mutation that deletes this
+            // branch is EQUIVALENT (it only reads the deny list as well).
+            return GroupSyndicationGate::allows($groupIds, $privacyAtPost, null);
         }
 
         return GroupSyndicationGate::allows(

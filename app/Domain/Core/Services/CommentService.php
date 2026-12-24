@@ -33,11 +33,11 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoCommentWriter;
 use BCC\Core\Repositories\PeepSoActivityRepository;
-use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Support\FeedItemGate;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Repositories\CommentRepository;
@@ -48,6 +48,7 @@ use BCC\Trust\Core\Services\AuthorBadgeResolver;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -67,11 +68,17 @@ final class CommentService
     /** §3.3.12 — same per-post mention cap as PostsService. */
     public const MENTIONS_PER_COMMENT_MAX = 10;
 
+    /** A read this answer depends on did not run: retryable (503). */
+    private const THREAD_UNAVAILABLE = [
+        'error'   => 'bcc_unavailable',
+        'message' => 'Comments are temporarily unavailable. Please try again.',
+    ];
+
     /**
      * Group-membership statuses that allow a viewer to read content
      * (posts and their comments) on a gated post. Mirrors the
      * semantics PeepSo's own activity stream applies (see
-     * PeepSoGroupRepository::getMembershipStatus for the full enum
+     * bcc-core's PeepSoGroupRepository::getMembershipStatus for the full enum
      * list).
      *
      * Public so cross-class consumers inside bcc-trust (notably
@@ -87,20 +94,6 @@ final class CommentService
         'member_manager',
         'member_moderator',
         'member_readonly',
-    ];
-
-    /**
-     * Subset of READ_ALLOWED_STATUSES that can also write comments.
-     * `member_readonly` is excluded — read but not contribute, per
-     * PeepSo's semantics for muted/quiet members.
-     *
-     * @var list<string>
-     */
-    private const WRITE_ALLOWED_STATUSES = [
-        'member',
-        'member_owner',
-        'member_manager',
-        'member_moderator',
     ];
 
     public function __construct(
@@ -176,14 +169,17 @@ final class CommentService
      * or a members-only post in a group they are not in) answers EXACTLY like
      * a missing id, so the refusal never confirms the post exists. Only a
      * post the viewer can see keeps the 403, whose hint ("join the group")
-     * reveals nothing they don't already know.
+     * reveals nothing they don't already know. A post by a member blocked
+     * either way is not one they can see (GroupInteractionGate::blockedFrom()).
      *
      * @param  array{error: string, message: string} $forbidden
      * @return array{error: string, message: string}
      */
     private function refuseParent(int $viewerId, object $parent, array $forbidden): array
     {
-        if (!$this->visibility()->canSee($viewerId, $parent)) {
+        if (!$this->visibility()->canSee($viewerId, $parent)
+            || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0)) === true
+        ) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
 
@@ -198,6 +194,11 @@ final class CommentService
      * member of the parent post's group; non-members get
      * `bcc_forbidden` so the drawer can surface a "Join group to
      * read comments" hint.
+     *
+     * Blocks count in both directions: the thread of a post by a member
+     * blocked either way answers as an unknown post, and under any other post
+     * the comments of blocked members are left out, for everyone but a site
+     * admin. A reply to a comment that is left out stays, at the top level.
      *
      * @return array{
      *   ok: true,
@@ -258,15 +259,32 @@ final class CommentService
             );
         }
 
+        // Asked last, so blocks that cannot be read never answer instead of a
+        // refusal above.
+        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($blocked === null) {
+            return self::THREAD_UNAVAILABLE;
+        }
+        $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
+
         [$cursorKey, $cursorActId] = self::decodeCursor($cursor ?? '', $sort);
 
-        $rows = $this->commentRepo->listByParentPostId(
-            $parentPostId,
-            $sort,
-            $cursorKey,
-            $cursorActId,
-            $limit
-        );
+        try {
+            $rows = $this->commentRepo->listByParentPostId(
+                $parentPostId,
+                $sort,
+                $cursorKey,
+                $cursorActId,
+                $limit,
+                $hideBlockedFor
+            );
+        } catch (RepositoryReadFailure) {
+            // Never an empty thread: that looks entirely normal.
+            return self::THREAD_UNAVAILABLE;
+        }
 
         // Batch-resolve author badge fields (reputation_tier,
         // rank_label, reputation_tier) for every author on the page in
@@ -343,7 +361,14 @@ final class CommentService
         // drill control past the visual-indent cap.
         $replyCountMap = $commentActIds === []
             ? []
-            : $this->commentRepo->replyCountsByParentActIds($commentActIds);
+            : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor);
+
+        // The texts with their mentions (§3.3.12), one lookup for the page.
+        $textMap = [];
+        foreach ($rows as $row) {
+            $textMap[(int) $row->act_id] = (string) $row->body;
+        }
+        $textMap = $textMap === [] ? [] : $this->mentionOverlay->forTexts($textMap);
 
         $items   = [];
         $lastRow = null;
@@ -357,7 +382,7 @@ final class CommentService
                 'viewer_has_stoked' => $viewerStoked[$cid] ?? false,
             ];
             $media = $mediaMap[(int) $row->comment_post_id] ?? null;
-            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null);
+            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null);
             $lastRow = $row;
         }
 
@@ -484,6 +509,15 @@ final class CommentService
             );
         }
 
+        // A post by a member blocked either way: the same 404 as its thread.
+        // Blocks that cannot be read ($unreadable) are answered only right
+        // before the write, after every refusal that would have come anyway.
+        $blocked = GroupInteractionGate::blockedFrom($authorId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        $unreadable = $blocked === null;
+
         // F-274: PeepSo's PERMANENT refusals, answered as what they are and
         // BEFORE the burst seatbelt below, so retrying a "no" never spends a
         // throttle slot. They used to surface only as add_comment() → FALSE,
@@ -526,7 +560,8 @@ final class CommentService
         // BEFORE the write so a bad/cross-post parent is rejected without
         // orphaning a comment. The parent must be a live comment on THIS
         // same parent post; replying across posts or to a deleted comment
-        // is bcc_invalid_request.
+        // is bcc_invalid_request. A comment the thread leaves out for this
+        // member answers as a deleted one.
         $parentActId = null;
         if ($parentId !== null && trim($parentId) !== '') {
             $parentActId = self::parseCommentId(trim($parentId));
@@ -537,9 +572,18 @@ final class CommentService
             if ($parentMeta === null) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
+            $blocked = GroupInteractionGate::blockedFrom($authorId, 0, (int) $parentMeta->author_id);
+            if ($blocked === true) {
+                return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
+            }
             if ((int) $parentMeta->parent_post_id !== $parentPostId) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'You can only reply within the same discussion.'];
             }
+            $unreadable = $unreadable || $blocked === null;
+        }
+
+        if ($unreadable) {
+            return self::THREAD_UNAVAILABLE;
         }
 
         $newCommentPostId = PeepSoCommentWriter::addComment($parentPostId, $authorId, $trimmed, $parentModuleId, $hasMedia);
@@ -664,11 +708,13 @@ final class CommentService
         if ((int) $meta->author_id !== $viewerId) {
             // F-47: someone else's comment on a post this viewer cannot see
             // (or under a feed_id that is not its parent) reads as
-            // NOT FOUND, so comment ids cannot be probed for existence.
+            // NOT FOUND, so comment ids cannot be probed for existence. So
+            // does one the thread leaves out for this viewer (a block).
             $parent = PeepSoActivityRepository::getById($parentActId);
             if ($parent === null
                 || (int) $parent->act_external_id !== (int) $meta->parent_post_id
                 || !$this->visibility()->canSee($viewerId, $parent)
+                || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0), (int) $meta->author_id) === true
             ) {
                 return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
             }
@@ -711,8 +757,10 @@ final class CommentService
      * the ACT's `act_access`, and a default would have let a new caller
      * silently opt out of the gate.
      *
-     * Gated posts → viewer must be a member. `member_readonly` can
-     * read but not create; banned / pending / non-member cannot read.
+     * Gated posts → the community must be published and the viewer a
+     * member. `member_readonly` can read but not create; banned / pending /
+     * non-member cannot read. One membership read per call: GroupsService
+     * answers both questions from it.
      *
      * @return array{can_read: bool, can_create: bool}
      */
@@ -749,20 +797,25 @@ final class CommentService
             ];
         }
 
-        // Gated — read membership status. Anonymous viewers always
-        // fail the gate on gated content.
+        // Gated. Anonymous viewers always fail the gate on gated content.
         if ($viewerId <= 0) {
             return ['can_read' => false, 'can_create' => false];
         }
 
-        $status = PeepSoGroupRepository::getMembershipStatus($viewerId, $groupId);
-        if ($status === null) {
+        // The community before the membership, as GroupInteractionGate::
+        // checkPost() asks it: a community that is not published (an archived
+        // Hall is one), is missing or can't be read has no context, and then
+        // its members neither read nor write. refuseParent() turns that into
+        // the unknown post's 404, because canSee() asks the same rule.
+        $groups = \BCC\Trust\Core\Plugin::instance()->groupsService();
+        $access = $groups->resolveGroupAccess($viewerId, $groupId);
+        if ($access === null || !$access['isMember']) {
             return ['can_read' => false, 'can_create' => false];
         }
 
         return [
-            'can_read'   => in_array($status, self::READ_ALLOWED_STATUSES, true),
-            'can_create' => in_array($status, self::WRITE_ALLOWED_STATUSES, true),
+            'can_read'   => true,
+            'can_create' => $groups->viewerCanAuthorInGroup($viewerId, $groupId),
         ];
     }
 
@@ -816,15 +869,19 @@ final class CommentService
      *               frontend treats it as 0. `parent_id` rides the row
      *               (`parent_act_id` via the repo's parent join) and is
      *               always emitted (null for a top-level comment).
+     * @param array{text: string, mentions: list<array<string, mixed>>}|null $shown
+     *               The text with its mentions, batched by the list
+     *               ({@see MentionOverlayService::forTexts()}). Null → looked
+     *               up here, for the one comment of the echo.
      * @return array<string, mixed>
      */
-    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null): array
+    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null): array
     {
         $authorId = (int) $row->author_id;
         // Never the login (#517); "Hide my real name" honoured (F-28).
         $authorHandle = $canonicalHandle ?? \BCC\Trust\Core\Support\PublicIdentity::handle($authorId, get_user_meta($authorId, 'bcc_handle', true));
         $displayName  = \BCC\Trust\Core\Support\PublicIdentity::visibleName($authorId, $row->author_display_name, $row->author_login ?? '', $authorHandle, $viewerId);
-        $body         = (string) $row->body;
+        $shown      ??= $this->mentionOverlay->forText((string) $row->body);
 
         $author = [
             'id'           => $authorId,
@@ -863,10 +920,10 @@ final class CommentService
             'comment_id'  => 'comment_' . (int) $row->act_id,
             'feed_id'     => $parentFeedId,
             'author'      => $author,
-            'body'        => $body,
-            // §3.3.12 — overlay extracted from raw body. Always present
-            // (`[]` when no tokens) for shape stability.
-            'mentions'    => $this->mentionOverlay->buildOverlay($body),
+            // §3.3.12 — the text with its overlay. `mentions` is always
+            // present (`[]` when there are none) for shape stability.
+            'body'        => $shown['text'],
+            'mentions'    => $shown['mentions'],
             'posted_at'   => self::toIso8601((string) $row->posted_at),
             'permissions' => [
                 // Author can always delete own; cross-author + admin

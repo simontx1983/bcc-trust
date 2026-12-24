@@ -1,8 +1,8 @@
 <?php
 /**
  * CommunityOwnerAppointmentServiceTest and AdminHallOwnerTest: bcc-core's group reads and owner
- * writer, the lock, the password check's collaborators, the ownership log and the audit log, all on
- * one in-memory world. The services and PublicIdentity are real. Load only in a separate process.
+ * writer, the lock, the password check's collaborators, the ownership log, the audit log and the
+ * bell, all on one in-memory world. The services and PublicIdentity are real. Load only in a separate process.
  */
 
 declare(strict_types=1);
@@ -208,6 +208,13 @@ namespace BCC\Core\PeepSo {
     }
 }
 
+namespace BCC\Core\Contracts {
+    // PageOwnerResolver implements it; Plugin builds one for the bells.
+    interface PageOwnerResolverInterface
+    {
+    }
+}
+
 namespace BCC\Core\DB {
     final class AdvisoryLock
     {
@@ -270,6 +277,14 @@ namespace BCC\Trust\Core\Services {
         public function forManyGroups(array $groupIds): array
         {
             return array_intersect_key(\OwnerWorld::$contexts, array_flip($groupIds));
+        }
+    }
+
+    final class NotificationDispatcher
+    {
+        public function onCommunityOwnerAppointed(int $userId, int $groupId): void
+        {
+            \OwnerWorld::$log[] = "bell:{$userId}:{$groupId}";
         }
     }
 

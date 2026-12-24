@@ -13,7 +13,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * E-59: the owner in the admin view of a Hall. "none" only after a read that
+ * The owner in the admin view of a Hall. "none" only after a read that
  * ran; a failed one is "unknown", and the rest of the Hall stays usable.
  */
 #[CoversClass(AdminHallsService::class)]

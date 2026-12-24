@@ -13,6 +13,8 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+
 /**
  * A5 — the announcement comment repository, against real SQL, on both engines.
  *
@@ -40,6 +42,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(AnnouncementCommentRepository::class)]
 final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
 {
+    use PeepSoBlocksTableFixture;
+
     private const COMMENTS = 'wp_bcc_anncmt_comments';
     private const CMETA    = 'wp_bcc_anncmt_commentmeta';
     private const POSTS    = 'wp_bcc_anncmt_posts';
@@ -148,6 +152,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
         foreach ([self::CMETA, self::COMMENTS, self::PMETA, self::POSTS] as $t) {
             $wpdb->query('DROP TABLE IF EXISTS `' . $t . '`');
         }
+        $this->removePeepSoBlocksTable();
     }
 
     /** Seed one comment at an explicit instant. Returns its id. */
@@ -243,7 +248,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
         $guard  = 0;
 
         do {
-            $page = $this->repo->listForAnnouncement(self::ANN, 3, $cursor);
+            $page = $this->repo->listForAnnouncement(self::ANN, 3, $cursor, 0);
             $ids  = self::ids($page['rows']);
 
             self::assertSame([], array_intersect($seen, $ids), 'pages must be disjoint — a repeated page means the comparison is inverted');
@@ -264,7 +269,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
         $b = $this->seed(self::ANN, 42, 'second', '2026-10-09 15:00:00');
         $c = $this->seed(self::ANN, 43, 'third', '2026-10-09 15:00:00');
 
-        $page = $this->repo->listForAnnouncement(self::ANN, 20, null);
+        $page = $this->repo->listForAnnouncement(self::ANN, 20, null, 0);
         self::assertSame([$a, $b, $c], self::ids($page['rows']));
     }
 
@@ -279,10 +284,10 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
             $ids[] = $this->seed(self::ANN, 50 + $i, 'tied' . $i, '2026-10-09 15:00:00');
         }
 
-        $p1 = $this->repo->listForAnnouncement(self::ANN, 2, null);
+        $p1 = $this->repo->listForAnnouncement(self::ANN, 2, null, 0);
         self::assertTrue($p1['has_more']);
-        $p2 = $this->repo->listForAnnouncement(self::ANN, 2, $this->repo->nextCursor($p1['rows']));
-        $p3 = $this->repo->listForAnnouncement(self::ANN, 2, $this->repo->nextCursor($p2['rows']));
+        $p2 = $this->repo->listForAnnouncement(self::ANN, 2, $this->repo->nextCursor($p1['rows']), 0);
+        $p3 = $this->repo->listForAnnouncement(self::ANN, 2, $this->repo->nextCursor($p2['rows']), 0);
 
         $walked = array_merge(self::ids($p1['rows']), self::ids($p2['rows']), self::ids($p3['rows']));
         self::assertSame($ids, $walked);
@@ -297,7 +302,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
             $this->seed(self::ANN, 60 + $i, 'c' . $i, sprintf('2026-10-09 15:0%d:00', $i));
         }
 
-        $page = $this->repo->listForAnnouncement(self::ANN, 3, null);
+        $page = $this->repo->listForAnnouncement(self::ANN, 3, null, 0);
         self::assertCount(3, $page['rows']);
         self::assertFalse($page['has_more'], 'an exact-boundary page has no next page');
         self::assertNull($this->repo->nextCursor([]), 'and an empty page mints no cursor');
@@ -325,7 +330,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
             $a
         );
 
-        $page = $this->repo->listForAnnouncement(self::ANN, 20, $foreign);
+        $page = $this->repo->listForAnnouncement(self::ANN, 20, $foreign, 0);
         self::assertCount(2, $page['rows'], 'a foreign cursor is discarded, so the read starts from the beginning');
     }
 
@@ -336,8 +341,8 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
         $mine   = $this->seed(self::ANN, 41, 'mine', '2026-10-09 15:00:00');
         $theirs = $this->seed(self::OTHER, 42, 'theirs', '2026-10-09 15:00:01');
 
-        self::assertSame([$mine], self::ids($this->repo->listForAnnouncement(self::ANN, 20, null)['rows']));
-        self::assertSame([$theirs], self::ids($this->repo->listForAnnouncement(self::OTHER, 20, null)['rows']));
+        self::assertSame([$mine], self::ids($this->repo->listForAnnouncement(self::ANN, 20, null, 0)['rows']));
+        self::assertSame([$theirs], self::ids($this->repo->listForAnnouncement(self::OTHER, 20, null, 0)['rows']));
     }
 
     public function testAnOrdinaryCommentOnTheSamePostIsNotReturned(): void
@@ -359,7 +364,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
             'comment_parent'   => 0,
         ], ['%d', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%d']);
 
-        $page = $this->repo->listForAnnouncement(self::ANN, 20, null);
+        $page = $this->repo->listForAnnouncement(self::ANN, 20, null, 0);
         self::assertCount(1, $page['rows'], 'only announcement-typed comments belong to this thread');
     }
 
@@ -395,12 +400,59 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
 
         $this->repo->markRemoved($b, AnnouncementCommentPolicy::ACTOR_AUTHOR, '2026-10-09 15:02:11');
 
-        $rows = $this->repo->listForAnnouncement(self::ANN, 20, null)['rows'];
+        $rows = $this->repo->listForAnnouncement(self::ANN, 20, null, 0)['rows'];
         self::assertSame([$a, $b, $c], self::ids($rows), 'the tombstone stays in position');
 
         $middle = $rows[1];
         self::assertSame('2026-10-09 15:02:11', (string) $middle->removed_at);
         self::assertSame(AnnouncementCommentPolicy::ACTOR_AUTHOR, (string) $middle->removed_actor);
+    }
+
+    // ── blocks, in either direction ──────────────────────────────────────
+
+    /** Their comments are left out, tombstones too; everyone else's keep their place. */
+    public function testAReadersBlocksLeaveOutThoseMembersComments(): void
+    {
+        [$reader, $blocked, $blocker, $other] = [979301, 979302, 979303, 979304];
+        $this->ensurePeepSoBlocksTable();
+        $this->seedBlock($reader, $blocked);
+        $this->seedBlock($blocker, $reader);
+        $this->seedBlock(979305, $other); // someone else's
+
+        $ids = [];
+        foreach ([$other, $blocked, $other, $blocker, $reader, $blocked, $other] as $n => $author) {
+            $ids[] = $this->seed(self::ANN, $author, 'c' . $n, sprintf('2026-10-09 15:00:%02d', $n));
+        }
+        $this->repo->markRemoved($ids[2], AnnouncementCommentPolicy::ACTOR_AUTHOR, '2026-10-09 15:02:11');
+        $this->repo->markRemoved($ids[5], AnnouncementCommentPolicy::ACTOR_AUTHOR, '2026-10-09 15:02:11');
+
+        self::assertSame($ids, self::ids($this->repo->listForAnnouncement(self::ANN, 20, null, 0)['rows']), 'control: 0 leaves nothing out');
+        self::assertSame($ids, self::ids($this->repo->listForAnnouncement(self::ANN, 20, null, $other)['rows']), 'nor does a reader without blocks');
+
+        $first = $this->repo->listForAnnouncement(self::ANN, 3, null, $reader);
+        self::assertSame([$ids[0], $ids[2], $ids[4]], self::ids($first['rows']), 'a full page');
+        self::assertNotNull($first['rows'][1]->removed_at, 'another member\'s tombstone is in its place');
+        self::assertTrue($first['has_more']);
+
+        $second = $this->repo->listForAnnouncement(self::ANN, 3, $this->repo->nextCursor($first['rows']), $reader);
+        self::assertSame([$ids[6]], self::ids($second['rows']));
+        self::assertFalse($second['has_more']);
+    }
+
+    public function testBlocksThatCannotBeReadThrow(): void
+    {
+        global $wpdb;
+        $this->ensurePeepSoBlocksTable();
+        $wpdb->failQueriesMatching = '/peepso_blocks/';
+
+        try {
+            $this->repo->listForAnnouncement(self::ANN, 20, null, 979301);
+            self::fail('an unreadable thread was returned');
+        } catch (\BCC\Trust\Core\Exceptions\RepositoryException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
     }
 
     public function testTheActorTypeIsStoredSoTheLabelCanBeChosen(): void
@@ -566,7 +618,7 @@ final class AnnouncementCommentRepositoryIntegrationTest extends TestCase
         $wpdb->query('DROP TABLE IF EXISTS `' . self::COMMENTS . '`');
 
         $this->expectException(\BCC\Trust\Core\Exceptions\RepositoryException::class);
-        $this->repo->listForAnnouncement(self::ANN, 20, null);
+        $this->repo->listForAnnouncement(self::ANN, 20, null, 0);
     }
 
     public function testAnUnreadableSingleLookupAlsoThrows(): void
