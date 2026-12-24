@@ -11,9 +11,11 @@ declare(strict_types=1);
  *
  *   [{ user_id, handle, display_name, avatar_url, range: [start, end] }]
  *
- * §3.3.12 INVARIANT: range offsets reference the text as SENT, which is
- * the stored text, except that a mention of a member whose account is gone
- * has become the words "Deleted member". Future formatting layers
+ * §3.3.12 INVARIANT: range offsets reference the text as SENT. That is the
+ * stored text with its mentions made current: the name stored in a token is
+ * the one the member had that day, so the handle is sent in its place, and a
+ * mention of a member whose account is gone has become the words "Deleted
+ * member". Nothing else in the text changes. Future formatting layers
  * (markdown, emoji, embeds, contentEditable) MUST overlay AROUND these
  * ranges, never through them.
  *
@@ -48,6 +50,7 @@ namespace BCC\Trust\Core\Services\Mentions;
 
 use BCC\Trust\Core\Repositories\UserMiniRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
+use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -80,9 +83,11 @@ final class MentionOverlayService
      *
      * The members are looked up once for the whole page. A mention of a
      * member whose account is gone becomes the words DELETED_MEMBER: no "@",
-     * no overlay entry, so no link. The stored text is not touched. Every
-     * other member's mention stays a token with an entry, whatever else is
-     * true of them: the words say "no account" and nothing more.
+     * no overlay entry, so no link. Every other member's mention stays a
+     * token with an entry, whatever else is true of them: the words say "no
+     * account" and nothing more. The token carries the handle, never the
+     * stored name; `member-{id}` when the member could not be read. The
+     * stored text is not touched.
      *
      * @param array<int, string> $textByKey
      * @return array<int, array{text: string, mentions: list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>}>
@@ -93,7 +98,7 @@ final class MentionOverlayService
         $userIds = [];
         foreach ($textByKey as $key => $text) {
             $tokens[$key] = MentionExtractor::extract($text);
-            foreach ($tokens[$key] as $token) {
+            foreach ($tokens[$key] ?? [] as $token) {
                 $userIds[$token['user_id']] = true;
             }
         }
@@ -101,7 +106,11 @@ final class MentionOverlayService
 
         $out = [];
         foreach ($textByKey as $key => $text) {
-            $out[$key] = self::compose($text, $tokens[$key], $members);
+            // A text that could not be searched may hold stored names: it is
+            // left out rather than sent as it is.
+            $out[$key] = $tokens[$key] === null
+                ? ['text' => '', 'mentions' => []]
+                : self::compose($text, $tokens[$key], $members);
         }
         return $out;
     }
@@ -110,7 +119,7 @@ final class MentionOverlayService
      * Ranges count in the text built here, so words that replace an earlier
      * token cannot shift a later mention.
      *
-     * @param list<array{user_id: int, range_start: int, range_end: int}> $tokens
+     * @param list<array{user_id: int, range_start: int, name_start: int, range_end: int}> $tokens
      * @param array<int, array{user_id: int, handle: string, display_name: string, avatar_url: string}|null> $members {@see resolveUsers()}
      * @return array{text: string, mentions: list<array{user_id: int, handle: string, display_name: string, avatar_url: string, range: array{int, int}}>}
      */
@@ -129,7 +138,8 @@ final class MentionOverlayService
             }
 
             $start  = self::utf16Length($shown);
-            $shown .= substr($text, $token['range_start'], $token['range_end'] - $token['range_start']);
+            $handle = $members[$id]['handle'] ?? PublicIdentity::HANDLE_PREFIX . $id;
+            $shown .= substr($text, $token['range_start'], $token['name_start'] - $token['range_start']) . '(' . $handle . ')';
             if (isset($members[$id])) {
                 $mentions[] = $members[$id] + ['range' => [$start, self::utf16Length($shown)]];
             }
@@ -141,7 +151,7 @@ final class MentionOverlayService
     /**
      * The members behind the ids, looked up in one go. null = the account is
      * gone, proven by a read that ran. An id that could not be read is
-     * absent, and its token stays as it is: a living member never reads as
+     * absent, and its token stays a token: a living member never reads as
      * deleted because a query failed.
      *
      * @param list<int> $userIds
@@ -214,7 +224,7 @@ final class MentionOverlayService
             return null;
         }
 
-        $identity    = \BCC\Trust\Core\Support\PublicIdentity::forUser($user);
+        $identity    = PublicIdentity::forUser($user);
         $handle      = $identity['handle'];
         $displayName = $identity['display_name'];
 
