@@ -44,8 +44,9 @@ class DisputeRoomService
     /**
      * Rows read for one page of each list. More than are shown, because the
      * ones this member may not see are left out afterwards. A page can
-     * therefore be shorter than asked while `has_more` is true. Together at
-     * most the 100 pages one privacy read takes.
+     * therefore be shorter than asked while `has_more` is true. Together
+     * never more than the 100 pages one privacy read takes
+     * (PageAccess::HIDDEN_LIST_CAP).
      */
     public const OPEN_SCAN  = 60;
     public const ENDED_SCAN = 40;
@@ -66,8 +67,9 @@ class DisputeRoomService
         $open  = $can['allowed'] ? $this->openRows($viewerId, $after) : [];
         $ended = $after === null ? $this->endedRows($viewerId) : [];
 
+        // The row after OPEN_SCAN only says that there is more: its page isn't asked for.
         $pages = $this->pagesSeenBy([
-            ...array_map(static fn (array $row): int => $row['dispute']->page_id, $open),
+            ...array_map(static fn (array $row): int => $row['dispute']->page_id, array_slice($open, 0, self::OPEN_SCAN)),
             ...array_column($ended, 'page_id'),
         ], $viewerId);
 

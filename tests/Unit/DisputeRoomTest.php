@@ -368,7 +368,8 @@ final class DisputeRoomTest extends TestCase
             protected function pagesSeenBy(array $pageIds, int $viewerId): array
             {
                 $this->reads[] = 'pages';
-                if ($this->pagesFail) {
+                // As the real read, which takes no more pages than this at once.
+                if ($this->pagesFail || count(array_unique($pageIds)) > \BCC\Trust\Core\Support\PageAccess::HIDDEN_LIST_CAP) {
                     throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
                 }
                 $pages = [];
@@ -470,6 +471,23 @@ final class DisputeRoomTest extends TestCase
         self::assertNull($third['pagination']['next_cursor']);
         self::assertSame([1, 0, 0], [count($first['ended']), count($second['ended']), count($third['ended'])]);
         self::assertCount(20, $service->forMember(self::MEMBER, null, 500)['items'], 'never more than 20');
+    }
+
+    /** Two full lists, every dispute on another page: still one privacy read's worth. */
+    public function testTwoFullListsAskForNoMorePagesThanOneReadTakes(): void
+    {
+        $this->service->pageOwners = array_fill(1001, 200, self::OWNER);
+        $row     = static fn (int $id): array => [$id, 1000 + $id, 'accepted'];
+        $service = $this->room(
+            array_map(static fn (int $id): array => [$id, 1000 + $id], range(1, DisputeRoomService::OPEN_SCAN + 1)),
+            array_map($row, range(101, 100 + DisputeRoomService::ENDED_SCAN))
+        );
+
+        $room = $service->forMember(self::MEMBER, null, 20);
+
+        self::assertSame(range(1, 20), array_column($room['items'], 'id'));
+        self::assertCount(DisputeRoomService::ENDED_LIMIT, $room['ended']);
+        self::assertTrue($room['pagination']['has_more']);
     }
 
     /** A page full of disputes they may not see is short, and the next one goes on after it. */
