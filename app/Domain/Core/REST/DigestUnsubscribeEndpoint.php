@@ -34,6 +34,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Services\DigestService;
 use BCC\Trust\Core\Support\NotificationPrefs;
+use BCC\Trust\Core\Support\RawRestResponse;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -108,12 +109,7 @@ final class DigestUnsubscribeEndpoint
      * text/html header produced `{"data":"<!doctype html>…"}` and a
      * browser rendered the JSON wrapper, not the page.
      *
-     * Short-circuit serving via `rest_pre_serve_request` (the same hook
-     * {@see \BCC\Trust\Core\Support\CorsHandler} uses): echo the
-     * pre-built, esc_html'd body and return true so serve_request skips
-     * response_to_data + wp_json_encode entirely. The returned
-     * WP_REST_Response is only there to let dispatch finish cleanly; its
-     * body is never serialized.
+     * {@see RawRestResponse} sends it as it is.
      */
     private static function htmlResponse(string $message, int $status): WP_REST_Response
     {
@@ -125,25 +121,6 @@ final class DigestUnsubscribeEndpoint
             . '<p>' . esc_html($message) . '</p>'
             . '</body></html>';
 
-        add_filter('rest_pre_serve_request', static function (bool $served) use ($body, $status): bool {
-            if (!headers_sent()) {
-                status_header($status);
-                header('Content-Type: text/html; charset=UTF-8');
-                header('Cache-Control: no-store');
-                header('X-Content-Type-Options: nosniff');
-            }
-            // Drop any buffered output (debug bars, sloppy autoloaders)
-            // so it can't tail the HTML — mirrors CorsHandler's posture.
-            while (ob_get_level() > 0) {
-                ob_end_clean();
-            }
-            echo $body;
-            return true;
-        }, 10, 1);
-
-        $resp = new WP_REST_Response(null, $status);
-        $resp->header('Content-Type', 'text/html; charset=UTF-8');
-        $resp->header('Cache-Control', 'no-store');
-        return $resp;
+        return RawRestResponse::make($body, $status, 'text/html; charset=UTF-8');
     }
 }
