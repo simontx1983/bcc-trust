@@ -1348,6 +1348,11 @@ final class FeedHydrationPipeline
      * rendering kind_grammar/counts/viewer_reaction, it didn't remove
      * them from the wire contract).
      *
+     * Beside `reactions`, on the item itself: `helpful_count` and
+     * `viewer_has_marked` (the "Mark helpful" pair, one more grouped read for
+     * the page). Left out when that read failed and on a kind that takes no
+     * reactions.
+     *
      * Defensive posture matches LivingService: when reaction kinds
      * can't be resolved (fresh install before ReactionSeeder runs;
      * PeepSo defaults missing on a non-English locale), the id→kind
@@ -1409,6 +1414,8 @@ final class FeedHydrationPipeline
             ? $this->stokeRepo->viewerStokedActIds($viewerId, $actIds)
             : [];
 
+        $helpfulByAct = \BCC\Trust\Core\Plugin::instance()->helpfulMarkRepository()->statesByActIds($actIds, $viewerId) ?? [];
+
         $hydrated = [];
         foreach ($items as $idx => $item) {
             $actId = $actById[$idx] ?? 0;
@@ -1466,6 +1473,12 @@ final class FeedHydrationPipeline
                 $reactions['heat_stage']        = $heatByAct[$actId] ?? 1;
                 $reactions['viewer_has_stoked'] = $viewerStokedAct[$actId] ?? false;
                 $reactions['stoke_count']       = $countByAct[$actId] ?? 0;
+
+                // No entry = the read failed: left out, never "0".
+                if (isset($helpfulByAct[$actId])) {
+                    $item['helpful_count']     = $helpfulByAct[$actId]['helpful_count'];
+                    $item['viewer_has_marked'] = $helpfulByAct[$actId]['viewer_has_marked'];
+                }
             }
 
             $item['reactions'] = $reactions;
@@ -1791,16 +1804,17 @@ final class FeedHydrationPipeline
     /**
      * ⚠ F-90: reaction signals on a group item the viewer cannot read are
      * NEUTRALISED, exactly like comment_count. The reaction counts, the
-     * Stoke heat and count, the "X and 3 others reacted" headline and the
-     * reactor faces are all engagement signal on content the viewer is not
-     * a member of. A teaser lets a non-member know the post exists, but not
-     * how it is being received, or by whom.
+     * Stoke heat and count, the helpful count, the "X and 3 others reacted"
+     * headline and the reactor faces are all engagement signal on content the
+     * viewer is not a member of. A teaser lets a non-member know the post
+     * exists, but not how it is being received, or by whom.
      *
      * Neutral = what an unreacted post shows: every grammar count 0,
-     * `heat_stage` 1, `stoke_count` 0, no headline, no faces. The viewer's
-     * OWN `viewer_reaction` / `viewer_has_stoked` are left alone (it is their
-     * own act). The keys and shapes are kept, so the wire contract is
-     * unchanged; a kind with no Stoke fields keeps having none.
+     * `heat_stage` 1, `stoke_count` 0, `helpful_count` 0, no headline, no
+     * faces. The viewer's OWN `viewer_reaction` / `viewer_has_stoked` /
+     * `viewer_has_marked` are left alone (it is their own act). The keys and
+     * shapes are kept, so the wire contract is unchanged; a kind with no Stoke
+     * fields keeps having none.
      *
      * Must run AFTER hydrateGroupContexts (it reads the `group` block).
      *
@@ -1835,6 +1849,10 @@ final class FeedHydrationPipeline
                     $reactions['stoke_count'] = 0;
                 }
                 $item['reactions'] = $reactions;
+            }
+
+            if (array_key_exists('helpful_count', $item)) {
+                $item['helpful_count'] = 0;
             }
 
             if (is_array($item['social_proof'] ?? null)) {

@@ -132,6 +132,12 @@ namespace {
                 return new self();
             }
 
+            /** What it stores, and the wp_post id it answers with, is the test's: $GLOBALS['__bcc_add_comment']. */
+            public function add_comment(int $post, int $author, string $content, array $extra = []): int
+            {
+                return ($GLOBALS['__bcc_add_comment'])();
+            }
+
             /** @return int|false */
             public function add_post(int $author, int $owner, string $content)
             {

@@ -736,6 +736,9 @@ bcc_trust_create_content_reports_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-stokes.php';
 bcc_trust_create_stokes_table();
 
+require_once dirname(__DIR__, 2) . '/includes/database/schema-helpful-marks.php';
+bcc_trust_create_helpful_marks_table();
+
 // Apprentice confirmation clock — RankPendingRestartIntegrationTest (F-71).
 require_once dirname(__DIR__, 2) . '/includes/database/schema-rank-pending.php';
 bcc_trust_create_rank_pending_table();

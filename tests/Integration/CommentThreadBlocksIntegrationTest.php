@@ -240,6 +240,60 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         self::assertSame([false, false], $offered(0), 'signed out');
     }
 
+    /**
+     * The post and its comments come with their helpful marks, each reader
+     * with their own. When the marks cannot be read, both still come, without.
+     */
+    public function testThePostAndItsCommentsCarryTheirHelpfulMarks(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::OTHER);
+        $marks = Plugin::instance()->helpfulMarkRepository();
+        foreach ([[self::POST, self::OTHER], [self::POST, self::VIEWER], [self::FIRST, self::VIEWER]] as [$act, $member]) {
+            self::assertGreaterThan(0, $marks->addMark($act, $member));
+        }
+        $shown = function (int $viewer): array {
+            $post = Plugin::instance()->feedRankingService()->getActivityById(self::POST, $viewer);
+            self::assertNotNull($post);
+            $rows = array_column([$post, ...$this->thread($viewer)], null, 'id');
+            ksort($rows);
+
+            return array_map(
+                static fn (array $row): array => array_intersect_key($row, ['helpful_count' => 1, 'viewer_has_marked' => 1]),
+                $rows
+            );
+        };
+        $pair = static fn (int $count, bool $mine): array => ['helpful_count' => $count, 'viewer_has_marked' => $mine];
+        $of   = static fn (array $first, array $second, array $post): array => ['comment_979610' => $first, 'comment_979611' => $second, 'feed_979600' => $post];
+
+        self::assertSame($of($pair(1, true), $pair(0, false), $pair(2, true)), $shown(self::VIEWER));
+        self::assertSame($of($pair(1, false), $pair(0, false), $pair(2, true)), $shown(self::OTHER));
+        self::assertSame($of($pair(1, false), $pair(0, false), $pair(2, false)), $shown(0), 'signed out');
+
+        $wpdb->failQueriesMatching = '/bcc_trust_helpful_marks/';
+        self::assertSame($of([], [], []), $shown(self::VIEWER), 'the marks cannot be read');
+        self::assertSame(2, $wpdb->injectedFailures, 'the fault must actually have fired, once per read');
+    }
+
+    public function testANewCommentComesBackAsTheListWouldShowIt(): void
+    {
+        $GLOBALS['__bcc_add_comment'] = function (): int {
+            $this->comment(0, self::OTHER);
+
+            return self::FIRST;
+        };
+        $GLOBALS['__bcc_current_user'] = self::OTHER;
+
+        $created = Plugin::instance()->commentService()->createComment('feed_' . self::POST, self::OTHER, 'text')['comment'] ?? null;
+
+        self::assertNotNull($created);
+        [$listed] = $this->thread(self::OTHER);
+        $counts   = ['helpful_count' => 0, 'viewer_has_marked' => false, 'stoke_count' => 0, 'viewer_has_stoked' => false];
+        self::assertEquals($counts, array_intersect_key($created, $counts));
+        self::assertEquals($counts, array_intersect_key($listed, $counts));
+    }
+
     // ── fixture ──────────────────────────────────────────────────────
 
     /** @return array<string, int> comment id => reply count, by id */
@@ -316,6 +370,7 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
             "{$wpdb->posts} WHERE ID BETWEEN 979600 AND 979699",
             "{$wpdb->postmeta} WHERE post_id BETWEEN 979600 AND 979699",
             "{$acts} WHERE act_id BETWEEN 979600 AND 979699",
+            "{$wpdb->prefix}bcc_trust_helpful_marks WHERE act_id BETWEEN 979600 AND 979699",
         ] as $rows) {
             self::assertNotFalse($wpdb->query("DELETE FROM {$rows}"), $wpdb->last_error);
         }

@@ -64,6 +64,8 @@ final class AnnouncementFeedReactionShapeTest extends TestCase
         $GLOBALS['__bcc_afs_heat']   = [self::ANN_ACT => 5, self::STATUS_ACT => 3];
         $GLOBALS['__bcc_afs_stoken'] = [self::ANN_ACT => 9, self::STATUS_ACT => 2];
         $GLOBALS['__bcc_afs_stoked'] = [self::ANN_ACT => true, self::STATUS_ACT => true];
+        $GLOBALS['__bcc_afs_helpful'] = [self::ANN_ACT => [7, true], self::STATUS_ACT => [3, true]];
+        $GLOBALS['__bcc_afs_helpful_reads'] = [];
     }
 
     /**
@@ -180,6 +182,54 @@ final class AnnouncementFeedReactionShapeTest extends TestCase
 
         self::assertStringStartsWith('{', $json);
         self::assertStringContainsString('"like":2', $json);
+    }
+
+    // ── The helpful marks, beside the block ───────────────────────────────
+
+    public function testAPostCarriesItsHelpfulMarksAndAnAnnouncementNever(): void
+    {
+        $unmarked = 7003;
+        $out = self::hydrate([
+            self::item(self::ANN_ACT, 'announcement'),
+            self::item(self::STATUS_ACT, 'status'),
+            self::item($unmarked, 'status'),
+        ]);
+
+        self::assertSame([null, [3, true], [0, false]], array_map(self::helpful(...), $out));
+        self::assertSame(
+            [[[self::ANN_ACT, self::STATUS_ACT, $unmarked], 42]],
+            $GLOBALS['__bcc_afs_helpful_reads'],
+            'one read for the page'
+        );
+    }
+
+    public function testSignedOutTheCountIsThereAndNobodyHasMarked(): void
+    {
+        $out = self::hydrate([self::item(self::STATUS_ACT, 'status')], 0);
+
+        self::assertSame([3, false], self::helpful($out[0]));
+    }
+
+    /** "0" would be a claim about a number nobody could read. */
+    public function testAFailedReadLeavesTheHelpfulFieldsOutAndTheRestStands(): void
+    {
+        $GLOBALS['__bcc_afs_helpful'] = null;
+
+        [$out] = self::hydrate([self::item(self::STATUS_ACT, 'status')]);
+
+        self::assertNull(self::helpful($out));
+        self::assertSame(2, $out['reactions']['stoke_count']);
+    }
+
+    /**
+     * @param array<string, mixed> $item
+     * @return array{0: mixed, 1: mixed}|null null = neither field is there
+     */
+    private static function helpful(array $item): ?array
+    {
+        $there = array_intersect_key($item, ['helpful_count' => 1, 'viewer_has_marked' => 1]);
+
+        return $there === [] ? null : [$item['helpful_count'], $item['viewer_has_marked']];
     }
 
     // ── 3. Degenerate inputs ──────────────────────────────────────────────

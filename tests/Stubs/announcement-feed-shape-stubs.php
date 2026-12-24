@@ -25,6 +25,9 @@
  *   $GLOBALS['__bcc_afs_heat']     array<int, int>             act → heat stage
  *   $GLOBALS['__bcc_afs_stoken']   array<int, int>             act → stoke count
  *   $GLOBALS['__bcc_afs_stoked']   array<int, true>            act → viewer stoked
+ *   $GLOBALS['__bcc_afs_helpful']  array<int, array{0: int, 1: bool}>|null
+ *                                  act → count and the viewer's own; null = that read failed
+ *   $GLOBALS['__bcc_afs_helpful_reads'] list<array{0: list<int>, 1: int}> every such read
  */
 
 declare(strict_types=1);
@@ -184,6 +187,49 @@ namespace BCC\Trust\Core\Repositories {
         public function viewerStokedActIds(int $viewerId, array $actIds): array
         {
             return $GLOBALS['__bcc_afs_stoked'] ?? [];
+        }
+    }
+
+    class HelpfulMarkRepository
+    {
+        /**
+         * As the real one: an entry for every id asked about, null when the
+         * read failed.
+         *
+         * @param  list<int> $actIds
+         * @return array<int, array{helpful_count: int, viewer_has_marked: bool}>|null
+         */
+        public function statesByActIds(array $actIds, int $viewerId): ?array
+        {
+            $GLOBALS['__bcc_afs_helpful_reads'][] = [$actIds, $viewerId];
+            $stored = $GLOBALS['__bcc_afs_helpful'];
+            if ($stored === null) {
+                return null;
+            }
+
+            $states = [];
+            foreach ($actIds as $actId) {
+                [$count, $mine] = $stored[$actId] ?? [0, false];
+                $states[$actId] = ['helpful_count' => $count, 'viewer_has_marked' => $viewerId > 0 && $mine];
+            }
+
+            return $states;
+        }
+    }
+}
+
+namespace BCC\Trust\Core {
+
+    final class Plugin
+    {
+        public static function instance(): self
+        {
+            return new self();
+        }
+
+        public function helpfulMarkRepository(): Repositories\HelpfulMarkRepository
+        {
+            return new Repositories\HelpfulMarkRepository();
         }
     }
 }
