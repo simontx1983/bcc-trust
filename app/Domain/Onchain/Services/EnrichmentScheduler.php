@@ -516,7 +516,11 @@ final class EnrichmentScheduler
         // gate at line 311 above already filtered out non-supporting drivers
         // (their enrich_validator returns []), so the previous
         // method_exists fallback to fetch_validator was dead code.
-        $data = self::readInTime((int) $row->chain_id, static fn (): array => $fetcher->enrich_validator($row->operator_address, $row));
+        $data = self::readInTime(
+            (int) $row->chain_id,
+            $fetcher->supports_feature('validator_list_read'),
+            static fn (): array => $fetcher->enrich_validator($row->operator_address, $row)
+        );
 
         if (empty($data)) {
             throw new \RuntimeException('Fetcher returned empty data for ' . $row->operator_address);
@@ -551,20 +555,24 @@ final class EnrichmentScheduler
      * see a server that answers only some requests, since each good answer
      * sets its count back to 0.
      *
+     * Except a chain that answers every row from one list, once it has the
+     * list: its other rows cost no wait.
+     *
      * Only the read is limited and timed. A logo lookup cut short would be
      * noted as checked and not tried again for days.
      *
      * @param callable(): array<string, mixed> $read
      * @return array<string, mixed>
      */
-    private static function readInTime(int $chainId, callable $read): array
+    private static function readInTime(int $chainId, bool $fromList, callable $read): array
     {
+        $data = [];
         $from = microtime(true);
         try {
-            return ApiRetry::within(self::ROW_TIME_LIMIT, $read);
+            return $data = ApiRetry::within(self::ROW_TIME_LIMIT, $read);
         } finally {
             $took = microtime(true) - $from;
-            if ($took >= self::SLOW_READ) {
+            if ($took >= self::SLOW_READ && !($fromList && $data !== [])) {
                 self::$setAside[$chainId] = true;
                 \BCC\Core\Log\Logger::warning(sprintf(
                     '[Enrichment] chain %d: one read took %d s, so its other validators wait for the next run',
