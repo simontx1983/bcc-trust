@@ -15,8 +15,10 @@
  * without N+1ing per author.
  *
  * Privacy: entity reviews are public — they're a trust-evaluation
- * signal viewers need regardless of session state. No privacy gate
- * here; the row set is the same for anonymous + logged-in viewers.
+ * signal viewers need regardless of session state. The row set is the
+ * same for anonymous + logged-in viewers. An author whose profile this
+ * viewer may not open is shown with the basics only
+ * ({@see UserViewService::basicSummary()}).
  *
  * @package BCC\Trust\Core\Services
  * @since 2026-05-14 (Phase 2 entity tab parity)
@@ -30,6 +32,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\ProfileAccess;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -107,6 +110,11 @@ final class CardReviewsService
                 $authorIds[] = $uid;
             }
         }
+        // Whose profile this viewer may open: one read for the page. A read
+        // that can't answer opens none. (Reply authors are judged by the
+        // same rule in forReviews().) ⚠ filterVisible() judges the CURRENT
+        // user, who is this route's viewer.
+        $openProfiles = array_fill_keys(ProfileAccess::filterVisible($authorIds, false), true);
 
         // F-345: each review's reply and the viewer's can_reply, one batched
         // read for the page. Reply authors join the same author prefetch.
@@ -150,6 +158,9 @@ final class CardReviewsService
                 // review — preserves "this review came from a real
                 // operator" framing.
                 continue;
+            }
+            if (!isset($openProfiles[$authorId])) {
+                $author = UserViewService::basicSummary($author);
             }
 
             $items[] = self::withReply(

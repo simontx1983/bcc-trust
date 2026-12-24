@@ -714,12 +714,35 @@ final class ProfileAccess
      */
     public static function showFlagOrUnknown(int $ownerId, string $metaKey): ?bool
     {
-        $values = UserMetaRepository::valuesOrUnknown([$ownerId], [$metaKey]);
-        if ($values === null) {
-            return null;
+        return self::showFlagsOrUnknown([$ownerId], $metaKey)[$ownerId] ?? null;
+    }
+
+    /**
+     * {@see showFlagOrUnknown()} for a list: member id => shown. NULL when
+     * any part of the read can't be trusted.
+     *
+     * Decided from the values each batch returns, never by asking the reader
+     * again per member: its memo is bounded, so a long list would be read a
+     * second time, one member per statement. bcc-core reads
+     * `UserMetaRepository::CHUNK_USERS` members per statement.
+     *
+     * @param list<int> $ownerIds bounded by the caller
+     * @return array<int, bool>|null
+     */
+    public static function showFlagsOrUnknown(array $ownerIds, string $metaKey): ?array
+    {
+        $shown = [];
+        foreach (array_chunk($ownerIds, UserMetaRepository::BATCH_MAX) as $chunk) {
+            $values = UserMetaRepository::valuesOrUnknown($chunk, [$metaKey]);
+            if ($values === null) {
+                return null;
+            }
+            foreach ($chunk as $id) {
+                $shown[$id] = self::strictestShow($values[$id][$metaKey] ?? []);
+            }
         }
 
-        return self::strictestShow($values[$ownerId][$metaKey] ?? []);
+        return $shown;
     }
 
     /**
