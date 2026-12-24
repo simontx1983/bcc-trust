@@ -33,6 +33,9 @@ class SignalFetcher
     /** Ethereum Mainnet, in Etherscan's `chainid` parameter. */
     private const ETHERSCAN_CHAIN_ID = 1;
 
+    /** At most one contract in this many days counts. */
+    private const CONTRACT_SPACING_DAYS = 30;
+
     /** Chains this class has a reader for. */
     private const READ_CHAINS = ['ethereum', 'solana'];
 
@@ -238,17 +241,25 @@ class SignalFetcher
         $tx_count        = 0;
         $contract_count  = 0;
 
-        $tx_count = count($all_txs);
-
-        if ($tx_count > 0 && !empty($all_txs[0]->timeStamp)) {
+        if ($all_txs !== [] && !empty($all_txs[0]->timeStamp)) {
             $ts              = (int) $all_txs[0]->timeStamp;
             $first_tx_at     = gmdate('Y-m-d H:i:s', $ts);
             $wallet_age_days = (int) floor((time() - $ts) / DAY_IN_SECONDS);
         }
 
+        // The list is the oldest 1,000 transactions, received and failed ones
+        // too. A wallet that received many gets a count too low, never too high.
+        $next_contract_from = 0;
         foreach ($all_txs as $tx) {
-            if (isset($tx->contractAddress) && $tx->contractAddress !== '' && strtolower($tx->from ?? '') === strtolower($address)) {
+            if (!self::sentAndSucceeded($tx, $address)) {
+                continue;
+            }
+            $tx_count++;
+
+            $at = (int) ($tx->timeStamp ?? 0);
+            if (($tx->contractAddress ?? '') !== '' && $at >= $next_contract_from) {
                 $contract_count++;
+                $next_contract_from = $at + self::CONTRACT_SPACING_DAYS * DAY_IN_SECONDS;
             }
         }
 
@@ -264,6 +275,15 @@ class SignalFetcher
                 'contract_count'  => $contract_count,
             ],
         ];
+    }
+
+    /** Only what the wallet sent itself, and what worked, is counted. */
+    private static function sentAndSucceeded(\stdClass $tx, string $address): bool
+    {
+        return strcasecmp((string) ($tx->from ?? ''), $address) === 0
+            && ($tx->isError ?? '') !== '1'
+            // Empty for the oldest blocks, which had no receipt status.
+            && ($tx->txreceipt_status ?? '') !== '0';
     }
 
     // ── Solana ────────────────────────────────────────────────────────────────
@@ -383,7 +403,10 @@ class SignalFetcher
         $status = $raw->status ?? null;
         $result = $raw->result ?? null;
 
-        if ($status === '1' && is_array($result)) {
+        if ($status === '1'
+            && is_array($result)
+            && array_filter($result, static fn (mixed $row): bool => !$row instanceof \stdClass) === []
+        ) {
             /** @var list<\stdClass> */
             return $result;
         }

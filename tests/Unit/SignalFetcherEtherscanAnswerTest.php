@@ -12,8 +12,9 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The Ethereum read uses Etherscan's V2 address, and every way of getting no
- * answer leaves one clear warning that names neither the key nor the wallet.
+ * The Ethereum read uses Etherscan's V2 address, counts only what the wallet
+ * did itself, and every way of getting no answer leaves one clear warning that
+ * names neither the key nor the wallet.
  *
  * Answer bodies follow https://docs.etherscan.io (txlist, common error
  * messages, V2 migration), read December 2026.
@@ -105,11 +106,100 @@ final class SignalFetcherEtherscanAnswerTest extends TestCase
         $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
 
         self::assertIsArray($signals);
-        self::assertSame(3, $signals['tx_count']);
+        self::assertSame(2, $signals['tx_count'], 'the received one is not counted');
         self::assertSame(400, $signals['wallet_age_days']);
         self::assertSame(1, $signals['contract_count']);
         self::assertSame(gmdate('Y-m-d H:i:s', $first), $signals['first_tx_at']);
         self::assertSame([], \EtherscanWorld::$log);
+    }
+
+    public function testOnlyWhatTheWalletSentAndWhatWorkedIsCounted(): void
+    {
+        self::withKey();
+        $at = time() - 100 * DAY_IN_SECONDS;
+        // Etherscan lists either letter case for the same address.
+        $own = strtoupper(substr(self::ADDR, 2));
+        \EtherscanWorld::respond('1', 'OK', [
+            self::transaction($at, self::OTHER, self::ADDR, ''),
+            self::transaction($at + 60, '0x' . $own, self::OTHER, ''),
+            ['isError' => '1'] + self::transaction($at + 120, self::ADDR, self::OTHER, ''),
+            ['txreceipt_status' => '0'] + self::transaction($at + 180, self::ADDR, self::OTHER, ''),
+            // Before the Byzantium upgrade there is no receipt status.
+            ['txreceipt_status' => ''] + self::transaction($at + 240, self::ADDR, self::OTHER, ''),
+            self::transaction($at + 300, self::OTHER, self::ADDR, ''),
+        ]);
+
+        $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
+
+        self::assertIsArray($signals);
+        self::assertSame(2, $signals['tx_count']);
+        self::assertSame(2, $signals['raw_data']['tx_count'] ?? null);
+        self::assertSame(100, $signals['wallet_age_days'], 'the age still starts at the first transaction of any kind');
+    }
+
+    public function testAWalletThatOnlyReceivedHasNoTransactionsOfItsOwn(): void
+    {
+        self::withKey();
+        $rows = [];
+        for ($i = 0; $i < 1000; $i++) {
+            $rows[] = self::transaction(time() - 50 * DAY_IN_SECONDS + $i, self::OTHER, self::ADDR, '');
+        }
+        \EtherscanWorld::respond('1', 'OK', $rows);
+
+        $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
+
+        self::assertIsArray($signals);
+        self::assertSame(0, $signals['tx_count']);
+        self::assertSame(50, $signals['wallet_age_days']);
+    }
+
+    /** @return array<string, array{list<int>, int}> days on which a contract was made, and what counts */
+    public static function contractDays(): array
+    {
+        return [
+            'one'                             => [[0], 1],
+            'twenty on one day'               => [array_fill(0, 20, 0), 1],
+            'one day short of 30'             => [[0, 29], 1],
+            'exactly 30 days apart'           => [[0, 30], 2],
+            'measured from the counted one'   => [[0, 20, 40, 60, 80], 3],
+            'every 30 days for ten months'    => [range(0, 270, 30), 10],
+            'a burst, then a long quiet time' => [[0, 0, 0, 0, 0, 400], 2],
+        ];
+    }
+
+    /** @param list<int> $days */
+    #[DataProvider('contractDays')]
+    public function testAtMostOneContractPerThirtyDaysCounts(array $days, int $expected): void
+    {
+        self::withKey();
+        $start = time() - 500 * DAY_IN_SECONDS;
+        \EtherscanWorld::respond('1', 'OK', array_map(
+            static fn (int $day): array => self::transaction($start + $day * DAY_IN_SECONDS, self::ADDR, '', self::OTHER),
+            $days
+        ));
+
+        $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
+
+        self::assertIsArray($signals);
+        self::assertSame($expected, $signals['contract_count']);
+        self::assertSame($expected, $signals['raw_data']['contract_count'] ?? null);
+        self::assertSame(count($days), $signals['tx_count'], 'each one is still a transaction of the wallet');
+    }
+
+    public function testAFailedOrForeignContractNeitherCountsNorBlocksTheNextOne(): void
+    {
+        self::withKey();
+        $start = time() - 100 * DAY_IN_SECONDS;
+        \EtherscanWorld::respond('1', 'OK', [
+            ['isError' => '1'] + self::transaction($start, self::ADDR, '', self::OTHER),
+            self::transaction($start + 60, self::OTHER, '', self::OTHER),
+            self::transaction($start + 120, self::ADDR, '', self::OTHER),
+        ]);
+
+        $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
+
+        self::assertIsArray($signals);
+        self::assertSame(1, $signals['contract_count']);
     }
 
     public function testAnUnusedWalletIsAnAnswerWithoutAWarning(): void
@@ -197,6 +287,7 @@ final class SignalFetcherEtherscanAnswerTest extends TestCase
             'a bare list'     => ['[]'],
             'a bare word'     => ['"NOTOK"'],
             'no status'       => ['{"jsonrpc":"2.0","result":"0x1"}'],
+            'rows as text'    => ['{"status":"1","message":"OK","result":["' . self::ADDR . '"]}'],
             'OK without rows' => ['{"status":"1","message":"OK","result":"' . self::ADDR . '"}'],
         ];
     }
