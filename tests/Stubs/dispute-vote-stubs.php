@@ -9,8 +9,9 @@
  * WP/DB. Guarded FQN stubs cover the bcc-core statics the unit
  * bootstrap never loads (house convention: "fake-at-FQN, guarded").
  *
- * Depends on rank-unit-stubs.php (Logger + do_action fakes) and
- * poll-engine-stubs.php (in-memory poll repositories) — require all.
+ * Depends on rank-unit-stubs.php (Logger + do_action fakes),
+ * poll-engine-stubs.php (in-memory poll repositories) and
+ * voting-points-stubs.php (members' points) — require all.
  *
  * @package BCC\Trust\Tests
  */
@@ -88,6 +89,12 @@ namespace BCC\Trust\Tests\Stubs {
         /** @var list<int> F-469: voters whose weight snapshot cannot be read */
         public array $snapshotFails = [];
 
+        /** @var list<int> voters whose weight was taken, which also stores their device */
+        public array $snapshotsTaken = [];
+
+        /** Unset = every member has enough points. */
+        public ?StoredPointsRepository $scores = null;
+
         /** @var list<int> */
         public array $suspended = [];
 
@@ -129,6 +136,11 @@ namespace BCC\Trust\Tests\Stubs {
             return array_key_exists($userId, $this->tiers) ? $this->tiers[$userId] : 'neutral';
         }
 
+        protected function pointsOf(int $userId): \BCC\Trust\Core\DTO\VotingPointsDTO
+        {
+            return ($this->scores ?? StoredPointsRepository::enoughForAll())->points()->forMember($userId);
+        }
+
         protected function notSuspended(int $userId): bool
         {
             return !in_array($userId, $this->suspended, true);
@@ -144,6 +156,7 @@ namespace BCC\Trust\Tests\Stubs {
          */
         protected function weightSnapshot(int $userId): array
         {
+            $this->snapshotsTaken[] = $userId;
             if (in_array($userId, $this->snapshotFails, true)) {
                 throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(
                     \BCC\Trust\Core\Repositories\ReputationRepository::class,

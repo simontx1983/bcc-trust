@@ -9,6 +9,7 @@ use BCC\Trust\Rank\Services\PollService;
 use BCC\Trust\Tests\Stubs\InMemoryBallotRepository;
 use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
 use BCC\Trust\Tests\Stubs\TestPollService;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -16,6 +17,7 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
 require_once __DIR__ . '/../Stubs/poll-engine-stubs.php';
+require_once __DIR__ . '/../Stubs/voting-points-stubs.php';
 
 /**
  * Phase 6 meaningful-voting poll engine — master-plan R4 / invariants
@@ -61,6 +63,8 @@ final class PollEngineTest extends TestCase
 
     private StubClusterFindingsRepository $clusters;
 
+    private StoredPointsRepository $scores;
+
     private TestPollService $service;
 
     protected function setUp(): void
@@ -70,11 +74,13 @@ final class PollEngineTest extends TestCase
         $this->polls    = new InMemoryPollRepository();
         $this->ballots  = new InMemoryBallotRepository();
         $this->clusters = new StubClusterFindingsRepository();
+        $this->scores   = StoredPointsRepository::enoughForAll();
         $this->service  = new TestPollService(
             $this->polls,
             $this->ballots,
             $this->clusters,
-            RankScoringConfig::fromDefaultFile()
+            RankScoringConfig::fromDefaultFile(),
+            $this->scores->points()
         );
     }
 
@@ -180,7 +186,8 @@ final class PollEngineTest extends TestCase
             $polls,
             $this->ballots,
             $this->clusters,
-            RankScoringConfig::fromDefaultFile()
+            RankScoringConfig::fromDefaultFile(),
+            $this->scores->points()
         );
 
         self::assertSame(1, $service->open('dispute', 'vote', 5, $this->at(self::T0)));
@@ -376,7 +383,8 @@ final class PollEngineTest extends TestCase
             $polls,
             $this->ballots,
             $this->clusters,
-            RankScoringConfig::fromDefaultFile()
+            RankScoringConfig::fromDefaultFile(),
+            $this->scores->points()
         );
 
         $pollId = $service->open('dispute', 'vote', 123, $this->at(self::T0));
@@ -546,7 +554,7 @@ final class PollEngineTest extends TestCase
     public function testExclusionReasonDerivationRule(): void
     {
         $row = static fn (?string $counted, ?string $cluster, string $voter = '7'): object => (object) [
-            'counted' => $counted, 'confirmed_cluster_id' => $cluster, 'voter_user_id' => $voter,
+            'counted' => $counted, 'confirmed_cluster_id' => $cluster, 'voter_user_id' => $voter, 'effective_weight' => '0.0000',
         ];
 
         self::assertNull(PollService::exclusionReason($row(null, null), null), 'not evaluated yet');
@@ -836,7 +844,8 @@ final class PollEngineTest extends TestCase
             $this->polls,
             $this->ballots,
             $clusters,
-            RankScoringConfig::fromDefaultFile()
+            RankScoringConfig::fromDefaultFile(),
+            $this->scores->points()
         );
 
         // Three independent subjects, each with a decisive quorum, all due
@@ -861,5 +870,133 @@ final class PollEngineTest extends TestCase
         foreach ($pollIds as $pollId) {
             self::assertSame('passed', $this->polls->rows[$pollId]->outcome);
         }
+    }
+
+    // ── enough points earned on BCC, asked when the vote is counted ──
+
+    /** @param list<int> $members */
+    private function finding(int $id, string $status, array $members, int $representative): object
+    {
+        return (object) [
+            'id'                     => (string) $id,
+            'status'                 => $status,
+            'member_user_ids'        => (string) json_encode($members),
+            'representative_user_id' => (string) $representative,
+        ];
+    }
+
+    public function testAVoterWithTooFewPointsIsNotCounted(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 10), 'for', 1.0);
+        $this->scores->parts[10] = ['attestation_bonus' => 2.96];
+
+        self::assertSame(['closed' => 0, 'inconclusive' => 0], $this->service->closeDuePolls($this->at(self::SWEEP_AT)));
+        self::assertSame('open', $this->polls->rows[$pollId]->status, 'nine counted voters are one too few');
+        self::assertCount(1, $this->scores->batches, 'one read for the whole vote');
+        self::assertCount(10, $this->scores->batches[0]);
+
+        // Control: with exactly 3 points the tenth counts and the vote closes.
+        $this->scores->parts[10] = ['attestation_bonus' => 3.0];
+        self::assertSame(['closed' => 1, 'inconclusive' => 0], $this->service->closeDuePolls($this->at(self::SWEEP_AT)));
+        self::assertSame(10, $this->service->viewerState($pollId, 1)['tally']['counted_voters'] ?? null);
+    }
+
+    public function testTheReasonOfALeftOutBallotCanBeReadBack(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 13), 'for', 1.0);
+        $this->castMany($pollId, [14], 'for', 0.0);
+        $this->scores->parts[1] = [];                             // 0 points
+        $this->scores->parts[2] = [];                             // 0 points, in a confirmed group
+        $this->clusters->confirmed = [$this->finding(7, 'confirmed', [2, 3, 4], 4)];
+
+        $this->service->closeDuePolls($this->at(self::SWEEP_AT));
+
+        $byVoter = [];
+        foreach ($this->service->closureExclusionReasons($pollId) as $ballotId => $reason) {
+            $byVoter[(int) $this->ballots->rows[$ballotId]->voter_user_id] = $reason;
+        }
+        self::assertSame(PollService::EXCLUDED_BELOW_POINTS, $byVoter[1]);
+        self::assertSame(PollService::EXCLUDED_BELOW_POINTS, $byVoter[2]);
+        self::assertSame(PollService::EXCLUDED_CLUSTER_MEMBER, $byVoter[3]);
+        self::assertNull($byVoter[4], 'the group\'s representative counts');
+        self::assertSame(PollService::EXCLUDED_ZERO_WEIGHT, $byVoter[14]);
+        self::assertSame(10, $this->service->viewerState($pollId, 1)['tally']['counted_voters'] ?? null);
+    }
+
+    /** A suspected group is stored with a ballot only when the points were enough. */
+    public function testTheReasonOfALeftOutBallotInASuspectedGroup(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, [21, 22], 'for', 1.0);
+        $this->scores->parts[21]   = [];
+        $this->clusters->suspected = [$this->finding(8, 'suspected', [21, 22], 21)];
+
+        // Nobody outside the group voted, so the cap leaves 22 no weight.
+        self::assertSame(['closed' => 0, 'inconclusive' => 1], $this->service->closeDuePolls($this->at(self::EXPIRED_SWEEP_AT)));
+
+        $stored = [];
+        foreach ($this->ballots->rows as $row) {
+            $stored[(int) $row->voter_user_id] = $row->suspected_cluster_id;
+        }
+        self::assertSame([21 => null, 22 => '8'], $stored);
+        self::assertSame(
+            [21 => PollService::EXCLUDED_BELOW_POINTS, 22 => PollService::EXCLUDED_ZERO_WEIGHT],
+            $this->reasonsByVoter($pollId)
+        );
+    }
+
+    /**
+     * A left-out ballot is in neither sum of the linked-account cap: 12
+     * weight outside allows 3 from inside, and a left-out voter adds nothing
+     * to either side.
+     */
+    public function testALeftOutBallotDoesNotMoveTheLinkedAccountCap(): void
+    {
+        $weights = function (bool $withLeftOut): array {
+            $this->setUp();
+            $pollId = $this->openPoll();
+            $this->castMany($pollId, $this->voterRange(1, 12), 'for', 1.0);
+            $this->castMany($pollId, [21, 22], 'for', 3.0);
+            if ($withLeftOut) {
+                $this->castMany($pollId, [23, 13], 'for', 4.0);
+                $this->scores->parts[23] = [];
+                $this->scores->parts[13] = [];
+            }
+            $this->clusters->suspected = [$this->finding(8, 'suspected', [21, 22, 23], 21)];
+            $this->service->closeDuePolls($this->at(self::SWEEP_AT));
+
+            $counted = [];
+            foreach ($this->ballots->rows as $row) {
+                $counted[(int) $row->voter_user_id] = (float) $row->counted_weight;
+            }
+            return $counted;
+        };
+
+        $without = $weights(false);
+        $with    = $weights(true);
+
+        self::assertSame(1.5, $without[21]);
+        self::assertSame($without[21], $with[21]);
+        self::assertSame($without[22], $with[22]);
+        self::assertSame(0.0, $with[23]);
+        self::assertSame(0.0, $with[13]);
+    }
+
+    public function testPointsThatCannotBeReadCloseNothing(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 10), 'for', 1.0);
+        $this->scores->fail = true;
+
+        try {
+            $this->service->closeDuePolls($this->at(self::EXPIRED_SWEEP_AT));
+            self::fail('the sweep must stop');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        }
+
+        self::assertSame('open', $this->polls->rows[$pollId]->status);
+        self::assertNull($this->ballots->rows[array_key_first($this->ballots->rows)]->counted);
     }
 }

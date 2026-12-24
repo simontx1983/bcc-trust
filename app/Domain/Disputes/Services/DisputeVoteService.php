@@ -10,7 +10,8 @@
  *     dispute id — windows come from RankScoringConfig via the engine);
  *   - §18 voter eligibility (fail closed, checked here — the engine is
  *     mechanics-only): signed-in, not suspended, ranked Apprentice+
- *     (rank_state row), Trust Neutral+, not fraud-hard-blocked, and NOT
+ *     (rank_state row), Trust Neutral+, enough points earned on BCC
+ *     (VotingPoints, not asked to withdraw), not fraud-hard-blocked, and NOT
  *     a party to the dispute (opener, disputed voter, disputed page's
  *     owner);
  *   - §16.6 weight snapshot via VoteService::assembleBallotWeightSnapshot
@@ -36,6 +37,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Disputes\Services;
 
+use BCC\Trust\Core\DTO\VotingPointsDTO;
+use BCC\Trust\Core\Support\Permission;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
 use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
@@ -56,7 +59,7 @@ if (!defined('ABSPATH')) {
  *     opened_at: string,
  *     binding_earliest_at: string,
  *     expires_at: string,
- *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool},
+ *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, can_vote: array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}},
  *     awaiting_staff?: bool,
  *     outcome?: string|null,
  *     downvote_gone?: bool,
@@ -151,7 +154,7 @@ class DisputeVoteService
             throw $this->mapEngineFailure($e);
         }
 
-        return $this->mapViewerState($disputeId, $pollId, $voterId);
+        return $this->mapViewerState($dispute, $pollId, $voterId);
     }
 
     /**
@@ -173,7 +176,7 @@ class DisputeVoteService
             throw $this->mapEngineFailure($e);
         }
 
-        return $this->mapViewerState($disputeId, $pollId, $voterId);
+        return $this->mapViewerState($dispute, $pollId, $voterId);
     }
 
     /**
@@ -186,7 +189,7 @@ class DisputeVoteService
      */
     public function viewerState(int $disputeId, int $viewerId): array
     {
-        $this->requireDispute($disputeId);
+        $dispute = $this->requireDispute($disputeId);
 
         $poll = $this->polls->getLatestBySubject(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
         if ($poll === null) {
@@ -198,7 +201,7 @@ class DisputeVoteService
             );
         }
 
-        return $this->mapViewerState($disputeId, (int) $poll->id, $viewerId);
+        return $this->mapViewerState($dispute, (int) $poll->id, $viewerId);
     }
 
     // ── poll-close subscription ──────────────────────────────────────
@@ -280,20 +283,36 @@ class DisputeVoteService
     }
 
     /**
-     * §18 eligibility, fail closed and in order. Returns the §16.6
-     * weight-input snapshot (computed once; PollService::cast stores it
-     * verbatim on first cast and ignores it on re-entry).
+     * §18 eligibility, fail closed and in order: may this member vote on
+     * this dispute at all? Reads only, so that the page can ask it before
+     * the member clicks.
      *
-     * @return array{rank_slug: string|null, maturity: float, rank_multiplier: float, trust_multiplier: float, trust_score: float, fraud_discount: float, effective_weight: float}
+     * @return VotingPointsDTO the voter's points, which are enough
      * @throws DisputeVoteException
      */
-    private function assertEligible(DisputeCoreDTO $dispute, int $voterId): array
+    private function assertMayVote(DisputeCoreDTO $dispute, int $voterId): VotingPointsDTO
     {
         if ($voterId <= 0) {
             throw $this->forbidden('not_authenticated', 'Sign in to vote on disputes.');
         }
         if (!$this->notSuspended($voterId)) {
             throw $this->forbidden('suspended', 'Suspended accounts cannot vote on disputes.');
+        }
+
+        // §18 conflict exclusions: the opener, the disputed voter, and
+        // the owner of the page the disputed vote sits on. Owner
+        // resolution failing resolves DENY (cannot prove non-party).
+        // Asked before everything a member can still reach: a party can
+        // never vote here, however many points they collect.
+        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        }
+        $ownerId = $this->pageOwnerOf($dispute->page_id);
+        if ($ownerId <= 0) {
+            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
+        }
+        if ($voterId === $ownerId) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
         }
 
         // Apprentice+ (§16.2): a rank_state row with a rank slug.
@@ -314,22 +333,41 @@ class DisputeVoteService
             throw $this->forbidden('tier_required', 'Reach Neutral standing to vote on disputes.');
         }
 
-        // §18 conflict exclusions: the opener, the disputed voter, and
-        // the owner of the page the disputed vote sits on. Owner
-        // resolution failing resolves DENY (cannot prove non-party).
-        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        try {
+            $points = $this->pointsOf($voterId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            throw $this->unavailable();
         }
-        $ownerId = $this->pageOwnerOf($dispute->page_id);
-        if ($ownerId <= 0) {
-            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
-        }
-        if ($voterId === $ownerId) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        if (!$points->enough) {
+            // General on purpose: clients say it from the reason and the
+            // two numbers.
+            throw new DisputeVoteException(
+                DisputeVoteException::KIND_FORBIDDEN,
+                'points_required',
+                "You're not eligible to vote on this dispute.",
+                $points
+            );
         }
 
-        // §16.6 snapshot + fraud hard-block (FraudDiscountCalculator via
-        // the same input assembly VoteService feeds calculate()).
+        return $points;
+    }
+
+    /**
+     * assertMayVote(), then the §16.6 weight-input snapshot (computed once;
+     * PollService::cast stores it verbatim on first cast and ignores it on
+     * re-entry) and the fraud hard-block (FraudDiscountCalculator via the
+     * same input assembly VoteService feeds calculate()).
+     *
+     * For a vote only, never for a page view: taking the snapshot also
+     * stores the voter's device fingerprint.
+     *
+     * @return array{rank_slug: string|null, maturity: float, rank_multiplier: float, trust_multiplier: float, trust_score: float, fraud_discount: float, effective_weight: float}
+     * @throws DisputeVoteException
+     */
+    private function assertEligible(DisputeCoreDTO $dispute, int $voterId): array
+    {
+        $this->assertMayVote($dispute, $voterId);
+
         try {
             $snapshot = $this->weightSnapshot($voterId);
         } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
@@ -385,11 +423,33 @@ class DisputeVoteService
     }
 
     /**
+     * Whether this member may vote here, with the reason a click would get.
+     * The voter rules only (assertMayVote()): the 24 h wait and the two
+     * changes are `can_change`.
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     */
+    private function votePermission(DisputeCoreDTO $dispute, int $viewerId): array
+    {
+        try {
+            $this->requireOpenPoll($dispute);
+            $points = $this->assertMayVote($dispute, $viewerId);
+            return VotingPointsDTO::onEntry(Permission::allow(), $points);
+        } catch (DisputeVoteException $refusal) {
+            return VotingPointsDTO::onEntry(
+                Permission::deny($refusal->reason, $refusal->getMessage()),
+                $refusal->points
+            );
+        }
+    }
+
+    /**
      * @phpstan-return DisputeViewerState
      */
-    private function mapViewerState(int $disputeId, int $pollId, int $viewerId): array
+    private function mapViewerState(DisputeCoreDTO $dispute, int $pollId, int $viewerId): array
     {
-        $state = $this->pollService->viewerState($pollId, $viewerId);
+        $disputeId = $dispute->id;
+        $state     = $this->pollService->viewerState($pollId, $viewerId);
 
         $myChoice = $state['viewer']['my_choice'];
         $out = [
@@ -403,6 +463,7 @@ class DisputeVoteService
                 'my_effective_weight' => $state['viewer']['my_effective_weight'],
                 'can_change'          => $state['viewer']['can_change'],
                 'can_withdraw'        => $state['viewer']['can_withdraw'],
+                'can_vote'            => $this->votePermission($dispute, $viewerId),
             ],
         ];
 
@@ -517,6 +578,12 @@ class DisputeVoteService
     protected function tierOf(int $userId): ?string
     {
         return \BCC\Trust\Core\Plugin::instance()->reputationRepository()->getTierOrUnknown($userId);
+    }
+
+    /** @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure */
+    protected function pointsOf(int $userId): VotingPointsDTO
+    {
+        return \BCC\Trust\Core\Plugin::instance()->votingPoints()->forMember($userId);
     }
 
     protected function notSuspended(int $userId): bool

@@ -16,6 +16,7 @@
  *  - Activity gate (email-verified + at least one content action)
  *  - Duplicate vote check
  *  - No new downvote after an accepted dispute (page-specific, always live)
+ *  - Enough points earned on BCC for a downvote (VotingPoints, always live)
  *  - Rate limiting
  *
  * Caching:
@@ -39,13 +40,16 @@
 namespace BCC\Trust\Core\Services\Vote;
 
 use BCC\Trust\Core\DTO\VoteEligibilityCacheEntry;
+use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\Permission;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -70,6 +74,7 @@ class VoteEligibilityChecker {
         private readonly VoteRepository       $voteRepo,
         private readonly ReputationRepository $reputationRepo,
         private readonly UserInfoRepository   $userInfoRepo,
+        private readonly VotingPoints         $votingPoints,
     ) {}
 
     /**
@@ -119,8 +124,9 @@ class VoteEligibilityChecker {
 
         // --- Counters: always live, never cached ---
         if ($voteType === -1) {
-            // Before the cap: this refusal must not use up a downvote.
+            // Before the cap: these refusals must not use up a downvote.
             self::assertNoAcceptedDispute($voterId, $pageId, false);
+            $this->assertEnoughPoints($voterId);
             $this->enforceDownvoteCap();
         }
         $this->enforceRateLimit();
@@ -144,6 +150,57 @@ class VoteEligibilityChecker {
         if (DisputeRepository::acceptedAgainstVoter($voterId, $pageId, $lock)) {
             throw VoteEligibilityException::downvoteAfterDispute();
         }
+    }
+
+    /**
+     * A downvote needs points earned on BCC. Asked live on every downvote:
+     * the 120 s cache keeps only a shortened text, so the reason and the
+     * numbers would be lost on a second try, and a changed minimum would
+     * arrive late.
+     *
+     * @return VotingPointsDTO|null null in test mode, where nobody asks
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
+    private function assertEnoughPoints(int $voterId): ?VotingPointsDTO {
+        // Parity with the other user-level gates: only test mode bypasses.
+        if (defined('BCC_TRUST_TEST_MODE') && \BCC_TRUST_TEST_MODE) {
+            return null;
+        }
+
+        $points = $this->votingPoints->forMember($voterId);
+        if (!$points->enough) {
+            throw VoteEligibilityException::pointsRequired($points);
+        }
+        return $points;
+    }
+
+    /**
+     * What a downvote on this page would be told, without trying it: the
+     * same guards as check(), but no counter is used and nothing is cached.
+     *
+     * Only the rules a downvote has on top of any review. The caller asks
+     * `can_review` first. The daily limit is not part of the answer.
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     */
+    public function downvotePermission(int $voterId, int $pageId): array {
+        $points = null;
+        try {
+            if (!defined('BCC_TRUST_TEST_MODE') || !\BCC_TRUST_TEST_MODE) {
+                $this->assertDownvoteEligibility($voterId);
+            }
+            self::assertNoAcceptedDispute($voterId, $pageId, false);
+            $points = $this->assertEnoughPoints($voterId);
+            $entry  = Permission::allow();
+        } catch (VoteEligibilityException $refusal) {
+            $points = $refusal->points;
+            $entry  = Permission::deny($refusal->reason() ?? 'not_allowed', $refusal->getMessage());
+        } catch (RepositoryReadFailure) {
+            $entry = Permission::deny('unavailable', 'Your standing could not be checked right now. Please try again.');
+        }
+
+        return VotingPointsDTO::onEntry($entry, $points);
     }
 
     // -------------------------------------------------------------------------
@@ -444,7 +501,8 @@ class VoteEligibilityChecker {
 
         if (!in_array($tier, self::DOWNVOTE_TIERS, true)) {
             throw new VoteEligibilityException(
-                'Only trusted or elite members can downvote.'
+                'Only trusted or elite members can downvote.',
+                VoteEligibilityException::TIER_REQUIRED
             );
         }
 
@@ -455,7 +513,8 @@ class VoteEligibilityChecker {
 
         if (!$hasGithub && !$hasWallet) {
             throw new VoteEligibilityException(
-                'Identity verification required for downvoting.'
+                'Identity verification required for downvoting.',
+                VoteEligibilityException::VERIFICATION_REQUIRED
             );
         }
     }

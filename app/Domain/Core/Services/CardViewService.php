@@ -40,6 +40,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
+use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
@@ -188,11 +189,50 @@ final class CardViewService
      */
     public function getCard(string $type, string $id, int $viewerId): ?array
     {
-        return match ($type) {
+        $card = match ($type) {
             'validator', 'project', 'creator' => $this->getPageCard($type, $id, $viewerId),
             'member'                          => $this->getMemberCard($id, $viewerId),
             default                           => null,
         };
+
+        return $card === null ? null : $this->withCautionPermission($card, $viewerId);
+    }
+
+    /**
+     * The member card on that member's own profile: the list card plus
+     * `can_review_caution`.
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @return array<string, mixed>|null
+     */
+    public function getMemberCardForProfile(int $userId, int $viewerId, ?array $prefetched): ?array
+    {
+        $card = $this->getMemberCardByUserId($userId, $viewerId, $prefetched);
+
+        return $card === null ? null : $this->withCautionPermission($card, $viewerId);
+    }
+
+    /**
+     * `can_review_caution`: may this viewer give a caution review here, and
+     * with how many of their own points. Same answer as a click
+     * (VoteEligibilityChecker::downvotePermission()), behind `can_review`.
+     *
+     * For ONE card. It costs reads per page, and the review form only opens
+     * from a page or a profile, so every list keeps the null the builders set.
+     *
+     * @param array<string, mixed> $card
+     * @return array<string, mixed>
+     */
+    private function withCautionPermission(array $card, int $viewerId): array
+    {
+        /** @var Permission $review */
+        $review = $card['permissions']['can_review'];
+
+        $card['permissions']['can_review_caution'] = $review['allowed']
+            ? $this->voteService->downvotePermission($viewerId, (int) ($card['review_target_id'] ?? $card['id']))
+            : VotingPointsDTO::onEntry($review, null);
+
+        return $card;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -1444,7 +1484,7 @@ final class CardViewService
      * attest / edit) exist for communities regardless of auth state.
      * Signing in unlocks nothing here, so no `signin_required` copy.
      *
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function communityPermissions(): array
     {
@@ -1452,6 +1492,7 @@ final class CardViewService
         return [
             'can_watch'          => $na,
             'can_review'         => $na,
+            'can_review_caution' => null,
             'can_open_dispute'   => $na,
             'can_endorse'        => $na,
             'can_post_as_entity' => $na,
@@ -2578,6 +2619,7 @@ final class CardViewService
             [
                 'can_watch'          => self::allow(),
                 'can_review'         => $this->writeReviewPermission($viewerId),
+                'can_review_caution' => null, // One card only: withCautionPermission().
                 // §4.4 can_open_dispute — the OWNER vote-dispute entry
                 // (DisputeCallout → OpenDisputeModal → POST /disputes).
                 // Mirrors the write gate exactly: DisputeController
@@ -2756,7 +2798,7 @@ final class CardViewService
 
     /**
      * @param array<string, mixed>|null $prefetched MemberCardPrefetcher bundle on list paths
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private function resolveMemberPermissions(int $targetUserId, int $viewerId, ?array $prefetched = null): array
     {
@@ -2785,6 +2827,7 @@ final class CardViewService
                 'can_review'         => $isSelf
                     ? self::deny(null, 'self_action_blocked')
                     : $this->memberReviewPermission($targetUserId, $viewerId, $prefetched),
+                'can_review_caution' => null, // One card only: withCautionPermission().
                 // §4.4 can_open_dispute — members are full trust subjects:
                 // a member viewing their OWN self-page can open a dispute
                 // when the self-page carries a contestable active downvote
@@ -2882,7 +2925,7 @@ final class CardViewService
     }
 
     /**
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function lockedPagePermissions(): array
     {
@@ -2890,6 +2933,7 @@ final class CardViewService
         return [
             'can_watch'          => $sign,
             'can_review'         => $sign,
+            'can_review_caution' => null,
             'can_open_dispute'   => $sign,
             'can_endorse'        => $sign,
             'can_post_as_entity' => $sign,
@@ -2934,7 +2978,7 @@ final class CardViewService
     }
 
     /**
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function lockedMemberPermissions(): array
     {
@@ -2942,6 +2986,7 @@ final class CardViewService
         return [
             'can_watch'          => $sign,
             'can_review'         => $sign,
+            'can_review_caution' => null,
             'can_open_dispute'   => self::deny(null, 'not_applicable'),
             'can_endorse'        => self::deny(null, 'not_applicable'),
             'can_post_as_entity' => self::deny(null, 'not_applicable'),

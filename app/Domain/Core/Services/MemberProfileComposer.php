@@ -224,13 +224,13 @@ final class MemberProfileComposer
         }
 
         // ── Hero card — the canonical member card. Feed the batch primed
-        //   at the top of compose() to getMemberCardForList, so the card's
+        //   at the top of compose() to getMemberCardForProfile, so the card's
         //   getSummary delegation reuses the same fetch getUser consumed.
         //   Same card, fewer queries (Phase 7 dedup; behavior pinned by
         //   the /users/:handle golden master).
         $card = null;
         if ($handle !== '') {
-            $card = $this->cardViewService->getMemberCardForList($userId, $viewerId, $prefetched);
+            $card = $this->cardViewService->getMemberCardForProfile($userId, $viewerId, $prefetched);
         }
         $base['card'] = $card ?? self::buildPlaceholderCard($userId, $base);
 
@@ -614,6 +614,7 @@ final class MemberProfileComposer
             'stats'               => [],
             'permissions'         => [
                 'can_review'         => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'card_unavailable'],
+                'can_review_caution' => null,
                 'can_watch'          => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'card_unavailable'],
                 'can_endorse'        => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'card_unavailable'],
                 'can_post_as_entity' => false,

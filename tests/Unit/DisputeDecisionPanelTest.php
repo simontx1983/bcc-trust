@@ -34,10 +34,13 @@ final class DisputeDecisionPanelTest extends TestCase
 
     private TestableDisputeDecisionService $service;
 
+    private InMemoryBallotRepository $ballots;
+
     protected function setUp(): void
     {
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
         require_once __DIR__ . '/../Stubs/poll-engine-stubs.php';
+        require_once __DIR__ . '/../Stubs/voting-points-stubs.php';
         require_once __DIR__ . '/../Stubs/dispute-vote-stubs.php';
         require_once __DIR__ . '/../Stubs/dispute-decision-stubs.php';
         require_once __DIR__ . '/../Stubs/dispute-decision-panel-stubs.php';
@@ -46,7 +49,7 @@ final class DisputeDecisionPanelTest extends TestCase
         $GLOBALS['bcc_test_staff_id'] = self::STAFF;
 
         $polls   = new InMemoryPollRepository();
-        $ballots = new InMemoryBallotRepository();
+        $ballots = $this->ballots = new InMemoryBallotRepository();
         $polls->close(
             $polls->create('dispute', 'dispute', self::DISPUTE, '2026-12-01 00:00:00', '2026-12-08 00:00:00', '2027-03-01 00:00:00'),
             'passed',
@@ -100,6 +103,26 @@ final class DisputeDecisionPanelTest extends TestCase
         self::assertStringNotContainsString('The member took it back', $page);
         self::assertStringContainsString('>Downvote</th><td>' . $says . '</td>', $page);
         self::assertStringContainsString('Members voted', $page);
+    }
+
+    /** Staff see how many votes were left out for too few points, and nobody's name. */
+    public function testVotesLeftOutForTooFewPointsAreCounted(): void
+    {
+        $this->service->downvote = self::downvote();
+        self::assertStringNotContainsString('too few points', $this->page('awaiting_staff'), 'no line when there are none');
+
+        // weight of its own, linked group, counted
+        foreach ([[1.0, null, true], [1.0, null, false], [0.5, null, false], [0.0, null, false], [1.0, 9, false]] as $i => [$weight, $group, $counted]) {
+            $id = $this->ballots->insert(1, 501 + $i, 'for', [
+                'rank_slug' => 'apprentice', 'maturity' => 1.0, 'rank_multiplier' => 1.0, 'trust_multiplier' => 1.0,
+                'trust_score' => 50.0, 'fraud_discount' => 1.0, 'effective_weight' => $weight,
+            ], 0, '2026-12-02 00:00:00', '2026-12-02 00:00:00');
+            $this->ballots->recordClosureAudit(1, $id, null, $group, $counted ? $weight : 0.0, $counted);
+        }
+
+        $page = $this->page('awaiting_staff');
+        self::assertStringContainsString('>Votes that counted</th><td>1</td>', $page);
+        self::assertStringContainsString('>Left out, too few points</th><td>2</td>', $page);
     }
 
     /** Someone who is part of the case sees only that it waits. */

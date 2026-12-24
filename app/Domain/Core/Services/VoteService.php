@@ -85,7 +85,8 @@ class VoteService {
         $this->eligibilityChecker = new VoteEligibilityChecker(
             $this->voteRepo,
             $this->reputationRepo,
-            $this->userInfoRepo
+            $this->userInfoRepo,
+            new VotingPoints($this->scoreRepo)
         );
         $this->weightCalculator   = new VoteWeightCalculator(
             \BCC\Trust\Core\Plugin::instance()->rankScoringConfig()
@@ -95,6 +96,16 @@ class VoteService {
             $this->scoreRepo,
             $this->userInfoRepo
         );
+    }
+
+    /**
+     * Read-only: may this member downvote this page, on top of reviewing it?
+     * {@see VoteEligibilityChecker::downvotePermission()}
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     */
+    public function downvotePermission(int $viewerId, int $pageId): array {
+        return $this->eligibilityChecker->downvotePermission($viewerId, $pageId);
     }
 
     /** @var string Idempotency cache group. */

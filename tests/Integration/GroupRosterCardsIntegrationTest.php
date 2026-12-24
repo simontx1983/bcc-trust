@@ -157,6 +157,8 @@ final class GroupRosterCardsIntegrationTest extends TestCase
             }
             self::assertSame($directoryCard, $item['card'], "member {$id}: the directory's card");
             self::assertSame('member', $item['card']['card_kind'] ?? null);
+            self::assertArrayHasKey('can_review_caution', $item['card']['permissions']);
+            self::assertNull($item['card']['permissions']['can_review_caution'], 'asked on one card only, never in a list');
         }
     }
 

@@ -16,6 +16,7 @@ use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Rank\Repositories\BallotRepository;
 use BCC\Trust\Rank\Repositories\PollRepository;
+use BCC\Trust\Rank\Services\PollService;
 use BCC\Trust\Rank\Support\RankScoringConfig;
 
 if (!defined('ABSPATH')) {
@@ -40,7 +41,8 @@ if (!defined('ABSPATH')) {
  *     counted_voters: int,
  *     weight_uphold: float,
  *     weight_reject: float,
- *     quorum_met: bool
+ *     quorum_met: bool,
+ *     below_points: int
  * }
  * @phpstan-type StaffCase array{
  *     dispute: DisputeCoreDTO,
@@ -242,6 +244,7 @@ class DisputeDecisionService
             'weight_uphold'  => 0.0,
             'weight_reject'  => 0.0,
             'quorum_met'     => false,
+            'below_points'   => 0,
         ];
 
         $poll = $this->polls->getLatestBySubjectOrFail(
@@ -262,6 +265,9 @@ class DisputeDecisionService
 
         foreach ($this->ballots->listActiveForPollOrFail((int) $poll->id) as $ballot) {
             if ((int) $ballot->counted !== 1) {
+                if (PollService::exclusionReason($ballot, null) === PollService::EXCLUDED_BELOW_POINTS) {
+                    $facts['below_points']++;
+                }
                 continue;
             }
             $facts['counted_voters']++;
