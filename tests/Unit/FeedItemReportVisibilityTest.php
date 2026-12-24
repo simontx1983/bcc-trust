@@ -373,6 +373,95 @@ final class FeedItemReportVisibilityTest extends TestCase
         self::assertSame([], array_values($enforced), 'the group room must not consult §F-02');
     }
 
+    /** visibleRow() is canSee() for a caller that holds only the act id: the same answer in every cell. */
+    #[DataProvider('matrix')]
+    public function testVisibleRowAnswersAsCanSeeInACommunity(string $privacy, bool $member, string $vis, bool $expected): void
+    {
+        $this->group(self::PRIVACY[$privacy]);
+        $this->post(['peepso_group_id' => (string) self::GROUP, '_bcc_post_visibility' => $vis]);
+        if ($member) {
+            $this->wpdb()->members[self::VIEWER . ':' . self::GROUP] = 'member';
+        }
+        $GLOBALS['__bcc_aud']['post'] = self::POST;
+
+        self::assertSame($expected, $this->gate()->visibleRow(self::VIEWER, self::ACT) !== null);
+
+        // The author's profile level leaves the viewer out: the community still decides.
+        $GLOBALS['__bcc_aud']['hidden'] = [self::ACT];
+        self::assertSame($expected, $this->gate()->visibleRow(self::VIEWER, self::ACT) !== null, 'author with a private profile');
+    }
+
+    /** A community that is offline or gone shows its post to nobody, members included. */
+    public function testVisibleRowIsNullForAPostOfACommunityThatIsNotPublished(): void
+    {
+        $GLOBALS['__bcc_aud']['post'] = self::POST;
+        $this->wpdb()->members[self::VIEWER . ':' . self::GROUP] = 'member';
+        $this->post(['peepso_group_id' => (string) self::GROUP, '_bcc_post_visibility' => 'members_only']);
+
+        $this->group(self::PRIVACY['open'], 'unpublish');
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'offline');
+
+        unset($GLOBALS['__bcc_halls_gate_fixture'][self::GROUP]);
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'gone');
+    }
+
+    /**
+     * An ordinary post is read ONCE, with its audience asked for this viewer
+     * in that read; the comment question is not asked in a read of its own.
+     */
+    public function testVisibleRowReadsAnOrdinaryPostOnce(): void
+    {
+        $this->post([]);
+        $GLOBALS['__bcc_aud']['post'] = self::POST;
+        $this->wpdb()->commentActs = [self::ACT]; // a comment read, were it made, would refuse
+
+        $row = $this->gate()->visibleRow(self::VIEWER, self::ACT);
+
+        self::assertNotNull($row);
+        self::assertSame(self::ACT, $row->act_id);
+        self::assertSame(
+            [['act_id' => self::ACT, 'enforce' => true, 'viewer' => self::VIEWER, 'friends' => null, 'modules' => null]],
+            \bcc_aud_fixture()['calls']
+        );
+        self::assertSame(1, $this->wpdb()->factsReads);
+    }
+
+    public function testVisibleRowIsNullForWhatTheViewerMayNotSee(): void
+    {
+        $this->post([]);
+        $GLOBALS['__bcc_aud']['post'] = self::POST;
+        self::assertNotNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'the control');
+
+        $GLOBALS['__bcc_aud']['hidden'] = [self::ACT];
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'its audience leaves them out');
+        $GLOBALS['__bcc_aud']['hidden'] = [];
+
+        $GLOBALS['__bcc_aud']['missing'] = [self::ACT];
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'no such post');
+        $GLOBALS['__bcc_aud']['missing'] = [];
+
+        $GLOBALS['__bcc_aud']['comments'] = [self::ACT];
+        $this->wpdb()->commentActs        = [self::ACT];
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'a comment');
+        $GLOBALS['__bcc_aud']['comments'] = [];
+        $this->wpdb()->commentActs        = [];
+
+        $this->wpdb()->hidden = [self::ACT];
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'hidden by moderation');
+        $this->wpdb()->hidden = [];
+
+        $GLOBALS['__bcc_apa']['hidden'] = [self::ACT];
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'its page does not admit them');
+        $GLOBALS['__bcc_apa']['hidden'] = [];
+
+        $this->wpdb()->failFacts = true;
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'a check that could not run');
+        $this->wpdb()->failFacts = false;
+
+        self::assertNull($this->gate()->visibleRow(self::VIEWER, 0));
+        self::assertNotNull($this->gate()->visibleRow(self::VIEWER, self::ACT), 'the control again');
+    }
+
     public function testAMissingVisibilityMarkerIsMembersOnly(): void
     {
         // Absent meta ⇒ members_only, the group feed's security invariant.

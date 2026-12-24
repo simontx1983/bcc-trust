@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\PostViewRecorder;
 use BCC\Trust\Tests\Support\CoreSibling;
+use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -32,6 +33,8 @@ final class PostViewRecorderSecretNoticeTest extends TestCase
     private const NOTICE_ACT = 9205;
     private const VIEWER     = 5;
 
+    private PostGroupFactsWpdb $facts;
+
     protected function setUp(): void
     {
         require_once __DIR__ . '/../Stubs/feed-item-gate-stubs.php';
@@ -45,6 +48,21 @@ final class PostViewRecorderSecretNoticeTest extends TestCase
         $GLOBALS['__bcc_fig_author'] = self::VIEWER;
         $GLOBALS['__bcc_apa']        = ['hidden' => [], 'calls' => []];
         unset($GLOBALS['__bcc_fig_status'], $GLOBALS['__bcc_fig_hidden_acts']);
+
+        // No post here is in a community; the check reads that from the database.
+        $this->facts     = new PostGroupFactsWpdb(static fn (int $id, string $key): string => '');
+        $GLOBALS['wpdb'] = $this->facts;
+    }
+
+    /** A check that could not run counts nothing, and is not an error the reader could meet. */
+    public function testAViewIsNotCountedWhenTheCheckCouldNotRun(): void
+    {
+        self::assertSame('ignored_author', PostViewRecorder::record(self::NOTICE_ACT, 'feed', self::VIEWER), 'the control');
+
+        $this->facts->failRead = true;
+
+        self::assertSame('ignored_unknown_post', PostViewRecorder::record(self::NOTICE_ACT, 'feed', self::VIEWER));
+        self::assertSame('ignored_unknown_post', PostViewRecorder::recordProfileVisit(self::NOTICE_ACT, 'profile', self::VIEWER));
     }
 
     public function testAHiddenNoticesViewIsIgnoredLikeAnUnknownPost(): void
