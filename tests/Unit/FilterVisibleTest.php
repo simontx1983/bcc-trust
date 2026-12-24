@@ -185,6 +185,7 @@ final class FilterVisibleTest extends TestCase
         foreach ($this->constructed() as $call) {
             self::assertFalse($call['args']['cache_results'] ?? null);
             self::assertFalse($call['args']['count_total'] ?? null);
+            self::assertSame(['username', 'ASC'], [$call['args']['orderby'] ?? null, $call['args']['order'] ?? null], "PeepSo's default order reads every member's name");
         }
     }
 

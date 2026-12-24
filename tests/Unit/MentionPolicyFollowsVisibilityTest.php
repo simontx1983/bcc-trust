@@ -54,11 +54,13 @@ final class MentionPolicyFollowsVisibilityTest extends TestCase
         self::assertSame($ids, MentionPolicy::filterMentionable(self::AUTHOR, $ids));
     }
 
-    public function testNoTotalIsCounted(): void
+    public function testNoTotalIsCountedAndNoNamesAreReadForTheOrder(): void
     {
         MentionPolicy::filterMentionable(self::AUTHOR, [11]);
 
         self::assertCount(1, $GLOBALS['__bcc_fv']['constructed']);
-        self::assertFalse($GLOBALS['__bcc_fv']['constructed'][0]['args']['count_total'] ?? null);
+        $args = $GLOBALS['__bcc_fv']['constructed'][0]['args'];
+        self::assertFalse($args['count_total'] ?? null);
+        self::assertSame(['username', 'ASC'], [$args['orderby'] ?? null, $args['order'] ?? null]);
     }
 }

@@ -82,14 +82,16 @@ final class MentionPolicy
         // banned/blocked/hidden ones, returning exactly the surviving
         // subset. Bounded by count($uniqueIds), so the query is cheap
         // even on a 100k-user site.
-        // Always by the current settings (see ProfileAccess::filterVisible()),
-        // and without counting a total nobody reads: one query per call.
+        // Always by the current settings, without a total nobody reads, and
+        // ordered by username for speed (see ProfileAccess::filterVisible()).
         $search = new \PeepSoUserSearch(
             [
                 'include'       => $uniqueIds,
                 'number'        => count($uniqueIds),
                 'cache_results' => false,
                 'count_total'   => false,
+                'orderby'       => 'username',
+                'order'         => 'ASC',
             ],
             $viewerId > 0 ? $viewerId : null,
             ''

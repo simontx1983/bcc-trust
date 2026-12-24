@@ -267,12 +267,16 @@ final class ProfileAccess
         // ⚠ ALWAYS A FRESH READ. WordPress keeps a user search's result until a
         // user, user meta or a role changes; the profile level and blocks are
         // in PeepSo's own tables, whose writes don't clear it. The total is not
-        // used here, so it is not counted: one query per call.
+        // used here, so it is not counted: one query per call. Ordered by
+        // username because PeepSo's default order reads every member's name
+        // (slow with many members); the caller's order is restored below.
         $args = [
             'include'       => $ids,
             'number'        => count($ids),
             'cache_results' => false,
             'count_total'   => false,
+            'orderby'       => 'username',
+            'order'         => 'ASC',
         ];
         if (!$applySearchOptOut) {
             $args[PrivacySettings::ARG_IGNORE_SEARCH_OPTOUT] = true;
