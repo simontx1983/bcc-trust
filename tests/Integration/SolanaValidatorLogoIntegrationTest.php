@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ValidatorLogoService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -239,6 +240,87 @@ final class SolanaValidatorLogoIntegrationTest extends TestCase
         self::assertSame('https://s3.example/c.png', $this->row($id)->logo_source_ref);
     }
 
+    // ── A logo server that does not answer ─────────────────────────────
+
+    /** @return iterable<string, array{array{code: int, body: string}|null}> what Keybase sends */
+    public static function noAnswers(): iterable
+    {
+        yield 'nothing' => [null];
+        yield 'a server error' => [['code' => 503, 'body' => '']];
+        yield 'too many requests' => [['code' => 429, 'body' => '']];
+    }
+
+    /** The first one finds out; the others neither wait for it nor count as checked. */
+    #[DataProvider('noAnswers')]
+    public function testWhenKeybaseDoesNotAnswerItIsAskedOnceAndNobodyCountsAsChecked(?array $answer): void
+    {
+        $ids = [$this->cosmosValidator('a', '0123456789ABCDEF'), $this->cosmosValidator('b', '0123456789ABCDE0')];
+        $GLOBALS['__logo_wire'] = array_filter([self::lookup('0123456789ABCDEF') => $answer, self::lookup('0123456789ABCDE0') => $answer]);
+
+        array_map(ValidatorLogoService::maybeRefresh(...), $ids);
+
+        self::assertSame([self::lookup('0123456789ABCDEF')], array_values(array_unique(array_column($GLOBALS['__logo_requests'], 0))));
+        foreach ($ids as $id) {
+            self::assertNull($this->row($id)->logo_checked_at, 'due again at its next read');
+        }
+    }
+
+    /** The picture itself comes from another server of theirs. */
+    public function testWhenThePictureServerDoesNotAnswerItIsTheSame(): void
+    {
+        $ids = [$this->cosmosValidator('a', '0123456789ABCDEF'), $this->cosmosValidator('b', '0123456789ABCDE0')];
+        foreach (['0123456789ABCDEF', '0123456789ABCDE0'] as $identity) {
+            $this->serve(self::lookup($identity), self::pictureAt('https://s3.example/' . $identity . '.png'));
+        }
+
+        array_map(ValidatorLogoService::maybeRefresh(...), $ids);
+
+        self::assertSame(
+            [self::lookup('0123456789ABCDEF'), 'https://s3.example/0123456789ABCDEF.png'],
+            array_column($GLOBALS['__logo_requests'], 0)
+        );
+        self::assertNull($this->row($ids[0])->logo_checked_at);
+        self::assertNull($this->row($ids[1])->logo_checked_at);
+    }
+
+    /** Control: "nobody has that key" and "not a picture" are answers, and wait a week as before. */
+    public function testAnAnswerWithoutAUsablePictureStillCountsAsChecked(): void
+    {
+        $unknown = $this->cosmosValidator('a', '0123456789ABCDEF');
+        $broken  = $this->cosmosValidator('b', '0123456789ABCDE0');
+        $gone    = $this->cosmosValidator('c', '0123456789ABCDE1');
+        $this->serve(self::lookup('0123456789ABCDEF'), '{"them":[]}');
+        $this->serve(self::lookup('0123456789ABCDE0'), self::pictureAt('https://s3.example/x.png'));
+        $this->serve('https://s3.example/x.png', 'not a picture');
+        $GLOBALS['__logo_wire'][self::lookup('0123456789ABCDE1')] = ['code' => 404, 'body' => ''];
+
+        foreach ([$unknown, $broken, $gone] as $id) {
+            ValidatorLogoService::maybeRefresh($id);
+            self::assertNotNull($this->row($id)->logo_checked_at);
+        }
+    }
+
+    /** Solana: names wait for Keybase, but an operator's own address is still fetched. */
+    public function testWhenKeybaseDoesNotAnswerSolanasOwnAddressesAreStillFetched(): void
+    {
+        $alice = $this->validator('a', '', 'alice');
+        $bob   = $this->validator('b', '', 'bob');
+        $own   = $this->validator('c', 'https://cdn.example/c.png');
+        $gone  = $this->validator('d', 'https://gone.example/d.png');
+        $this->serve('https://cdn.example/c.png', self::png());
+
+        ValidatorLogoService::fetchPublished();
+
+        self::assertSame(
+            ['https://keybase.io/_/api/1.0/user/lookup.json?usernames=alice&fields=pictures', 'https://cdn.example/c.png', 'https://gone.example/d.png'],
+            array_values(array_unique(array_column($GLOBALS['__logo_requests'], 0)))
+        );
+        self::assertNotNull($this->row($own)->logo_url);
+        self::assertNull($this->row($alice)->logo_source_ref, 'not tried yet');
+        self::assertNull($this->row($bob)->logo_source_ref, 'not tried yet');
+        self::assertSame('https://gone.example/d.png', $this->row($gone)->logo_source_ref, "an operator's own server that is gone waits a week");
+    }
+
     public function testAllowingWithoutAPictureToFetchLeavesItDue(): void
     {
         $id = $this->validator('a', 'https://cdn.example/a.png');
@@ -290,6 +372,24 @@ final class SolanaValidatorLogoIntegrationTest extends TestCase
         $this->publish($key, $icon, $keybase);
 
         return $id;
+    }
+
+    private function cosmosValidator(string $key, string $identity): int
+    {
+        $id = $this->validator($key, '');
+        $this->set($id, ['chain_id' => (string) ChainRepository::resolveIdAnyState('cosmos'), 'identity' => $identity]);
+
+        return $id;
+    }
+
+    private static function lookup(string $identity): string
+    {
+        return "https://keybase.io/_/api/1.0/user/lookup.json?key_suffix={$identity}&fields=pictures";
+    }
+
+    private static function pictureAt(string $url): string
+    {
+        return (string) json_encode(['them' => [['pictures' => ['primary' => ['url' => $url]]]]]);
     }
 
     private function publish(string $key, string $icon, string $keybase = ''): void

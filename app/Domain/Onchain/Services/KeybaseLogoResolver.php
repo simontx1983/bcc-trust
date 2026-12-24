@@ -21,6 +21,7 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Core\Log\Logger;
 use BCC\Trust\Onchain\Contracts\LogoResolver;
 use BCC\Trust\Onchain\Support\ApiRetry;
 
@@ -31,6 +32,21 @@ if (!defined('ABSPATH')) {
 final class KeybaseLogoResolver implements LogoResolver
 {
     private const ENDPOINT = 'https://keybase.io/_/api/1.0/user/lookup.json';
+
+    /** Set for the rest of the process once Keybase does not answer. */
+    private static bool $down = false;
+
+    /**
+     * Stop asking Keybase in this process. One lookup without an answer takes
+     * about 12 seconds, and a run may have a hundred due.
+     */
+    public static function stopAsking(string $why): void
+    {
+        if (!self::$down) {
+            self::$down = true;
+            Logger::warning('[Validator logos] Keybase does not answer (' . $why . '); not asked again in this run');
+        }
+    }
 
     public function resolveImageUrl(string $identity): ?string
     {
@@ -56,6 +72,10 @@ final class KeybaseLogoResolver implements LogoResolver
 
     private static function pictureFor(string $key, string $value): ?string
     {
+        if (self::$down) {
+            throw new LogoServerDown('not asked again in this run');
+        }
+
         $url = self::ENDPOINT
             . '?' . $key . '=' . rawurlencode($value)
             . '&fields=pictures';
@@ -66,8 +86,11 @@ final class KeybaseLogoResolver implements LogoResolver
             ['label' => 'Keybase validator logo lookup', 'max_retries' => 1]
         );
 
-        if (is_wp_error($resp)) {
-            return null;
+        try {
+            $resp = LogoServerDown::unlessAnswered($resp);
+        } catch (LogoServerDown $e) {
+            self::stopAsking($e->getMessage());
+            throw $e;
         }
         if ((int) wp_remote_retrieve_response_code($resp) !== 200) {
             return null;
