@@ -129,7 +129,7 @@ namespace BCC\Trust\Tests\Stubs {
 
         public bool $admin = false;
 
-        /** The reads that fail: 'dispute', 'page', 'case'. @var list<string> */
+        /** The reads that fail: 'dispute', 'page', 'case', 'rank'. @var list<string> */
         public array $unreadable = [];
 
         private function read(string $what): void
@@ -171,6 +171,7 @@ namespace BCC\Trust\Tests\Stubs {
 
         protected function rankRow(int $userId): ?object
         {
+            $this->read('rank');
             return $this->rankRows[$userId] ?? null;
         }
 

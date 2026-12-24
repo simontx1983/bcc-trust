@@ -401,7 +401,7 @@ final class DisputeRoomTest extends TestCase
     /** @return array<string, array{int, string}> */
     public static function mayNotVote(): array
     {
-        return ['points' => [self::NEWCOMER, 'points_required'], 'rank' => [self::ADMIN, 'rank_required'], 'standing' => [601, 'tier_required']];
+        return ['points' => [self::NEWCOMER, 'points_required'], 'rank' => [self::ADMIN, 'rank_required'], 'standing' => [601, 'tier_required'], 'suspended' => [602, 'suspended']];
     }
 
     #[DataProvider('mayNotVote')]
@@ -409,6 +409,8 @@ final class DisputeRoomTest extends TestCase
     {
         $this->service->rankRows[601] = (object) ['rank_slug' => 'apprentice'];
         $this->service->tiers[601]    = 'caution';
+        $this->service->rankRows[602] = (object) ['rank_slug' => 'apprentice'];
+        $this->service->suspended     = [602];
         $service = $this->room([[1, self::PAGE]], [[8, self::PAGE, 'accepted']]);
 
         $room = $service->forMember($member, null, 20);
@@ -428,6 +430,12 @@ final class DisputeRoomTest extends TestCase
         self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, self::refusal(fn () => $this->room([])->forMember(self::MEMBER, null, 20))->kind);
 
         $this->service->tiers[self::MEMBER] = 'neutral';
+        $this->service->unreadable = ['rank'];
+        foreach ([fn () => $this->room([])->forMember(self::MEMBER, null, 20), $this->requests(self::MEMBER)['POST']] as $request) {
+            self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, self::refusal($request)->kind, 'never "no rank"');
+        }
+
+        $this->service->unreadable = [];
         $room            = $this->room([[1, self::PAGE]]);
         $room->pagesFail = true;
         $this->expectException(\BCC\Trust\Onchain\Repositories\RepositoryReadFailure::class);

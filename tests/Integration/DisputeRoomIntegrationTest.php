@@ -94,12 +94,11 @@ final class DisputeRoomIntegrationTest extends TestCase
         $cache->setValue(null, ['bcc.resolve.trust_read_service' => Plugin::instance()->trustReadService()] + (array) $cache->getValue());
 
         DisputeRepository::install();
-        foreach (['polls', 'ballots', 'rank-state', 'hidden-activities'] as $schema) {
+        foreach (['polls', 'ballots', 'hidden-activities'] as $schema) {
             require_once dirname(__DIR__, 2) . "/includes/database/schema-{$schema}.php";
         }
         \bcc_trust_create_polls_table();
         \bcc_trust_create_ballots_table();
-        \bcc_trust_create_rank_state_table();
         \bcc_trust_create_hidden_activities_table();
         $this->activitiesWereOurs = PeepSoActivitiesTable::ensure();
         $this->ensurePeepSoBlocksTable();
@@ -495,7 +494,7 @@ final class DisputeRoomIntegrationTest extends TestCase
         $this->insert($wpdb->postmeta, ['post_id' => self::HIDDEN_POST, 'meta_key' => '_bcc_activity_module', 'meta_value' => 'review']);
         $this->insert($wpdb->postmeta, ['post_id' => self::HIDDEN_POST, 'meta_key' => '_bcc_activity_sidecar_id', 'meta_value' => (string) $vote]);
         $this->insert($wpdb->prefix . 'peepso_activities', ['act_id' => self::HIDDEN_ACT, 'act_module_id' => '202', 'act_external_id' => self::HIDDEN_POST, 'act_owner_id' => self::WRITER]);
-        self::assertTrue((new \BCC\Trust\Core\Repositories\HiddenActivityRepository())->add(self::HIDDEN_ACT, 0, 'admin_action'));
+        $this->insert($wpdb->prefix . 'bcc_hidden_activities', ['act_id' => self::HIDDEN_ACT, 'reason_code' => 'admin_action']);
     }
 
     /**
