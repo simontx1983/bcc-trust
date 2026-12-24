@@ -209,8 +209,6 @@ final class DisputeDecisionPanel
      * where they decide who can open the dispute and vote. Nothing when the
      * profile is open to all members and the member blocks nobody. A setting
      * that can't be read says so and never counts as open.
-     *
-     * ⚠ PLACEHOLDER WORDS: the owner has not approved these texts yet.
      */
     private static function memberSettings(int $pageId): void
     {

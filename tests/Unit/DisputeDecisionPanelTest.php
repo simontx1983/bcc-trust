@@ -39,6 +39,8 @@ final class DisputeDecisionPanelTest extends TestCase
 
     private InMemoryBallotRepository $ballots;
 
+    private InMemoryPollRepository $polls;
+
     private StubClusterFindingsRepository $linked;
 
     protected function setUp(): void
@@ -53,7 +55,7 @@ final class DisputeDecisionPanelTest extends TestCase
         RankUnitWpFakes::reset();
         $GLOBALS['bcc_test_staff_id'] = self::STAFF;
 
-        $polls   = new InMemoryPollRepository();
+        $polls   = $this->polls = new InMemoryPollRepository();
         $ballots = $this->ballots = new InMemoryBallotRepository();
         $polls->close(
             $polls->create('dispute', 'dispute', self::DISPUTE, '2026-12-01 00:00:00', '2026-12-08 00:00:00', '2027-03-01 00:00:00'),
@@ -81,6 +83,22 @@ final class DisputeDecisionPanelTest extends TestCase
         $page = $this->page('awaiting_staff');
         self::assertStringContainsString('Downvote now', $page);
         self::assertStringContainsString('Gone. The member took it back or changed it.', $page);
+    }
+
+    /** A page's owner or the reviewed member: both sentences fit either. */
+    public function testTheFormNamesTheMemberWhoOpenedTheDispute(): void
+    {
+        $this->polls->close(
+            $this->polls->create('dispute', 'dispute', self::DISPUTE, '2026-12-01 00:00:00', '2026-12-08 00:00:00', '2027-03-01 00:00:00'),
+            'inconclusive',
+            '2026-12-09 00:00:00'
+        );
+
+        $page = $this->page('awaiting_staff');
+
+        self::assertStringContainsString('If it stays, it is for the member who opened the dispute: 5 points less, and 5 more on their fraud score.', $page);
+        self::assertStringContainsString('Nobody gets a penalty, and the member who opened the dispute can open a new one.', $page);
+        self::assertStringNotContainsString('page owner', $page);
     }
 
     /** @return array<string, array{string, string, ?string, bool, string}> status, decision, result, downvote still there, what the decision says */
