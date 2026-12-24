@@ -113,6 +113,24 @@ final class AutoHideAuthorNoticeIntegrationTest extends TestCase
         self::assertStringNotContainsString((string) self::REPORTER, $row->not_message);
     }
 
+    public function testItSaysCommentAboutAComment(): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->update(
+            PeepSoActivitiesTable::name(),
+            ['act_comment_object_id' => self::POST_ID + 1, 'act_comment_module_id' => 1],
+            ['act_id' => self::ACT_ID]
+        ), $wpdb->last_error);
+
+        $this->autoHide();
+
+        self::assertSame(
+            ['One of your comments was hidden automatically after several members reported it. '
+            . 'A moderator will review it, and if it breaks no rule it will be restored.'],
+            array_column($this->notices(), 'not_message')
+        );
+    }
+
     public function testItIsBellOnlyNoPushNoMailAndNotInTheDigest(): void
     {
         NotificationPrefs::writePartial(self::AUTHOR, ['email_digest' => true]);

@@ -2229,7 +2229,7 @@ final class NotificationDispatcher
     }
 
     /**
-     * F-73 — the author's post was hidden AUTOMATICALLY (credible-report
+     * F-73 — the author's post or comment was hidden AUTOMATICALLY (credible-report
      * threshold). Subscriber for `bcc_content_auto_hidden`
      * ($actId, $count, $threshold, $reportId); only the act id is used.
      *
@@ -2251,7 +2251,9 @@ final class NotificationDispatcher
             $this->dispatch(
                 $authorId,
                 $authorId,
-                self::CONTENT_AUTO_HIDDEN_MESSAGE,
+                $this->commentRepository->getCommentMeta($actId) !== null
+                    ? self::COMMENT_AUTO_HIDDEN_MESSAGE
+                    : self::CONTENT_AUTO_HIDDEN_MESSAGE,
                 NotificationType::CONTENT_AUTO_HIDDEN,
                 $actId,
                 $actId
@@ -2325,6 +2327,11 @@ final class NotificationDispatcher
     /** The approved F-73 author notice — exact text (product sign-off 2026-11-10). */
     public const CONTENT_AUTO_HIDDEN_MESSAGE =
         'One of your posts was hidden automatically after several members reported it. '
+        . 'A moderator will review it, and if it breaks no rule it will be restored.';
+
+    /** The same notice about a comment. */
+    public const COMMENT_AUTO_HIDDEN_MESSAGE =
+        'One of your comments was hidden automatically after several members reported it. '
         . 'A moderator will review it, and if it breaks no rule it will be restored.';
 
     // ──────────────────────────────────────────────────────────────────
