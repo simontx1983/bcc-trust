@@ -124,6 +124,17 @@ final class SignalFetcherEtherscanAnswerTest extends TestCase
         self::assertSame([], \EtherscanWorld::$log);
     }
 
+    /** An empty list alone isn't an unused wallet: the message has to say so. */
+    public function testAnEmptyListWithAnotherMessageIsARefusal(): void
+    {
+        self::withKey();
+        \EtherscanWorld::respond('0', 'NOTOK', []);
+
+        self::assertNull(SignalFetcher::fetch(self::ADDR, 'ethereum'));
+
+        self::assertOneWarning('refused (other reason)');
+    }
+
     public function testAMissingKeyMakesNoCallAndLeavesOneWarning(): void
     {
         self::assertNull(SignalFetcher::fetch(self::ADDR, 'ethereum'));
