@@ -56,7 +56,12 @@ if (!defined('ABSPATH')) {
 
 final class MentionOverlayService
 {
-    /** What stands in a text for a mention of a member whose account is gone. */
+    /**
+     * What stands in a text for a mention of a member whose account is gone.
+     * The same words as bcc-core's PeepSoMemberEraser::DELETED_MEMBER, which
+     * go into the stored text; not read from there, so that a feed doesn't
+     * depend on bcc-core's version.
+     */
     public const DELETED_MEMBER = 'Deleted member';
 
     /**

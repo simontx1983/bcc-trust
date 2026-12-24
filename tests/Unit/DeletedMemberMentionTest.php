@@ -15,6 +15,7 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Tests\Stubs\CommentDeleteFakes;
 use BCC\Trust\Tests\Stubs\MentionWorld;
 use BCC\Trust\Tests\Stubs\MentionWpdb;
+use BCC\Trust\Tests\Support\CoreSibling;
 use BCC\Trust\Tests\Support\SuspendedMembers;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -84,6 +85,15 @@ final class DeletedMemberMentionTest extends TestCase
         foreach ($shown['mentions'] as $mention) {
             self::assertSame($alice, self::cut($shown['text'], $mention['range']));
         }
+    }
+
+    /** One wording, whether the stored text was changed or not. */
+    public function testTheWordsAreTheOnesBccCoreStores(): void
+    {
+        self::assertStringContainsString(
+            "DELETED_MEMBER = '" . MentionOverlayService::DELETED_MEMBER . "';",
+            (string) file_get_contents(CoreSibling::require('src/PeepSo/PeepSoMemberEraser.php'))
+        );
     }
 
     // ── nobody else ────────────────────────────────────────────────────
