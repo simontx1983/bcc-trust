@@ -750,9 +750,9 @@ final class FeedHydrationPipeline
         // overlay across the whole page primes the user-meta cache
         // once; per-row resolution is then in-memory.
         //
-        // Range offsets reference the raw stored body text per the
-        // §3.3.12 invariant — the overlay never modifies the text
-        // itself, only emits ranges *into* it.
+        // Range offsets reference the text as sent (§3.3.12 invariant).
+        // It is the stored text, except that a mention of a member whose
+        // account is gone reads "Deleted member".
         return $this->applyMentionOverlay($hydrated);
     }
 
@@ -792,14 +792,17 @@ final class FeedHydrationPipeline
             }
         }
 
-        $overlayByKey = $this->mentionOverlay->buildOverlayBatch($contentByKey);
+        $shownByKey = $this->mentionOverlay->forTexts($contentByKey);
 
         $out = [];
         foreach ($items as $i => $item) {
             $kind = is_string($item['post_kind'] ?? null) ? $item['post_kind'] : '';
             if ($kind === 'status' || $kind === 'photo' || $kind === 'gif') {
                 $body = is_array($item['body'] ?? null) ? $item['body'] : [];
-                $body['mentions'] = $overlayByKey[$i] ?? [];
+                if (isset($shownByKey[$i])) {
+                    $body[$kind === 'status' ? 'text' : 'caption'] = $shownByKey[$i]['text'];
+                }
+                $body['mentions'] = $shownByKey[$i]['mentions'] ?? [];
                 $item['body'] = $body;
             }
             $out[] = $item;
