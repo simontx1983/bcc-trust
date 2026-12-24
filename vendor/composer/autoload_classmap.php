@@ -603,6 +603,7 @@ return array(
     'BCC\\Trust\\Onchain\\Services\\HeliusSubscriptionManager' => $baseDir . '/app/Domain/Onchain/Services/HeliusSubscriptionManager.php',
     'BCC\\Trust\\Onchain\\Services\\HoldingsService' => $baseDir . '/app/Domain/Onchain/Services/HoldingsService.php',
     'BCC\\Trust\\Onchain\\Services\\KeybaseLogoResolver' => $baseDir . '/app/Domain/Onchain/Services/KeybaseLogoResolver.php',
+    'BCC\\Trust\\Onchain\\Services\\LogoServerDown' => $baseDir . '/app/Domain/Onchain/Services/LogoServerDown.php',
     'BCC\\Trust\\Onchain\\Services\\ManualCollectionIntakeService' => $baseDir . '/app/Domain/Onchain/Services/ManualCollectionIntakeService.php',
     'BCC\\Trust\\Onchain\\Services\\NftCapabilityEditor' => $baseDir . '/app/Domain/Onchain/Services/NftCapabilityEditor.php',
     'BCC\\Trust\\Onchain\\Services\\NftDiscoveryControlPlaneSnapshot' => $baseDir . '/app/Domain/Onchain/Services/NftDiscoveryControlPlaneSnapshot.php',
