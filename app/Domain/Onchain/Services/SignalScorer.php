@@ -16,6 +16,7 @@ if (!defined('ABSPATH')) {
  *  Contract deployments (max 4.8 pts)
  *
  * What counts as a transaction or a contract is decided in SignalFetcher.
+ * A wallet with none that count brings 0.
  */
 class SignalScorer
 {
@@ -90,6 +91,11 @@ class SignalScorer
         $contract_score = $contractUnsupported ? 0.0 : self::contractScore($contract_count);
         $contract_max   = $contractUnsupported ? 0 : BCC_ONCHAIN_MAX_CONTRACT_SCORE;
 
+        // The lowest steps are above 0, but an unused wallet brings nothing.
+        if ($tx_count === 0) {
+            $age_score = $depth_score = $contract_score = 0.0;
+        }
+
         return [
             'age_days'          => $age_days,
             'tx_count'          => $tx_count,
@@ -117,8 +123,9 @@ class SignalScorer
     }
 
     /**
-     * Depth score tiers — aligned with the API fetch cap of 1000 transactions.
-     * The top tier triggers at 1000 (the max observable count from Etherscan/Solana).
+     * Depth score tiers. Etherscan's answer holds 1,000 transactions, and received
+     * or failed ones take up places in it, so an Ethereum wallet rarely reaches the
+     * top tier: its count can be too low, never too high.
      */
     private static function depthScore(int $count): float
     {

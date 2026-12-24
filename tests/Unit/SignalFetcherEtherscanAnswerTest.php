@@ -193,6 +193,22 @@ final class SignalFetcherEtherscanAnswerTest extends TestCase
         self::assertSame(count($days), $signals['tx_count'], 'each one is still a transaction of the wallet');
     }
 
+    public function testOrdinaryTransactionsAreNotContracts(): void
+    {
+        self::withKey();
+        $start = time() - 100 * DAY_IN_SECONDS;
+        \EtherscanWorld::respond('1', 'OK', array_map(
+            static fn (int $day): array => self::transaction($start + $day * DAY_IN_SECONDS, self::ADDR, self::OTHER, ''),
+            [0, 40, 80]
+        ));
+
+        $signals = SignalFetcher::fetch(self::ADDR, 'ethereum');
+
+        self::assertIsArray($signals);
+        self::assertSame(3, $signals['tx_count']);
+        self::assertSame(0, $signals['contract_count']);
+    }
+
     public function testAFailedOrForeignContractNeitherCountsNorBlocksTheNextOne(): void
     {
         self::withKey();

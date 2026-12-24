@@ -150,8 +150,8 @@ class SettingsPage
             <hr>
 
             <h2>Score Breakdown Reference</h2>
-            <p>Per-wallet score maximum: <strong><?php echo BCC_ONCHAIN_MAX_AGE_SCORE + BCC_ONCHAIN_MAX_DEPTH_SCORE + BCC_ONCHAIN_MAX_CONTRACT_SCORE; ?> points</strong> on Ethereum, <strong><?php echo BCC_ONCHAIN_MAX_AGE_SCORE + BCC_ONCHAIN_MAX_DEPTH_SCORE; ?></strong> on Solana. Other chains bring none.</p>
-            <p>Total on-chain bonus per user: <strong>capped at <?php echo (int) BCC_ONCHAIN_MAX_TOTAL_BONUS; ?> points</strong> regardless of how many wallets are connected.</p>
+            <p>Per-wallet score maximum: <strong><?php echo BCC_ONCHAIN_MAX_AGE_SCORE + 5 + BCC_ONCHAIN_MAX_CONTRACT_SCORE; ?> points</strong> in practice on Ethereum (see What Counts), <strong><?php echo BCC_ONCHAIN_MAX_AGE_SCORE + BCC_ONCHAIN_MAX_DEPTH_SCORE; ?></strong> on Solana. Other chains bring none.</p>
+            <p>Total on-chain bonus per user: <strong>capped at <?php echo (int) BCC_ONCHAIN_MAX_TOTAL_BONUS; ?> points</strong> regardless of how many wallets are connected. On each network the best wallet counts. An unused wallet brings no points.</p>
             <table class="widefat striped" style="max-width:700px">
                 <thead>
                     <tr><th>Signal</th><th>Condition</th><th>Points</th></tr>
@@ -184,7 +184,7 @@ class SettingsPage
             </table>
 
             <h2>What Counts</h2>
-            <p><strong>Ethereum:</strong> only successful transactions the wallet sent itself, from its oldest 1,000. At most one contract per 30 days.</p>
+            <p><strong>Ethereum:</strong> only successful transactions the wallet sent itself, from its oldest 1,000. Received and failed ones take up places there, so the count can be too low, never too high: a single one puts the step at 1,000 out of reach. At most one contract per 30 days.</p>
             <p><strong>Solana:</strong> transactions that name the wallet, up to 5,000. Contracts are not counted.</p>
 
             <hr>

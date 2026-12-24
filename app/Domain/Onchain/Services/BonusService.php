@@ -183,7 +183,7 @@ final class BonusService
                     BonusRetryService::queue($pageId, 0.0);
                     return;
                 }
-                $signalBonus = array_sum(array_column($signalRows, 'score_contribution'));
+                $signalBonus = self::walletBonus($signalRows);
 
                 $claimBonus = ClaimRepository::computePageClaimBonus($userId);
 
@@ -199,6 +199,24 @@ final class BonusService
         if (!\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageId)) {
             self::settleSelfPageBonus($userId);
         }
+    }
+
+    /**
+     * What a member's wallets bring: on each network the best wallet counts.
+     * The one rule for both bonus computations, this recompute and
+     * BonusRetryService::processAll.
+     *
+     * @param array<int, array<string, mixed>> $signalRows the member's stored signal rows
+     */
+    public static function walletBonus(array $signalRows): float
+    {
+        $best = [];
+        foreach ($signalRows as $row) {
+            $chain        = strtolower((string) ($row['chain'] ?? ''));
+            $best[$chain] = max($best[$chain] ?? 0.0, (float) ($row['score_contribution'] ?? 0));
+        }
+
+        return (float) array_sum($best);
     }
 
     /**
