@@ -15,6 +15,7 @@ use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
 use BCC\Trust\Tests\Stubs\TestableDisputeVoteService;
 use BCC\Trust\Tests\Stubs\TestPollService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
@@ -56,10 +57,8 @@ final class DisputeVotePointsTest extends TestCase
             id: self::DISPUTE, status: 'reviewing', vote_id: 101, page_id: self::PAGE, voter_id: 31, reporter_id: 29,
         );
         $this->service->pageOwners[self::PAGE] = 33;
-        foreach ([self::MEMBER, 31] as $member) {
-            $this->service->rankRows[$member] = (object) ['rank_slug' => 'apprentice'];
-            $this->service->tiers[$member]    = 'neutral';
-        }
+        $this->service->rankRows[self::MEMBER] = (object) ['rank_slug' => 'apprentice'];
+        $this->service->tiers[self::MEMBER]    = 'neutral';
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $this->polls->create(
@@ -161,11 +160,35 @@ final class DisputeVotePointsTest extends TestCase
         self::assertSame([], $this->ballots->rows);
     }
 
+    /** @return array<string, array{int}> */
+    public static function parties(): array
+    {
+        return ['who filed it' => [29], 'who gave the downvote' => [31], 'who owns the page' => [33]];
+    }
+
+    /** A party is never told to collect points, a rank or a standing: none of them would help. */
+    #[DataProvider('parties')]
+    public function testAPartyIsToldSoBeforeAnythingElse(int $party): void
+    {
+        // No rank, no standing on record, no points.
+        unset($this->service->rankRows[$party], $this->service->tiers[$party]);
+
+        $permission = $this->canVote($party);
+        self::assertSame('party_to_dispute', $permission['reason_code']);
+        self::assertNull($permission['points']);
+
+        try {
+            $this->service->castOrChange(self::DISPUTE, $party, 'uphold');
+            self::fail('a party cannot vote');
+        } catch (DisputeVoteException $refusal) {
+            self::assertSame('party_to_dispute', $refusal->reason);
+        }
+        self::assertSame([], $this->ballots->rows);
+    }
+
     public function testTheOtherReasonsComeThroughUnchanged(): void
     {
         $this->points(5.0);
-        $this->scores->parts[31] = ['attestation_bonus' => 5.0];
-        self::assertSame('party_to_dispute', $this->canVote(31)['reason_code']);
         self::assertSame('not_authenticated', $this->canVote(0)['reason_code']);
 
         $this->service->tiers[self::MEMBER] = 'caution';

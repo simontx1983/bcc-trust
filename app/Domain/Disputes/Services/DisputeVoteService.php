@@ -299,6 +299,22 @@ class DisputeVoteService
             throw $this->forbidden('suspended', 'Suspended accounts cannot vote on disputes.');
         }
 
+        // §18 conflict exclusions: the opener, the disputed voter, and
+        // the owner of the page the disputed vote sits on. Owner
+        // resolution failing resolves DENY (cannot prove non-party).
+        // Asked before everything a member can still reach: a party can
+        // never vote here, however many points they collect.
+        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        }
+        $ownerId = $this->pageOwnerOf($dispute->page_id);
+        if ($ownerId <= 0) {
+            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
+        }
+        if ($voterId === $ownerId) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        }
+
         // Apprentice+ (§16.2): a rank_state row with a rank slug.
         $rankRow = $this->rankRow($voterId);
         if ($rankRow === null || (string) $rankRow->rank_slug === '') {
@@ -331,20 +347,6 @@ class DisputeVoteService
                 "You're not eligible to vote on this dispute.",
                 $points
             );
-        }
-
-        // §18 conflict exclusions: the opener, the disputed voter, and
-        // the owner of the page the disputed vote sits on. Owner
-        // resolution failing resolves DENY (cannot prove non-party).
-        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
-        }
-        $ownerId = $this->pageOwnerOf($dispute->page_id);
-        if ($ownerId <= 0) {
-            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
-        }
-        if ($voterId === $ownerId) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
         }
 
         return $points;
