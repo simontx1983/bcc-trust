@@ -328,7 +328,7 @@ final class DisputeDecisionPanel
             DisputeStatus::REJECTED => __('Keep the downvote', 'bcc-disputes'),
         ];
         if (!$clear) {
-            $choices[DisputeStatus::TIMEOUT_NO_QUORUM] = __('No decision, the downvote stays. Nobody gets a penalty, and the page owner can open a new dispute.', 'bcc-disputes');
+            $choices[DisputeStatus::TIMEOUT_NO_QUORUM] = __('No decision, the downvote stays. Nobody gets a penalty, and the member who opened the dispute can open a new one.', 'bcc-disputes');
         }
 
         echo '<h3>' . esc_html__('Your decision', 'bcc-disputes') . '</h3>';
@@ -355,7 +355,7 @@ final class DisputeDecisionPanel
             : __('Always needed when the vote had no clear result. Only staff see it.', 'bcc-disputes')) . '</span></p>';
 
         echo '<fieldset style="margin:12px 0;"><legend><strong>' . esc_html__('Penalty', 'bcc-disputes') . '</strong></legend>';
-        echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the page owner who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
+        echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the member who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
         self::radio('penalty', 'default', $clear
             ? __('By the rule: only if you confirm what the members voted', 'bcc-disputes')
             : __('By the rule: none, because the vote had no clear result', 'bcc-disputes'), true);
