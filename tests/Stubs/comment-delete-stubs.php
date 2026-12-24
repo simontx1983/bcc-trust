@@ -21,6 +21,7 @@ declare(strict_types=1);
 
 namespace {
     require_once dirname(__DIR__) . '/Support/SuspendedMembers.php';
+    require_once __DIR__ . '/blocked-pairs-stubs.php';
 
     if (!function_exists('user_can')) {
         function user_can(int $userId, string $capability): bool
@@ -145,6 +146,9 @@ namespace BCC\Trust\Tests\Stubs {
         /** What PeepSoCommentWriter::addComment() answers: the new comment's wp_post id (0 = refused). */
         public static int $newCommentPostId = 0;
 
+        /** @var list<int> the post each addComment() was asked to comment on */
+        public static array $commentedOn = [];
+
         /** @var array<int, object> act_id => PeepSoActivityRepository::getById() row */
         public static array $activities = [];
 
@@ -215,13 +219,21 @@ namespace BCC\Trust\Tests\Stubs {
          */
         public static array $listReads = [];
 
+        /** @var list<int> whose blocks each of those reads applied (0 = nobody's) */
+        public static array $listHidesFor = [];
+
+        /** The comment list cannot be read. */
+        public static bool $listUnreadable = false;
+
         public static function reset(): void
         {
             self::$actions      = [];
             self::$writerCalls  = [];
             self::$writerResult = true;
             self::$newCommentPostId = 0;
+            self::$commentedOn  = [];
             \BCC\Trust\Tests\Support\SuspendedMembers::reset();
+            \BCC\Trust\Tests\Support\BlockedPairs::reset();
             self::$activities   = [];
             self::$postMeta     = [];
             self::$memberships  = [];
@@ -232,6 +244,8 @@ namespace BCC\Trust\Tests\Stubs {
             self::$getByIdCalls = [];
             self::$isAdmin      = false;
             self::$listReads    = [];
+            self::$listHidesFor = [];
+            self::$listUnreadable = false;
             self::$commentActs  = [];
 
             // F-461: the comment gate reads a post's group facts from the
@@ -317,6 +331,8 @@ namespace BCC\Core\PeepSo {
         {
             public static function addComment(int $parentPostId, int $authorId, string $content, int $parentModuleId, bool $hasMedia): int
             {
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$commentedOn[] = $parentPostId;
+
                 return \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$newCommentPostId;
             }
 
@@ -339,7 +355,8 @@ namespace BCC\Trust\Core\Repositories {
             public const SORT_TOP      = 'top';
             public const SORT_RELEVANT = 'relevant';
 
-            public const MEDIA_META_KEY = 'comment_media_key';
+            public const MEDIA_META_KEY  = 'comment_media_key';
+            public const PARENT_META_KEY = 'comment_parent_key';
 
             /** @var array<int, object> act_id => CommentMetaRow-shaped object */
             public array $metaByActId = [];
@@ -381,9 +398,14 @@ namespace BCC\Trust\Core\Repositories {
                 string $sort,
                 ?string $cursorKey,
                 ?int $cursorActId,
-                int $limit
+                int $limit,
+                int $hideBlockedFor
             ): array {
-                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[] = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listReads[]    = $parentPostId;
+                \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listHidesFor[] = $hideBlockedFor;
+                if (\BCC\Trust\Tests\Stubs\CommentDeleteFakes::$listUnreadable) {
+                    throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'gone');
+                }
 
                 return [];
             }

@@ -1527,19 +1527,18 @@ final class UserViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * @return array<string, string>
+     * The member's own pages on the website. List only an address that is a
+     * real page there: signed-out profile pages carry this block as plain
+     * text, so a crawler can follow whatever stands in it.
+     *
+     * @return array{self: string, reviews: string}
      */
     private static function buildLinks(string $handle): array
     {
         $base = '/u/' . $handle;
         return [
-            'self'     => $base,
-            'watching' => $base . '/watching',
-            'reviews'  => $base . '/reviews',
-            'activity' => $base . '/activity',
-            'disputes' => $base . '/disputes',
-            'network'  => $base . '/network',
-            'blog'     => $base . '/blog',
+            'self'    => $base,
+            'reviews' => $base . '/reviews',
         ];
     }
 

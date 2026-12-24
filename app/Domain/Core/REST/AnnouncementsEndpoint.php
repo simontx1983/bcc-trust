@@ -70,6 +70,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Services\AnnouncementViewService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\KeysetCursor;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
@@ -254,15 +255,16 @@ final class AnnouncementsEndpoint
     /**
      * `GET /validators/:pageId/announcements`
      *
-     * ⚠⚠ Takes no viewer into account AT ALL. §4.32.11: the public list is
-     * published public data only, for every viewer **including the
-     * resolved operator**. `AnnouncementViewService::publicPage()` has no
-     * viewer parameter, so there is nothing here to pass even if this
-     * handler wanted to.
+     * ⚠⚠ The rows and their fields take no viewer into account. §4.32.11:
+     * the public list is published public data only, for every viewer
+     * **including the resolved operator**. `AnnouncementViewService::
+     * publicPage()` has no viewer parameter, so there is nothing here to
+     * pass even if this handler wanted to.
      *
-     * That is what makes the response cacheable without a viewer
-     * component — hence `public, max-age=60` rather than the
-     * `private, no-store` an authed surface takes.
+     * Two things do depend on the viewer, and are why the response is
+     * `no-store` and varies on the credentials: a SECRET page (see the
+     * header), and `comment_count`, which leaves out what their thread
+     * leaves out ({@see commentCounts()}).
      */
     public function publicList(WP_REST_Request $request): WP_REST_Response
     {
@@ -288,10 +290,11 @@ final class AnnouncementsEndpoint
                 : $repo->listActive($pageId, $limit, $cursor);
             // A SECRET page the viewer may not see reads as a page with no
             // announcements, after the read (see the header).
-            if (!PageAccess::viewerMaySeeId($pageId, get_current_user_id())) {
+            $viewerId = get_current_user_id();
+            if (!PageAccess::viewerMaySeeId($pageId, $viewerId)) {
                 $page = ['rows' => [], 'has_more' => false];
             }
-            $counts = $repo->commentCountsFor(self::idsOf($page['rows']));
+            $counts = self::commentCounts($repo, $page['rows'], $pageId, $viewerId);
         } catch (RepositoryException) {
             // ⚠ A read failure is NOT an empty list. §4.32 makes an empty
             // announcement bar entirely normal, so returning [] here would
@@ -319,7 +322,8 @@ final class AnnouncementsEndpoint
         // key needs no viewer component." That is a statement about CACHE
         // KEYS. ⚠ Since the secret-page rule (see the header) the answer
         // DOES vary by viewer for a secret page — empty for one viewer, the
-        // list for a member — so `Vary` is sent below. It is NOT a freshness
+        // list for a member — and so does `comment_count`, so `Vary` is sent
+        // below. It is NOT a freshness
         // guarantee, and §1.6's endpoint-kind TTL table has no
         // announcements row — so a shared `max-age` would be an invention,
         // not a contract.
@@ -333,17 +337,17 @@ final class AnnouncementsEndpoint
         //      "off within a minute". For a surface whose safe state is
         //      disabled, that is the wrong direction to be approximate in.
         //   2. ARCHIVE AND PIN WOULD LAG — INCLUDING FOR THE OPERATOR.
-        //      The response is viewer-independent, so the operator shares
-        //      the entry with everyone: they archive a notice and keep
+        //      The rows are viewer-independent, so the operator would share
+        //      an entry with everyone: they archive a notice and keep
         //      seeing it listed as current, with nothing on the page to
         //      explain why.
         //   3. THERE IS NO INVALIDATION HOOK to hang a purge on — no
         //      generation counter, no surrogate key, nothing that fires on
         //      archive, on pin, or on the switch.
         //
-        // Claim revocation is deliberately NOT on that list. This response
-        // carries no viewer-dependent field, so revoking a claim cannot
-        // change it. The `Vary` is for the secret-page rule alone.
+        // Claim revocation is deliberately NOT on that list. All it can
+        // change here is the former operator's own `comment_count`. The
+        // `Vary` is for that count and the secret-page rule.
         $response->header('Cache-Control', 'no-store');
         $response->header('Vary', 'Authorization, Cookie');
 
@@ -373,10 +377,11 @@ final class AnnouncementsEndpoint
 
         try {
             $rows = $repo->rotator($pageId);
-            if (!PageAccess::viewerMaySeeId($pageId, get_current_user_id())) {
+            $viewerId = get_current_user_id();
+            if (!PageAccess::viewerMaySeeId($pageId, $viewerId)) {
                 $rows = [];
             }
-            $counts = $repo->commentCountsFor(self::idsOf($rows));
+            $counts = self::commentCounts($repo, $rows, $pageId, $viewerId);
         } catch (RepositoryException) {
             return self::unavailable();
         }
@@ -442,7 +447,10 @@ final class AnnouncementsEndpoint
                 $decision = Authority::decide($pageId, $viewerId);
             }
 
-            $counts = $repo->commentCountsFor([$id]);
+            $counts = $repo->commentCountsFor([$id], GroupInteractionGate::hideBlockedFor(
+                $viewerId,
+                $decision['decision'] === Authority::DECISION_OPERATOR
+            ));
         } catch (RepositoryException) {
             return self::unavailable();
         }
@@ -536,7 +544,7 @@ final class AnnouncementsEndpoint
 
         try {
             $page   = $repo->listForOwner($pageId, $decision, $statuses, $limit, $cursor);
-            $counts = $repo->commentCountsFor(self::idsOf($page['rows']));
+            $counts = $repo->commentCountsFor(self::idsOf($page['rows']), 0); // the operator's own list
         } catch (RepositoryException) {
             return self::unavailable();
         }
@@ -556,6 +564,35 @@ final class AnnouncementsEndpoint
         $response->header('Vary', 'Authorization, Cookie');
 
         return $response;
+    }
+
+    /**
+     * The comment counts of a public page of announcements, for this reader:
+     * each counts what their thread shows them (a site admin and the page's
+     * operator see all of it, as in AnnouncementCommentService::listThread()).
+     *
+     * One grouped count for the page. Who the operator is, is asked once per
+     * request, and only for a signed-in reader who is not a site admin, on a
+     * page with rows. An answer that fails is "not the operator".
+     *
+     * @param list<object> $rows
+     * @return array<int, int>
+     * @throws RepositoryException when the counts cannot be read
+     */
+    private static function commentCounts(AnnouncementRepository $repo, array $rows, int $pageId, int $viewerId): array
+    {
+        $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
+
+        if ($rows !== [] && $hideBlockedFor > 0) {
+            try {
+                $isOperator = Authority::decide($pageId, $viewerId)['decision'] === Authority::DECISION_OPERATOR;
+            } catch (\Throwable) {
+                $isOperator = false;
+            }
+            $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId, $isOperator);
+        }
+
+        return $repo->commentCountsFor(self::idsOf($rows), $hideBlockedFor);
     }
 
     // ── refusals, each produced in exactly one place ─────────────────────
