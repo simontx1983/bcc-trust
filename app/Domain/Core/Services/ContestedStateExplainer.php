@@ -100,7 +100,8 @@ final class ContestedStateExplainer
         ],
     ];
 
-    /** Defensive fallback when an unknown state slug arrives. */
+    /** For no state (null: a Caution review counts, or the reviews couldn't
+     *  be read) and, defensively, for an unknown slug. */
     private const FALLBACK = [
         'headline' => 'Read forming.',
         'body' =>
@@ -111,12 +112,13 @@ final class ContestedStateExplainer
     /**
      * Resolve the headline+body for a given divergence-state slug.
      *
-     * @param string $state One of `DivergenceStateClassifier::STATE_*`.
-     * @return array{state: string, headline: string, body: string}
+     * @param string|null $state One of `DivergenceStateClassifier::STATE_*`,
+     *        or null when no state fits.
+     * @return array{state: string|null, headline: string, body: string}
      */
-    public function explain(string $state): array
+    public function explain(?string $state): array
     {
-        $copy = self::COPY[$state] ?? self::FALLBACK;
+        $copy = $state === null ? self::FALLBACK : (self::COPY[$state] ?? self::FALLBACK);
         return [
             'state'    => $state,
             'headline' => $copy['headline'],

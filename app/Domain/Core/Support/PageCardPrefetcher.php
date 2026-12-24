@@ -74,6 +74,7 @@ if (!defined('ABSPATH')) {
  *   dispute_active_counts: array<int, int>,
  *   attestation_active_counts: array<int, int>,
  *   attestation_revoked_counts: array<int, int>,
+ *   caution_review_pages: array<int, true>|null,
  *   validator_rows: array<int, list<ValidatorCardRow>>,
  *   validator_logos: array<int, string>,
  *   operator_profiles: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
@@ -156,6 +157,7 @@ final class PageCardPrefetcher
             'dispute_active_counts'      => [],
             'attestation_active_counts'  => [],
             'attestation_revoked_counts' => [],
+            'caution_review_pages'       => [],
             'validator_rows'             => [],
             'validator_logos'            => [],
             'operator_profiles'          => [],
@@ -248,6 +250,11 @@ final class PageCardPrefetcher
         }
 
         $disputeActiveCounts = DisputeRepository::countActiveDisputesForPages($pageIds);
+
+        // Pages a Caution review counts on: they carry no "well regarded"
+        // label. ⚠ null = unreadable, and stays null in the bundle: no card
+        // gets the label then, and none re-reads it per row.
+        $cautionReviewPages = (new VoteRepository())->pagesWithCautionReview($pageIds);
 
         // Attestation counts run per target_kind group (the table keys
         // on (target_kind, target_id)); page ids are unique across
@@ -405,6 +412,7 @@ final class PageCardPrefetcher
             'dispute_active_counts'      => $disputeActiveCounts,
             'attestation_active_counts'  => $activeCounts,
             'attestation_revoked_counts' => $revokedCounts,
+            'caution_review_pages'       => $cautionReviewPages,
             'validator_rows'             => $validatorRows,
             'validator_logos'            => $validatorLogos,
             'operator_profiles'          => $operatorProfiles,

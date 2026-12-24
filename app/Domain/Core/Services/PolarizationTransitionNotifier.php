@@ -81,6 +81,13 @@ final class PolarizationTransitionNotifier
     /** Coalescing window for the 24-hour heads-up rule (§J.7). */
     public const NOTIFY_COOLDOWN_HOURS = 24;
 
+    /**
+     * What the sidecar stores when the classifier gives no state (null): the
+     * column can't be empty. ⚠ INTERNAL. It never leaves the server and is
+     * not a sixth state; it sends no notification.
+     */
+    private const STORED_NO_STATE = 'mixed';
+
     /** States that warrant a heads-up. Other transitions are silent. */
     private const NOTIFY_STATES = [
         DivergenceStateClassifier::STATE_POLARIZING,
@@ -178,7 +185,7 @@ final class PolarizationTransitionNotifier
      */
     private function processCandidate(string $targetKind, int $targetId): array
     {
-        $newState = $this->classifier->classify($targetKind, $targetId);
+        $newState = $this->classifier->classify($targetKind, $targetId) ?? self::STORED_NO_STATE;
         $prior    = $this->stateRepo->findByTarget($targetKind, $targetId);
 
         // First-observation case: stamp the row but don't notify. Avoids

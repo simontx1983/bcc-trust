@@ -2847,6 +2847,59 @@ class VoteRepository {
     }
 
     /**
+     * Which of these pages have at least one Caution review that COUNTS:
+     * `vote_type = -1`, `status = 1` (a removed one is 0, a successfully
+     * disputed one 2) and not moderation-hidden (hiddenReviewExclusion(),
+     * the rule the score and the Reviews list use). Feeds the "well
+     * regarded" label ({@see \BCC\Trust\Core\Services\DivergenceStateClassifier}).
+     *
+     * ⚠ Not {@see hasActiveDownvoteForPage()}: that one feeds the dispute
+     * entry point and still counts a hidden review.
+     *
+     * ⚠ null = UNREADABLE, never "none": the caller leaves the label out
+     * instead of praising a page it couldn't check.
+     *
+     * Bounded: caller-paginated IN list on the (page_id, status) index, at
+     * most one row per page.
+     *
+     * @param array<int> $pageIds page ids; a member's is their self-page id
+     * @return array<int, true>|null page_id => true, or null when unreadable
+     */
+    public function pagesWithCautionReview(array $pageIds): ?array
+    {
+        $ids = self::positiveIds($pageIds);
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+
+        try {
+            /** @var list<object{page_id: int|numeric-string}> $rows */
+            $rows = self::runRead((string) $wpdb->prepare(
+                "SELECT DISTINCT v.page_id
+                   FROM {$this->table} v
+                  WHERE v.page_id IN ({$ph})
+                    AND v.vote_type = -1
+                    AND v.status    = 1
+                    AND " . $this->hiddenReviewExclusion('v') . "
+                  LIMIT %d",
+                ...[...$ids, count($ids)]
+            ), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row->page_id] = true;
+        }
+
+        return $out;
+    }
+
+    /**
      * Count recent downvotes on a page within a time window.
      */
     public function countRecentDownvotesForPage(int $pageId, string $interval = '1 HOUR'): int

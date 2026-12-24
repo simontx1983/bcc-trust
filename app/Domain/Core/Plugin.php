@@ -292,7 +292,8 @@ final class Plugin
     public function divergenceClassifier(): \BCC\Trust\Core\Services\DivergenceStateClassifier
     {
         return $this->divergenceClassifier ??= new \BCC\Trust\Core\Services\DivergenceStateClassifier(
-            $this->attestationRepository()
+            $this->attestationRepository(),
+            $this->voteRepository()
         );
     }
 

@@ -164,6 +164,67 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     }
 
     /**
+     * "Well regarded" leaves a member's card when a Caution review counts on
+     * their self-page. The list answers it with ONE read for every card, and
+     * when that read fails no card carries the label.
+     */
+    public function testACautionReviewTakesTheWellRegardedLabelOffAListedMembersCard(): void
+    {
+        global $wpdb;
+        $criticised = self::MEMBER_BASE + 1;
+        $praised    = self::MEMBER_BASE + 2;
+        $selfPage   = \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($criticised);
+        foreach ([$criticised, $praised] as $target) {
+            for ($i = 0; $i < 3; $i++) {
+                self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_trust_attestations', [
+                    'attestor_user_id' => self::OWNER + 100 + $i,
+                    'target_kind'      => 'user_profile',
+                    'target_id'        => $target,
+                    'kind'             => 'vouch',
+                ]), $wpdb->last_error);
+            }
+        }
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_trust_votes', [
+            'voter_user_id' => self::OWNER,
+            'page_id'       => $selfPage,
+            'vote_type'     => -1,
+            'weight'        => 1.0,
+            'status'        => 1,
+            'created_at'    => '2026-01-01 00:00:00',
+        ]), $wpdb->last_error);
+        $voteId = (int) $wpdb->insert_id;
+
+        try {
+            $states = function (): array {
+                $prefetched = MemberCardPrefetcher::primeFor([self::MEMBER_BASE + 1, self::MEMBER_BASE + 2], self::VIEWER);
+                $out        = [];
+                foreach ([self::MEMBER_BASE + 1, self::MEMBER_BASE + 2] as $id) {
+                    $card = Plugin::instance()->cardViewService()->getMemberCardForList($id, self::VIEWER, $prefetched);
+                    self::assertIsArray($card);
+                    $out[$id] = $card['negative_signals']['divergence_state'];
+                }
+
+                return $out;
+            };
+
+            self::assertSame([$criticised => null, $praised => 'well_regarded'], $states());
+            self::assertNull(Plugin::instance()->divergenceClassifier()->classify('user_profile', $criticised), 'the single card agrees');
+            self::assertSame('well_regarded', Plugin::instance()->divergenceClassifier()->classify('user_profile', $praised));
+
+            $wpdb->failQueriesMatching = '/SELECT DISTINCT v\.page_id.*vote_type = -1/s';
+            $unreadable = $states();
+            self::assertSame(1, $wpdb->injectedFailures, 'one read for the whole list, and no second try per card');
+            self::assertSame([$criticised => null, $praised => null], $unreadable);
+        } finally {
+            $wpdb->clearFaultInjection();
+            $wpdb->delete($wpdb->prefix . 'bcc_trust_votes', ['id' => $voteId]);
+            foreach ([$criticised, $praised] as $target) {
+                $wpdb->delete($wpdb->prefix . 'bcc_trust_attestations', ['target_kind' => 'user_profile', 'target_id' => $target]);
+            }
+        }
+    }
+
+    /**
      * The tile of a member whose profile this viewer may not open carries the
      * basics only; every other tile, and the administrator's view, carries the
      * full summary. Real verification rows, so an empty field is a choice.

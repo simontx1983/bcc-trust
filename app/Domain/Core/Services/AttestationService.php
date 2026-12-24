@@ -1670,8 +1670,8 @@ final class AttestationService
      *     reliability_90d_ago: float,
      *     direction: string
      *   },
-     *   divergence_state: string,
-     *   explainer: array{state: string, headline: string, body: string}
+     *   divergence_state: string|null,
+     *   explainer: array{state: string|null, headline: string, body: string}
      * }
      */
     public function getReliabilityFor(int $userId): array
@@ -1768,6 +1768,7 @@ final class AttestationService
         // translates the raw user id to the self-page id for the dispute
         // read (id-duality), so the `disputed` state now fires for members
         // with an active dispute on their self-page, same as entities.
+        // null = no state (a Caution review counts on the self-page).
         // Explainer returns server-pinned headline+body per the §2.7
         // mitigation.
         $divergenceState = $this->divergenceClassifier->classify('user_profile', $userId);
@@ -1832,8 +1833,8 @@ final class AttestationService
      *     reliability_90d_ago: float,
      *     direction: string
      *   },
-     *   divergence_state: string,
-     *   explainer: array{state: string, headline: string, body: string}
+     *   divergence_state: string|null,
+     *   explainer: array{state: string|null, headline: string, body: string}
      * }
      */
     private static function emptyReliabilityPayload(): array
