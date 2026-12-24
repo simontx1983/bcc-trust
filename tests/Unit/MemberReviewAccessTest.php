@@ -7,7 +7,6 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\DTO\VoteEligibilityCacheEntry;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Repositories\ReputationRepository;
-use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\REST\PostsEndpoint;
@@ -317,7 +316,7 @@ final class MemberReviewAccessTest extends TestCase
             (new \ReflectionClass(VoteRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(ReputationRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(UserInfoRepository::class))->newInstanceWithoutConstructor(),
-            new VotingPoints((new \ReflectionClass(ScoreRepository::class))->newInstanceWithoutConstructor())
+            (new \ReflectionClass(VotingPoints::class))->newInstanceWithoutConstructor()
         );
         try {
             $checker->check(self::VIEWER, MemberSelfPageService::selfPageId($memberId), 1);

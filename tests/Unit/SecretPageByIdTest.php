@@ -9,7 +9,6 @@ use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
-use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Repositories\WatchingRepository;
@@ -255,7 +254,7 @@ final class SecretPageByIdTest extends TestCase
             (new \ReflectionClass(VoteRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(ReputationRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(UserInfoRepository::class))->newInstanceWithoutConstructor(),
-            new VotingPoints((new \ReflectionClass(ScoreRepository::class))->newInstanceWithoutConstructor()),
+            (new \ReflectionClass(VotingPoints::class))->newInstanceWithoutConstructor(),
         );
 
         try {

@@ -674,7 +674,7 @@ final class Plugin
     private ?Services\VotingPoints $votingPoints = null;
     public function votingPoints(): Services\VotingPoints
     {
-        return $this->votingPoints ??= new Services\VotingPoints($this->scoreRepository());
+        return $this->votingPoints ??= new Services\VotingPoints($this->scoreRepository(), $this->attestationScoreSynthesis());
     }
 
     private ?\BCC\Trust\Rank\Services\PollService $pollService = null;

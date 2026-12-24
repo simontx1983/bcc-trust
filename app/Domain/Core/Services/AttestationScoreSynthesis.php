@@ -6,6 +6,7 @@ use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -202,20 +203,9 @@ final class AttestationScoreSynthesis
 
         $now = $now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
 
-        // Elite-tier attestor set, for the §J.4 elite-source cap. Batched.
-        $attestorIds = [];
-        foreach ($rows as $r) {
-            $attestorIds[(int) $r->attestor_user_id] = true;
-        }
-        $tiers = $this->reputationRepo->getTiersForUsersOrUnknown(array_keys($attestorIds));
-        if ($tiers === null) {
+        $eliteIds = $this->eliteGivers($rows);
+        if ($eliteIds === null) {
             throw new \RuntimeException('attestor tiers could not be read');
-        }
-        $eliteIds = [];
-        foreach ($tiers as $uid => $tier) {
-            if ($tier === 'elite') {
-                $eliteIds[] = (int) $uid;
-            }
         }
 
         // Velocity cap — ENTITY CARDS ONLY, within the first window-days of the
@@ -229,6 +219,63 @@ final class AttestationScoreSynthesis
             }
         }
 
+        return self::tunedBonus($rows, $eliteIds, $now, $velocityCap);
+    }
+
+    /**
+     * What members' vouches would give without those from givers who joined
+     * less than $minDays days ago. For {@see VotingPoints} only: nothing is
+     * stored, and the bonus in the score stays as it is.
+     *
+     * @param list<int> $memberIds
+     * @return array<int, float> by member id, ONLY for members with such a giver
+     * @throws RepositoryReadFailure
+     */
+    public function bonusesWithoutNewGivers(array $memberIds, int $minDays, ?\DateTimeImmutable $now = null): array
+    {
+        $now    = $now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $byUser = $this->attestationRepo->listActiveWithoutNewGivers(
+            $memberIds,
+            gmdate('Y-m-d H:i:s', $now->getTimestamp() - $minDays * 86400)
+        );
+
+        $eliteIds = $this->eliteGivers(array_merge(...array_values($byUser)));
+        if ($eliteIds === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'attestor tiers could not be read');
+        }
+
+        return array_map(
+            static fn (array $rows): float => self::tunedBonus($rows, $eliteIds, $now, null),
+            $byUser
+        );
+    }
+
+    /**
+     * Elite-tier givers among the rows, for the §J.4 elite-source cap. One read.
+     *
+     * @param list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string}> $rows
+     * @return list<int>|null null when the tiers could not be read
+     */
+    private function eliteGivers(array $rows): ?array
+    {
+        if ($rows === []) {
+            return [];
+        }
+        $tiers = $this->reputationRepo->getTiersForUsersOrUnknown(
+            array_values(array_unique(array_map(static fn (object $row): int => (int) $row->attestor_user_id, $rows)))
+        );
+
+        return $tiers === null ? null : array_keys($tiers, 'elite', true);
+    }
+
+    /**
+     * {@see computeBonus} with the live tuning.
+     *
+     * @param list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string}> $rows
+     * @param list<int> $eliteIds
+     */
+    private static function tunedBonus(array $rows, array $eliteIds, \DateTimeInterface $now, ?float $velocityCap): float
+    {
         return self::computeBonus(
             $rows,
             $eliteIds,

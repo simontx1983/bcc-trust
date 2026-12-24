@@ -26,6 +26,9 @@ final class VotingPointsSettings
     public const MIN = 1.0;
     public const MAX = 15.0;
 
+    /** A vouch counts once the member who gives it has been here this many days. */
+    public const VOUCH_MIN_DAYS = 7;
+
     public static function minimum(): float
     {
         return self::parse(self::stored()['minimum'] ?? null) ?? self::DEFAULT_MINIMUM;

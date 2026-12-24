@@ -87,7 +87,8 @@ final class VotingPointsPage
 
         echo '<div class="wrap bcc-admin-wrap bcc-trust-admin"><h1>Voting Points</h1>';
         echo '<p>A member needs this many points earned on BCC to give a downvote or to vote on a dispute. '
-            . 'Reviews and vouches from other members count. Wallet points, and points added by staff, don\'t.</p>';
+            . 'Reviews, vouches and backing from other members count. Wallet points, and points added by staff, don\'t. '
+            . 'A vouch or backing counts once the member who gives it has been here for ' . VotingPointsSettings::VOUCH_MIN_DAYS . ' days.</p>';
         self::renderNotice();
 
         echo '<table class="widefat striped" style="max-width:720px"><tbody>';

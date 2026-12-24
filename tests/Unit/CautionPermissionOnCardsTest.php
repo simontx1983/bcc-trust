@@ -35,7 +35,7 @@ final class CautionPermissionOnCardsTest extends TestCase
             public function downvotePermission(int $viewerId, int $pageId): array
             {
                 ($this->heard)($viewerId, $pageId);
-                return ['allowed' => false, 'unlock_hint' => 'x', 'reason_code' => 'points_required', 'points' => 1.2, 'minimum' => 3.0];
+                return ['allowed' => false, 'unlock_hint' => 'x', 'reason_code' => 'points_required', 'points' => 1.2, 'minimum' => 3.0, 'vouch_min_days' => 7];
             }
         };
         $cards = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
@@ -71,6 +71,6 @@ final class CautionPermissionOnCardsTest extends TestCase
         $card   = $this->onCard(['id' => 88, 'permissions' => ['can_review' => $review, 'can_review_caution' => null]]);
 
         self::assertSame([], $this->asked);
-        self::assertSame($review + ['points' => null, 'minimum' => null], $card['permissions']['can_review_caution']);
+        self::assertSame($review + ['points' => null, 'minimum' => null, 'vouch_min_days' => null], $card['permissions']['can_review_caution']);
     }
 }

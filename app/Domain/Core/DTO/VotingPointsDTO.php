@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\DTO;
 
+use BCC\Trust\Core\Support\VotingPointsSettings;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -30,24 +32,25 @@ final class VotingPointsDTO
         $this->enough = $points + self::TOLERANCE >= $minimum;
     }
 
-    /** @return array{points: float, minimum: float} */
+    /** @return array{points: float, minimum: float, vouch_min_days: int} */
     public function toArray(): array
     {
         return [
-            'points'  => floor(($this->points + self::TOLERANCE) * 10) / 10,
-            'minimum' => $this->minimum,
+            'points'         => floor(($this->points + self::TOLERANCE) * 10) / 10,
+            'minimum'        => $this->minimum,
+            'vouch_min_days' => VotingPointsSettings::VOUCH_MIN_DAYS,
         ];
     }
 
     /**
-     * A permission entry with the numbers beside it. Both are null when the
+     * A permission entry with the numbers beside it. All are null when the
      * points were not read, for example because an earlier rule refused.
      *
      * @param array{allowed: bool, unlock_hint: string|null, reason_code: string|null} $entry
-     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null, vouch_min_days: int|null}
      */
     public static function onEntry(array $entry, ?self $points): array
     {
-        return $entry + ($points?->toArray() ?? ['points' => null, 'minimum' => null]);
+        return $entry + ($points?->toArray() ?? ['points' => null, 'minimum' => null, 'vouch_min_days' => null]);
     }
 }

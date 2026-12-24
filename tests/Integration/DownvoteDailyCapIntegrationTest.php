@@ -69,6 +69,10 @@ namespace BCC\Trust\Tests\Integration {
                 define('DB_NAME', (string) $GLOBALS['wpdb']->get_var('SELECT DATABASE()'));
             }
             DisputeRepository::install(); // A downvote asks for accepted disputes first.
+            if (!function_exists('bcc_trust_create_trust_attestations_table')) {
+                require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
+            }
+            \bcc_trust_create_trust_attestations_table(); // And who gave the voter's vouches.
             $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bcc\\_rl\\_%'");
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . 'bcc_trust_votes`');
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . 'bcc_trust_page_scores`');
@@ -127,7 +131,7 @@ namespace BCC\Trust\Tests\Integration {
             // Only the general per-minute vote limiter is neutralised: it is a
             // separate counter, and leaving it live would make this test about
             // the wrong limit. The downvote cap under test is NOT overridden.
-            return new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository())) extends VoteEligibilityChecker {
+            return new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository(), \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis())) extends VoteEligibilityChecker {
                 protected function enforceRateLimit(): void {}
             };
         }
@@ -177,7 +181,7 @@ namespace BCC\Trust\Tests\Integration {
             RateLimiter::setClockForTesting(static fn (): int => $t);
             self::clearDenial();
 
-            $checker = new VoteEligibilityChecker(new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository()));
+            $checker = new VoteEligibilityChecker(new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository(), \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis()));
             $limit   = new \ReflectionMethod(VoteEligibilityChecker::class, 'enforceRateLimit');
 
             $refused = null;

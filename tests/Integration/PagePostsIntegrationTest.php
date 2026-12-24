@@ -65,6 +65,9 @@ final class PagePostsIntegrationTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/page-posts-stubs.php';
+        // bcc-core's write guard adds a filter around every post it writes and
+        // takes it off again, so the real writer needs WordPress' filter API.
+        require_once dirname(__DIR__) . '/Stubs/kses-window-hook-stubs.php';
 
         $GLOBALS['__bcc_actions']         = [];
         $GLOBALS['__bcc_throttle_calls']  = [];

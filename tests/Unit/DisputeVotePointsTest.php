@@ -102,14 +102,14 @@ final class DisputeVotePointsTest extends TestCase
         self::assertSame([], $this->service->snapshotsTaken);
         self::assertSame([
             'allowed' => false, 'unlock_hint' => $refusal->getMessage(), 'reason_code' => 'points_required',
-            'points' => 2.9, 'minimum' => 3.0,
+            'points' => 2.9, 'minimum' => 3.0, 'vouch_min_days' => 7,
         ], $this->canVote());
 
         $answer = (new \ReflectionMethod(DisputeController::class, 'disputeVoteError'))
             ->invoke((new \ReflectionClass(DisputeController::class))->newInstanceWithoutConstructor(), $refusal);
         self::assertSame(403, $answer->get_status());
         self::assertSame('bcc_dispute_vote_forbidden', $answer->get_data()['error']['code']);
-        self::assertSame(['reason' => 'points_required', 'points' => 2.9, 'minimum' => 3.0], $answer->get_data()['error']['data']);
+        self::assertSame(['reason' => 'points_required', 'points' => 2.9, 'minimum' => 3.0, 'vouch_min_days' => 7], $answer->get_data()['error']['data']);
 
         $this->points(3.0);
         $this->service->castOrChange(self::DISPUTE, self::MEMBER, 'uphold');
@@ -142,7 +142,7 @@ final class DisputeVotePointsTest extends TestCase
         self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, $this->refusedVote('uphold')->kind);
         self::assertSame([], $this->ballots->rows);
         self::assertSame(
-            ['allowed' => false, 'reason_code' => 'standing_unavailable', 'points' => null, 'minimum' => null],
+            ['allowed' => false, 'reason_code' => 'standing_unavailable', 'points' => null, 'minimum' => null, 'vouch_min_days' => null],
             array_diff_key($this->canVote(), ['unlock_hint' => 0])
         );
     }
@@ -153,7 +153,7 @@ final class DisputeVotePointsTest extends TestCase
         $this->points(4.25);
 
         self::assertSame(
-            ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null, 'points' => 4.2, 'minimum' => 3.0],
+            ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null, 'points' => 4.2, 'minimum' => 3.0, 'vouch_min_days' => 7],
             $this->canVote()
         );
         self::assertSame([], $this->service->snapshotsTaken);
