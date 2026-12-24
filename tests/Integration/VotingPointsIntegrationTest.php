@@ -209,9 +209,11 @@ final class VotingPointsIntegrationTest extends TestCase
 
         $click = $this->refusal(-1, self::PAGE);
         self::assertSame($permission['unlock_hint'], $click?->getMessage());
-        if (in_array($missing, ['dispute', 'points'], true)) {
-            self::assertSame($reason, $click?->reason());
-        }
+        // The 120 s cache keeps the text of the first two only, so the click
+        // has no reason for them, the first time and every time.
+        $clicked = in_array($missing, ['dispute', 'points'], true) ? $reason : null;
+        self::assertSame($clicked, $click?->reason());
+        self::assertSame($clicked, $this->refusal(-1, self::PAGE)?->reason());
     }
 
     public function testThePermissionSaysTryAgainWhenAReadFails(): void

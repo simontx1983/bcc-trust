@@ -186,6 +186,16 @@ final class DisputeVotePointsTest extends TestCase
         self::assertSame([], $this->ballots->rows);
     }
 
+    /** An owner who can't be found could be the voter, so nobody votes. */
+    public function testAnUnknownPageOwnerStillRefusesEverybody(): void
+    {
+        $this->points(9.0);
+        $this->service->pageOwners = [];
+
+        self::assertSame('party_check_unavailable', $this->canVote()['reason_code']);
+        self::assertSame('party_check_unavailable', $this->refusedVote('uphold')->reason);
+    }
+
     public function testTheOtherReasonsComeThroughUnchanged(): void
     {
         $this->points(5.0);
