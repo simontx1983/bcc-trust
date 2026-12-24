@@ -30,6 +30,14 @@ namespace {
                 && in_array($userId, \BCC\Trust\Tests\Support\SuspendedMembers::$admins, true);
         }
     }
+
+    if (!function_exists('get_current_user_id')) {
+        /** Nobody: the rules ask about the member they are given, never the request's user. */
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
 }
 
 namespace BCC\Trust\Core\Services {
