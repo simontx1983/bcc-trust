@@ -235,7 +235,83 @@ final class ClosedProfilesInListsTest extends TestCase
         self::assertOneVisibilityRead($actor);
     }
 
+    // ── a visibility changed between two reads ───────────────────────────
+
+    /** @return iterable<string, array{string, list<int>}> */
+    public static function listsReadTwice(): iterable
+    {
+        foreach (['reviews', 'members', 'requests', 'invitations'] as $list) {
+            yield "{$list}, one person"      => [$list, [self::OPEN]];
+            yield "{$list}, several people" => [$list, [self::MEMBERS, self::OPEN]];
+        }
+    }
+
+    /**
+     * The same person reads the same list again after a member closed or
+     * opened their profile, with no other change in between.
+     *
+     * @param list<int> $people
+     */
+    #[DataProvider('listsReadTwice')]
+    public function testAMemberWhoChangesTheirVisibilityIsShownSoAtTheNextRead(string $list, array $people): void
+    {
+        $GLOBALS['__bcc_cpl']['people'] = $people;
+        $this->viewAs(self::OWNER);
+        $full  = bcc_cpl_summary(self::OPEN);
+        $basic = UserViewService::basicSummary($full);
+        self::assertNotSame($full, $basic);
+
+        self::assertSame($full, $this->memberIn($list, self::OPEN, $full), 'open');
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::OPEN]);
+        self::assertSame($basic, $this->memberIn($list, self::OPEN, $full), 'closed: the basics at the next read');
+
+        $GLOBALS['__bcc_fv']['visible'][self::OPEN] = true;
+        self::assertSame($full, $this->memberIn($list, self::OPEN, $full), 'open again');
+    }
+
+    /** An open community's list leaves the member out instead, and takes them back. */
+    public function testAnOpenCommunitysListFollowsAChangedVisibilityAtTheNextRead(): void
+    {
+        $GLOBALS['__bcc_cpl']['privacy'] = PeepSoPrivacy::Open;
+        $GLOBALS['__bcc_cpl']['people']  = [self::OPEN, self::MEMBERS];
+        $this->viewAs(self::VIEWER);
+        $ids = static fn (): array => array_column((new GroupMembersService())->listMembers(self::VIEWER, self::GROUP, 0, 24)['items'] ?? [], 'id');
+
+        self::assertSame([self::OPEN, self::MEMBERS], $ids());
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::OPEN]);
+        self::assertSame([self::MEMBERS], $ids());
+
+        $GLOBALS['__bcc_fv']['visible'][self::OPEN] = true;
+        self::assertSame([self::OPEN, self::MEMBERS], $ids());
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
+
+    /**
+     * One person's summary fields as the owner reads them in $list.
+     *
+     * @param array<string, mixed> $fields the summary's keys
+     * @return array<string, mixed>
+     */
+    private function memberIn(string $list, int $id, array $fields): array
+    {
+        if ($list === 'reviews') {
+            $people = array_column($this->reviews(self::OWNER)['items'], 'author');
+        } elseif ($list === 'members') {
+            $people = (new GroupMembersService())->listMembers(self::OWNER, self::GROUP, 0, 24)['items'] ?? [];
+        } else {
+            $result = (new GroupJoinRequestService())->listPending(self::OWNER, self::GROUP, $list === 'requests' ? 'pending_admin' : 'pending_user', 0, 24);
+            $people = ($result['data'] ?? $result)['items'];
+        }
+        $person = array_column($people, null, 'id')[$id] ?? [];
+        if ($list === 'members') {
+            self::assertSame($person['followers_count'] > 0, $person['card'] !== null, 'the card follows the same rule');
+        }
+
+        return array_intersect_key($person, $fields);
+    }
 
     /** Whom PeepSo's privacy SQL admits for this viewer: the level each person chose, and the one block. */
     private function viewAs(int $viewer): void

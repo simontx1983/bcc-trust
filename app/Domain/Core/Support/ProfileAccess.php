@@ -264,9 +264,15 @@ final class ProfileAccess
         }
 
         $ids  = array_keys($unique);
+        // ⚠ ALWAYS A FRESH READ. WordPress keeps a user search's result until a
+        // user, user meta or a role changes; the profile level and blocks are
+        // in PeepSo's own tables, whose writes don't clear it. The total is not
+        // used here, so it is not counted: one query per call.
         $args = [
-            'include' => $ids,
-            'number'  => count($ids),
+            'include'       => $ids,
+            'number'        => count($ids),
+            'cache_results' => false,
+            'count_total'   => false,
         ];
         if (!$applySearchOptOut) {
             $args[PrivacySettings::ARG_IGNORE_SEARCH_OPTOUT] = true;
