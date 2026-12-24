@@ -14,6 +14,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+require_once __DIR__ . '/UserVerificationsTableFixture.php';
 
 /**
  * §4.7.7 `card` on GET /groups/{id}/members: each roster item carries the
@@ -36,6 +37,7 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
 final class GroupRosterCardsIntegrationTest extends TestCase
 {
     use PeepSoBlocksTableFixture;
+    use UserVerificationsTableFixture;
 
     private const OWNER  = 956801;
     private const VIEWER = 956802; // a plain member of every fixture group
@@ -111,6 +113,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->removeUserVerifications(self::OWNER, self::MEMBER_BASE + 15);
         $this->removePeepSoBlocksTable();
         if ($this->membersWasOurs) {
             global $wpdb;
@@ -167,14 +170,10 @@ final class GroupRosterCardsIntegrationTest extends TestCase
      */
     public function testATileCarriesOnlyTheBasicsWhereTheProfileIsClosed(): void
     {
-        global $wpdb;
         $open = self::MEMBER_BASE + 1;
-        foreach ([$open, self::HIDDEN] as $id) {
-            self::assertNotFalse($wpdb->insert(\BCC\Trust\Core\Database\TableRegistry::userVerifications(), [
-                'user_id' => $id, 'type' => 'x', 'provider_id' => 'x' . $id, 'provider_username' => 'x_' . $id,
-                'status' => 'active', 'verified_at' => gmdate('Y-m-d H:i:s'),
-            ]), $wpdb->last_error);
-        }
+        $this->ensureUserVerificationsTable();
+        $this->seedVerification($open, 'x');
+        $this->seedVerification(self::HIDDEN, 'x');
 
         $byId = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
         self::assertSame('x_' . $open, $byId[$open]['verifications']['x_username']);
@@ -350,12 +349,6 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
-
-        $wpdb->query($wpdb->prepare(
-            'DELETE FROM ' . \BCC\Trust\Core\Database\TableRegistry::userVerifications() . ' WHERE user_id BETWEEN %d AND %d',
-            self::OWNER,
-            self::MEMBER_BASE + 15
-        ));
 
         $mentor = self::MEMBER_BASE + 1;
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = 'bcc_mentor_opt_in'", $mentor));

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
-use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\UsersEndpoint;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
@@ -14,6 +13,8 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/UserVerificationsTableFixture.php';
 
 /**
  * GET /members?verified=… lists the members who show their Verifications
@@ -32,6 +33,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(UsersEndpoint::class)]
 final class VerifiedFilterIntegrationTest extends TestCase
 {
+    use UserVerificationsTableFixture;
+
     private const SHOWN     = 957301; // the switch is on
     private const OFF       = 957302; // the switch is off
     private const NEVER_SET = 957303; // no stored switch: shown
@@ -49,6 +52,10 @@ final class VerifiedFilterIntegrationTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/member-lists-integration-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/filter-visible-stubs.php';
         require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
+
+        if (!function_exists('do_action')) {
+            eval('function do_action(string $hook, ...$args): void {}');
+        }
 
         global $wpdb;
         $GLOBALS['__bcc_pg'] = ['viewer' => 0, 'users' => [], 'meta' => []];
@@ -69,17 +76,11 @@ final class VerifiedFilterIntegrationTest extends TestCase
         $locatorCache->setValue(null, $resolved);
 
         bcc_trust_create_trust_attestations_table();
+        $this->ensureUserVerificationsTable();
         $this->purge();
         foreach ([self::SHOWN, self::OFF, self::NEVER_SET] as $id) {
             foreach (['x', 'github'] as $type) {
-                self::assertNotFalse($wpdb->insert(TableRegistry::userVerifications(), [
-                    'user_id'           => $id,
-                    'type'              => $type,
-                    'provider_id'       => $type . $id,
-                    'provider_username' => $type . '_' . $id,
-                    'status'            => 'active',
-                    'verified_at'       => '2026-01-02 03:04:05',
-                ]), $wpdb->last_error);
+                $this->seedVerification($id, $type);
             }
             self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
                 'user_id'        => $id,
@@ -98,6 +99,7 @@ final class VerifiedFilterIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->removeUserVerifications(self::SHOWN, self::ADMIN);
         unset($GLOBALS['__bcc_pg'], $GLOBALS['__bcc_fv'], $GLOBALS['__bcc_test_caps']);
     }
 
@@ -164,7 +166,7 @@ final class VerifiedFilterIntegrationTest extends TestCase
     private function purge(): void
     {
         global $wpdb;
-        foreach ([TableRegistry::userVerifications(), WalletRepository::table(), $wpdb->usermeta] as $table) {
+        foreach ([WalletRepository::table(), $wpdb->usermeta] as $table) {
             $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE user_id BETWEEN %d AND %d", self::SHOWN, self::ADMIN));
         }
     }
