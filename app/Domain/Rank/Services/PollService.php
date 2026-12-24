@@ -193,12 +193,12 @@ class PollService
 
         $this->requireOpenPoll($pollId, $now);
 
-        if ($this->ballots->getActiveForVoter($pollId, $voterId) !== null) {
+        $latest = $this->ballots->getLatestForVoter($pollId, $voterId);
+        if (self::isActive($latest)) {
             throw new \RuntimeException('poll cast: voter already has an active ballot — use changeBallot()');
         }
 
         $nowSql = $now->format('Y-m-d H:i:s');
-        $latest = $this->ballots->getLatestForVoter($pollId, $voterId);
 
         if ($latest !== null) {
             // Re-entry after withdrawal — every re-entry is a recast:
@@ -256,8 +256,8 @@ class PollService
 
         $this->requireOpenPoll($pollId, $now);
 
-        $active = $this->ballots->getActiveForVoter($pollId, $voterId);
-        if ($active === null) {
+        $active = $this->ballots->getLatestForVoter($pollId, $voterId);
+        if ($active === null || !self::isActive($active)) {
             throw new \RuntimeException('poll recast: no active ballot — use cast()');
         }
         if ($active->choice === $newChoice) {
@@ -303,8 +303,8 @@ class PollService
 
         $this->requireOpenPoll($pollId, $now);
 
-        $active = $this->ballots->getActiveForVoter($pollId, $voterId);
-        if ($active === null) {
+        $active = $this->ballots->getLatestForVoter($pollId, $voterId);
+        if ($active === null || !self::isActive($active)) {
             throw new \RuntimeException('poll withdraw: no active ballot');
         }
         if (!$this->cooldownElapsed($active, $now)) {
@@ -322,17 +322,22 @@ class PollService
      * CLOSED: adds outcome, closed_at, and the counted tally (§17.3,
      * closed-only), derived from the persisted closure audit.
      *
+     * `changes_left`: how often the viewer can still change their vote, or
+     * vote again after taking it back (which is possible at once). 0 when the
+     * poll takes no votes. `next_action_at`: when an active ballot can be
+     * changed or taken back again; null when that is now, or there is none.
+     *
      * @return array{
      *     status: string,
      *     opened_at: string,
      *     binding_earliest_at: string,
      *     expires_at: string,
-     *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool},
+     *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, changes_left: int, next_action_at: string|null},
      *     outcome?: string|null,
      *     closed_at?: string|null,
      *     tally?: array{counted_voters: int, weight_for: float, weight_against: float}
      * }
-     * @throws \RuntimeException When the poll does not exist.
+     * @throws \RuntimeException When the poll does not exist, or a read failed.
      */
     public function viewerState(int $pollId, int $viewerId, ?\DateTimeImmutable $now = null): array
     {
@@ -343,16 +348,16 @@ class PollService
             throw new \RuntimeException('poll not found');
         }
 
-        $active  = $viewerId > 0 ? $this->ballots->getActiveForVoter($pollId, $viewerId) : null;
+        $latest  = $this->ballots->getLatestForVoter($pollId, $viewerId);
+        $active  = self::isActive($latest) ? $latest : null;
         $isOpen  = $poll->status === 'open';
-        $expired = $this->isPast($poll->expires_at, $now);
+        $takes   = $isOpen && !$this->isPast($poll->expires_at, $now);
 
-        $canChange   = false;
-        $canWithdraw = false;
-        if ($active !== null && $isOpen && !$expired && $this->cooldownElapsed($active, $now)) {
-            $canWithdraw = true;
-            $canChange   = (int) $active->recast_count < self::MAX_RECASTS;
-        }
+        $changesLeft = $takes ? max(0, self::MAX_RECASTS - (int) ($latest->recast_count ?? 0)) : 0;
+        $canWithdraw = $active !== null && $takes && $this->cooldownElapsed($active, $now);
+        $nextAction  = $active !== null && $takes && !$canWithdraw
+            ? strtotime($active->last_action_at . ' UTC')
+            : false;
 
         $state = [
             'status'              => $poll->status,
@@ -362,8 +367,12 @@ class PollService
             'viewer'              => [
                 'my_choice'           => $active !== null ? $active->choice : null,
                 'my_effective_weight' => $active !== null ? (float) $active->effective_weight : null,
-                'can_change'          => $canChange,
+                'can_change'          => $canWithdraw && $changesLeft > 0,
                 'can_withdraw'        => $canWithdraw,
+                'changes_left'        => $changesLeft,
+                'next_action_at'      => $nextAction !== false
+                    ? gmdate('Y-m-d\TH:i:s\Z', $nextAction + self::ACTION_COOLDOWN_SECONDS)
+                    : null,
             ],
         ];
 
@@ -964,6 +973,12 @@ class PollService
         $last = strtotime($ballot->last_action_at . ' UTC');
         return $last !== false
             && ($now->getTimestamp() - $last) >= self::ACTION_COOLDOWN_SECONDS;
+    }
+
+    /** @phpstan-param BallotRow|null $ballot */
+    private static function isActive(?object $ballot): bool
+    {
+        return $ballot !== null && $ballot->status === 'active';
     }
 
     private function utcNow(): \DateTimeImmutable

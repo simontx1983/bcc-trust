@@ -201,6 +201,11 @@ final class DisputeVotePointsTest extends TestCase
         $this->points(5.0);
         self::assertSame('not_authenticated', $this->canVote(0)['reason_code']);
 
+        $this->service->suspended = [self::MEMBER];
+        self::assertSame('suspended', $this->canVote()['reason_code']);
+        self::assertSame('suspended', $this->refusedVote('uphold')->reason);
+        $this->service->suspended = [];
+
         $this->service->tiers[self::MEMBER] = 'caution';
         self::assertSame('tier_required', $this->canVote()['reason_code'], 'standing is asked before points');
         self::assertNull($this->canVote()['points']);

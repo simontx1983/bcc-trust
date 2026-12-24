@@ -778,7 +778,7 @@ final class PollEngineTest extends TestCase
             'open poll: windows + viewer facts and NOTHING else (C10)'
         );
         self::assertSame(
-            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw'],
+            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw', 'changes_left', 'next_action_at'],
             array_keys($state['viewer'])
         );
         self::assertSame('open', $state['status']);
@@ -798,6 +798,43 @@ final class PollEngineTest extends TestCase
         self::assertNull($stranger['viewer']['my_effective_weight']);
         self::assertFalse($stranger['viewer']['can_change']);
         self::assertFalse($stranger['viewer']['can_withdraw']);
+    }
+
+    /** Two changes in all, a day apart; voting again after taking it back uses one, but needs no wait. */
+    public function testTheViewerSeesHowManyChangesAreLeftAndFromWhen(): void
+    {
+        $pollId = $this->openPoll();
+        $see    = function (string $at) use ($pollId): array {
+            $viewer = $this->service->viewerState($pollId, 1, $this->at($at))['viewer'];
+            return [$viewer['my_choice'], $viewer['changes_left'], $viewer['next_action_at'], $viewer['can_change'], $viewer['can_withdraw']];
+        };
+
+        self::assertSame([null, 2, null, false, false], $see('2026-08-01 01:00:00'));
+
+        $this->service->cast($pollId, 1, 'for', $this->snapshot(1.0), $this->at('2026-08-01 01:00:00'));
+        self::assertSame(['for', 2, '2026-08-02T01:00:00Z', false, false], $see('2026-08-02 00:59:59'));
+        self::assertSame(['for', 2, null, true, true], $see('2026-08-02 01:00:00'));
+
+        $this->service->withdraw($pollId, 1, $this->at('2026-08-02 01:00:00'));
+        self::assertSame([null, 2, null, false, false], $see('2026-08-02 01:00:01'));
+
+        $this->service->cast($pollId, 1, 'for', $this->snapshot(1.0), $this->at('2026-08-02 01:00:01'));
+        self::assertSame(['for', 1, '2026-08-03T01:00:01Z', false, false], $see('2026-08-02 02:00:00'));
+
+        $this->service->changeBallot($pollId, 1, 'against', $this->at('2026-08-03 01:00:01'));
+        self::assertSame(['against', 0, null, false, true], $see('2026-08-04 01:00:01'), 'only taking it back is left');
+
+        $this->service->withdraw($pollId, 1, $this->at('2026-08-04 01:00:01'));
+        self::assertSame([null, 0, null, false, false], $see('2026-08-04 01:00:02'));
+        try {
+            $this->service->cast($pollId, 1, 'for', $this->snapshot(1.0), $this->at('2026-08-04 01:00:02'));
+            self::fail('0 left means no vote');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('recast limit', $e->getMessage());
+        }
+
+        // Past its end the poll takes no votes, although the sweep hasn't closed it yet.
+        self::assertSame(0, $this->service->viewerState($pollId, 2, $this->at(self::EXPIRED_SWEEP_AT))['viewer']['changes_left']);
     }
 
     public function testViewerStateOnClosedPollCarriesOutcomeAndCountedTally(): void

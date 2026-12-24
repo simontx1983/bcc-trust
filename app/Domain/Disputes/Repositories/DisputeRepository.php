@@ -1330,6 +1330,21 @@ class DisputeRepository
      */
     public static function getDisputeById(int $disputeId): ?DisputeCoreDTO
     {
+        try {
+            return self::getDisputeByIdOrFail($disputeId);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+    }
+
+    /**
+     * getDisputeById() for a caller that must tell "no such dispute" from
+     * "couldn't be read".
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function getDisputeByIdOrFail(int $disputeId): ?DisputeCoreDTO
+    {
         $cacheKey = "dispute:{$disputeId}";
         $cached   = wp_cache_get($cacheKey, self::CACHE_GROUP);
         if ($cached !== false) {
@@ -1357,16 +1372,12 @@ class DisputeRepository
 
         // F-101: a failed read used to be cached as 'NULL' (not found) for
         // TTL_WARM: force-resolve 404'd and the dispute-vote gate refused
-        // votes. It now reads as not found for this call only.
-        try {
-            $rows = self::runRead((string) $wpdb->prepare(
-                "SELECT id, status, vote_id, page_id, voter_id, reporter_id
-                 FROM {$table} WHERE id = %d LIMIT 1",
-                $disputeId
-            ), __FUNCTION__, true);
-        } catch (RepositoryReadFailure) {
-            return null;
-        }
+        // votes. It now throws, and is never cached.
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT id, status, vote_id, page_id, voter_id, reporter_id
+             FROM {$table} WHERE id = %d LIMIT 1",
+            $disputeId
+        ), __FUNCTION__, true);
         $row = isset($rows[0]) ? (array) $rows[0] : null;
 
         if (!is_array($row)) {

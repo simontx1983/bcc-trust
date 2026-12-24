@@ -78,6 +78,26 @@ class RankStateRepository
     }
 
     /**
+     * getForUser() for a gate: a failed read THROWS, so it can't read as
+     * "no rank yet".
+     *
+     * @phpstan-return RankStateRow|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function getForUserOrFail(int $userId): ?object
+    {
+        global $wpdb;
+
+        /** @var RankStateRow|null $row */
+        $row = self::runReadRow((string) $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . " FROM {$this->table} WHERE user_id = %d",
+            $userId
+        ), __FUNCTION__, true);
+
+        return $row;
+    }
+
+    /**
      * Batched rank read for list surfaces — one bounded IN SELECT.
      * Absent users are New Members (callers default to null rank).
      *

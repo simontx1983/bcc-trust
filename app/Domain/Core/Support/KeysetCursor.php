@@ -89,6 +89,7 @@ final class KeysetCursor
     public const SURFACE_ANNOUNCEMENTS_ARCHIVED = 'ann_archived';
     public const SURFACE_ANNOUNCEMENTS_OWNER    = 'ann_owner';
     public const SURFACE_ANNOUNCEMENT_COMMENTS  = 'ann_comments';
+    public const SURFACE_DISPUTE_ROOM           = 'dispute_room';
 
     /**
      * ⚠ A cap on the ENCODED length, checked before any decoding work.
@@ -239,6 +240,7 @@ final class KeysetCursor
             self::SURFACE_ANNOUNCEMENTS_ARCHIVED,
             self::SURFACE_ANNOUNCEMENTS_OWNER,
             self::SURFACE_ANNOUNCEMENT_COMMENTS,
+            self::SURFACE_DISPUTE_ROOM,
         ];
     }
 }

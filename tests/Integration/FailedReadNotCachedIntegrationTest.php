@@ -383,7 +383,8 @@ final class FailedReadNotCachedIntegrationTest extends TestCase
         self::assertNotNull($repo->getById($pollId), 'the poll must not 404 for the cache TTL');
     }
 
-    public function testAFailedActiveBallotReadIsNotCached(): void
+    /** "No ballot" would offer a second vote, or a fresh budget. */
+    public function testAFailedBallotReadIsNotNoBallot(): void
     {
         $pollId = $this->seedPoll();
         $now    = gmdate('Y-m-d H:i:s');
@@ -395,9 +396,13 @@ final class FailedReadNotCachedIntegrationTest extends TestCase
         $repo = new BallotRepository();
 
         $this->break(TableRegistry::ballots());
-        self::assertNull($repo->getActiveForVoter($pollId, self::VOTER));
+        try {
+            $repo->getLatestForVoter($pollId, self::VOTER);
+            self::fail('a read that did not run must throw');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        }
         $this->restore(TableRegistry::ballots());
 
-        self::assertNotNull($repo->getActiveForVoter($pollId, self::VOTER), 'the ballot must not vanish for the cache TTL');
+        self::assertSame('active', $repo->getLatestForVoter($pollId, self::VOTER)?->status);
     }
 }

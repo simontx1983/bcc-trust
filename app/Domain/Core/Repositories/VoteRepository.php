@@ -1538,6 +1538,38 @@ class VoteRepository {
     }
 
     /**
+     * The text of a downvote that is on the page now, or null when there is
+     * none: taken back, changed, removed, or hidden by staff. `text` is null
+     * for a downvote without words. As a review is shown: the long text, else
+     * the short reason.
+     *
+     * @return array{text: string|null}|null
+     * @throws RepositoryReadFailure
+     */
+    public function shownDownvoteText(int $voteId): ?array
+    {
+        global $wpdb;
+
+        $row = self::runReadRow((string) $wpdb->prepare(
+            "SELECT v.explanation, v.reason FROM {$this->table} v
+              WHERE v.id = %d AND v.status = 1 AND v.vote_type < 0
+                AND " . $this->hiddenReviewExclusion('v') . '
+              LIMIT 1',
+            $voteId
+        ), __FUNCTION__, true);
+        if ($row === null) {
+            return null;
+        }
+
+        $text = trim((string) ($row->explanation ?? ''));
+        if ($text === '') {
+            $text = trim((string) ($row->reason ?? ''));
+        }
+
+        return ['text' => $text !== '' ? $text : null];
+    }
+
+    /**
      * The review vote behind a REVIEW activity — the page whose score it
      * feeds and the voter whose trust-graph edge it feeds — or null when the
      * activity is not a review (or PeepSo's table is absent). The reverse of
