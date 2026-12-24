@@ -925,6 +925,28 @@ final class PollEngineTest extends TestCase
         self::assertSame(10, $this->service->viewerState($pollId, 1)['tally']['counted_voters'] ?? null);
     }
 
+    /** A suspected group is stored with a ballot only when the points were enough. */
+    public function testTheReasonOfALeftOutBallotInASuspectedGroup(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, [21, 22], 'for', 1.0);
+        $this->scores->parts[21]   = [];
+        $this->clusters->suspected = [$this->finding(8, 'suspected', [21, 22], 21)];
+
+        // Nobody outside the group voted, so the cap leaves 22 no weight.
+        self::assertSame(['closed' => 0, 'inconclusive' => 1], $this->service->closeDuePolls($this->at(self::EXPIRED_SWEEP_AT)));
+
+        $stored = [];
+        foreach ($this->ballots->rows as $row) {
+            $stored[(int) $row->voter_user_id] = $row->suspected_cluster_id;
+        }
+        self::assertSame([21 => null, 22 => '8'], $stored);
+        self::assertSame(
+            [21 => PollService::EXCLUDED_BELOW_POINTS, 22 => PollService::EXCLUDED_ZERO_WEIGHT],
+            $this->reasonsByVoter($pollId)
+        );
+    }
+
     /**
      * A left-out ballot is in neither sum of the linked-account cap: 12
      * weight outside allows 3 from inside, and a left-out voter adds nothing

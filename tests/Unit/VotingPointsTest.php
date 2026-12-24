@@ -55,6 +55,8 @@ final class VotingPointsTest extends TestCase
             'recovery lifts towards 0'             => [['penalty_adjustment' => -6.0, 'contribution_bonus' => 4.0], -2.0, -2.0, false],
             'recovery adds nothing to 2 points'    => [['attestation_bonus' => 2.0, 'contribution_bonus' => 12.0], 2.0, 2.0, false],
             'a float sum that is 3 counts as 3'    => [['positive_score' => 1.5, 'attestation_bonus' => 2.1], 3.0, 3.0, true],
+            // This sum is 2.9999999999999996 as a float.
+            'a float sum just under 3 counts as 3' => [['negative_score' => 1.0, 'attestation_bonus' => 4.1, 'penalty_adjustment' => -0.5], 3.0, 3.0, true],
         ];
     }
 
