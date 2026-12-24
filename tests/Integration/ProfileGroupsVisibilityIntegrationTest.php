@@ -233,6 +233,20 @@ final class ProfileGroupsVisibilityIntegrationTest extends TestCase
         self::assertContains(self::G_HALL, $this->hallsFieldIds());
     }
 
+    /** The whole `GET /users/:handle` answer: its link block names two pages. */
+    public function testTheProfileAnswerSendsExactlyTwoLinks(): void
+    {
+        $this->actAs(self::STRANGER, false);
+
+        $response = (new UsersEndpoint())->getUser(new \WP_REST_Request(['handle' => 'f330owner']));
+        self::assertSame(200, $response->get_status(), (string) json_encode($response->get_data()));
+
+        self::assertSame(
+            ['self' => '/u/f330owner', 'reviews' => '/u/f330owner/reviews'],
+            $response->get_data()['data']['links'] ?? null
+        );
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     /**
