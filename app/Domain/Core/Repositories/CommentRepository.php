@@ -204,6 +204,28 @@ final class CommentRepository
         ];
     }
 
+    /**
+     * A WHERE condition leaving out comments hidden by moderation, for
+     * everybody: the reader, the writer and staff, as with a hidden post. One
+     * primary-key lookup per comment, inside the statement.
+     *
+     * ⚠ Not in {@see getCommentMeta()}: FeedItemGate::isCommentAct() tells a
+     * comment from a post with it, so a hidden comment would pass as a post.
+     *
+     * Only a CONFIRMED missing table drops the condition; an unknown probe
+     * keeps it, as in VoteRepository::hiddenReviewExclusion().
+     *
+     * Every caller names the comment's activity row `a`.
+     */
+    private static function notHiddenSql(): string
+    {
+        $hidden = TableRegistry::hiddenActivities();
+
+        return TableRegistry::existsOrUnknown($hidden) === false
+            ? '1 = 1'
+            : "NOT EXISTS (SELECT 1 FROM {$hidden} h WHERE h.act_id = a.act_id)";
+    }
+
     /** Decimal places the relevance score is rounded to — see relevanceScoreExpr. */
     private const RELEVANCE_PRECISION = 6;
 
@@ -237,6 +259,9 @@ final class CommentRepository
      *   - new      → post_date_gmt DESC, act_id DESC (chronological)
      *   - top      → stoke_total DESC, act_id DESC (most-stoked first)
      *   - relevant → relevance_score DESC, act_id DESC (lean heuristic)
+     *
+     * A comment hidden by moderation is left out ({@see notHiddenSql()}); its
+     * replies stay, like those of a deleted comment.
      *
      * Each mode keyset-paginates on its own ordering key + act_id tiebreak,
      * so the cursor stays stable within a sort. `$cursorKey` is the raw
@@ -275,6 +300,7 @@ final class CommentRepository
         $where  = [
             'a.act_comment_object_id = %d',
             "p.post_status = 'publish'",
+            self::notHiddenSql(),
         ];
         $params = [$parentPostId];
 
@@ -358,7 +384,8 @@ final class CommentRepository
      * counts.
      *
      * Counts what listByParentPostId() lists for the same $hideBlockedFor;
-     * like the list, only comments whose author still has an account.
+     * like the list, only comments whose author still has an account and that
+     * moderation has not hidden.
      * ⚠ Such a count is one reader's: a payload shared between readers must
      * be built with 0.
      *
@@ -392,13 +419,15 @@ final class CommentRepository
 
         [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor);
         $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
+        $notHidden     = self::notHiddenSql();
 
         $sql = "SELECT a.act_comment_object_id AS parent_id, COUNT(*) AS cnt
                   FROM {$activities} a
                   INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
                   INNER JOIN {$wpdb->users} u ON u.ID = p.post_author
                  WHERE a.act_comment_object_id IN ({$placeholders})
-                   AND p.post_status = 'publish'{$andNotBlocked}
+                   AND p.post_status = 'publish'
+                   AND {$notHidden}{$andNotBlocked}
                  GROUP BY a.act_comment_object_id";
 
         /** @phpstan-var list<object{parent_id: int|numeric-string, cnt: int|numeric-string}>|null $rows */
@@ -488,7 +517,9 @@ final class CommentRepository
      *
      * Returns null when the act_id doesn't resolve to a published
      * comment row (already trashed, never existed, or points at a
-     * non-comment activity).
+     * non-comment activity). ⚠ It answers for a comment hidden by moderation
+     * too ({@see notHiddenSql()} says why); a caller that acts on a comment
+     * asks HiddenActivityRepository itself.
      *
      * @phpstan-return CommentMetaRow|null
      */
@@ -598,7 +629,8 @@ final class CommentRepository
      *
      * Counts what the thread shows: $hideBlockedFor leaves out the same
      * replies as listByParentPostId() does for that viewer. Like the list,
-     * only replies whose author still has an account.
+     * only replies whose author still has an account and that moderation has
+     * not hidden.
      *
      * @param int       $parentPostId the post the thread is on, as for
      *                                listByParentPostId()
@@ -632,6 +664,7 @@ final class CommentRepository
         [$notBlocked, $blockParams] = self::withoutBlockedSql('rp.post_author', $hideBlockedFor);
         $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
         array_push($params, ...$blockParams);
+        $notHidden = self::notHiddenSql();
 
         // meta_value holds the parent's act_id as a digit string, compared
         // as a number, as shapeCommentRow() reads it. No index is lost: the
@@ -647,7 +680,8 @@ final class CommentRepository
                      ON pm.post_id = a.act_external_id
                     AND pm.meta_key = %s
                  WHERE a.act_comment_object_id = %d
-                   AND pm.meta_value IN ({$placeholders}){$andNotBlocked}
+                   AND pm.meta_value IN ({$placeholders})
+                   AND {$notHidden}{$andNotBlocked}
                  GROUP BY pm.meta_value";
 
         /** @phpstan-var list<object{parent_act_id: int|numeric-string, cnt: int|numeric-string}>|null $rows */

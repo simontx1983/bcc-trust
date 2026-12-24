@@ -592,7 +592,7 @@ final class CommentService
         // orphaning a comment. The parent must be a live comment on THIS
         // same parent post; replying across posts or to a deleted comment
         // is bcc_invalid_request. A comment the thread leaves out for this
-        // member answers as a deleted one.
+        // member (hidden by moderation, or a block) answers as a deleted one.
         $parentActId = null;
         if ($parentId !== null && trim($parentId) !== '') {
             $parentActId = self::parseCommentId(trim($parentId));
@@ -603,14 +603,15 @@ final class CommentService
             if ($parentMeta === null) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
+            $hidden  = self::hiddenByModeration($parentActId);
             $blocked = GroupInteractionGate::blockedFrom($authorId, 0, (int) $parentMeta->author_id);
-            if ($blocked === true) {
+            if ($hidden === true || $blocked === true) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
             if ((int) $parentMeta->parent_post_id !== $parentPostId) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'You can only reply within the same discussion.'];
             }
-            $unreadable = $unreadable || $blocked === null;
+            $unreadable = $unreadable || $hidden === null || $blocked === null;
         }
 
         if ($unreadable) {
@@ -750,12 +751,14 @@ final class CommentService
             // F-47: someone else's comment on a post this viewer cannot see
             // (or under a feed_id that is not its parent) reads as
             // NOT FOUND, so comment ids cannot be probed for existence. So
-            // does one the thread leaves out for this viewer (a block).
+            // does one the thread leaves out for this viewer (hidden by
+            // moderation, or a block).
             $parent = PeepSoActivityRepository::getById($parentActId);
             if ($parent === null
                 || (int) $parent->act_external_id !== (int) $meta->parent_post_id
                 || !$this->visibility()->canSee($viewerId, $parent)
                 || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0), (int) $meta->author_id) === true
+                || self::hiddenByModeration($commentActId) !== false
             ) {
                 return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
             }
@@ -785,6 +788,19 @@ final class CommentService
         do_action('bcc_comment_deleted', $viewerId, $parentActId, $commentActId, (int) $meta->comment_post_id, $isAuthor ? 'owner' : 'admin');
 
         return ['ok' => true, 'comment_id' => $commentId];
+    }
+
+    /**
+     * Whether moderation has hidden this comment, for the two routes that take
+     * a comment by its id; the list and the counts leave it out themselves.
+     *
+     * @return bool|null null when it can't be read
+     */
+    private static function hiddenByModeration(int $commentActId): ?bool
+    {
+        $hidden = \BCC\Trust\Core\Plugin::instance()->hiddenActivityRepository()->hiddenAmong([$commentActId]);
+
+        return $hidden === null ? null : $hidden !== [];
     }
 
     /**
