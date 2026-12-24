@@ -73,7 +73,7 @@ final class KeybaseLogoResolver implements LogoResolver
     private static function pictureFor(string $key, string $value): ?string
     {
         if (self::$down) {
-            throw new LogoServerDown('not asked again in this run');
+            throw new LogoServerDown('not asked again in this run', false);
         }
 
         $url = self::ENDPOINT

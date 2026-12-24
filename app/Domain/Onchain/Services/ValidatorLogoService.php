@@ -21,7 +21,7 @@
  * Design rules:
  *   - Best-effort + non-fatal: a logo miss is cosmetic and must never fail
  *     enrichment. Every failure path swallows + stamps the throttle, except
- *     that a logo server that does not answer leaves the row due.
+ *     that a logo server that does not answer does not cost the row a week.
  *   - Throttled: re-resolution at most every RECHECK_INTERVAL so we don't
  *     hammer Keybase. An identity change is picked up within that window.
  *   - Low-trust: validator-info on some chains is unauthenticated-writable;
@@ -193,8 +193,16 @@ final class ValidatorLogoService
 
             self::commitLogo($validatorId, $new, $remoteUrl, $row->logo_url);
             return true;
-        } catch (LogoServerDown) {
-            // Keybase, asked for the name. Not stamped, so still first in line.
+        } catch (LogoServerDown $e) {
+            // Keybase, asked for the name. The name that got no answer rests for
+            // a day, so that one Keybase never answers cannot hold up the rest.
+            // The names not asked are due again next run, behind the others.
+            $restsFor = $e->asked ? DAY_IN_SECONDS : 0;
+            ValidatorRepository::markLogoTried(
+                $validatorId,
+                $resolver->sourceKey($row->operator_address),
+                gmdate('Y-m-d H:i:s', time() - self::RECHECK_INTERVAL + $restsFor)
+            );
             return false;
         } catch (\Throwable $e) {
             Logger::warning('[ValidatorLogoService] unexpected failure', [

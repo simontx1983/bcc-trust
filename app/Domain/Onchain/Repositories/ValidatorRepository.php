@@ -2520,8 +2520,10 @@ final class ValidatorRepository
      * Stamp a fetch that stored nothing. A validator with no picture also
      * records what was tried, which is what makes it wait for the next check;
      * one that has a picture keeps the source of that picture.
+     *
+     * @param string|null $checkedAt UTC; earlier than now makes it due sooner.
      */
-    public static function markLogoTried(int $validatorId, string $sourceRef): bool
+    public static function markLogoTried(int $validatorId, string $sourceRef, ?string $checkedAt = null): bool
     {
         if ($validatorId <= 0) {
             return false;
@@ -2537,7 +2539,7 @@ final class ValidatorRepository
               WHERE id = %d
                 AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
             $sourceRef,
-            current_time('mysql', true),
+            $checkedAt ?? current_time('mysql', true),
             $validatorId,
             self::LOGO_REMOVED_REF
         ));

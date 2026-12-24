@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Services\KeybaseLogoResolver;
 use BCC\Trust\Onchain\Services\ValidatorLogoService;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -316,9 +317,47 @@ final class SolanaValidatorLogoIntegrationTest extends TestCase
             array_values(array_unique(array_column($GLOBALS['__logo_requests'], 0)))
         );
         self::assertNotNull($this->row($own)->logo_url);
-        self::assertNull($this->row($alice)->logo_source_ref, 'not tried yet');
-        self::assertNull($this->row($bob)->logo_source_ref, 'not tried yet');
         self::assertSame('https://gone.example/d.png', $this->row($gone)->logo_source_ref, "an operator's own server that is gone waits a week");
+    }
+
+    /** Keybase answers for everyone but one name, which would be first in line every time. */
+    public function testOneNameKeybaseNeverAnswersDoesNotHoldUpTheOthers(): void
+    {
+        $bad  = $this->validator('a', '', 'bad');
+        $good = [$this->validator('b', '', 'good1'), $this->validator('c', '', 'good2')];
+        foreach (['good1', 'good2'] as $name) {
+            $this->serve(self::lookupName($name), self::pictureAt("https://s3.example/{$name}.png"));
+            $this->serve("https://s3.example/{$name}.png", self::png());
+        }
+
+        $this->anHourLater();
+        $this->anHourLater();
+
+        self::assertNotNull($this->row($good[0])->logo_url);
+        self::assertNotNull($this->row($good[1])->logo_url);
+        self::assertSame(2, $this->timesAsked('bad'), 'one lookup, tried twice, then a day of rest');
+
+        // The day is over: it is asked again, and not only after a week.
+        $this->letTimePass(86400);
+        $this->anHourLater();
+        self::assertSame(4, $this->timesAsked('bad'));
+        self::assertNull($this->row($bad)->logo_url);
+    }
+
+    /** More waiting names than a run has places. */
+    public function testWhileKeybaseIsDownWaitingNamesLeavePlacesForOwnAddresses(): void
+    {
+        for ($i = 0; $i < 25; $i++) {
+            $this->validator(sprintf('k%02d', $i), '', "name{$i}");
+        }
+        $own = $this->validator('z', 'https://cdn.example/z.png');
+        $this->serve('https://cdn.example/z.png', self::png());
+
+        $this->anHourLater();
+        self::assertNull($this->row($own)->logo_url, 'fixture: the names fill the first run');
+        $this->anHourLater();
+
+        self::assertNotNull($this->row($own)->logo_url);
     }
 
     public function testAllowingWithoutAPictureToFetchLeavesItDue(): void
@@ -372,6 +411,33 @@ final class SolanaValidatorLogoIntegrationTest extends TestCase
         $this->publish($key, $icon, $keybase);
 
         return $id;
+    }
+
+    /** A run in a process of its own, an hour after the last one. */
+    private function anHourLater(): void
+    {
+        $this->letTimePass(3600);
+        (new \ReflectionClass(KeybaseLogoResolver::class))->setStaticPropertyValue('down', false);
+        ValidatorLogoService::fetchPublished();
+    }
+
+    private function letTimePass(int $seconds): void
+    {
+        $GLOBALS['wpdb']->query($GLOBALS['wpdb']->prepare(
+            'UPDATE `' . ValidatorRepository::table() . "` SET logo_checked_at = logo_checked_at - INTERVAL %d SECOND WHERE operator_address LIKE '" . self::PREFIX . "%%'",
+            $seconds
+        ));
+        self::assertSame('', $GLOBALS['wpdb']->last_error);
+    }
+
+    private static function lookupName(string $name): string
+    {
+        return "https://keybase.io/_/api/1.0/user/lookup.json?usernames={$name}&fields=pictures";
+    }
+
+    private function timesAsked(string $name): int
+    {
+        return count(array_keys(array_column($GLOBALS['__logo_requests'], 0), self::lookupName($name), true));
     }
 
     private function cosmosValidator(string $key, string $identity): int

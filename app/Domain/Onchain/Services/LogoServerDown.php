@@ -13,6 +13,12 @@ if (!defined('ABSPATH')) {
  */
 final class LogoServerDown extends \RuntimeException
 {
+    /** @param bool $asked False when the server was known to be down, so this logo was not looked up at all. */
+    public function __construct(string $why, public readonly bool $asked = true)
+    {
+        parent::__construct($why);
+    }
+
     /**
      * The response, when there is one that says something about the logo.
      *
