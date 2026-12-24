@@ -301,6 +301,7 @@ class SignalFetcher
         // (the last good stored signals stay) rather than an age computed
         // from a partial walk.
         $tx_count  = 0;
+        $all_count = 0;
         $lastPage  = [];
         $before    = null;
         $exhausted = false;
@@ -316,7 +317,13 @@ class SignalFetcher
                 return null;
             }
 
-            $tx_count += count($signatures);
+            // `err` is null for a transaction that worked. Who sent one isn't in
+            // this answer.
+            $all_count += count($signatures);
+            $tx_count  += count(array_filter(
+                $signatures,
+                static fn (object $signature): bool => ($signature->err ?? null) === null
+            ));
             if ($signatures !== []) {
                 $lastPage = $signatures;
             }
@@ -360,6 +367,7 @@ class SignalFetcher
                 'source'                    => 'solana_rpc',
                 'wallet_age_days'           => $wallet_age_days,
                 'tx_count'                  => $tx_count,
+                'tx_count_all'              => $all_count,
                 'tx_count_capped'           => $ageIsLowerBound,
                 'wallet_age_lower_bound'    => $ageIsLowerBound,
                 'contract_count_unsupported' => true,

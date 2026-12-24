@@ -120,6 +120,28 @@ final class SignalFetcherSolanaAgeTest extends TestCase
         self::assertCount(1, \SolanaWalkWorld::$requests);
     }
 
+    /** `err` is null for a transaction that worked, and text or an object for one that failed. */
+    public function testFailedTransactionsAreNotCountedOnAnyPage(): void
+    {
+        $now = time();
+        $p1  = self::page('a', 1000, $now);
+        $p2  = self::page('b', 5, $now - 40 * DAY_IN_SECONDS);
+        $p1[3] += ['err' => null];
+        $p1[4] += ['err' => 'AccountNotFound'];
+        $p1[999] += ['err' => ['InstructionError' => [0, ['Custom' => 1]]]];
+        $p2[4] += ['err' => 'AccountNotFound'];
+        \SolanaWalkWorld::respond($p1);
+        \SolanaWalkWorld::respond($p2);
+
+        $r = self::fetch();
+
+        self::assertSame(1002, $r['tx_count'] ?? null);
+        self::assertSame(1002, $r['raw_data']['tx_count'] ?? null);
+        self::assertSame(1005, $r['raw_data']['tx_count_all'] ?? null, 'the count with failed ones stays readable');
+        self::assertSame(self::daysAgo($p2[4]['blockTime']), $r['wallet_age_days'] ?? null, 'the age still starts at the oldest signature');
+        self::assertSame('a-999', \SolanaWalkWorld::$requests[1]['params'][1]['before'] ?? null, 'a failed one still leads to the next page');
+    }
+
     public function testAnEmptyHistoryHasNoAge(): void
     {
         \SolanaWalkWorld::respond([]);
