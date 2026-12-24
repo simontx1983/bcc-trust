@@ -81,6 +81,12 @@ define('BCC_TRUST_RATE_WINDOW_BLOG_EDIT', 60);
 define('BCC_TRUST_RATE_LIMIT_BLOG_EDIT_HOURLY', 120);
 define('BCC_TRUST_RATE_WINDOW_BLOG_EDIT_HOURLY', 3600);
 
+// New articles a member can publish in a day (PostsEndpoint, both article
+// routes). Only an article's first publication counts: see
+// BlogService::isFirstPublication(). Owner decision, 2026-12-22.
+define('BCC_TRUST_RATE_LIMIT_BLOG_PUBLISH_DAILY', 5);
+define('BCC_TRUST_RATE_WINDOW_BLOG_PUBLISH_DAILY', 86400);
+
 // Profile avatar + cover uploads (MyProfileEndpoint, F-58). One per-user
 // budget shared by both routes: each upload is a file write plus PeepSo's
 // multi-size resize, and they were unthrottled, so a script could fill the

@@ -726,6 +726,13 @@ final class PostsEndpoint
                 }
             }
 
+            // Drafts don't count. Counted before the work, so that two
+            // requests at the same time can't both take the last place.
+            $counted = $status === 'publish';
+            if ($counted && !self::takeNewArticle($viewerId)) {
+                return self::newArticleRefusal();
+            }
+
             $result = $service->createBlog(
                 $viewerId,
                 $excerpt,
@@ -742,6 +749,10 @@ final class PostsEndpoint
                 $visibility,
                 $hallFeed
             );
+            // Refused, not written, or kept as a draft.
+            if ($counted && ($result['status'] ?? null) !== 'publish') {
+                self::giveBackNewArticle($viewerId);
+            }
         } else {
             // Disputes / post-as-entity are explicit V1.5/V2 work —
             // reject unknown kinds with a clear contract.
@@ -1112,6 +1123,20 @@ final class PostsEndpoint
             $sources = $sourcesList; // []=clear, non-empty=replace
         }
 
+        // Publishing an article for the first time takes one of the day's
+        // places. Refused before anything is written: the draft stays as it is.
+        $counted = false;
+        if ($status === 'publish') {
+            $first = Plugin::instance()->blogService()->isFirstPublication($postId, $viewerId);
+            if ($first === null) {
+                return ApiResponse::error('bcc_unavailable', "We couldn't check this article just now. Please try again in a moment.", 503);
+            }
+            if ($first && !self::takeNewArticle($viewerId)) {
+                return self::newArticleRefusal();
+            }
+            $counted = $first;
+        }
+
         $result = Plugin::instance()->postsService()->updateBlog(
             $postId,
             $viewerId,
@@ -1135,12 +1160,53 @@ final class PostsEndpoint
         );
 
         if (isset($result['error'])) {
+            // Asked again, because an article can be published although the
+            // answer is an error. Only one that certainly isn't gives its
+            // place back.
+            if ($counted && Plugin::instance()->blogService()->isFirstPublication($postId, $viewerId) === true) {
+                self::giveBackNewArticle($viewerId);
+            }
             return ApiResponse::fromServiceError($result);
         }
 
         $response = ApiResponse::ok($result);
         $response->header('Cache-Control', 'no-store');
         return $response;
+    }
+
+    /**
+     * Take one of the member's places for new articles, false when the day
+     * is full. A refused try isn't counted, so trying again doesn't make the
+     * wait longer.
+     *
+     * "A day" is the limiter's rolling window: never more than the limit
+     * between two midnights UTC, and after a full day the places come back
+     * one by one through the next.
+     */
+    private static function takeNewArticle(int $viewerId): bool
+    {
+        return \BCC\Core\Security\Throttle::allow(
+            'blog_publish_daily',
+            BCC_TRUST_RATE_LIMIT_BLOG_PUBLISH_DAILY,
+            BCC_TRUST_RATE_WINDOW_BLOG_PUBLISH_DAILY,
+            'blog_publish_daily:' . $viewerId,
+            false
+        );
+    }
+
+    /** Give the place back: the article was not published after all. */
+    private static function giveBackNewArticle(int $viewerId): void
+    {
+        \BCC\Core\Security\Throttle::release('blog_publish_daily', BCC_TRUST_RATE_WINDOW_BLOG_PUBLISH_DAILY, 'blog_publish_daily:' . $viewerId);
+    }
+
+    private static function newArticleRefusal(): WP_REST_Response
+    {
+        return ApiResponse::error(
+            'bcc_rate_limited',
+            sprintf('You can publish %d new articles a day. Keep this one as a draft and publish it later.', BCC_TRUST_RATE_LIMIT_BLOG_PUBLISH_DAILY),
+            429
+        );
     }
 
     /**
