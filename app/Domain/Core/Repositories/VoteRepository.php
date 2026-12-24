@@ -1594,6 +1594,29 @@ class VoteRepository {
     }
 
     /**
+     * Has staff hidden this review now? Ask only about a vote that exists.
+     *
+     * @throws RepositoryReadFailure also when there is no such vote
+     */
+    public function isReviewHidden(int $voteId): bool
+    {
+        global $wpdb;
+
+        $shown = self::runReadVar((string) $wpdb->prepare(
+            'SELECT CASE WHEN ' . $this->hiddenReviewExclusion('v') . " THEN 1 ELSE 0 END AS shown
+               FROM {$this->table} v
+              WHERE v.id = %d
+              LIMIT 1",
+            $voteId
+        ), __FUNCTION__, true);
+        if ($shown === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'there is no such vote');
+        }
+
+        return (int) $shown === 0;
+    }
+
+    /**
      * The text of a downvote that is on the page now, or null when there is
      * none: taken back, changed, removed, or hidden by staff. `text` is null
      * for a downvote without words. As a review is shown: the long text, else

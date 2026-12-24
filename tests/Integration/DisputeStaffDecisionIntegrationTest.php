@@ -22,7 +22,6 @@ use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Services\DisputeConflictCheck;
 use BCC\Trust\Disputes\Services\DisputeDecisionException;
 use BCC\Trust\Disputes\Services\DisputeDecisionService;
-use BCC\Trust\Disputes\Services\DisputedDownvote;
 use BCC\Trust\Disputes\Services\DisputeResolver;
 use BCC\Trust\Disputes\Services\UnfinishedResultRepair;
 use BCC\Trust\Rank\Repositories\BallotRepository;
@@ -35,6 +34,8 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/PeepSoActivitiesTable.php';
 
 /**
  * Members vote on a dispute, a staff member confirms or changes the result,
@@ -92,12 +93,14 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
         }
 
         DisputeRepository::install();
-        foreach (['polls', 'ballots', 'cluster-findings'] as $schema) {
+        PeepSoActivitiesTable::ensure();
+        foreach (['polls', 'ballots', 'cluster-findings', 'hidden-activities'] as $schema) {
             require_once dirname(__DIR__, 2) . "/includes/database/schema-{$schema}.php";
         }
         \bcc_trust_create_polls_table();
         \bcc_trust_create_ballots_table();
         \bcc_trust_create_cluster_findings_table();
+        \bcc_trust_create_hidden_activities_table();
         self::assertSame('', $wpdb->last_error, 'the real installers must create the tables');
 
         $GLOBALS['bcc_actions']   = [];
@@ -233,6 +236,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
             'the poll'        => ['/^SELECT .*FROM\s+\S*bcc_trust_polls/s'],
             'the ballots'     => ['/^SELECT .*bcc_trust_ballots/s'],
             'the downvote'    => ['/^SELECT .*bcc_trust_votes/s'],
+            'whether the review is hidden' => ['/^SELECT .*bcc_hidden_activities/s'],
         ];
     }
 
@@ -338,6 +342,91 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
         self::assertSame([0, 0], [$this->fraudScore(self::OWNER), $this->fraudScore(self::VOTER)]);
         self::assertNull($this->decisionRow($rejected)->penalty_applied_at);
         self::assertNull($this->decisionRow($accepted)->penalty_applied_at);
+    }
+
+    /** @return array<string, array{string, string, bool}> vote, decision that confirms it, hidden only after the decision */
+    public static function hiddenReviews(): array
+    {
+        return [
+            'removed, hidden at the decision' => ['passed', 'accepted', false],
+            'removed, hidden after it'        => ['passed', 'accepted', true],
+            'kept, hidden at the decision'    => ['failed', 'rejected', false],
+            'kept, hidden after it'           => ['failed', 'rejected', true],
+        ];
+    }
+
+    /** Hidden when it is carried out, whenever that happened: decided as always, and nobody is penalised. */
+    #[DataProvider('hiddenReviews')]
+    public function testADownvoteOnAHiddenReviewPenalisesNobody(string $voteOutcome, string $decision, bool $afterwards): void
+    {
+        $id = $this->waitingDispute($voteOutcome);
+        if (!$afterwards) {
+            $this->hideReview();
+        }
+        $decisionId = $this->decide($id, $decision, '', $afterwards ? true : null);
+        self::assertSame($afterwards ? 1 : 0, (int) $this->decisionRow($id)->apply_penalty, 'precondition');
+        if ($afterwards) {
+            $this->hideReview();
+        }
+
+        self::assertTrue((new DisputeResolver())->carryOut($decisionId));
+
+        $removed = $decision === 'accepted';
+        self::assertSame([$decision, 'completed'], $this->state($id));
+        self::assertSame($removed ? 2 : 1, $this->voteStatus());
+        self::assertSame($removed ? 'removed' : 'kept', $this->decisionRow($id)->downvote_result);
+        self::assertSame([0, 0], [$this->fraudScore(self::OWNER), $this->fraudScore(self::VOTER)]);
+        self::assertSame(0.0, $this->penaltyAdjustment());
+        self::assertNull($this->decisionRow($id)->penalty_applied_at);
+    }
+
+    /** Staff hid the review a moment after the dispute was opened: members vote, staff decide, nobody is penalised. */
+    #[DataProvider('decisions')]
+    public function testAReviewHiddenRightAfterTheDisputeWasOpenedPenalisesNobody(string $voteOutcome, string $decision): void
+    {
+        $opened = DisputeRepository::createDispute([
+            'vote_id' => $this->voteId, 'page_id' => $this->page, 'reporter_id' => self::OWNER, 'voter_id' => self::VOTER,
+            'reason' => 'Opened while the review was still shown', 'evidence_url' => '', 'status' => 'reviewing',
+        ]);
+        $id = (int) $opened['id'];
+        self::assertGreaterThan(0, $id, (string) $opened['db_error']);
+        $this->hideReview();
+
+        $this->poll($id, $voteOutcome);
+        self::assertTrue(DisputeRepository::moveToAwaitingStaff($id));
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($id, $decision, 'Reason.')));
+
+        self::assertSame([$decision, 'completed'], $this->state($id));
+        self::assertSame($decision === 'accepted' ? 2 : 1, $this->voteStatus());
+        self::assertSame([0, 0], [$this->fraudScore(self::OWNER), $this->fraudScore(self::VOTER)]);
+        self::assertSame(0.0, $this->penaltyAdjustment());
+        self::assertNull($this->decisionRow($id)->penalty_applied_at);
+    }
+
+    /** @return array<string, array{string, string, bool|null}> */
+    public static function shownAgain(): array
+    {
+        return [
+            'removed, by the rule'      => ['passed', 'accepted', null],
+            'removed, penalty chosen'   => ['passed', 'accepted', true],
+            'kept, by the rule'         => ['failed', 'rejected', null],
+            'kept, penalty chosen'      => ['failed', 'rejected', true],
+        ];
+    }
+
+    /** Refused while it is hidden; shown again before staff decide, the usual rules are back. */
+    #[DataProvider('shownAgain')]
+    public function testAReviewShownAgainBeforeTheDecisionFollowsTheUsualRules(string $voteOutcome, string $decision, ?bool $penalty): void
+    {
+        $id = $this->waitingDispute($voteOutcome);
+        $this->hideReview();
+        $this->assertRefused(DisputeDecisionException::REVIEW_HIDDEN, fn () => $this->decide($id, $decision, '', true));
+        $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::hiddenActivities() . '`');
+
+        self::assertTrue((new DisputeResolver())->carryOut($this->decide($id, $decision, '', $penalty)));
+
+        self::assertSame($decision === 'accepted' ? [0, 5] : [5, 0], [$this->fraudScore(self::OWNER), $this->fraudScore(self::VOTER)]);
+        self::assertNotNull($this->decisionRow($id)->penalty_applied_at);
     }
 
     public function testNoDecisionChangesNothing(): void
@@ -545,6 +634,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
         return [
             'the claim'            => ['/^INSERT IGNORE INTO wp_options .*_bcc_adjudicated_dispute_/s'],
             'reading the downvote' => ['/^SELECT .*bcc_trust_votes.* FOR UPDATE/s'],
+            'whether the review is hidden' => ['/^SELECT CASE WHEN .*bcc_hidden_activities/s'],
             'storing what happened' => ['/^UPDATE \S*bcc_dispute_decisions SET downvote_result/'],
             'storing the penalty'  => ['/^UPDATE \S*bcc_dispute_decisions SET penalty_applied_at/'],
         ];
@@ -719,7 +809,7 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
 
     private function decide(int $disputeId, string $decision, string $reason = '', ?bool $penalty = null, int $staffId = self::STAFF): int
     {
-        $mark = TransactionManager::run(fn (): string => DisputedDownvote::mark(DisputedDownvote::lock(new VoteRepository(), $this->voteId)));
+        $mark = $this->service()->caseFor($disputeId, $staffId)['downvote_mark'];
 
         return $this->service()->decide($disputeId, $staffId, $decision, $reason, $penalty, $mark);
     }
@@ -859,6 +949,19 @@ final class DisputeStaffDecisionIntegrationTest extends TestCase
     private function ageDecision(int $disputeId): void
     {
         $GLOBALS['wpdb']->query('UPDATE `' . DisputeDecisionRepository::decisions_table() . "` SET decided_at = '2026-01-02 00:00:00' WHERE dispute_id = {$disputeId}");
+    }
+
+    private function hideReview(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        foreach ([
+            [$wpdb->postmeta, ['post_id' => 960001, 'meta_key' => '_bcc_activity_module', 'meta_value' => 'review']],
+            [$wpdb->postmeta, ['post_id' => 960001, 'meta_key' => '_bcc_activity_sidecar_id', 'meta_value' => (string) $this->voteId]],
+            [PeepSoActivitiesTable::name(), ['act_id' => 960001, 'act_module_id' => '202', 'act_external_id' => 960001, 'act_owner_id' => self::VOTER]],
+            [TableRegistry::hiddenActivities(), ['act_id' => 960001, 'reason_code' => 'admin_action']],
+        ] as [$table, $row]) {
+            self::assertNotFalse($wpdb->insert($table, $row), $wpdb->last_error);
+        }
     }
 
     private function takeDownvoteBack(): void

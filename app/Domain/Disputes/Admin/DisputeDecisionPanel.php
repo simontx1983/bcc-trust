@@ -352,13 +352,18 @@ final class DisputeDecisionPanel
             ? __('Needed when you decide differently from the members. Only staff see it.', 'bcc-disputes')
             : __('Always needed when the vote had no clear result. Only staff see it.', 'bcc-disputes')) . '</span></p>';
 
-        echo '<fieldset style="margin:12px 0;"><legend><strong>' . esc_html__('Penalty', 'bcc-disputes') . '</strong></legend>';
-        echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the member who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
+        $hidden = $case['review_hidden'];
+        echo '<fieldset style="margin:12px 0;"' . ($hidden ? ' disabled' : '') . '><legend><strong>' . esc_html__('Penalty', 'bcc-disputes') . '</strong></legend>';
+        if ($hidden) {
+            self::notice('warning', DisputeDecisionException::messageFor(DisputeDecisionException::REVIEW_HIDDEN));
+        } else {
+            echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the member who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
+        }
         self::radio('penalty', 'default', $clear
             ? __('By the rule: only if you confirm what the members voted', 'bcc-disputes')
-            : __('By the rule: none, because the vote had no clear result', 'bcc-disputes'), true);
+            : __('By the rule: none, because the vote had no clear result', 'bcc-disputes'), !$hidden);
         self::radio('penalty', 'apply', __('Give the penalty', 'bcc-disputes'), false);
-        self::radio('penalty', 'none', __('No penalty', 'bcc-disputes'), false);
+        self::radio('penalty', 'none', __('No penalty', 'bcc-disputes'), $hidden);
         echo '</fieldset>';
 
         printf(

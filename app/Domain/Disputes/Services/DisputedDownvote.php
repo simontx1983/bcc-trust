@@ -55,12 +55,13 @@ final class DisputedDownvote
      * another mark by then means: look again.
      *
      * @phpstan-param VoteRow|null $vote
+     * @param bool $hidden Is its review hidden by staff?
      */
-    public static function mark(?object $vote): string
+    public static function mark(?object $vote, bool $hidden): string
     {
         return $vote === null
             ? self::GONE
-            : hash('sha256', $vote->id . '|' . $vote->vote_type . '|' . self::textHash($vote));
+            : hash('sha256', $vote->id . '|' . $vote->vote_type . '|' . self::textHash($vote) . ($hidden ? '|hidden' : ''));
     }
 
     /** @phpstan-param VoteRow $vote */
