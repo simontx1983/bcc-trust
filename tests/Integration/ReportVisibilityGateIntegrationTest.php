@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -256,6 +257,8 @@ final class ReportVisibilityGateIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_group_members', [
             'gm_user_id' => self::REPORTER, 'gm_group_id' => self::GROUP_ID, 'gm_user_status' => $status,
         ]), $wpdb->last_error);
+        // The plugin's own service remembers a membership for the whole request; joining starts a new one.
+        (new \ReflectionProperty(Plugin::class, 'groupsService'))->setValue(Plugin::instance(), null);
     }
 
     /**
