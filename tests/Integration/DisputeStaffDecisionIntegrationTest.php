@@ -35,6 +35,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoActivitiesTable.php';
+
 /**
  * Members vote on a dispute, a staff member confirms or changes the result,
  * and a job carries that decision out: the whole path on the real engine.
