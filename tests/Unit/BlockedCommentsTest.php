@@ -177,6 +177,46 @@ final class BlockedCommentsTest extends TestCase
         self::assertSame($deleted, $this->reply(self::VIEWER, self::OTHER_COMMENT), 'whatever post it is under');
     }
 
+    // ── comments hidden by moderation ────────────────────────────────
+
+    /** Nobody sees it any more, so nobody can answer it: not its writer, not an admin. */
+    public function testAReplyToACommentModerationHidAnswersAsToADeletedOne(): void
+    {
+        foreach ([self::VIEWER, self::COMMENTER, self::ADMIN] as $member) {
+            CommentDeleteFakes::$hiddenByModeration = [];
+            self::assertSame(self::REACHED_THE_WRITE, $this->reply($member, self::COMMENT), "control: member {$member}");
+
+            CommentDeleteFakes::$hiddenByModeration = [self::COMMENT];
+            CommentDeleteFakes::$commentedOn        = [];
+            self::assertSame($this->reply($member, self::NO_COMMENT), $this->reply($member, self::COMMENT), "member {$member}");
+            self::assertSame([], CommentDeleteFakes::$commentedOn, 'nothing is written');
+        }
+        self::assertSame(self::REACHED_THE_WRITE, $this->reply(self::VIEWER, self::OWN_COMMENT), 'the rest of the thread stays open');
+    }
+
+    public function testAReplyWaitsWhenItIsUnknownWhetherTheCommentIsHidden(): void
+    {
+        CommentDeleteFakes::$hiddenByModeration = null;
+
+        self::assertSame(self::UNAVAILABLE, $this->reply(self::VIEWER, self::COMMENT));
+        self::assertSame([], CommentDeleteFakes::$commentedOn);
+        self::assertSame(self::REACHED_THE_WRITE, $this->comment(self::VIEWER), 'a comment on the post itself asks nothing');
+    }
+
+    /** As with a hidden post: its writer and an admin may still delete it, for anybody else it does not exist. */
+    public function testDeletingACommentModerationHid(): void
+    {
+        foreach ([[self::COMMENT], null] as $hidden) {
+            CommentDeleteFakes::$hiddenByModeration = $hidden;
+            CommentDeleteFakes::$writerCalls        = [];
+
+            self::assertSame($this->delete(self::VIEWER, self::NO_COMMENT), $this->delete(self::VIEWER, self::COMMENT));
+            self::assertSame([], CommentDeleteFakes::$writerCalls);
+            self::assertTrue($this->delete(self::COMMENTER, self::COMMENT)['ok'] ?? false);
+            self::assertTrue($this->delete(self::ADMIN, self::COMMENT)['ok'] ?? false);
+        }
+    }
+
     public function testAnAdminMayReplyToAnyCommentTheyRead(): void
     {
         BlockedPairs::$pairs = [[self::ADMIN, self::COMMENTER]];

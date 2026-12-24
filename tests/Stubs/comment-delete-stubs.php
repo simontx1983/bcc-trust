@@ -233,6 +233,9 @@ namespace BCC\Trust\Tests\Stubs {
         /** @var list<int> whose blocks each of those reads applied (0 = nobody's) */
         public static array $listHidesFor = [];
 
+        /** @var list<int>|null act ids moderation has hidden; null = that read does not run */
+        public static ?array $hiddenByModeration = [];
+
         /** The comment list cannot be read. */
         public static bool $listUnreadable = false;
 
@@ -258,6 +261,7 @@ namespace BCC\Trust\Tests\Stubs {
             self::$listReads    = [];
             self::$listHidesFor = [];
             self::$listUnreadable = false;
+            self::$hiddenByModeration = [];
             self::$commentActs  = [];
 
             // F-461: the comment gate reads a post's group facts from the
@@ -478,6 +482,23 @@ namespace BCC\Trust\Core {
             public function commentRepository(): Repositories\CommentRepository
             {
                 return new Repositories\CommentRepository();
+            }
+
+            /** Whether moderation has hidden a comment: HiddenActivityRepository's own answer shape. */
+            public function hiddenActivityRepository(): object
+            {
+                return new class {
+                    /**
+                     * @param list<int> $actIds
+                     * @return list<int>|null
+                     */
+                    public function hiddenAmong(array $actIds): ?array
+                    {
+                        $hidden = \BCC\Trust\Tests\Stubs\CommentDeleteFakes::$hiddenByModeration;
+
+                        return $hidden === null ? null : array_values(array_intersect($actIds, $hidden));
+                    }
+                };
             }
 
             public function groupsService(): object
