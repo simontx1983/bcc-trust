@@ -105,6 +105,15 @@ namespace BCC\Core\Log {
 }
 
 namespace BCC\Core\Repositories {
+    /** Nobody is blocked; BlogTabGroupVisibilityTest covers the blocks. */
+    final class PeepSoBlockRepository
+    {
+        public static function isMutuallyBlockedOrUnknown(int $userA, int $userB): ?bool
+        {
+            return false;
+        }
+    }
+
     final class PeepSoActivityRepository
     {
         public const GROUP_GATE_AUTHOR_SCOPED = 'author_scoped';

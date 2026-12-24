@@ -111,6 +111,31 @@ namespace BCC\Core\Repositories {
         }
     }
 
+    if (!class_exists('BCC\Core\Repositories\PeepSoBlockRepository', false)) {
+        final class PeepSoBlockRepository
+        {
+            /** The answer for the pair; null = the read did not run. */
+            public static ?bool $blocked = false;
+
+            /** @var list<array{int, int}> */
+            public static array $asked = [];
+
+            public static function reset(): void
+            {
+                self::$blocked = false;
+                self::$asked   = [];
+            }
+
+            public static function isMutuallyBlockedOrUnknown(int $userA, int $userB): ?bool
+            {
+                self::$asked[] = [$userA, $userB];
+
+                // As in bcc-core: nobody, or the same member, is never asked.
+                return $userA <= 0 || $userA === $userB ? false : self::$blocked;
+            }
+        }
+    }
+
     if (!class_exists('BCC\Core\Repositories\PeepSoGroupRepository', false)) {
         final class PeepSoGroupRepository
         {

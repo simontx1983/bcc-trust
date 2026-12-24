@@ -171,6 +171,8 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         $this->parkedDraftIds = [];
 
         $userIds = implode(',', [self::AUTHOR, self::MEMBER, self::NON_MEMBER]);
+        $wpdb->clearFaultInjection();
+        $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_blocks WHERE blk_user_id IN ({$userIds})");
         $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_group_members WHERE gm_user_id IN ({$userIds})");
         $wpdb->query("DELETE FROM {$wpdb->prefix}usermeta WHERE user_id IN ({$userIds})");
 
@@ -242,6 +244,35 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
     public function testASecretGroupBlogIsVisibleToAMemberOfThatGroup(): void
     {
         self::assertContains($this->pSecretPublic, $this->blogIdsFor(self::MEMBER));
+    }
+
+    /** @return array<string, array{int, int}> who blocked whom */
+    public static function blockDirections(): array
+    {
+        return ['the author blocked them' => [self::AUTHOR, self::MEMBER], 'they blocked the author' => [self::MEMBER, self::AUTHOR]];
+    }
+
+    /** A block works both ways, for that pair only. */
+    #[DataProvider('blockDirections')]
+    public function testABlockEmptiesTheTabForThatMemberOnly(int $blocker, int $blocked): void
+    {
+        $others = [$this->blogIdsFor(self::AUTHOR), $this->blogIdsFor(self::NON_MEMBER), $this->blogIdsFor(0)];
+        self::assertNotSame([], $this->blogIdsFor(self::MEMBER), 'precondition');
+
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_blocks', ['blk_user_id' => $blocker, 'blk_blocked_id' => $blocked]), $wpdb->last_error);
+
+        self::assertSame([], $this->blogIdsFor(self::MEMBER));
+        self::assertSame($others, [$this->blogIdsFor(self::AUTHOR), $this->blogIdsFor(self::NON_MEMBER), $this->blogIdsFor(0)]);
+    }
+
+    public function testAnUnreadableBlockListRefusesTheTab(): void
+    {
+        $GLOBALS['wpdb']->failQueriesMatching = '/peepso_blocks/';
+        self::assertNotSame([], $this->blogIdsFor(0), 'a signed-out visitor has no blocks to read');
+
+        $this->expectException(\BCC\Core\Contracts\ActivityReadFailedException::class);
+        $this->blogIdsFor(self::MEMBER);
     }
 
     /** @return iterable<string, array{0: bool}> which of the pair's two rows is the older one */
@@ -1463,6 +1494,12 @@ final class BlogTabGroupVisibilityIntegrationTest extends TestCase
         // a failed query returns an empty result set, so every blog-tab
         // assertion would fail in a way that reads like a visibility bug
         // rather than a missing fixture.
+        // The tab asks for blocks first; without the table that read fails.
+        $statements[] = "CREATE TABLE IF NOT EXISTS {$wpdb->prefix}peepso_blocks (
+            blk_user_id BIGINT UNSIGNED NOT NULL,
+            blk_blocked_id BIGINT UNSIGNED NOT NULL,
+            PRIMARY KEY (blk_user_id, blk_blocked_id)
+        ) DEFAULT CHARSET=utf8mb4";
         $statements[] = "CREATE TABLE IF NOT EXISTS {$wpdb->prefix}peepso_users (
             usr_id BIGINT UNSIGNED NOT NULL,
             usr_profile_acc TINYINT NOT NULL DEFAULT 10,
