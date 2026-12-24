@@ -18,8 +18,9 @@
  * one of the two recast budget slots. Poll windows NEVER reset.
  *
  * Close sweep (§17/§19, hourly via RankScheduler):
- *   1. binding-window polls (day-7+): confirmed-cluster representative
- *      rule → suspected pro-rata cap (split-proof by construction) →
+ *   1. binding-window polls (day-7+): enough points earned on BCC
+ *      (VotingPoints) → confirmed-cluster representative rule →
+ *      suspected pro-rata cap (split-proof by construction) →
  *      quorum (post-cap voters AND weight) → majority (winning side
  *      ≥ config majority of counted weight; exactly 60.00% PASSES).
  *      Not met → the poll stays open until expiry.
@@ -45,6 +46,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Rank\Services;
 
 use BCC\Trust\Core\Security\TransactionManager;
+use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Rank\Repositories\BallotRepository;
 use BCC\Trust\Rank\Repositories\ClusterFindingsRepository;
 use BCC\Trust\Rank\Repositories\PollRepository;
@@ -97,11 +99,15 @@ class PollService
     /** Closure-audit exclusion reason: counted weight was 0 (zero-weight voter, or capped to 0) — F-39. */
     public const EXCLUDED_ZERO_WEIGHT = 'zero_weight';
 
+    /** Closure-audit exclusion reason: too few points earned on BCC when the poll was counted. */
+    public const EXCLUDED_BELOW_POINTS = 'below_points';
+
     public function __construct(
         private readonly PollRepository $polls,
         private readonly BallotRepository $ballots,
         private readonly ClusterFindingsRepository $clusters,
-        private readonly RankScoringConfig $config
+        private readonly RankScoringConfig $config,
+        private readonly VotingPoints $votingPoints
     ) {
     }
 
@@ -396,8 +402,8 @@ class PollService
         // any poll is evaluated, so a failed read closes NOTHING this tick
         // (RankScheduler records rank_scoring/poll_close_failed; the next
         // tick retries): the close is final, so it never runs on "no
-        // clusters". A failed ballot read (evaluatePoll) stops the sweep the
-        // same way.
+        // clusters". A failed read of the ballots or of the voters' points
+        // (evaluatePoll) stops the sweep the same way.
         $confirmedByMember = $this->indexConfirmedByMember();
         $suspectedByMember = $this->indexSuspectedByMember();
 
@@ -541,6 +547,10 @@ class PollService
     /**
      * Close-time evaluation of one poll's active ballots (§18/§19):
      *
+     *   0. POINTS: a ballot whose voter has fewer points than the minimum
+     *      in force now doesn't count. It is left out before the cluster
+     *      rules, so it is in neither sum of step 2, and neither cluster id
+     *      is recorded on it: exclusionReason() tells it by that.
      *   1. CONFIRMED clusters: a member ballot counts ONLY when the
      *      voter is the finding's representative; every other member
      *      gets counted=0 / weight 0 (row retained for audit).
@@ -560,7 +570,11 @@ class PollService
     private function evaluatePoll(int $pollId, array $confirmedByMember, array $suspectedByMember): array
     {
         // Fail-closed: a failed ballot read throws (the close is final).
-        $rows = $this->ballots->listActiveForPollOrFail($pollId);
+        $rows   = $this->ballots->listActiveForPollOrFail($pollId);
+        $points = $this->votingPoints->forMembers(array_map(
+            static fn (object $row): int => (int) $row->voter_user_id,
+            $rows
+        ));
 
         /** @var list<EvaluatedBallot> $evaluated */
         $evaluated       = [];
@@ -570,6 +584,17 @@ class PollService
         foreach ($rows as $row) {
             $voter  = (int) $row->voter_user_id;
             $weight = (float) $row->effective_weight;
+
+            if (!$points[$voter]->enough) {
+                $evaluated[] = [
+                    'row'            => $row,
+                    'counted'        => false,
+                    'counted_weight' => 0.0,
+                    'suspected_id'   => null,
+                    'confirmed_id'   => null,
+                ];
+                continue;
+            }
 
             $confirmedId = null;
             $counted     = true;
@@ -696,7 +721,7 @@ class PollService
      * WHY each ballot of a poll was excluded at close, derived from the
      * persisted closure audit — no schema column carries a reason.
      *
-     * @return array<int, 'cluster_member'|'zero_weight'|null> ballot id => reason
+     * @return array<int, 'cluster_member'|'zero_weight'|'below_points'|null> ballot id => reason
      *         (null = counted, or not evaluated yet)
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      */
@@ -723,18 +748,21 @@ class PollService
     /**
      * The derivation rule for one ballot's closure-audit exclusion.
      *
-     * evaluatePoll() excludes a ballot (counted = 0) for exactly two
+     * evaluatePoll() excludes a ballot (counted = 0) for exactly three
      * reasons, applied in this order:
-     *   1. it is a member of a CONFIRMED cluster but not the finding's
+     *   1. its voter had too few points → 'below_points'. No cluster id is
+     *      recorded on it, though it had weight of its own;
+     *   2. it is a member of a CONFIRMED cluster but not the finding's
      *      representative (§18) → 'cluster_member';
-     *   2. otherwise its counted weight is 0 — a zero-weight voter, or a
+     *   3. otherwise its counted weight is 0 — a zero-weight voter, or a
      *      suspected-cluster ballot the §19 cap scaled to nothing (F-39)
-     *      → 'zero_weight'.
+     *      → 'zero_weight'. A zero-weight voter with too few points is
+     *      reported here too: the ballot added nothing either way.
      *
-     * Both persist counted = 0 and counted_weight = 0, and a cluster's own
+     * All persist counted = 0 and counted_weight = 0, and a cluster's own
      * representative carries the same confirmed_cluster_id as its members,
-     * so the representative id is required to tell (1) from a
-     * representative who was excluded for zero weight (2). Pass the
+     * so the representative id is required to tell (2) from a
+     * representative who was excluded for zero weight (3). Pass the
      * finding's representative_user_id (ClusterFindingsRepository::
      * representativesByIds, reversed findings included); null when the
      * ballot has no confirmed cluster OR the finding row is gone — then a
@@ -745,7 +773,7 @@ class PollService
      * (the audit columns are NULL until the close sweep runs).
      *
      * @phpstan-param BallotRow $row
-     * @return 'cluster_member'|'zero_weight'|null
+     * @return 'cluster_member'|'zero_weight'|'below_points'|null
      */
     public static function exclusionReason(object $row, ?int $representativeUserId): ?string
     {
@@ -758,6 +786,13 @@ class PollService
             && ($representativeUserId === null || $representativeUserId !== (int) $row->voter_user_id)
         ) {
             return self::EXCLUDED_CLUSTER_MEMBER;
+        }
+
+        if (($row->confirmed_cluster_id ?? null) === null
+            && ($row->suspected_cluster_id ?? null) === null
+            && (float) $row->effective_weight > 0.0
+        ) {
+            return self::EXCLUDED_BELOW_POINTS;
         }
 
         return self::EXCLUDED_ZERO_WEIGHT;

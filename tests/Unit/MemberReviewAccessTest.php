@@ -7,6 +7,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\DTO\VoteEligibilityCacheEntry;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\REST\PostsEndpoint;
@@ -14,6 +15,7 @@ use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
+use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
@@ -314,7 +316,8 @@ final class MemberReviewAccessTest extends TestCase
         $checker = new VoteEligibilityChecker(
             (new \ReflectionClass(VoteRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(ReputationRepository::class))->newInstanceWithoutConstructor(),
-            (new \ReflectionClass(UserInfoRepository::class))->newInstanceWithoutConstructor()
+            (new \ReflectionClass(UserInfoRepository::class))->newInstanceWithoutConstructor(),
+            new VotingPoints((new \ReflectionClass(ScoreRepository::class))->newInstanceWithoutConstructor())
         );
         try {
             $checker->check(self::VIEWER, MemberSelfPageService::selfPageId($memberId), 1);

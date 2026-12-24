@@ -11,6 +11,7 @@ use BCC\Trust\Rank\Support\RankScoringConfig;
 use BCC\Trust\Tests\Stubs\InMemoryBallotRepository;
 use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
 use BCC\Trust\Tests\Stubs\TestableDisputeVoteService;
 use BCC\Trust\Tests\Stubs\TestPollService;
@@ -19,6 +20,7 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
 require_once __DIR__ . '/../Stubs/poll-engine-stubs.php';
+require_once __DIR__ . '/../Stubs/voting-points-stubs.php';
 require_once __DIR__ . '/../Stubs/dispute-vote-stubs.php';
 
 /**
@@ -75,7 +77,8 @@ final class DisputePanelRetirementTest extends TestCase
                 $this->polls,
                 $this->ballots,
                 new StubClusterFindingsRepository(),
-                $config
+                $config,
+                StoredPointsRepository::enoughForAll()->points()
             ),
             $this->polls,
             $config
@@ -514,7 +517,7 @@ final class DisputePanelRetirementTest extends TestCase
             'C10: an open vote exposes windows + own ballot facts ONLY'
         );
         self::assertSame(
-            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw'],
+            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw', 'can_vote'],
             array_keys($state['viewer'])
         );
     }

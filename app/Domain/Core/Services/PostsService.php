@@ -716,22 +716,24 @@ final class PostsService
      * F-391: a refusal by a rate limit (the daily downvote cap, the general
      * vote limit) is bcc_rate_limited, which the endpoint answers 429. The
      * RateLimiter recorded the denial, so the Envelope adds the time left.
-     * Every other refusal stays bcc_forbidden 403. The one for a downvote
-     * after an accepted dispute also sends a reason, so that clients can tell
-     * it from the others.
+     * Every other refusal stays bcc_forbidden 403. Two also send a reason, so
+     * that clients can tell them from the others: a downvote after an accepted
+     * dispute, and a downvote without enough points, which adds the member's
+     * own points and the minimum.
      *
-     * @return array{error: string, message: string, data?: array{reason: string}}
+     * @return array{error: string, message: string, data?: array{reason: string, points?: float, minimum?: float}}
      */
     private static function reviewVoteRefusal(\BCC\Trust\Core\Exceptions\VoteEligibilityException $e): array
     {
         if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::RATE_LIMITED) {
             return ['error' => 'bcc_rate_limited', 'message' => $e->getMessage()];
         }
-        if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::DOWNVOTE_AFTER_DISPUTE) {
+        $reason = $e->reason();
+        if ($reason !== null) {
             return [
                 'error'   => 'bcc_forbidden',
                 'message' => $e->getMessage(),
-                'data'    => ['reason' => 'downvote_after_dispute'],
+                'data'    => ['reason' => $reason] + ($e->points?->toArray() ?? []),
             ];
         }
         return [

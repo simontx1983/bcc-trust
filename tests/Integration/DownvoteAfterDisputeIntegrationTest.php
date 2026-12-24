@@ -16,6 +16,7 @@ use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\TrustScoreService;
 use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
+use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -85,6 +86,11 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         )), $wpdb->last_error);
         self::assertNotFalse($wpdb->insert(TableRegistry::userInfo(), [
             'user_id' => self::VOTER, 'user_login' => 'voter', 'user_email' => 'voter@example.test', 'display_name' => 'Voter',
+        ]), $wpdb->last_error);
+        // Enough points for a downvote, so that only the dispute can refuse it.
+        self::assertNotFalse($wpdb->insert(TableRegistry::scores(), [
+            'page_id' => MemberSelfPageService::selfPageId(self::VOTER), 'category_id' => 0, 'page_owner_id' => self::VOTER,
+            'attestation_bonus' => 3.0, 'total_score' => 53.0,
         ]), $wpdb->last_error);
     }
 
@@ -426,7 +432,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     private function gates(int $pageId, int $voteType): void
     {
         wp_cache_set('eligibility_' . self::VOTER . '_' . $voteType, new VoteEligibilityCacheEntry(is_eligible: true, reason: null), 'bcc_trust', 120);
-        $checker = new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository()) extends VoteEligibilityChecker {
+        $checker = new class (new VoteRepository(), new ReputationRepository(), new UserInfoRepository(), new VotingPoints(new ScoreRepository())) extends VoteEligibilityChecker {
             protected function enforceRateLimit(): void {}
         };
         (new \ReflectionMethod(VoteEligibilityChecker::class, 'assertVoterGates'))->invoke($checker, self::VOTER, $pageId, $voteType);

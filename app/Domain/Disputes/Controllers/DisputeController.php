@@ -431,7 +431,7 @@ class DisputeController
     private function disputeVoteError(DisputeVoteException $e): WP_REST_Response
     {
         $resp = match ($e->kind) {
-            DisputeVoteException::KIND_FORBIDDEN        => ApiResponse::error('bcc_dispute_vote_forbidden', $e->getMessage(), 403, ['reason' => $e->reason]),
+            DisputeVoteException::KIND_FORBIDDEN        => ApiResponse::error('bcc_dispute_vote_forbidden', $e->getMessage(), 403, ['reason' => $e->reason] + ($e->points?->toArray() ?? [])),
             DisputeVoteException::KIND_RECAST_EXHAUSTED => ApiResponse::error('bcc_dispute_vote_recast_exhausted', $e->getMessage(), 409),
             DisputeVoteException::KIND_COOLDOWN         => ApiResponse::error('bcc_dispute_vote_cooldown', $e->getMessage(), 429),
             DisputeVoteException::KIND_NOT_FOUND        => ApiResponse::error('bcc_dispute_vote_not_found', $e->getMessage(), 404),

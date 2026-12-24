@@ -246,6 +246,21 @@ class PollRepository
     }
 
     /**
+     * How many polls of this type are open. Uncached, for one wp-admin page.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function countOpenOrFail(string $pollType): int
+    {
+        global $wpdb;
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(*) AS open_polls FROM {$this->table} WHERE status = 'open' AND poll_type = %s",
+            $pollType
+        ), __FUNCTION__, true);
+    }
+
+    /**
      * Open polls whose binding window (day-7) has started — the close
      * sweep's evaluation batch. Deliberately uncached (sweep-only).
      *

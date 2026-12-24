@@ -184,6 +184,41 @@ class ScoreRepository {
     }
 
     /**
+     * The stored parts {@see \BCC\Trust\Core\Services\TrustScoreService::earnedPoints()}
+     * needs, for several pages in ONE query. Not cached. A page missing from
+     * the result has no score row.
+     *
+     * @param list<int> $pageIds
+     * @return array<int, object> by page id
+     * @phpstan-return array<int, object{page_id: numeric-string, positive_score: numeric-string, negative_score: numeric-string, attestation_bonus: numeric-string, penalty_adjustment: numeric-string, contribution_bonus: numeric-string}>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function earnedPartsOrFail(array $pageIds): array {
+        $ids = array_values(array_unique($pageIds));
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        /** @var list<object{page_id: numeric-string, positive_score: numeric-string, negative_score: numeric-string, attestation_bonus: numeric-string, penalty_adjustment: numeric-string, contribution_bonus: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT page_id, positive_score, negative_score, attestation_bonus, penalty_adjustment, contribution_bonus
+             FROM {$this->table}
+             WHERE page_id IN ({$placeholders}) AND category_id = 0
+             LIMIT %d",
+            ...[...$ids, count($ids)]
+        ), __FUNCTION__, true);
+
+        $byPage = [];
+        foreach ($rows as $row) {
+            $byPage[(int) $row->page_id] = $row;
+        }
+        return $byPage;
+    }
+
+    /**
      * Invalidate cached page score for a given page.
      *
      * Called by hooks after vote/endorsement changes to ensure
