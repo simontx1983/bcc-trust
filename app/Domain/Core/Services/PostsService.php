@@ -69,6 +69,9 @@ final class PostsService
     /** Default + fallback per-post visibility. */
     private const VISIBILITY_DEFAULT = 'members_only';
 
+    /** The states in which an article is its author's to load and edit. In any other it answers like a missing id. */
+    public const BLOG_EDITABLE_STATUSES = ['draft', 'publish'];
+
     /**
      * Sidecar meta holding a DRAFT blog's intended group, and the
      * visibility to attach it with.
@@ -1482,6 +1485,13 @@ final class PostsService
         // ── Load + identify ──────────────────────────────────────────
         $post = get_post($postId);
         if (!$post instanceof \WP_Post) {
+            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
+        }
+
+        // A deleted article stays deleted: one in the trash, or in any other
+        // state this route doesn't set, answers like a missing id (same as
+        // getBlogForEdit).
+        if (!in_array($post->post_status, self::BLOG_EDITABLE_STATUSES, true)) {
             return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
         }
 

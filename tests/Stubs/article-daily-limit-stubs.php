@@ -1,6 +1,6 @@
 <?php
 /**
- * The world of ArticleDailyLimitTest: WordPress's posts and post meta in
+ * The world of ArticleDailyLimitTest and DeletedArticleStaysDeletedTest: WordPress's posts and post meta in
  * memory, and the limiter's counter rows in memory.
  *
  * What is real there: both routes, PostsService, BlogService, the publish
@@ -176,6 +176,16 @@ namespace {
         return true;
     }
 
+    function get_the_post_thumbnail_url($post = null, $size = 'post-thumbnail'): bool
+    {
+        return false;
+    }
+
+    function get_post_thumbnail_id($post = null): int
+    {
+        return 0;
+    }
+
     function wp_slash($value)
     {
         return $value;
@@ -306,6 +316,12 @@ namespace BCC\Trust\Core\Repositories {
         /** @param list<int> $chainIds */
         public function replace(int $postId, array $chainIds): void
         {
+        }
+
+        /** @return list<int> */
+        public function findByPostId(int $postId): array
+        {
+            return [];
         }
     }
 
