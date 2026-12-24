@@ -175,11 +175,19 @@ final class IndexRunDeadChainTest extends TestCase
 
     // ── The order ───────────────────────────────────────────────────────
 
-    /** The host stops the process during chain 3. The next run starts with the chains it did not reach. */
+    /**
+     * After a full run, the host stops the next one during chain 3. The run
+     * after that starts with the chains it did not reach.
+     */
     public function testAfterARunThatWasStoppedTheChainsItMissedGoFirst(): void
     {
-        self::fiveChains(dead: '##');
-        \DeadServerRun::$cutAt = \DeadServerRun::START + 20;
+        self::fiveChains();
+        self::runJob();
+        self::assertSame([1, 2, 3, 4, 5], self::chainsOf('validators.markIndexed'));
+
+        self::fourHoursLater();
+        \DeadServerRun::$dead[self::DEAD] = '##';
+        \DeadServerRun::$cutAt = \DeadServerRun::$now + 20;
         $run = new \Fiber(ChainRefreshService::index_validators(...));
         $run->start();
         self::assertTrue($run->isSuspended());
@@ -187,15 +195,20 @@ final class IndexRunDeadChainTest extends TestCase
         self::assertSame([], \IndexRunRecorder::callsOf('markDeadValidators'));
         unset($run);
 
+        self::fourHoursLater();
+        self::runJob();
+
+        self::assertSame([4, 5, 1, 2], self::chainsOf('validators.markIndexed'));
+        self::assertSame([4, 5, 1, 2, 3], array_values(array_unique(array_column(\DeadServerRun::$sent, 'chain'))));
+    }
+
+    private static function fourHoursLater(): void
+    {
         \DeadServerRun::$cutAt = null;
         \DeadServerRun::nextRun();
         \BccBreakerStore::reset();
         \IndexRunRecorder::$calls = [];
         \DeadServerRun::$now += 4 * 3600;
-        self::runJob();
-
-        self::assertSame([4, 5, 1, 2], self::chainsOf('validators.markIndexed'));
-        self::assertSame([4, 5, 1, 2, 3], array_values(array_unique(array_column(\DeadServerRun::$sent, 'chain'))));
     }
 
     /** @param list<int> $ids @return list<int> */
