@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Minimal priority-aware WP filter API for AnnouncementKsesWindowTest.
+ * Minimal priority-aware WP filter API for AnnouncementKsesWindowTest and
+ * PagePostsIntegrationTest.
  *
  * Semantics copied from core where the test depends on them: has_filter()
  * returns the PRIORITY (int) or false; remove_filter() needs the same

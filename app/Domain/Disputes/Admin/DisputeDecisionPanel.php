@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Disputes\Admin;
 
+use BCC\Core\Feed\PostVisibilityLevel;
+use BCC\Core\Repositories\PeepSoBlockRepository;
+use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
@@ -29,6 +33,9 @@ final class DisputeDecisionPanel
 {
     private const NOT_CHOSEN = 'nothing_chosen';
 
+    /** The most blocks that are counted; from here on it says "or more". */
+    private const BLOCKS_COUNTED = 500;
+
     public static function render(DisputeDetailDTO $dispute): void
     {
         if ($dispute->status === DisputeStatus::DISMISSED) {
@@ -52,6 +59,9 @@ final class DisputeDecisionPanel
         self::open();
         if ($status === DisputeStatus::REVIEWING) {
             echo '<p>' . esc_html(DisputeDecisionException::messageFor(DisputeDecisionException::VOTE_STILL_OPEN)) . '</p>';
+            if ($case['own_case'] === false) {
+                self::memberSettings($case['dispute']->page_id);
+            }
             self::close();
             return;
         }
@@ -69,6 +79,9 @@ final class DisputeDecisionPanel
         }
 
         self::vote($case);
+        if ($case['decision'] === null) {
+            self::memberSettings($case['dispute']->page_id);
+        }
         self::earlierDisputes($dispute);
         if ($case['decision'] !== null) {
             self::decided($case['decision'], $status);
@@ -191,6 +204,55 @@ final class DisputeDecisionPanel
         }
     }
 
+    /**
+     * In a dispute about a review of a member: that member's own settings,
+     * where they decide who can open the dispute and vote. Nothing when the
+     * profile is open to all members and the member blocks nobody. A setting
+     * that can't be read says so and never counts as open.
+     */
+    private static function memberSettings(int $pageId): void
+    {
+        if (!MemberSelfPageService::isSelfPage($pageId)) {
+            return;
+        }
+        $member  = MemberSelfPageService::ownerOfSelfPage($pageId);
+        $unknown = __('Could not be checked. Reload the page to try again.', 'bcc-disputes');
+        $rows    = [];
+
+        $level = ProfileAccess::canonicalProfileLevelFor($member);
+        if ($level === null) {
+            $rows[__('Profile', 'bcc-disputes')] = $unknown;
+        } elseif ($level > PostVisibilityLevel::MEMBERS) {
+            $rows[__('Profile', 'bcc-disputes')] = __('Not open to other members now', 'bcc-disputes');
+        }
+
+        $blocked = PeepSoBlockRepository::getBlockedIdsOrUnknown($member, self::BLOCKS_COUNTED);
+        if ($blocked === null) {
+            $rows[__('Blocks', 'bcc-disputes')] = $unknown;
+        } elseif ($blocked !== []) {
+            $count = count($blocked);
+            $rows[__('Blocks', 'bcc-disputes')] = sprintf(
+                $count >= self::BLOCKS_COUNTED
+                    /* translators: %s: a number of members, 500 or more */
+                    ? __('%s members or more now', 'bcc-disputes')
+                    /* translators: %s: a number of members */
+                    : _n('%s member now', '%s members now', $count, 'bcc-disputes'),
+                number_format_i18n($count)
+            );
+        }
+        if ($rows === []) {
+            return;
+        }
+
+        echo '<h3>' . esc_html__('Settings of the member who opened this dispute', 'bcc-disputes') . '</h3>';
+        echo '<p class="description">' . esc_html__('Only members who can open the profile can vote on this dispute. A member who is blocked can\'t.', 'bcc-disputes') . '</p>';
+        echo '<table class="widefat striped" style="border:none;">';
+        foreach ($rows as $label => $value) {
+            self::row($label, $value);
+        }
+        echo '</table>';
+    }
+
     private static function waitingSince(int $disputeId): void
     {
         $since = DisputeAdminRepository::getAwaitingStaffAt($disputeId);
@@ -264,7 +326,7 @@ final class DisputeDecisionPanel
             DisputeStatus::REJECTED => __('Keep the downvote', 'bcc-disputes'),
         ];
         if (!$clear) {
-            $choices[DisputeStatus::TIMEOUT_NO_QUORUM] = __('No decision, the downvote stays. Nobody gets a penalty, and the page owner can open a new dispute.', 'bcc-disputes');
+            $choices[DisputeStatus::TIMEOUT_NO_QUORUM] = __('No decision, the downvote stays. Nobody gets a penalty, and the member who opened the dispute can open a new one.', 'bcc-disputes');
         }
 
         echo '<h3>' . esc_html__('Your decision', 'bcc-disputes') . '</h3>';
@@ -291,7 +353,7 @@ final class DisputeDecisionPanel
             : __('Always needed when the vote had no clear result. Only staff see it.', 'bcc-disputes')) . '</span></p>';
 
         echo '<fieldset style="margin:12px 0;"><legend><strong>' . esc_html__('Penalty', 'bcc-disputes') . '</strong></legend>';
-        echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the page owner who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
+        echo '<p class="description">' . esc_html__('If the downvote is removed, it is for the member who gave it: 5 more on their fraud score. If it stays, it is for the member who opened the dispute: 5 points less, and 5 more on their fraud score.', 'bcc-disputes') . '</p>';
         self::radio('penalty', 'default', $clear
             ? __('By the rule: only if you confirm what the members voted', 'bcc-disputes')
             : __('By the rule: none, because the vote had no clear result', 'bcc-disputes'), true);
