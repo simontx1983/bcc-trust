@@ -131,8 +131,7 @@ final class DisputeVisibleNamesTest extends TestCase
     private function votes(array $voters): array
     {
         $GLOBALS['__bcc_dvn']['votes'] = array_map(fn (int $i, int $id): array => [
-            'id' => $i + 1, 'voter_user_id' => $id, 'voter_name' => $this->storedName($id),
-            'vote_type' => -1, 'weight' => 1.0, 'reason' => '', 'created_at' => '2026-12-01 00:00:00',
+            'id' => $i + 1, 'voter_user_id' => $id, 'weight' => 1.0, 'reason' => '', 'created_at' => '2026-12-01 00:00:00',
         ], array_keys($voters), $voters);
 
         return $this->controller()->list_votes(new \WP_REST_Request(['page_id' => 10]))->get_data()['data'];

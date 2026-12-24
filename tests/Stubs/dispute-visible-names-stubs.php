@@ -8,7 +8,7 @@
  *
  * Fixture: $GLOBALS['__bcc_dvn'] = [
  *   'viewer'   => int,
- *   'votes'    => list<array<string, mixed>>   TrustReadService rows
+ *   'votes'    => list<array<string, mixed>>   VoteRepository::disputableForPage() rows
  *   'disputes' => list<DisputeDetailDTO>
  *   'members'  => [id => ['login' => , 'name' => , 'handle' => , 'hidden' => ?'1']]
  * ].
@@ -105,40 +105,22 @@ namespace BCC\Core\Permissions {
     }
 }
 
-namespace BCC\Core\Contracts {
-    interface TrustReadServiceInterface
+namespace BCC\Trust\Core\Repositories {
+    class VoteRepository
     {
-    }
-}
-
-namespace BCC\Core {
-    final class ServiceLocator
-    {
-        public static function hasRealService(string $contract): bool
+        public function countDisputableForPage(int $pageId): int
         {
-            unset($contract);
+            unset($pageId);
 
-            return true;
+            return count($GLOBALS['__bcc_dvn']['votes']);
         }
 
-        public static function resolveTrustReadService(): object
+        /** @return list<array<string, mixed>> */
+        public function disputableForPage(int $pageId, int $limit, int $offset): array
         {
-            return new class {
-                public function countActiveVotesForPage(int $pageId): int
-                {
-                    unset($pageId);
+            unset($pageId, $limit, $offset);
 
-                    return count($GLOBALS['__bcc_dvn']['votes']);
-                }
-
-                /** @return list<array<string, mixed>> */
-                public function getActiveVotesForPage(int $pageId, int $limit, int $offset): array
-                {
-                    unset($pageId, $limit, $offset);
-
-                    return $GLOBALS['__bcc_dvn']['votes'];
-                }
-            };
+            return $GLOBALS['__bcc_dvn']['votes'];
         }
     }
 }
@@ -185,6 +167,11 @@ namespace BCC\Trust\Core {
         public function userMiniRepository(): Repositories\UserMiniRepository
         {
             return new Repositories\UserMiniRepository();
+        }
+
+        public function voteRepository(): Repositories\VoteRepository
+        {
+            return new Repositories\VoteRepository();
         }
     }
 }

@@ -413,7 +413,7 @@ class DisputeScheduler
 
             if ($success) {
                 // Not finished = the status didn't stick; the next tick repeats it.
-                if ($resolver->complete($disputeId, $dispute->page_id, $dispute->reporter_id, $dispute->voter_id, $dispute->status)) {
+                if ($resolver->complete($disputeId, pageId: $dispute->page_id, reporterId: $dispute->reporter_id, voterId: $dispute->voter_id, outcome: $dispute->status)) {
                     CoreLogger::info('[bcc-disputes] reconcile_success', ['dispute_id' => $disputeId]);
                 }
             } else {
