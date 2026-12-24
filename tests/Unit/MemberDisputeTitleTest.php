@@ -67,21 +67,67 @@ final class MemberDisputeTitleTest extends TestCase
 
     public function testTheMailAboutANewDisputeSaysWhoOpenedIt(): void
     {
+        // No database here at all: the job brings what the words need.
+        [$page, $member, $queuedBefore] = $this->mailsOf(
+            'bcc_disputes_email_voter_opened',
+            [[42, 31, 77], [43, 31, MemberSelfPageService::selfPageId(self::MEMBER)], [44, 31]]
+        );
+
+        self::assertStringStartsWith("Hello Name 31,\n\nA page owner disputed a downvote you gave. Members will now vote on it,", $page);
+        self::assertStringStartsWith("Hello Name 31,\n\nA page owner disputed", $queuedBefore, 'a job from before this change');
+        self::assertStringStartsWith("Hello Name 31,\n\nThe member you reviewed disputed a downvote you gave. Members will now vote on it,", $member);
+    }
+
+    public function testTheResultMailToTheWriterSaysWhoOpenedIt(): void
+    {
+        require_once CoreSibling::require('src/DB/DB.php');
+        // Reads a decision, and finds none.
+        $GLOBALS['wpdb'] = new class {
+            public string $prefix = 'wp_';
+            public string $last_error = '';
+            /** @var list<object> */
+            public array $last_result = [];
+
+            public function prepare(string $sql, mixed ...$args): string
+            {
+                return vsprintf($sql, $args);
+            }
+
+            public function query(string $sql): int
+            {
+                return 0;
+            }
+        };
+
+        [$page, $member, $queuedBefore] = $this->mailsOf(
+            'bcc_disputes_email_voter_result',
+            [[42, 31, 'rejected', 77], [43, 31, 'rejected', MemberSelfPageService::selfPageId(self::MEMBER)], [44, 31, 'rejected']]
+        );
+
+        self::assertStringContainsString('A page owner disputed a downvote you gave. Your downvote stays.', $page);
+        self::assertStringContainsString('A page owner disputed', $queuedBefore, 'a job from before this change');
+        self::assertStringContainsString('The member you reviewed disputed a downvote you gave. Your downvote stays.', $member);
+    }
+
+    /**
+     * Runs a mail job as WordPress does: with as many arguments as it was
+     * registered for.
+     *
+     * @param list<list<int|string>> $jobs
+     * @return list<string> the mails
+     */
+    private function mailsOf(string $hook, array $jobs): array
+    {
         require_once dirname(__DIR__) . '/Stubs/dispute-reporter-email-stubs.php';
         $GLOBALS['__bcc_users'] = [31 => 'voter@example.test'];
         eval('namespace { function add_action(string $hook, callable $job, int $priority, int $args): void { $GLOBALS["__bcc_jobs"][$hook] = [$job, $args]; } }');
         DisputeNotificationService::registerAsyncHandlers();
-        [$job, $accepted] = $GLOBALS['__bcc_jobs']['bcc_disputes_email_voter_opened'];
-
-        // No database here at all: the job brings what the words need.
-        foreach ([[42, 31, 77], [43, 31, MemberSelfPageService::selfPageId(self::MEMBER)], [44, 31]] as $args) {
+        [$job, $accepted] = $GLOBALS['__bcc_jobs'][$hook];
+        foreach ($jobs as $args) {
             $job(...array_slice($args, 0, $accepted));
         }
 
-        [$page, $member, $queuedBefore] = array_column($GLOBALS['__bcc_mail'], 'message');
-        self::assertStringStartsWith("Hello Name 31,\n\nA page owner disputed a downvote you gave. Members will now vote on it,", $page);
-        self::assertStringStartsWith("Hello Name 31,\n\nA page owner disputed", $queuedBefore, 'a job from before this change');
-        self::assertStringStartsWith("Hello Name 31,\n\nThe member you reviewed disputed a downvote you gave. Members will now vote on it,", $member);
+        return array_column($GLOBALS['__bcc_mail'], 'message');
     }
 
     public function testTheBellAboutAnOpenDisputeSaysWhatItIsAbout(): void

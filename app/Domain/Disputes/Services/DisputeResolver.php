@@ -121,7 +121,7 @@ class DisputeResolver
             return false;
         }
 
-        return $this->complete($disputeId, $dispute->page_id, $dispute->reporter_id, $dispute->voter_id, $outcome);
+        return $this->complete($disputeId, pageId: $dispute->page_id, reporterId: $dispute->reporter_id, voterId: $dispute->voter_id, outcome: $outcome);
     }
 
     /**
