@@ -25,6 +25,7 @@ use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
 
@@ -35,6 +36,9 @@ final class EnrichmentScheduler
 {
     /** @var int API call count at the start of this run (baseline for delta tracking). */
     private static int $apiBaseline = 0;
+
+    /** @var array<int, true> Chains whose other rows wait for the next run, because one read was too slow. */
+    private static array $setAside = [];
 
     // ── Budget limits ───────────────────────────────────────────────────────
     // An unlinked row is read every 12 to 36 h, so a chain needs about 4.6
@@ -79,6 +83,13 @@ final class EnrichmentScheduler
     // What the logo batch after the queue may need of that budget: its own
     // 60 s plus one fetch already under way.
     const LOGO_TIME_RESERVE = 90;
+    // One read makes several requests, each tried up to four times, so a
+    // server that does not answer could hold a row for over two minutes.
+    const ROW_TIME_LIMIT    = 30;
+    // A healthy chain's first read, the slowest because it also fetches the
+    // chain's list, has stayed under this. Longer means the server is failing:
+    // its other rows wait for the next run, and every other chain gets its turn.
+    const SLOW_READ         = 20;
 
     /**
      * Run the enrichment scheduler. Called by the hourly cron hook.
@@ -113,6 +124,7 @@ final class EnrichmentScheduler
             // Do NOT reset — the indexer may be concurrently incrementing.
             // Track budget as delta from this baseline instead.
             self::$apiBaseline = self::getApiCount();
+            self::$setAside    = [];
             $runStartedAt      = microtime(true);
 
             [$perRowChains, $listChains] = self::readableChains();
@@ -326,6 +338,12 @@ final class EnrichmentScheduler
                 continue;
             }
 
+            // Its server is not answering well; asked again next run.
+            if (isset(self::$setAside[$chainId])) {
+                $result['skipped']++;
+                continue;
+            }
+
             // Per-chain fairness: skip validators whose chain has exhausted
             // its budget or whose circuit breaker is open.
             //
@@ -498,7 +516,7 @@ final class EnrichmentScheduler
         // gate at line 311 above already filtered out non-supporting drivers
         // (their enrich_validator returns []), so the previous
         // method_exists fallback to fetch_validator was dead code.
-        $data = $fetcher->enrich_validator($row->operator_address, $row);
+        $data = self::readInTime((int) $row->chain_id, static fn (): array => $fetcher->enrich_validator($row->operator_address, $row));
 
         if (empty($data)) {
             throw new \RuntimeException('Fetcher returned empty data for ' . $row->operator_address);
@@ -525,6 +543,36 @@ final class EnrichmentScheduler
         }
 
         return true;
+    }
+
+    /**
+     * One row's read, within ROW_TIME_LIMIT. A slow one sets its chain aside
+     * for the rest of the run, whether it worked or not: the breaker does not
+     * see a server that answers only some requests, since each good answer
+     * sets its count back to 0.
+     *
+     * Only the read is limited and timed. A logo lookup cut short would be
+     * noted as checked and not tried again for days.
+     *
+     * @param callable(): array<string, mixed> $read
+     * @return array<string, mixed>
+     */
+    private static function readInTime(int $chainId, callable $read): array
+    {
+        $from = microtime(true);
+        try {
+            return ApiRetry::within(self::ROW_TIME_LIMIT, $read);
+        } finally {
+            $took = microtime(true) - $from;
+            if ($took >= self::SLOW_READ) {
+                self::$setAside[$chainId] = true;
+                \BCC\Core\Log\Logger::warning(sprintf(
+                    '[Enrichment] chain %d: one read took %d s, so its other validators wait for the next run',
+                    $chainId,
+                    (int) $took
+                ));
+            }
+        }
     }
 
     // =====================================================================
