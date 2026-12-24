@@ -110,8 +110,8 @@ final class NotificationDispatcher
     /**
      * @param \Closure(int, int): bool $canViewActivity may this member
      *        (2nd argument) open this activity's permalink (1st)? The
-     *        permalink's own gate, FeedRankingService::canView(); a mention
-     *        or primary-Hall bell is owed only on a yes
+     *        permalink's own gate, FeedRankingService::canView(); a mention,
+     *        primary-Hall, comment or reply bell is owed only on a yes
      *        (recipientCanOpen()). May throw when the read did not run.
      */
     public function __construct(
@@ -727,9 +727,10 @@ final class NotificationDispatcher
     /**
      * May $recipientId open the permalink a bell would link to? The
      * permalink's own gate (GET /feed/{id}), so a bell about a post (a
-     * mention, a post in the member's primary Hall) only goes to someone
-     * the link would show it to. Asked per recipient with an explicit
-     * viewer id, so it holds in the async fan-out (no current user there).
+     * mention, a post in the member's primary Hall, a comment or reply) only
+     * goes to someone the link would show it to. Asked per recipient with an
+     * explicit viewer id, so it holds in the async fan-out (no current user
+     * there).
      *
      * Fails CLOSED: with no act id there is no permalink to show, and a
      * read that did not run is not a yes. A dropped bell is the cheap
@@ -1193,6 +1194,12 @@ final class NotificationDispatcher
      * notifications ride the same COMMENT_RECEIVED type — same pref
      * toggle, same payload shape, same /?focus=<act_id> deep link —
      * only the server-rendered message differs (§I1, contract v1.45).
+     *
+     * Audience: neither the bell nor the push goes to a recipient who could
+     * not open the post they link to (recipientCanOpen(), the permalink's
+     * own gate; fails closed). Asked for BOTH recipients: a post's author
+     * can have left the community it is in. Checked before the bell window
+     * is claimed, so a refusal does not use it up.
      */
     private function notifyCommentRecipient(
         int $commenterId,
@@ -1203,6 +1210,10 @@ final class NotificationDispatcher
         int $parentActId,
         bool $isReply
     ): void {
+        if (!$this->recipientCanOpen($parentActId, $recipientId, 'comment')) {
+            return;
+        }
+
         $transientKey = sprintf(
             'bcc_comment_received_notified_%d_%d',
             $recipientId,
