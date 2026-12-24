@@ -160,9 +160,13 @@ final class DisputeDecisionPanel
                 sprintf(__('%1$s to remove, %2$s to keep', 'bcc-disputes'), number_format_i18n($vote['weight_uphold'], 2), number_format_i18n($vote['weight_reject'], 2))
             );
         }
-        self::row(__('Downvote now', 'bcc-disputes'), $downvote === null
-            ? __('Gone. The member took it back or changed it.', 'bcc-disputes')
-            : __('Still there', 'bcc-disputes'));
+        if ($case['decision'] === null) {
+            // Once decided, only decided() says what became of the downvote:
+            // it may be gone because staff removed it.
+            self::row(__('Downvote now', 'bcc-disputes'), $downvote === null
+                ? __('Gone. The member took it back or changed it.', 'bcc-disputes')
+                : __('Still there', 'bcc-disputes'));
+        }
         if ($downvote !== null) {
             self::row(__('Its text now', 'bcc-disputes'), trim(($downvote->reason ?? '') . "\n" . ($downvote->explanation ?? '')) ?: '—');
         }
