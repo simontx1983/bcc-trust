@@ -269,7 +269,7 @@ final class HallsService
      * Superset of the directory's `items[]` entries — same keys, plus the
      * `validators` / `collections` previews the detail page renders above
      * the feed. A miss returns null so the endpoint can map to the
-     * canonical 404 envelope.
+     * canonical 404 envelope; a look-up that did not run is not a miss.
      *
      * @return array{
      *   id: int,
@@ -287,10 +287,14 @@ final class HallsService
      *   viewer_membership: array{is_member: bool, is_primary: bool, joined_at: string|null}|null,
      *   links: array{self: string}
      * }|null
+     * @throws RepositoryReadFailure when the look-up did not run
      */
     public function getHall(int $viewerId, string $slug): ?array
     {
-        $row = PeepSoGroupRepository::findHallBySlug($slug);
+        $row = PeepSoGroupRepository::findHallBySlugOrUnknown($slug);
+        if ($row === false) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the Hall could not be looked up');
+        }
         if ($row === null) {
             return null;
         }

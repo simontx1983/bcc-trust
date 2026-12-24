@@ -70,6 +70,21 @@ final class GroupContextResolver {
      */
     private array $privacy = [];
 
+    /** @var array<int, true> groups whose kind, weighting or privacy could not be read */
+    private array $unread = [];
+
+    /**
+     * Could the kind, weighting and privacy of all these groups be read?
+     * Asked after forManyGroups(), by a list that would otherwise come out
+     * empty or short. Only for groups whose existence is no secret to the
+     * viewer: for any other, unreadable must stay "no such group".
+     *
+     * @param list<int> $groupIds
+     */
+    public function couldRead(array $groupIds): bool {
+        return array_intersect_key($this->unread, array_flip($groupIds)) === [];
+    }
+
     public function forGroup(int $groupId): ?GroupContext {
         if ($groupId <= 0) {
             return null;
@@ -101,7 +116,7 @@ final class GroupContextResolver {
         // F-463: kind and weighting through ProbesReads. Unknown → no context.
         $meta = array_key_exists($groupId, $this->groupMeta)
             ? $this->groupMeta[$groupId]
-            : (self::readGroupMeta([$groupId])[$groupId] ?? null);
+            : ($this->readGroupMeta([$groupId])[$groupId] ?? null);
         if ($meta === null) {
             return $this->cache[$groupId] = null;
         }
@@ -158,7 +173,7 @@ final class GroupContextResolver {
         if ($missing !== []) {
             _prime_post_caches($missing, false, true);
             $this->primePrivacy($missing);
-            foreach (self::readGroupMeta($missing) as $groupId => $meta) {
+            foreach ($this->readGroupMeta($missing) as $groupId => $meta) {
                 $this->groupMeta[$groupId] = $meta;
             }
         }
@@ -187,6 +202,9 @@ final class GroupContextResolver {
     private function primePrivacy(array $groupIds): void {
         foreach (array_chunk($groupIds, \BCC\Core\Repositories\PeepSoGroupPrivacy::BATCH_MAX) as $chunk) {
             $byGroup = \BCC\Core\Repositories\PeepSoGroupPrivacy::privacyForGroups($chunk);
+            if ($byGroup === null) {
+                $this->unread += array_fill_keys($chunk, true);
+            }
             foreach ($chunk as $groupId) {
                 $this->privacy[$groupId] = $byGroup === null ? null : ($byGroup[$groupId] ?? null);
             }
@@ -204,10 +222,13 @@ final class GroupContextResolver {
      * @param list<int> $groupIds
      * @return array<int, array{kind: string, weighting: bool}|null>
      */
-    private static function readGroupMeta(array $groupIds): array {
+    private function readGroupMeta(array $groupIds): array {
         $out = [];
         foreach (array_chunk($groupIds, \BCC\Core\Repositories\PostMetaRepository::BATCH_MAX) as $chunk) {
             $rows = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown($chunk, [self::META_KIND, self::META_WEIGHTING]);
+            if ($rows === null) {
+                $this->unread += array_fill_keys($chunk, true);
+            }
             foreach ($chunk as $groupId) {
                 $out[$groupId] = $rows === null ? null : self::decideGroupMeta($rows[$groupId] ?? []);
             }
