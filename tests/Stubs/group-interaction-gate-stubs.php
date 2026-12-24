@@ -20,7 +20,7 @@
  * Fixture ($GLOBALS['__bcc_gig']):
  *   acts        array<int, array{external_id:int, author?:int}> act_id → activity row
  *   post_author array<int, int>                           post_id → post_author
- *   comments    array<int, array{parent_post_id:int, parent_act_id?:int}> act_id → published comment meta
+ *   comments    array<int, array{parent_post_id:int, parent_act_id?:int, author?:int}> act_id → published comment meta
  *   post_status array<int, string>                        post_id → post_status (default publish);
  *                                                         getById's act_status reads it, as the
  *                                                         real `p.post_status AS act_status` does
@@ -114,6 +114,7 @@ namespace BCC\Trust\Core\Tests\Stubs {
                 'act_id'         => $commentActId,
                 'parent_post_id' => $c['parent_post_id'],
                 'parent_act_id'  => $c['parent_act_id'] ?? 0,
+                'author_id'      => $c['author'] ?? 0,
             ];
         }
     }
@@ -296,6 +297,7 @@ namespace {
     }
 
     require_once dirname(__DIR__) . '/Support/SuspendedMembers.php';
+    require_once __DIR__ . '/blocked-pairs-stubs.php';
 
     if (!function_exists('user_can')) {
         function user_can(int $userId, string $capability): bool
