@@ -40,6 +40,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 PHP="${PHP:-php -d memory_limit=2G -d extension=mysqli}"
 PHPUNIT="vendor/bin/phpunit"
 [ -f "$PHPUNIT" ] || { echo "FATAL: phpunit not installed"; exit 2; }
+source scripts/tests/lib/named-tests.sh || exit 2
+use_test_files \
+    tests/Unit/EndpointDescriptorTest.php \
+    tests/Unit/DasMarkIdentityTest.php \
+    tests/Unit/NftProviderReadinessTest.php \
+    tests/Unit/ProviderConfigStatusTest.php
 
 DESC="app/Domain/Onchain/Support/EndpointDescriptor.php"
 READY="app/Domain/Onchain/Support/NftProviderReadiness.php"
@@ -84,19 +90,9 @@ mutate () {
         return
     fi
 
-    local out rc
-    out="$($PHP "$PHPUNIT" --no-coverage --testsuite Unit --filter "$filter" 2>&1)"
-    rc=$?
+    run_named_tests "$filter"
     restore "$file"
-
-    if [ $rc -ne 0 ]; then
-        echo "  killed       $label  [$filter]"
-        killed=$((killed + 1))
-    else
-        echo "  survived     $label  [$filter]"
-        echo "$out" | tail -3 | sed 's/^/                 /'
-        survived=$((survived + 1))
-    fi
+    judge_named_tests "$filter" "$label"
 }
 
 # mutate_guard <file> <php-replacement-script> <label>
