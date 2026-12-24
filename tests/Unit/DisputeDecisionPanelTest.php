@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Disputes\Admin\DisputeDecisionPanel;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
@@ -18,6 +20,7 @@ use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
 use BCC\Trust\Tests\Stubs\StubPageOwnerResolver;
 use BCC\Trust\Tests\Stubs\TestableDisputeConflictCheck;
 use BCC\Trust\Tests\Stubs\TestableDisputeDecisionService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -35,6 +38,8 @@ final class DisputeDecisionPanelTest extends TestCase
     private TestableDisputeDecisionService $service;
 
     private InMemoryBallotRepository $ballots;
+
+    private StubClusterFindingsRepository $linked;
 
     protected function setUp(): void
     {
@@ -60,7 +65,7 @@ final class DisputeDecisionPanelTest extends TestCase
             $polls,
             $ballots,
             RankScoringConfig::fromDefaultFile(),
-            new TestableDisputeConflictCheck($ballots, new StubClusterFindingsRepository(), new StubPageOwnerResolver())
+            new TestableDisputeConflictCheck($ballots, $this->linked = new StubClusterFindingsRepository(), new StubPageOwnerResolver())
         );
         (new \ReflectionProperty(DisputesPlugin::class, 'disputeDecisionService'))->setValue(DisputesPlugin::instance(), $this->service);
     }
@@ -139,13 +144,96 @@ final class DisputeDecisionPanelTest extends TestCase
         }
     }
 
-    private function page(string $status): string
+    /** @return array<string, array{mixed, int, bool, list<string>, list<string>}> level, blocks, block read fails, shown, not shown */
+    public static function settings(): array
     {
-        $this->service->dispute = new DisputeCoreDTO(self::DISPUTE, $status, 101, 77, 31, self::REPORTER);
+        $heading = 'Settings of the member who opened this dispute';
+        $unknown = 'Could not be checked.';
+
+        return [
+            'open to everybody'            => ['10', 0, false, [], [$heading]],
+            'open to all members'          => ['20', 0, false, [], [$heading]],
+            'not open to other members'    => ['40', 0, false, [$heading, '>Profile</th><td>Not open to other members now</td>'], ['>Blocks<', $unknown]],
+            'the old friends level'        => ['30', 0, false, ['Not open to other members now'], ['>Blocks<']],
+            'a level nobody checks'        => ['25', 0, false, ['Not open to other members now'], ['>Blocks<']],
+            'the level could not be read'  => [null, 0, false, [$heading, '>Profile</th><td>' . $unknown], ['Not open', '>Blocks<']],
+            'blocks one member'            => ['10', 1, false, [$heading, '>Blocks</th><td>1 member now</td>'], ['>Profile<']],
+            'blocks three members'         => ['20', 3, false, ['>Blocks</th><td>3 members now</td>'], ['>Profile<', 'or more']],
+            'one below the limit'          => ['20', 499, false, ['>Blocks</th><td>499 members now</td>'], ['or more']],
+            'at the limit'                 => ['20', 500, false, ['>Blocks</th><td>500 members or more now</td>'], []],
+            'the blocks could not be read' => ['10', 0, true, [$heading, '>Blocks</th><td>' . $unknown], ['>Profile<', 'member now']],
+            'both'                         => ['40', 2, false, ['Not open to other members now', '2 members now'], []],
+        ];
+    }
+
+    /**
+     * @param list<string> $shown
+     * @param list<string> $notShown
+     */
+    #[DataProvider('settings')]
+    public function testAMembersDisputeShowsHowOpenTheProfileIs(mixed $level, int $blocks, bool $fails, array $shown, array $notShown): void
+    {
+        require_once CoreSibling::require('src/Feed/PostVisibilityLevel.php');
+        \PeepSoUser::$level           = $level;
+        PeepSoBlockRepository::$blocks = $blocks;
+        PeepSoBlockRepository::$fails  = $fails;
+        $this->service->downvote       = self::downvote();
+
+        foreach (['reviewing', 'awaiting_staff'] as $status) {
+            $page = $this->page($status, MemberSelfPageService::selfPageId(self::REPORTER));
+            foreach ($shown as $text) {
+                self::assertStringContainsString($text, $page, $status);
+            }
+            foreach ($notShown as $text) {
+                self::assertStringNotContainsString($text, $page, $status);
+            }
+        }
+        self::assertSame([self::REPORTER, self::REPORTER], \PeepSoUser::$asked, 'the member whose review it is');
+        self::assertSame([self::REPORTER, self::REPORTER], PeepSoBlockRepository::$asked);
+    }
+
+    /** A page's dispute, someone in the case, a case not checked for that, and a decided one: not even read. */
+    public function testNobodyElseSeesTheMembersSettings(): void
+    {
+        \PeepSoUser::$level           = '40';
+        PeepSoBlockRepository::$blocks = 3;
+        $this->service->downvote       = self::downvote();
+        $member                        = MemberSelfPageService::selfPageId(self::REPORTER);
+
+        $pages = [$this->page('reviewing'), $this->page('awaiting_staff')];
+
+        $GLOBALS['bcc_test_staff_id'] = self::REPORTER;
+        $pages[] = $this->page('reviewing', $member);
+        $pages[] = $this->page('awaiting_staff', $member);
+
+        $GLOBALS['bcc_test_staff_id'] = self::STAFF;
+        $this->linked->failConfirmed  = true;
+        $pages[] = $this->page('reviewing', $member);
+        $pages[] = $unchecked = $this->page('awaiting_staff', $member);
+        self::assertStringNotContainsString('Your decision', $unchecked);
+        $this->linked->failConfirmed  = false;
+
+        $this->service->stored        = new DisputeDecisionDTO(
+            3, self::DISPUTE, 2, '2026-12-10 10:00:00', 'accepted', 'passed', 12, false, null, 'removed', ''
+        );
+        $pages[] = $this->page('accepted', $member);
+        $pages[] = $this->page('awaiting_staff', $member);
+
+        foreach ($pages as $page) {
+            self::assertNotSame('', $page);
+            self::assertStringNotContainsString('Settings of the member', $page);
+        }
+        self::assertSame([], \PeepSoUser::$asked);
+        self::assertSame([], PeepSoBlockRepository::$asked);
+    }
+
+    private function page(string $status, int $pageId = 77): string
+    {
+        $this->service->dispute = new DisputeCoreDTO(self::DISPUTE, $status, 101, $pageId, 31, self::REPORTER);
         ob_start();
         try {
             DisputeDecisionPanel::render(new DisputeDetailDTO(
-                self::DISPUTE, 101, 77, 31, self::REPORTER, 'reason', null, $status, '2026-12-01 00:00:00', null, 'Page', 'Reporter', 'Voter'
+                self::DISPUTE, 101, $pageId, 31, self::REPORTER, 'reason', null, $status, '2026-12-01 00:00:00', null, 'Page', 'Reporter', 'Voter'
             ));
         } finally {
             $html = (string) ob_get_clean();
