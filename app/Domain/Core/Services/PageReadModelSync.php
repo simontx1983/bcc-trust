@@ -184,6 +184,7 @@ final class PageReadModelSync
     public static function onDailySync(): void
     {
         if (!\BCC\Core\DB\AdvisoryLock::acquire('bcc_cron_read_model_sync', 0)) {
+            CronHealthSnapshot::withhold((string) current_action());
             return;
         }
         try {
@@ -241,6 +242,7 @@ final class PageReadModelSync
         $lockKey = 'bcc_rm_deferred_sync';
         if (!\BCC\Core\DB\AdvisoryLock::acquire($lockKey, 0)) {
             // Another worker is already processing this tick. Skip.
+            CronHealthSnapshot::withhold((string) current_action());
             return;
         }
 

@@ -777,9 +777,14 @@ add_action('bcc_trust_daily_contribution_recovery', function () {
 // sweep or by any event: its page's operator chooses to create it through
 // POST /pages/{id}/delegator-group and sets the minimum delegation there.
 add_action('bcc_gated_group_provision', function () {
+    $run    = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     $result = \BCC\Trust\Onchain\OnchainPlugin::instance()
         ->gatedGroupProvisioningService()
         ->processRequested();
+
+    if (!$result['available']) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_gated_group_provision', $run); // logged there
+    }
 
     // ⚠ `contended` is in this condition deliberately. Without it a sweep
     // that was locked out of EVERY queued row logs nothing at all — the one
@@ -976,9 +981,9 @@ add_filter('bcc_degradation_p1_subsystems', [\BCC\Trust\Core\Repositories\Reputa
 
 // V2 Phase 1b: dedupe-sweep cron handler. Bounded operationally —
 // see HeliusSeenSignaturesRepository for the cap + alarm rules.
+// The sweep stores the table's size itself, and only when it could be counted.
 add_action('bcc_helius_dedupe_sweep', static function (): void {
-    $stats = \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
-    update_option('bcc_helius_dedupe_size', (int) $stats['remaining'], false);
+    \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
 });
 
 // V2 Phase 1b: Helius subscription reconcile. resyncFromWalletLinks
@@ -1222,11 +1227,18 @@ add_action('bcc_trust_divergence_state_sweep', static function (): void {
 // DegradationMetric, never aborts the sweep). Keyset-paged and run under an
 // advisory lock (F-93) — see AttestationScoreSynthesis::runDecaySweep().
 add_action('bcc_trust_daily_attestation_decay', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         $summary = \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis()->runDecaySweep();
+        if ($summary['status'] === 'locked') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::withhold($run);
+        } elseif ($summary['status'] === 'read_failed') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
+        }
 
         \BCC\Core\Log\Logger::info('[bcc-trust] Attestation decay sweep complete', $summary);
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
         \BCC\Core\Log\Logger::warning('[bcc-trust] Attestation decay sweep callback failed', [
             'error' => $e->getMessage(),
         ]);
@@ -1338,18 +1350,25 @@ add_action('bcc_validator_relationship_changed', static function (string $action
     }
 }, 20, 3);
 add_action(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
-        \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        $result = \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        if ($result['status'] === 'incomplete') { // logged there; a broken chain is a check that worked
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
+        }
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] relationship log health check failed', ['error' => $e->getMessage()]);
     }
 });
 
 // Validator staff step-ups: purge rows that expired more than a day ago.
 add_action('bcc_validator_step_up_purge', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         \BCC\Trust\Onchain\Services\ValidatorStepUpService::purgeExpired();
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_validator_step_up_purge', $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] step-up purge failed', ['error' => $e->getMessage()]);
     }
 });

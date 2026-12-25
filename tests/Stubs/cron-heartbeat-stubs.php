@@ -1,7 +1,8 @@
 <?php
 /**
- * A small hook runner, options, and the rank services behind Plugin, for
- * CronHeartbeatTest. Load only in a separate process.
+ * A small hook runner, options, and the services behind Plugin, for
+ * CronHeartbeatTest and CronHeartbeatOtherJobsTest. Load only in a separate
+ * process.
  */
 
 declare(strict_types=1);
@@ -117,6 +118,17 @@ namespace BCC\Core\Log {
         {
             \HeartbeatWorld::$logs[] = $message;
         }
+
+        /** @param array<string, mixed> $context */
+        public static function warning(string $message, array $context = []): void
+        {
+            \HeartbeatWorld::$logs[] = $message;
+        }
+
+        /** @param array<string, mixed> $context */
+        public static function info(string $message, array $context = []): void
+        {
+        }
     }
 }
 
@@ -131,7 +143,7 @@ namespace BCC\Core\Observability {
 }
 
 namespace BCC\Trust\Core {
-    /** Every rank service is this one object: the job's own method ends as scripted. */
+    /** Every service is this one object: the job's own method ends as scripted. */
     final class Plugin
     {
         public static function instance(): self
@@ -144,9 +156,17 @@ namespace BCC\Trust\Core {
         {
             return match ($name) {
                 'apprenticeReadinessService', 'rankPromotionEngine', 'pollService',
-                'stewardshipSweepService', 'tierSnapshotService' => $this,
+                'stewardshipSweepService', 'tierSnapshotService',
+                'attestationScoreSynthesis', 'pageReadModelRepository',
+                'readModelHealthRepository' => $this,
+                'getDriftedPageIds' => [],
                 'runConfirmationSweep', 'runDailyEvaluate', 'closeDuePolls',
-                'run', 'runDailySnapshot' => \HeartbeatWorld::finish(),
+                'run', 'runDailySnapshot',
+                'runDecaySweep', 'syncAll' => \HeartbeatWorld::finish(),
+                'notificationRepository' => new \BCC\Trust\Core\Repositories\NotificationRepository(),
+                'digestService' => new \BCC\Trust\Core\Services\DigestService(
+                    new \BCC\Trust\Core\Repositories\NotificationRepository()
+                ),
             };
         }
     }
