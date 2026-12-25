@@ -27,11 +27,13 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
     private const MORE    = '[bcc-trust] audit log: the daily limit for expired rows is used up; the next run goes on';
 
     private AuditLogRepository $repo;
+    private string $sessionZone = '';
 
     protected function setUp(): void
     {
         $this->repo = new AuditLogRepository();
         Logger::reset();
+        $this->sessionZone = (string) $GLOBALS['wpdb']->get_var('SELECT @@session.time_zone');
         foreach (self::bothTables() as [$table]) {
             $foreign = (int) $GLOBALS['wpdb']->get_var(
                 'SELECT COUNT(*) FROM `' . $table . "`
@@ -45,6 +47,7 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
     {
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->clearFaultInjection();
+        $wpdb->query($wpdb->prepare('SET time_zone = %s', $this->sessionZone));
         foreach (self::bothTables() as [$table]) {
             $wpdb->query('DELETE FROM `' . $table . "` WHERE action LIKE 'itest\\_%'");
         }
@@ -56,9 +59,24 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
         return ['archive' => [TableRegistry::activityArchive()], 'live table' => [TableRegistry::activity()]];
     }
 
-    #[DataProvider('bothTables')]
-    public function testOnlyRowsPastTwelveMonthsGo(string $table): void
+    /** @return array<string, array{string, string}> */
+    public static function tablesAndSessionZones(): array
     {
+        $cases = [];
+        foreach (self::bothTables() as $name => [$table]) {
+            foreach (['+00:00', '+10:00', '-10:00'] as $zone) {
+                $cases["{$name}, database at {$zone}"] = [$table, $zone];
+            }
+        }
+
+        return $cases;
+    }
+
+    /** The rows are dated in UTC, so the zone of the database session must not decide. */
+    #[DataProvider('tablesAndSessionZones')]
+    public function testOnlyRowsPastTwelveMonthsGo(string $table, string $zone): void
+    {
+        $GLOBALS['wpdb']->query("SET time_zone = '{$zone}'");
         $old  = $this->row($table, 'INTERVAL 13 MONTH');
         $just = $this->row($table, 'INTERVAL 12 MONTH', 'INTERVAL 1 HOUR');
         $near = $this->row($table, 'INTERVAL 12 MONTH', 'INTERVAL -1 HOUR');
@@ -124,7 +142,7 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
     {
         $plan = $GLOBALS['wpdb']->get_row(
             'EXPLAIN DELETE FROM `' . $table . '`
-              WHERE created_at < DATE_SUB(NOW(), INTERVAL 12 MONTH) ORDER BY created_at ASC LIMIT 5000'
+              WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 12 MONTH) ORDER BY created_at ASC LIMIT 5000'
         );
 
         self::assertContains($plan->key ?? null, ['idx_created', 'idx_archive_created']);
@@ -158,11 +176,11 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
 
     // ---------------------------------------------------------------
 
-    /** Insert one row that is $age old, plus $extra; returns its id. */
+    /** Insert one row that is $age old, plus $extra, dated in UTC as AuditLogger does; returns its id. */
     private function row(string $table, string $age, ?string $extra = null, ?int $id = null): int
     {
         $wpdb = $GLOBALS['wpdb'];
-        $date = "DATE_SUB(NOW(), {$age})";
+        $date = "DATE_SUB(UTC_TIMESTAMP(), {$age})";
         if ($extra !== null) {
             $date = "DATE_SUB({$date}, {$extra})";
         }

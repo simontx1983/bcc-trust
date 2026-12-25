@@ -115,8 +115,9 @@ class AuditLogRepository {
      * (idx_archive_created / idx_created). When that is not enough, a warning
      * says so and the next daily run goes on.
      *
-     * created_at is written by the column's CURRENT_TIMESTAMP default, so the
-     * limit uses MySQL NOW(), like archiveBatch().
+     * AuditLogger writes created_at in UTC, so the limit uses UTC_TIMESTAMP().
+     * NOW() is the database session's zone: ahead of UTC, a row would go some
+     * hours before its 12 months are over.
      *
      * @return int|null Rows deleted, or null when a delete failed. A failure is
      *                  logged as an error and never reads as "nothing to do";
@@ -135,7 +136,7 @@ class AuditLogRepository {
             for ( $batch = 1; $batch <= $maxBatches; $batch++ ) {
                 $affected = $wpdb->query( $wpdb->prepare(
                     "DELETE FROM {$table}
-                      WHERE created_at < DATE_SUB(NOW(), INTERVAL %d MONTH)
+                      WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL %d MONTH)
                       ORDER BY created_at ASC
                       LIMIT %d",
                     BCC_TRUST_CLEANUP_ACTIVITY_MONTHS,
