@@ -524,7 +524,7 @@ final class AttestationService
             );
         }
         self::assertTargetAttestable($attestorUserId, $targetKind, $targetId);
-        self::assertNotSelfTarget($targetOwnerId, $attestorUserId);
+        self::assertNotSelfTarget($targetKind, $targetId, $attestorUserId);
 
         $this->assertAttestorInGoodStanding($attestorUserId, $kind);
 
@@ -920,7 +920,7 @@ final class AttestationService
             );
         }
         self::assertTargetAttestable($attestorUserId, $targetKind, $targetId);
-        self::assertNotSelfTarget($targetOwnerId, $attestorUserId);
+        self::assertNotSelfTarget($targetKind, $targetId, $attestorUserId);
         $this->assertAttestorInGoodStanding($attestorUserId, $kind);
         $this->assertFraudClear($attestorUserId);
 
@@ -1986,16 +1986,27 @@ final class AttestationService
     }
 
     /**
-     * Structural — §N7 self-target rule. The FE already hides the button
-     * (allowed=false, unlock_hint=null), so reaching here means a
-     * hand-crafted request, or a reaffirm of a vouch on a page the attestor
-     * has since come to own. 422 with a flat code.
+     * Nobody attests themselves or their own page. The website hides the
+     * buttons, so this meets a hand-made request, or a reaffirm by somebody who
+     * has come to own the page since. The page's owners are read
+     * (PageOwnerResolver::isOwnPage()); one that can't be read is a retryable
+     * 503, never an admit.
      *
      * @throws AttestationException
      */
-    private static function assertNotSelfTarget(int $targetOwnerId, int $attestorUserId): void
+    private static function assertNotSelfTarget(string $targetKind, int $targetId, int $attestorUserId): void
     {
-        if ($targetOwnerId === $attestorUserId) {
+        $own = $targetKind === 'user_profile'
+            ? $targetId === $attestorUserId
+            : \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwnPage($targetId, $attestorUserId);
+        if ($own === null) {
+            throw new AttestationException(
+                AttestationException::CODE_UNAVAILABLE,
+                MemberTargetAccess::UNAVAILABLE_MESSAGE,
+                503
+            );
+        }
+        if ($own) {
             throw new AttestationException(
                 AttestationException::CODE_SELF,
                 'You cannot attest on yourself.',

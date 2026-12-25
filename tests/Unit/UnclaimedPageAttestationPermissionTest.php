@@ -52,6 +52,9 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         parent::setUp();
         require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
+        if (!function_exists('get_post')) {
+            eval('function get_post(int $id): mixed { return null; }'); // the page's author is not the viewer
+        }
     }
 
     private function service(): CardViewService
@@ -81,11 +84,14 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         return $card;
     }
 
-    /** @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}> */
-    private function perms(int $viewerId, int $ownerId): array
+    /**
+     * @param list<int>|null $owners by the page's records; null = $ownerId alone
+     * @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>
+     */
+    private function perms(int $viewerId, int $ownerId, ?array $owners = null, bool $read = true): array
     {
         $resolver = Plugin::instance()->pageOwnerResolver();
-        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, [self::PAGE => $ownerId > 0 ? [$ownerId] : []]);
+        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, $read ? [self::PAGE => $owners ?? ($ownerId > 0 ? [$ownerId] : [])] : []);
 
         $m = new ReflectionMethod(CardViewService::class, 'resolvePagePermissions');
         $canMessage = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
@@ -166,6 +172,46 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         }
         self::assertSame('not_page_owner', $p['can_open_dispute']['reason_code']);
         self::assertTrue($this->perms(self::OWNER, self::OWNER)['can_open_dispute']['allowed']);
+    }
+
+    public function testWhenTheOwnersCannotBeReadItIsTryAgain(): void
+    {
+        $GLOBALS['wpdb'] = new class {
+            public string $prefix     = 'wp_';
+            public string $last_error = 'test';
+
+            public function prepare(string $sql, mixed ...$args): string
+            {
+                return $sql;
+            }
+
+            public function query(string $sql): bool
+            {
+                return false;
+            }
+        };
+        if (!defined('HOUR_IN_SECONDS')) {
+            define('HOUR_IN_SECONDS', 3600);
+        }
+        if (!function_exists('wp_cache_get')) {
+            eval('function wp_cache_get(string $key, string $group = ""): bool { return false; }');
+        }
+        $p = $this->perms(self::VIEWER, self::OWNER, [], false);
+
+        foreach (['can_vouch', 'can_stand_behind'] as $key) {
+            self::assertSame(['allowed' => false, 'unlock_hint' => 'We could not complete this right now. Please try again.', 'reason_code' => null], $p[$key], $key);
+        }
+        self::assertSame('unavailable', $p['can_open_dispute']['reason_code']);
+    }
+
+    /** An owner by the page's owner records, who is not its author. */
+    public function testAnOwnerIsNotOfferedToVouchForTheirOwnPage(): void
+    {
+        $p = $this->perms(self::VIEWER, self::OWNER, [self::OWNER, self::VIEWER]);
+
+        foreach (['can_vouch', 'can_stand_behind', 'can_report'] as $key) {
+            self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => null], $p[$key], $key);
+        }
     }
 
     public function testAClaimedPageStillInvitesAnAnonViewerToSignIn(): void

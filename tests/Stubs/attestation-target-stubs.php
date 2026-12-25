@@ -44,6 +44,8 @@ namespace {
         public static int $fraudScore = 0;
         /** @var array<int, list<int>> SECRET page id => the viewers bcc-core's rule lets in */
         public static array $secretPages = [];
+        /** @var array<int, list<int>|null> page id => members with an owner record (null = unreadable) */
+        public static array $owners = [];
         /** Is the current viewer a site admin (ProfileAccess's shared exemption)? */
         public static bool $admin = false;
 
@@ -61,6 +63,7 @@ namespace {
             self::$tierUnreadable = false;
             self::$fraudScore   = 0;
             self::$secretPages  = [];
+            self::$owners       = [];
             self::$admin        = false;
 
             // The one $wpdb read a reaffirm makes before its lock:
@@ -237,6 +240,19 @@ namespace BCC\Trust\Core {
             public static function instance(): self
             {
                 return self::$instance ??= new self();
+            }
+
+            /** PageOwnerResolver::isOwnPage(): every owner, or the author. */
+            public function pageOwnerResolver(): object
+            {
+                return new class {
+                    public function isOwnPage(int $pageId, int $userId): ?bool
+                    {
+                        $owners = array_key_exists($pageId, \AttestTargetWorld::$owners) ? \AttestTargetWorld::$owners[$pageId] : [];
+
+                        return \AttestTargetWorld::$posts[$pageId]['author'] === $userId ? true : ($owners === null ? null : in_array($userId, $owners, true));
+                    }
+                };
             }
 
             /** Every attestor is an Apprentice or higher, unless listed in $newMembers. */

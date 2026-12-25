@@ -2581,10 +2581,20 @@ final class CardViewService
         // (returns "Sign in to <verb>." aspirational copy across all
         // three actions, visible path per §N7) and authed branches
         // (tier-gated + self-target-prevented).
+        //
+        // Nobody vouches for or backs their own page, whichever record says
+        // it is theirs: the write refuses the same (assertNotSelfTarget()).
+        $ownPage          = $viewerId > 0 ? \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwnPage($targetId, $viewerId) : false;
         $attestationPerms = $this->attestationService->getViewerActionPermissions(
             $viewerId,
-            $pageOwnerUserId
+            $ownPage === true ? $viewerId : $pageOwnerUserId
         );
+        if ($ownPage === null) {
+            $attestationPerms['can_vouch'] = $attestationPerms['can_stand_behind'] = [
+                'allowed'     => false,
+                'unlock_hint' => MemberTargetAccess::UNAVAILABLE_MESSAGE,
+            ];
+        }
         $attestationFields = [
             'can_vouch'        => self::attestationPermToCardPerm($attestationPerms['can_vouch']),
             'can_stand_behind' => self::attestationPermToCardPerm($attestationPerms['can_stand_behind']),

@@ -291,6 +291,31 @@ final class AttestationTargetValidationTest extends TestCase
         self::assertSame(AttestationException::CODE_SELF, self::outcome('user_profile', self::ATTESTOR)[0]);
     }
 
+    /** The page's author, and every member with an owner record. */
+    public function testNobodyVouchesForAPageTheyOwn(): void
+    {
+        $self = [AttestationException::CODE_SELF, 422, 'You cannot attest on yourself.'];
+        \AttestTargetWorld::$owners[self::VALIDATOR_PAGE] = [self::OWNER, self::ATTESTOR];
+        \AttestTargetWorld::$posts[self::PROJECT_PAGE]['author'] = self::ATTESTOR;
+        $before = \AttestTargetWorld::$lockAttempts;
+
+        foreach (['validator_card' => self::VALIDATOR_PAGE, 'project_card' => self::PROJECT_PAGE] as $kind => $page) {
+            self::assertSame($self, self::outcome($kind, $page));
+            self::assertSame($self, self::reaffirmOutcome($kind, $page));
+        }
+        self::assertSame($before, \AttestTargetWorld::$lockAttempts);
+        self::passedTheTargetGate('project_card', self::LEGACY_PAGE);
+    }
+
+    public function testAnOwnerThatCannotBeReadIsARetryable503(): void
+    {
+        \AttestTargetWorld::$owners[self::VALIDATOR_PAGE] = null;
+
+        foreach ([self::outcome('validator_card', self::VALIDATOR_PAGE), self::reaffirmOutcome('validator_card', self::VALIDATOR_PAGE)] as [$code, $status]) {
+            self::assertSame([AttestationException::CODE_UNAVAILABLE, 503], [$code, $status]);
+        }
+    }
+
     public function testTheNotFoundShapeIsTheExisting404(): void
     {
         self::assertSame([AttestationException::CODE_NOT_FOUND, 404, 'Target not found.'], self::notFound());
