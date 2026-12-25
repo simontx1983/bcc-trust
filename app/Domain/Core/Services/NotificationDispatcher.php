@@ -2333,6 +2333,30 @@ final class NotificationDispatcher
             : str_replace(' "%s"', '', $template);
     }
 
+    /**
+     * Something was reported: one bell for each of these administrators. Who
+     * they are, and whether a bell is owed, is ContentReportBellService's.
+     *
+     * Self-notifications, so no other administrator's block or picture is in
+     * the way. One bell that fails doesn't cost the next.
+     *
+     * @param list<int> $adminIds
+     */
+    public function onContentReportFiled(string $message, int $externalId, int $actId, array $adminIds): void
+    {
+        foreach ($adminIds as $adminId) {
+            try {
+                $this->dispatch($adminId, $adminId, $message, NotificationType::CONTENT_REPORT_FILED, $externalId, $actId);
+            } catch (\Throwable $e) {
+                Logger::warning('[NotificationDispatcher] report bell failed', [
+                    'admin_id'    => $adminId,
+                    'external_id' => $externalId,
+                    'error'       => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
     /** The approved F-73 author notice — exact text (product sign-off 2026-11-10). */
     public const CONTENT_AUTO_HIDDEN_MESSAGE =
         'One of your posts was hidden automatically after several members reported it. '

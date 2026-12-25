@@ -225,6 +225,15 @@ final class NotificationType
     public const REVIEW_REPLY                       = 'bcc_review_reply';
 
     /**
+     * Something was reported. Recipient = each administrator who may open
+     * the reports queue. Self-notification, bell only; names no member, no
+     * place and no reason. external_id = the reported thing: a post's or
+     * comment's act id (also in act_id), or an announcement's post id (act_id
+     * 0). {@see \BCC\Trust\Core\Services\ContentReportBellService}
+     */
+    public const CONTENT_REPORT_FILED               = 'bcc_content_report_filed';
+
+    /**
      * Types that are delivered in-app ONLY: NotificationRepository's
      * weekly email digest excludes them. Push is opt-in per dispatch
      * (pushDispatcher->enqueue), and none of these dispatch one.
@@ -248,6 +257,7 @@ final class NotificationType
         self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
         self::REVIEW_REPLY,
+        self::CONTENT_REPORT_FILED,
     ];
 
     /**
@@ -300,6 +310,7 @@ final class NotificationType
         self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
         self::REVIEW_REPLY,
+        self::CONTENT_REPORT_FILED,
     ];
 
     public static function isValid(string $type): bool

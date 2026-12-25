@@ -44,6 +44,7 @@
  *                       since gone. GROUP_JOIN_APPROVED, GROUP_INVITED +
  *                       COMMUNITY_OWNER_APPOINTED
  *                       → `/communities/<slug>`, same fallback.
+ *   - CONTENT_REPORT_FILED → `/admin/moderation` (the reports queue)
  *
  * Rows whose type is unrecognized (e.g. a future migration or a
  * corrupt row) are filtered out rather than surfaced as "Unknown" —
@@ -526,6 +527,8 @@ final class NotificationViewService
             // own validator pages; external_id is the page but the list, not
             // the page, is where the invitation shows.
             NotificationType::VALIDATOR_TEAM_INVITED => '/me/validator-pages',
+            // Administrators only; the queue, not the reported thing itself.
+            NotificationType::CONTENT_REPORT_FILED => '/admin/moderation',
             default                       => '/',
         };
     }

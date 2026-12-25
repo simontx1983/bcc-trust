@@ -423,6 +423,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Services\\CommentService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/CommentService.php',
         'BCC\\Trust\\Core\\Services\\CommunityCustodyService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/CommunityCustodyService.php',
         'BCC\\Trust\\Core\\Services\\CommunityOwnerAppointmentService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/CommunityOwnerAppointmentService.php',
+        'BCC\\Trust\\Core\\Services\\ContentReportBellService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/ContentReportBellService.php',
         'BCC\\Trust\\Core\\Services\\ContentReportService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/ContentReportService.php',
         'BCC\\Trust\\Core\\Services\\ContestedStateExplainer' => __DIR__ . '/../..' . '/app/Domain/Core/Services/ContestedStateExplainer.php',
         'BCC\\Trust\\Core\\Services\\ContributionRecoveryEvaluator' => __DIR__ . '/../..' . '/app/Domain/Core/Services/ContributionRecoveryEvaluator.php',

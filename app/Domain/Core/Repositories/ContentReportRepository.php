@@ -126,6 +126,31 @@ final class ContentReportRepository
     }
 
     /**
+     * How many reports a member filed in the last 24 hours, whatever became
+     * of them. Null when the read did not run, never a "0".
+     */
+    public function countFiledInLastDayOrUnknown(int $reporterUserId): ?int
+    {
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        // created_at is written in site time, so it is compared in site time.
+        $sql = (string) $wpdb->prepare(
+            "SELECT COUNT(*) FROM {$table}
+              WHERE reporter_user_id = %d
+                AND created_at > DATE_SUB(%s, INTERVAL 24 HOUR)",
+            $reporterUserId,
+            current_time('mysql')
+        );
+
+        try {
+            return (int) self::runReadVar($sql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+    }
+
+    /**
      * Single-row read by id — used by the admin resolve endpoint.
      *
      * @return object{
