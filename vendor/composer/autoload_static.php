@@ -781,6 +781,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Services\\RelationshipLogVerifier' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/RelationshipLogVerifier.php',
         'BCC\\Trust\\Onchain\\Services\\RelationshipLogWriter' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/RelationshipLogWriter.php',
         'BCC\\Trust\\Onchain\\Services\\RelationshipRefusal' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/RelationshipRefusal.php',
+        'BCC\\Trust\\Onchain\\Services\\ReviewedCollectionService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/ReviewedCollectionService.php',
         'BCC\\Trust\\Onchain\\Services\\SignalFetcher' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/SignalFetcher.php',
         'BCC\\Trust\\Onchain\\Services\\SignalRefreshService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/SignalRefreshService.php',
         'BCC\\Trust\\Onchain\\Services\\SignalScorer' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/SignalScorer.php',

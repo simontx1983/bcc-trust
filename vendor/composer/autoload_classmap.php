@@ -625,6 +625,7 @@ return array(
     'BCC\\Trust\\Onchain\\Services\\RelationshipLogVerifier' => $baseDir . '/app/Domain/Onchain/Services/RelationshipLogVerifier.php',
     'BCC\\Trust\\Onchain\\Services\\RelationshipLogWriter' => $baseDir . '/app/Domain/Onchain/Services/RelationshipLogWriter.php',
     'BCC\\Trust\\Onchain\\Services\\RelationshipRefusal' => $baseDir . '/app/Domain/Onchain/Services/RelationshipRefusal.php',
+    'BCC\\Trust\\Onchain\\Services\\ReviewedCollectionService' => $baseDir . '/app/Domain/Onchain/Services/ReviewedCollectionService.php',
     'BCC\\Trust\\Onchain\\Services\\SignalFetcher' => $baseDir . '/app/Domain/Onchain/Services/SignalFetcher.php',
     'BCC\\Trust\\Onchain\\Services\\SignalRefreshService' => $baseDir . '/app/Domain/Onchain/Services/SignalRefreshService.php',
     'BCC\\Trust\\Onchain\\Services\\SignalScorer' => $baseDir . '/app/Domain/Onchain/Services/SignalScorer.php',
