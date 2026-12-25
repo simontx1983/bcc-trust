@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-import-type ReviewedCollection from \BCC\Trust\Onchain\Services\ReviewedCollectionService
  * @phpstan-type ListLine array{
  *     chain: int, chain_name: string, family: string, contract: string, state: string,
- *     seen: ReviewedCollection|null, typed: string, same: bool, picked: bool
+ *     seen: ReviewedCollection|null, typed: string, same: bool, picked: bool, left: bool
  * }
  */
 final class CollectionListRun
@@ -73,16 +73,20 @@ final class CollectionListRun
     public const CREATING      = 'creating';
     public const CREATED       = 'created';
     public const CREATE_FAILED = 'create_failed';
+    public const PENDING       = 'pending';
 
     /** Lines a person may send again. */
     public const RETRY_LOOKUP = [
         self::NO_ANSWER, self::NO_ANSWER_CHAIN, self::NOT_CHECKED, self::SAVE_FAILED, self::CHANGED,
     ];
 
+    /** The same, once the line was ticked. */
+    public const RETRY_CREATE = [self::CREATE_FAILED, self::PENDING];
+
     /** Lines that still ask for a decision or for work. */
     private const OPEN = [
         self::WAITING, self::ASKING, self::READY, self::NEEDS_NAME,
-        self::CHOSEN, self::CREATING, self::CREATE_FAILED,
+        self::CHOSEN, self::CREATING, self::CREATE_FAILED, self::PENDING,
     ];
 
     /** How much of a line that could not be read is shown back. */
@@ -152,6 +156,7 @@ final class CollectionListRun
                 'typed'      => '',
                 'same'       => false,
                 'picked'     => false,
+                'left'       => false,
             ];
 
             if ($chain === null) {
@@ -384,6 +389,14 @@ final class CollectionListRun
         }
 
         return false;
+    }
+
+    /** Is this line ticked when the page is drawn? Never again once a person left it out. */
+    public function startsTicked(int $index): bool
+    {
+        $line = $this->lines[$index];
+
+        return $line['state'] === self::READY && !$line['left'] && !$this->hasTwinName($index);
     }
 
     /**

@@ -418,11 +418,33 @@ final class NftCollectionListFlowTest extends TestCase
 
     public function testAChainThatIsClosedIsNotKnockedOnTwice(): void
     {
-        \NftListSpy::$answers[self::evm(1)] = ['ok' => false, 'reason' => 'could_not_validate', 'evidence' => ['breaker_open']];
+        \NftListSpy::$resting = [self::ETH];
+        self::known(self::evm(3), 43, 'On Base', self::BASE);
+        $this->paste('Ethereum ' . self::evm(1) . "\nEthereum " . self::evm(2) . "\nBase " . self::evm(3));
+        $this->finish();
+        self::assertSame(['no_answer', 'not_checked', 'ready'], $this->states());
+        self::assertCount(2, $this->calls('add'));
+    }
+
+    public function testAMissingKeyStopsTheChainAtOnce(): void
+    {
+        \NftListSpy::$answers[self::evm(1)] = ['ok' => false, 'reason' => 'could_not_validate', 'evidence' => ['credentials_missing']];
         $this->paste('Ethereum ' . self::evm(1) . "\nEthereum " . self::evm(2));
         $this->finish();
         self::assertSame(['no_answer', 'not_checked'], $this->states());
         self::assertCount(1, $this->calls('add'));
+    }
+
+    public function testALostRequestThatStopsItsChainAlsoHoldsBackTheNextLine(): void
+    {
+        $this->paste('Cosmos Hub ' . self::COSMOS_ADDRESS . "\nCosmos Hub " . self::OTHER_COSMOS_ADDRESS);
+        \NftListSpy::$meta[7]['_bcc_nftd_list']['lines'][0]['state'] = 'asking';
+        self::assertSame('idle', $this->step(1));
+        self::assertSame(['no_answer', 'not_checked'], $this->states());
+        self::assertSame([], $this->calls('add'));
+
+        $this->step(1);
+        self::assertCount(1, $this->calls('add'), 'a person may still send it');
     }
 
     // ── Pages that never came back ──────────────────────────────────────
@@ -505,6 +527,57 @@ final class NftCollectionListFlowTest extends TestCase
         // Sent again: nothing more happens.
         $this->step(0);
         self::assertCount(3, \NftListSpy::$calls);
+    }
+
+    public function testALineLeftOutNeverComesBackTicked(): void
+    {
+        self::known(self::evm(1), 41, 'One');
+        self::known(self::evm(2), 42, 'Two');
+        self::known(self::evm(3), 43, null);
+        $this->paste(implode("\n", array_map(static fn (int $n): string => 'Ethereum ' . self::evm($n), range(1, 3))));
+        $this->finish();
+        self::assertSame(2, substr_count($this->html(), 'checked>'));
+
+        $this->confirm([0]);
+        $this->finish();
+        self::assertSame(['created', 'ready', 'needs_name'], $this->states());
+        $html = $this->html();
+        self::assertSame(2, substr_count($html, 'type="checkbox"'), 'both can still be chosen');
+        self::assertStringNotContainsString('checked>', $html);
+        self::assertStringContainsString('Create 0 communities', $html);
+
+        self::assertSame('next', $this->confirm([1]));
+        $this->finish();
+        self::assertSame(['created', 'created', 'needs_name'], $this->states());
+    }
+
+    public function testATickTakenBackIsRememberedEvenWhenNothingIsTicked(): void
+    {
+        $this->twoReady();
+        self::assertSame('none_ticked', $this->confirm([]));
+        self::assertStringNotContainsString('checked>', $this->html());
+    }
+
+    public function testALineIsMarkedBeforeItsCommunityIsCreated(): void
+    {
+        $this->twoReady();
+        $this->confirm([0]);
+        $this->step();
+        self::assertSame(['creating', 'ready'], array_column(\NftListSpy::$stateDuringCall, 'state'));
+    }
+
+    public function testACommunitySomebodyElseIsCreatingSaysSoAndCanBeTriedAgain(): void
+    {
+        $this->twoReady();
+        $this->confirm([0]);
+        \NftListSpy::$provision[41] = 'busy';
+        $this->finish();
+        self::assertSame(['pending', 'ready'], $this->states());
+        self::assertStringContainsString('Community creation is already running.', $this->html());
+
+        \NftListSpy::$provision[41] = 'exists';
+        $this->step(0);
+        self::assertSame(['exists', 'ready'], $this->states());
     }
 
     public function testNothingTickedIsSaid(): void

@@ -67,6 +67,7 @@ final class NftCollectionListPanel
         Run::CREATING        => ['warn', 'Couldn’t create the community. Try again.'],
         Run::CREATED         => ['ok', 'Community created'],
         Run::CREATE_FAILED   => ['warn', 'Couldn’t create the community. Try again.'],
+        Run::PENDING         => ['warn', 'Community creation is already running.'],
     ];
 
     /** @var array<string, array{0: string, 1: string}> */
@@ -159,7 +160,7 @@ final class NftCollectionListPanel
         $waitingPictures = false;
         $pictures = [];
         foreach ($lines as $index => $line) {
-            $ticked += $line['state'] === Run::READY && !$run->hasTwinName($index) ? 1 : 0;
+            $ticked += $run->startsTicked($index) ? 1 : 0;
             // While lines are being worked on the page reloads every few
             // seconds, so pictures wait until the table can be compared.
             $pictures[$index] = $idle ? self::picture($line['seen']['image'] ?? null) : null;
@@ -256,14 +257,14 @@ final class NftCollectionListPanel
             ? ExplorerLinkBuilder::addressUrl($chain->explorer_url, $line['contract'])
             : null;
         [$tone, $words] = self::RESULTS[$state] ?? ['', 'Not checked yet'];
-        $retry = $idle && in_array($state, [...Run::RETRY_LOOKUP, Run::ASKING, Run::CREATING, Run::CREATE_FAILED], true);
+        $retry = $idle && in_array($state, [...Run::RETRY_LOOKUP, ...Run::RETRY_CREATE, Run::ASKING, Run::CREATING], true);
         ?>
         <tr>
             <td class="bcc-nftd-list__tick"><?php if ($canTick): ?>
                 <input type="checkbox" form="bcc-nftd-confirm" name="lines[<?php echo (int) $index; ?>]"
                        value="<?php echo esc_attr($run->mark($index)); ?>"
                        aria-label="<?php echo esc_attr('Create a community for ' . $label); ?>"
-                       <?php echo $state === Run::READY && !$twin ? 'checked' : ''; ?>>
+                       <?php echo $run->startsTicked($index) ? 'checked' : ''; ?>>
             <?php endif; ?></td>
             <td data-label="Picture"<?php self::none($line['seen'] === null || !$idle); ?>><?php self::render_picture($picture, $line['seen'] !== null && $idle); ?></td>
             <td data-label="Name"<?php self::none($shown === '' && !$canTick); ?>><?php if ($canTick && $state === Run::NEEDS_NAME): ?>
@@ -360,7 +361,7 @@ final class NftCollectionListPanel
             '%d created'             => [Run::CREATED],
             '%d without a name'      => [Run::NEEDS_NAME],
             '%d already on the site' => [Run::EXISTS],
-            '%d to try again'        => [...Run::RETRY_LOOKUP, Run::ASKING, Run::CREATING, Run::CREATE_FAILED],
+            '%d to try again'        => [...Run::RETRY_LOOKUP, ...Run::RETRY_CREATE, Run::ASKING, Run::CREATING],
             '%d to go'               => [Run::WAITING, Run::CHOSEN],
         ] as $words => $states) {
             $count = array_sum(array_intersect_key($counts, array_flip($states)));

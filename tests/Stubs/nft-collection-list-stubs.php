@@ -79,6 +79,13 @@ namespace BCC\Trust\Onchain\Repositories {
     }
 }
 
+namespace BCC\Trust\Onchain\Support {
+    final class OnchainCircuitBreaker
+    {
+        public static function isResting(int $chainId): bool { return in_array($chainId, \NftListSpy::$resting, true); }
+    }
+}
+
 namespace BCC\Trust\Onchain\Services {
     final class ManualCollectionIntakeService
     {
@@ -124,6 +131,7 @@ namespace BCC\Trust\Onchain\Services {
         public function provisionOne(int $id): array
         {
             \NftListSpy::$calls[] = ['provision', $id];
+            \NftListSpy::$stateDuringCall = \NftListSpy::$meta[\BccAdminTestState::$userId]['_bcc_nftd_list']['lines'] ?? [];
             $status = \NftListSpy::$provision[$id] ?? 'created';
             if ($status instanceof \Throwable) {
                 throw $status;
@@ -179,6 +187,8 @@ namespace {
         public static array $locks = [];
         public static array $stateDuringCall = [];
         public static array $scripts = [];
+        /** @var list<int> chains whose breaker is open */
+        public static array $resting = [];
     }
 
     /** As WordPress: slashes removed on the way in, false for an unchanged value. */

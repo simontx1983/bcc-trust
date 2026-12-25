@@ -12,6 +12,7 @@ use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
 use BCC\Trust\Onchain\Services\NftDiscoveryControlPlaneSnapshot;
 use BCC\Trust\Onchain\Services\ReviewedCollectionService;
 use BCC\Trust\Onchain\Support\CollectionListRun;
+use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
 use BCC\Trust\Onchain\ValueObjects\ContractValidationVerdict;
 use BCC\Trust\Onchain\ValueObjects\ProvisioningState;
@@ -120,12 +121,16 @@ final class NftCollectionListIntake
                 return self::GONE;
             }
 
+            $before = $run->lines()[$index]['state'];
             $run->recover();
             $state = $run->lines()[$index]['state'];
 
-            if ($state === CollectionListRun::WAITING || in_array($state, CollectionListRun::RETRY_LOOKUP, true)) {
+            if ($before === CollectionListRun::WAITING && $state === CollectionListRun::NOT_CHECKED) {
+                // The line before it never came back, and that stopped its chain.
+                $saved = $run->save();
+            } elseif ($state === CollectionListRun::WAITING || in_array($state, CollectionListRun::RETRY_LOOKUP, true)) {
                 $saved = self::lookUp($run, $index, $userId);
-            } elseif ($state === CollectionListRun::CHOSEN || $state === CollectionListRun::CREATE_FAILED) {
+            } elseif ($state === CollectionListRun::CHOSEN || in_array($state, CollectionListRun::RETRY_CREATE, true)) {
                 $saved = self::create($run, $index, $userId);
             } else {
                 // Pressed twice, or already done in another tab.
@@ -154,7 +159,10 @@ final class NftCollectionListIntake
 
             $chosen = 0;
             foreach ($run->lines() as $index => $line) {
-                $changes = ['picked' => false];
+                $changes = [
+                    'picked' => false,
+                    'left'   => in_array($line['state'], [CollectionListRun::READY, CollectionListRun::NEEDS_NAME], true),
+                ];
 
                 if (isset($ticked[$index]) && $ticked[$index] === $run->mark($index)) {
                     $rawName = $names[$index] ?? null;
@@ -163,18 +171,18 @@ final class NftCollectionListIntake
                         : null;
 
                     if ($line['state'] === CollectionListRun::READY || $typed !== null) {
-                        $changes = ['picked' => true, 'state' => CollectionListRun::CHOSEN, 'typed' => $typed ?? ''];
+                        $changes = ['picked' => true, 'left' => false, 'state' => CollectionListRun::CHOSEN, 'typed' => $typed ?? ''];
                         $chosen++;
                     }
                 }
                 $run->update($index, $changes);
             }
 
-            if ($chosen === 0) {
-                return self::NONE_TICKED;
+            if (!$run->save()) {
+                return self::NOT_SAVED;
             }
 
-            return $run->save() ? self::after($run) : self::NOT_SAVED;
+            return $chosen === 0 ? self::NONE_TICKED : self::after($run);
         });
     }
 
@@ -306,13 +314,13 @@ final class NftCollectionListIntake
                     // this, so the node is fine and the chain is the question.
                     return CollectionListRun::NO_ANSWER_CHAIN;
                 }
+                // A resting chain was not asked at all, and a missing key
+                // won't appear between two lines.
                 $run->missed(
                     $line['chain'],
                     $line['family'],
-                    array_intersect($evidence, [
-                        ContractValidationVerdict::EV_BREAKER_OPEN,
-                        ContractValidationVerdict::EV_CREDENTIALS_MISSING,
-                    ]) !== []
+                    OnchainCircuitBreaker::isResting($line['chain'])
+                        || in_array(ContractValidationVerdict::EV_CREDENTIALS_MISSING, $evidence, true)
                 );
                 return CollectionListRun::NO_ANSWER;
 
@@ -370,6 +378,7 @@ final class NftCollectionListIntake
                 $state = match ($outcome) {
                     ReviewedCollectionService::CREATED       => CollectionListRun::CREATED,
                     ReviewedCollectionService::EXISTS        => CollectionListRun::EXISTS,
+                    ReviewedCollectionService::PENDING       => CollectionListRun::PENDING,
                     ReviewedCollectionService::EXPIRED       => CollectionListRun::CHANGED,
                     ReviewedCollectionService::NAME_REQUIRED => CollectionListRun::NEEDS_NAME,
                     default                                  => CollectionListRun::CREATE_FAILED,

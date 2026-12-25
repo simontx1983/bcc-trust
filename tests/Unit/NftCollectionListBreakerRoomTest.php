@@ -69,6 +69,21 @@ final class NftCollectionListBreakerRoomTest extends TestCase
         self::assertSame(OnchainCircuitBreaker::PHASE_CLOSED, OnchainCircuitBreaker::phase(self::CHAIN));
     }
 
+    /** What the list reads to stop at once: the chain rests, and nobody was asked. */
+    #[DataProvider('families')]
+    public function testAClosedChainRestsAndIsNotAsked(string $family, int $budget): void
+    {
+        \BccWire::$always = ['code' => 503, 'body' => ''];
+        while (\BccBreakerStore::counter(self::CHAIN) < OnchainCircuitBreaker::FAILURE_THRESHOLD) {
+            self::ask($family, $budget);
+        }
+        \BccWire::$urls = [];
+
+        self::assertSame('unavailable', self::ask($family, $budget)->state());
+        self::assertSame([], \BccWire::$urls);
+        self::assertTrue(OnchainCircuitBreaker::isResting(self::CHAIN));
+    }
+
     /** Every family a list can hold has its own number, and is counted above. */
     public function testEveryFamilyIsCounted(): void
     {

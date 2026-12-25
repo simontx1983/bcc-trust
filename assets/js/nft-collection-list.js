@@ -73,10 +73,41 @@
     }
 
     // ── Ticks and names ─────────────────────────────────────────────────
+    // Kept in this tab, because "Try again" on one line reloads the page. Each
+    // entry belongs to one line as it was shown (the box's value).
     const confirm = document.getElementById('bcc-nftd-confirm');
     if (confirm) {
+        const CHOICES = 'bccNftdListChoices';
         const button = confirm.querySelector('button');
         const boxes = Array.from(root.querySelectorAll('input[type="checkbox"][form="bcc-nftd-confirm"]'));
+        const list = confirm.elements.list.value;
+        let kept = {};
+        try {
+            const stored = JSON.parse(sessionStorage.getItem(CHOICES));
+            if (stored && stored.list === list) kept = stored.lines;
+        } catch (e) {
+            // Without storage the page starts with its own ticks.
+        }
+
+        const keep = function (box, changes) {
+            const key = box.name + box.value;
+            kept[key] = Object.assign({}, kept[key], changes);
+            try {
+                sessionStorage.setItem(CHOICES, JSON.stringify({ list: list, lines: kept }));
+            } catch (e) {
+                // As above.
+            }
+        };
+
+        boxes.forEach(function (box) {
+            const mine = kept[box.name + box.value];
+            const name = box.closest('tr').querySelector('input[type="text"]');
+            if (!mine) return;
+            if (name && mine.name) name.value = mine.name;
+            // A tick only returns to a line that still starts the way it did
+            // when the person ticked it: a new warning unticks it again.
+            if (mine.ticked === false || mine.from === box.defaultChecked) box.checked = mine.ticked;
+        });
 
         const count = function () {
             const n = boxes.filter(function (box) { return box.checked; }).length;
@@ -91,11 +122,19 @@
                 if (box.disabled) box.checked = false;
                 count();
             };
-            input.addEventListener('input', sync);
+            input.addEventListener('input', function () {
+                sync();
+                keep(box, { name: input.value, ticked: box.checked, from: box.defaultChecked });
+            });
             sync();
         });
 
-        boxes.forEach(function (box) { box.addEventListener('change', count); });
+        boxes.forEach(function (box) {
+            box.addEventListener('change', function () {
+                keep(box, { ticked: box.checked, from: box.defaultChecked });
+                count();
+            });
+        });
         count();
     }
 
