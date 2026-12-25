@@ -196,8 +196,8 @@ final class ProfilePostService
      * 404 for any other, so the answer never says that a post they may not
      * see exists.
      *
-     * Not gated on suspension: taking one's own words back is never what a
-     * suspension is for.
+     * No suspension check here: SuspendedWriteGate refuses a suspended
+     * member's request before it reaches any route.
      *
      * @return array{deleted: true}|Refusal
      */
