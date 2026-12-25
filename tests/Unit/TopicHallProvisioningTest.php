@@ -49,6 +49,16 @@ final class TopicHallProvisioningTest extends TestCase
         return (new HallProvisioningService())->provisionTopic($name, $slug, $label, $description);
     }
 
+    public function testANameAndADescriptionArriveAsTyped(): void
+    {
+        $this->boot();
+
+        $this->create(name: 'Bob\'s "C:\\new" Hall', description: 'Plain, "quoted" and \\\\server\\');
+
+        self::assertSame('Bob\'s "C:\\new" Hall', \HallTestState::$created[0]['name']);
+        self::assertSame('Plain, "quoted" and \\\\server\\', \HallTestState::$created[0]['description']);
+    }
+
     private static function assertNothingCreated(): void
     {
         self::assertSame([], \HallTestState::$created, 'no group created');

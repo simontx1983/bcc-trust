@@ -261,7 +261,8 @@ final class MyProfileEndpoint
             $update['display_name'] = $display;
         }
 
-        $result = wp_update_user($update);
+        // wp_slash(): wp_update_user() takes one level of backslashes off.
+        $result = wp_update_user(wp_slash($update));
         if (is_wp_error($result)) {
             return ApiResponse::error(
                 'bcc_internal_error',

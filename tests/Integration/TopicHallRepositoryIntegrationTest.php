@@ -2,7 +2,23 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Tests\Integration;
+namespace BCC\Trust\Onchain\Repositories {
+    // Real WordPress takes one level of backslashes off on the way into post meta.
+    if (!function_exists(__NAMESPACE__ . '\wp_slash')) {
+        function wp_slash(string $value): string
+        {
+            return addslashes($value);
+        }
+    }
+    if (!function_exists(__NAMESPACE__ . '\update_post_meta')) {
+        function update_post_meta(int $postId, string $key, mixed $value): bool
+        {
+            return \update_post_meta($postId, $key, is_string($value) ? stripslashes($value) : $value);
+        }
+    }
+}
+
+namespace BCC\Trust\Tests\Integration {
 
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -78,6 +94,17 @@ final class TopicHallRepositoryIntegrationTest extends TestCase
         self::assertSame('Games', HallRepository::kindFactsForHalls([998106])[998106]['topic']['label'] ?? null);
     }
 
+    public function testALabelWithABackslashIsStoredAsTyped(): void
+    {
+        $this->group(998106, 'gaming', 'publish', []);
+
+        HallRepository::writeTopicHallMeta(998106, 'gaming', 'It\'s C:\\Games');
+        self::assertSame('It\'s C:\\Games', HallRepository::kindFactsForHalls([998106])[998106]['topic']['label'] ?? null);
+
+        HallRepository::writeTopicLabel(998106, 'D:\\Games');
+        self::assertSame('D:\\Games', HallRepository::kindFactsForHalls([998106])[998106]['topic']['label'] ?? null);
+    }
+
     public function testTheAdminCheckKnowsAHallInAnyStatus(): void
     {
         self::assertTrue(HallRepository::isHallOrUnknown(self::DEFI));
@@ -146,4 +173,5 @@ final class TopicHallRepositoryIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM {$wpdb->postmeta}");
         $wpdb->query("DELETE FROM {$wpdb->posts}");
     }
+}
 }
