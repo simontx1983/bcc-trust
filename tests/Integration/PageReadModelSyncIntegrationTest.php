@@ -9,6 +9,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Services\PageReadModelSync;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -372,6 +373,55 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             $this->logLines('error')[0]['context'] ?? null,
             'a page list that could not be read must be reported as a failure, not as a clean run over zero pages'
         );
+    }
+
+    /** @return array<string, array{string}> the two ways a read fails: with an error, and before it ran */
+    public static function listFailures(): array
+    {
+        return ['the query fails' => ['failQueriesMatching'], 'the query never ran' => ['failSilentlyMatching']];
+    }
+
+    #[DataProvider('listFailures')]
+    public function testAnUnreadablePageListIsToldToTheCallerAndLoggedOnce(string $fault): void
+    {
+        // What a read that never ran leaves behind: another query's rows.
+        $GLOBALS['wpdb']->get_col("SELECT ID FROM `{$GLOBALS['wpdb']->posts}` WHERE ID = " . self::PAGE_AGGREGATE);
+        wp_cache_set('rm_has_data', 1, 'bcc_page_rm', 3600);
+        $GLOBALS['wpdb']->$fault = "/SELECT ID FROM wp_posts\\s+WHERE post_type = 'peepso-page'/";
+
+        self::assertSame(['synced' => 0, 'list_read' => false], $this->repo()->runFullSync());
+
+        self::assertNull($this->readModelRow(self::PAGE_AGGREGATE), 'rows of another query are not a page list');
+        self::assertSame(1, wp_cache_get('rm_has_data', 'bcc_page_rm'), 'an unread list says nothing about the read model');
+        self::assertSame([], $this->logLines('info'));
+        self::assertSame(
+            [['pages_synced' => 0, 'pages_failed' => 0, 'failure_reasons' => ['page_list_read_failed' => 1]]],
+            array_column($this->logLines('error'), 'context'),
+            'one line'
+        );
+    }
+
+    #[DataProvider('listFailures')]
+    public function testAListThatFailsHalfwayKeepsWhatSyncedAndIsNoFullRun(string $fault): void
+    {
+        $GLOBALS['wpdb']->$fault = "/SELECT ID FROM wp_posts\\s+WHERE post_type = 'peepso-page'.*OFFSET 2/s";
+
+        self::assertSame(['synced' => 2, 'list_read' => false], $this->repo()->runFullSync(2));
+
+        self::assertSame('61.25', $this->readModelRow(self::PAGE_AGGREGATE)['trust_score'] ?? null);
+        self::assertNull($this->readModelRow(self::PAGE_UNSCORED), 'the page behind the failed list waits for the next run');
+        self::assertSame(1, wp_cache_get('rm_has_data', 'bcc_page_rm'), 'pages did sync');
+        self::assertCount(1, $this->logLines('error'));
+    }
+
+    public function testAReadableListIsAFullRunAlsoWhenItIsEmpty(): void
+    {
+        self::assertSame(['synced' => 3, 'list_read' => true], $this->repo()->runFullSync(2), 'every batch');
+
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query("DELETE FROM `{$wpdb->posts}` WHERE post_type = 'peepso-page'");
+        self::assertSame(['synced' => 0, 'list_read' => true], $this->repo()->runFullSync());
+        self::assertSame([], $this->logLines('error'), 'an empty site is no failure');
     }
 
     // ── 8: the dirty queue ─────────────────────────────────────────────────

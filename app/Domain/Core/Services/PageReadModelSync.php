@@ -183,12 +183,15 @@ final class PageReadModelSync
      */
     public static function onDailySync(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         if (!\BCC\Core\DB\AdvisoryLock::acquire('bcc_cron_read_model_sync', 0)) {
-            CronHealthSnapshot::withhold((string) current_action());
+            CronHealthSnapshot::withhold($run);
             return;
         }
         try {
-            Plugin::instance()->pageReadModelRepository()->syncAll();
+            if (!Plugin::instance()->pageReadModelRepository()->runFullSync()['list_read']) {
+                CronHealthSnapshot::recordFailure('bcc_trust_daily_maintenance', $run); // logged there
+            }
         } finally {
             \BCC\Core\DB\AdvisoryLock::release('bcc_cron_read_model_sync');
         }
