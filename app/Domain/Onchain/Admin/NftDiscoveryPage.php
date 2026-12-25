@@ -91,6 +91,8 @@ use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
  * retired deliberately and S8 deleted its implementation outright, so there
  * is no longer a class here to name; the only sanctioned way in is
  * admin-post + capability + POST-only + a route-and-target-scoped nonce.
+ *
+ * @phpstan-import-type ChainRow from \BCC\Trust\Onchain\Repositories\ChainRepository
  */
 class NftDiscoveryPage
 {
