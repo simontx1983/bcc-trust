@@ -167,7 +167,16 @@ final class MemberBanIntegrationTest extends TestCase
     public function testAnOldEndDoesNotEndANewBan(): void
     {
         $repo = new MemberBanRepository();
+        // A minute ago can be this ban's own end, "until today": it stays.
+        $repo->removeLeftoverEnd(self::OVER, true);
         self::assertFalse(Permissions::suspensionState(self::OVER));
+
+        $this->purge();
+        $this->member(self::OVER, 'ban', (string) (time() - 2 * 86400));
+        $this->member(self::LIFTED, 'member', (string) (time() + 86400));
+        $this->member(self::ZERO_END, 'ban', '0');
+        $this->member(self::RUNNING, 'ban', (string) (time() + 86400));
+        $this->member(self::WORDS, 'ban', '31 December');
         foreach ([self::OVER, self::RUNNING, self::ZERO_END, self::WORDS] as $id) {
             $repo->removeLeftoverEnd($id, true);
         }

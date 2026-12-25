@@ -69,6 +69,16 @@ final class PeepSoBanListenerTest extends TestCase
         self::assertSame([], get_user_meta(7, self::END), 'without an end');
     }
 
+    /** "Until today", chosen after the day has ended in UTC: over at once, not without an end. */
+    public function testABanUntilTodayKeepsItsEnd(): void
+    {
+        $end = time() - 3600;
+
+        (new \PeepSoUser(7))->ban($end);
+
+        self::assertSame([(string) $end], get_user_meta(7, self::END));
+    }
+
     public function testLiftingABanRemovesItsEnd(): void
     {
         $user = new \PeepSoUser(7);
@@ -89,9 +99,15 @@ final class PeepSoBanListenerTest extends TestCase
     public static function leftovers(): array
     {
         $ahead = (string) (time() + 86400);
+        $hours = static fn (int $ago): string => (string) (time() - $ago * 3600);
+        [$one, $almostADay, $overADay, $twoDays] = [$hours(1), $hours(23), $hours(25), $hours(48)];
 
         return [
             'long over'             => [['1700000000'], []],
+            'two days ago'          => [[$twoDays], []],
+            'a little over a day'   => [[$overADay], []],
+            'not yet a day ago'     => [[$almostADay], [$almostADay]],
+            'an hour ago'           => [[$one], [$one]],
             'ahead'                 => [[$ahead], [$ahead]],
             'two rows, one is over' => [['1700000000', $ahead], [$ahead]],
             'twice the same'        => [['1700000000', '1700000000'], []],
@@ -109,7 +125,7 @@ final class PeepSoBanListenerTest extends TestCase
      * @param list<mixed> $after
      */
     #[DataProvider('leftovers')]
-    public function testABanFromTheMemberListOnlyLosesAnEndThatHasPassed(array $before, array $after): void
+    public function testABanFromTheMemberListOnlyLosesAnEndMoreThanADayOld(array $before, array $after): void
     {
         $GLOBALS['__bcc_meta'] = [7 => [self::END => $before], 8 => [self::END => ['1700000000']]];
         \BCC\Core\Log\Logger::$lines = [];
