@@ -486,7 +486,8 @@ final class UsersScreen
     /** WordPress always offers "No role for this site"; such a member can't edit their own articles. */
     public static function refuseNoRole(WP_Error $errors): void
     {
-        if (isset($_POST['role']) && $_POST['role'] === '' && current_user_can('promote_users')) {
+        // Cleaned and compared as WordPress does, so spaces are no role either.
+        if (isset($_POST['role']) && empty(sanitize_text_field($_POST['role'])) && current_user_can('promote_users')) {
             $errors->add('bcc_no_role', "Choose a role. Without one, this member can't edit their own articles.");
         }
     }

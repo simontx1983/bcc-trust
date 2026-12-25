@@ -186,6 +186,10 @@ namespace {
     {
         return admin_url('user-edit.php?user_id=' . $id);
     }
+    function sanitize_text_field(mixed $text): string
+    {
+        return is_scalar($text) ? trim(strip_tags((string) $text)) : '';
+    }
     function sanitize_key(string $key): string
     {
         return (string) preg_replace('/[^a-z0-9_\-]/', '', strtolower($key));

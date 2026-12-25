@@ -317,6 +317,9 @@ final class UsersScreenTest extends TestCase
     {
         return [
             'no role'                       => [['role' => ''], true],
+            'only spaces'                   => [['role' => '  '], true],
+            'a zero, no role to WordPress'  => [['role' => '0'], true],
+            'a list instead of a word'      => [['role' => ['subscriber']], true],
             'a role'                        => [['role' => 'subscriber'], false],
             'a form that has no role field' => [[], false],
         ];
@@ -338,8 +341,45 @@ final class UsersScreenTest extends TestCase
         UsersScreen::register();
         self::assertSame(['load-users.php', 'load-user-new.php', 'load-user-edit.php'], array_keys(\UsersScreenWorld::$hooks));
 
+        \UsersScreenWorld::$hooks = [];
         UsersScreen::onForm();
-        self::assertArrayHasKey('editable_roles', \UsersScreenWorld::$hooks);
-        self::assertArrayNotHasKey('user_has_cap', \UsersScreenWorld::$hooks, 'staff can still make an administrator there');
+        self::assertSame([
+            'editable_roles'             => 'roles',
+            'user_profile_update_errors' => 'refuseNoRole',
+        ], self::ownHooks(), 'staff can still make an administrator there');
+
+        \UsersScreenWorld::$hooks = [];
+        UsersScreen::onList();
+        self::assertEquals([
+            'manage_users_columns'          => 'columns',
+            'manage_users_sortable_columns' => 'sortable',
+            'list_table_primary_column'     => 'primary',
+            'manage_users_custom_column'    => 'cell',
+            'user_row_actions'              => 'actions',
+            'bulk_actions-users'            => 'bulkActions',
+            'views_users'                   => 'links',
+            'pre_count_users'               => 'countUsers',
+            'users_list_table_query_args'   => 'queryArgs',
+            'pre_user_query'                => 'narrow',
+            'user_has_cap'                  => 'withoutRoleChange',
+            'restrict_manage_users'         => 'beforeRows',
+            'admin_print_footer_scripts'    => 'searchHint',
+        ], self::ownHooks());
+    }
+
+    /** @return array<string, string> hook => the method of this screen that is on it */
+    private static function ownHooks(): array
+    {
+        $own = [];
+        foreach (\UsersScreenWorld::$hooks as $hook => $hooked) {
+            foreach ($hooked as [$callback]) {
+                if (is_array($callback) && $callback[0] === UsersScreen::class) {
+                    self::assertArrayNotHasKey($hook, $own, 'once is enough');
+                    $own[$hook] = $callback[1];
+                }
+            }
+        }
+
+        return $own;
     }
 }
