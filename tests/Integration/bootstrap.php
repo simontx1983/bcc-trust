@@ -65,6 +65,15 @@ if (!defined('MINUTE_IN_SECONDS')) {
     define('YEAR_IN_SECONDS', 365 * DAY_IN_SECONDS);
 }
 
+// bcc-trust.php defines these; the harness does not load it. Same values.
+// Opening the owner's card needs them, whichever suite does it.
+foreach (['BCC_DISPUTES_MAX_PER_PAGE' => 3, 'BCC_DISPUTES_REPORTER_MAX_ACTIVE' => 5] as $name => $value) {
+    if (!defined($name)) {
+        define($name, $value);
+    }
+}
+unset($name, $value);
+
 // ── Connect + recreate the throwaway DB ─────────────────────────────────────
 
 $host = getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1';

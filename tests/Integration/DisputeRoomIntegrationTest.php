@@ -89,12 +89,6 @@ final class DisputeRoomIntegrationTest extends TestCase
         if (!defined('DB_NAME')) {
             define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
         }
-        // bcc-trust.php defines these; the harness does not load it. Same values.
-        foreach (['BCC_DISPUTES_MAX_PER_PAGE' => 3, 'BCC_DISPUTES_REPORTER_MAX_ACTIVE' => 5] as $name => $value) {
-            if (!defined($name)) {
-                define($name, $value);
-            }
-        }
         $GLOBALS['bcc_scheduled'] = [];
         $GLOBALS['__bcc_pg'] = ['viewer' => self::VIEWER, 'users' => [], 'meta' => [], 'profile_acc' => [self::PRIVATE_MEMBER => 40]];
         $GLOBALS['__bcc_test_caps']         = [];
