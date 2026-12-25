@@ -69,6 +69,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'rank_scoring',
         'read_model_fallback',
         'solana_vote_authority',
+        'suspension_check',
         'validator_index',
         'validator_messaging',
         'validator_relationships',
