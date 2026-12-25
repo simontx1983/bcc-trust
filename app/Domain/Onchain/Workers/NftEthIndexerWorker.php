@@ -10,6 +10,7 @@ use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\NftHoldingsIndexer;
 use BCC\Trust\Onchain\Support\AlchemyCredential;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 
@@ -764,11 +765,8 @@ final class NftEthIndexerWorker
      */
     private static function cleanErrorBody(string $raw): string
     {
-        $cleaned = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $raw);
-        if (!is_string($cleaned)) {
-            $cleaned = $raw;
-        }
-        $cleaned = trim((string) preg_replace('/\s+/', ' ', $cleaned));
+        // Cleaned before the cut: half an address or key is not recognised.
+        $cleaned = trim((string) preg_replace('/\s+/', ' ', LogText::clean($raw)));
         return function_exists('mb_substr') ? mb_substr($cleaned, 0, 200) : substr($cleaned, 0, 200);
     }
 }

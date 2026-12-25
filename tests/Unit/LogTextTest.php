@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Tests\Unit;
 
+use BCC\Trust\Core\Security\AuditMeta;
 use BCC\Trust\Onchain\Support\LogText;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -34,6 +35,7 @@ final class LogTextTest extends TestCase
             'Polkadot address'    => ['stash ' . self::POLKADOT, 'stash [redacted]'],
             'NEAR name'           => ['account made-up.near is gone.', 'account [redacted] is gone.'],
             'NEAR name, sentence end' => ['no account sub.made-up.near.', 'no account [redacted].'],
+            'NEAR name, other endings' => ['no account made-up.tg or sub.made-up.testnet', 'no account [redacted] or [redacted]'],
             'contract question'   => ['/cosmwasm/wasm/v1/contract/abc/smart/' . rawurlencode($question), '/cosmwasm/wasm/v1/contract/abc/smart/[redacted]'],
             'contract question in short pieces' => ['/contract/abc/smart/eyJh/eyJi failed', '/contract/abc/smart/[redacted] failed'],
             'query of a path'     => ['GET /v2/api?owner=x&page=2 failed', 'GET /v2/api?[redacted] failed'],
@@ -47,6 +49,8 @@ final class LogTextTest extends TestCase
             'short key by name'   => ['apikey=abc rejected', 'apikey=[redacted] rejected'],
             'authorization'       => ['Authorization: Bearer abcdefgh1 rejected', 'Authorization: Bearer [redacted] rejected'],
             'long key, no name'   => ['refused ' . self::KEY . '!', 'refused [redacted]!'],
+            'shortest key with a digit' => ['refused madeUpKey01234567890 today', 'refused [redacted] today'],
+            'short key by name in JSON' => ['refused {"apiKey": "abc", "page": "2"}', 'refused {"apiKey":"[redacted]", "page": "2"}'],
             'UUID'                => ['id 01234567-89ab-cdef-0123-456789abcdef.', 'id [redacted].'],
             'email address'       => ['ask someone@example.com now', 'ask [redacted] now'],
             'line break'          => ["first\r\n[2030-01-01] [ERROR] second", 'first [2030-01-01] [ERROR] second'],
@@ -71,6 +75,8 @@ final class LogTextTest extends TestCase
             'fixed path'    => ['HTTP 429 for /cosmos/staking/v1beta1/validators'],
             'method name'   => ['Solana RPC getSignaturesForAddress — attempt 1/4'],
             'host only'     => ['no answer from https://rpc.example.com/'],
+            'provider said' => ['MATIC_MAINNET is not enabled for this app.'],
+            'short word'    => ['madeUpName012345678 is 19 characters'],
             'breaker'       => ['BLOCKED by circuit breaker: Subscan /api/scan/staking/validators (chain 12)'],
         ];
     }
@@ -95,6 +101,25 @@ final class LogTextTest extends TestCase
         ini_restore('pcre.backtrack_limit');
         ini_restore('pcre.jit');
 
+        self::assertSame('[redacted]', $clean);
+    }
+
+    /** The audit rules can check this text; the rules for log lines cannot. */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testNothingPassesWhenOnlyTheLaterRulesGiveUp(): void
+    {
+        $text = str_repeat('_', 2000) . ' @';
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '1000');
+
+        $audited = AuditMeta::scrubCredentials($text);
+        $clean   = LogText::clean($text);
+
+        ini_restore('pcre.backtrack_limit');
+        ini_restore('pcre.jit');
+
+        self::assertSame($text, $audited);
         self::assertSame('[redacted]', $clean);
     }
 }

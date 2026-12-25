@@ -2301,7 +2301,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // refuse on exactly the same rule.
         if ($this->endpoint_refusal !== null) {
             \BCC\Core\Log\Logger::error(
-                '[Cosmos Fetcher] ' . $this->endpoint_refusal . ' (chain ' . $chainId . '); refusing ' . $path
+                '[Cosmos Fetcher] ' . $this->endpoint_refusal . ' (chain ' . $chainId . '); refusing ' . LogText::clean($path)
             );
 
             return [

@@ -51,8 +51,12 @@ final class LogText
         // login:password@host without a scheme, and email addresses.
         '/\S+@\S+/' => self::REMOVED,
 
+        // A key, token or password by name in JSON. The audit log's rules, which
+        // run first, know every other way of writing one.
+        '/"([\w\-]*(?:key|token|secret|password)[\w\-]*)"\s*:\s*"[^"]*"/i' => '"$1":"' . self::REMOVED . '"',
+
         // Account names that are words: alice.near.
-        '/(?<![\w.\-])[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*\.(?:near|eth|sol)(?!\.?[\w\-])/i' => self::REMOVED,
+        '/(?<![\w.\-])[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*\.(?:near|testnet|tg|eth|sol)(?!\.?[\w\-])/i' => self::REMOVED,
 
         // Addresses, transaction hashes and keys, also URL-encoded: 32
         // characters or more of any kind, or 20 or more with a digit among
