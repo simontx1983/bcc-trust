@@ -636,6 +636,33 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame([true, true, false], array_column($this->disputable($page)->get_data()['data'], 'already_disputed'));
     }
 
+    /** Everything at once: one reason goes, the next one shows. */
+    public function testTheReasonsHaveAFixedOrder(): void
+    {
+        $wpdb   = $GLOBALS['wpdb'];
+        $table  = DisputeRepository::disputes_table();
+        $reason = static fn (): ?string => DisputeRepository::openingRefusal(self::OWN, self::VIEWER)['reason_code'] ?? null;
+        for ($i = 0; $i < 5; $i++) {
+            $this->filed($this->dispute(self::OWN, 1, filer: self::VIEWER, vote: ['status' => 0]), 1);
+        }
+
+        self::assertSame('no_contestable_downvote', $reason());
+
+        $wpdb->query('UPDATE `' . TableRegistry::votes() . '` SET status = 1');
+        self::assertSame('already_disputed', $reason());
+
+        $free = $this->vote(self::OWN);
+        self::assertSame('reporter_limit_reached', $reason());
+        self::assertSame('reporter_limit_reached', $this->submit($free)->get_data()['error']['code'], 'the click says the same');
+
+        $wpdb->query("UPDATE `{$table}` SET status = 'rejected'");
+        self::assertSame('dispute_limit_reached', $reason());
+        self::assertSame('dispute_limit_reached', $this->submit($free)->get_data()['error']['code']);
+
+        $wpdb->query("UPDATE `{$table}` SET created_at = '2026-01-01 00:00:00'");
+        self::assertNull($reason());
+    }
+
     public function testWhatStopsADisputeIsOneReadAndAFailureIsNotAnAnswer(): void
     {
         $wpdb = $GLOBALS['wpdb'];

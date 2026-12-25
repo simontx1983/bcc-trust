@@ -26,11 +26,11 @@ class DisputeRepository
     /** Cache group for all dispute-related keys. */
     private const CACHE_GROUP = DisputeRepositorySupport::CACHE_GROUP;
 
-    /**
-     * The disputes that count against BCC_DISPUTES_MAX_PER_PAGE: the page's
-     * last 30 days. UTC_TIMESTAMP(), because created_at is written in UTC.
-     */
-    private const RECENT_ON_PAGE_SQL = 'page_id = %d AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)';
+    /** How long a dispute counts against BCC_DISPUTES_MAX_PER_PAGE. */
+    public const LIMIT_DAYS = 30;
+
+    /** Those disputes. UTC_TIMESTAMP(), because created_at is written in UTC. */
+    private const RECENT_ON_PAGE_SQL = 'page_id = %d AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ' . self::LIMIT_DAYS . ' DAY)';
 
     /** The disputes that count against BCC_DISPUTES_REPORTER_MAX_ACTIVE. */
     private const OPEN_BY_MEMBER_SQL = 'reporter_id = %d AND status IN (' . DisputeStatus::OPEN_SQL . ')';
@@ -794,12 +794,12 @@ class DisputeRepository
         return in_array(DisputeStatus::ACCEPTED, array_column($rows, 'status'), true);
     }
 
-    /** The limit that stops a new dispute, as POST /disputes names it. */
+    /** The limit that stops a new dispute, as POST /disputes names it: the member's own first. */
     private static function limitReached(int $recentOnPage, int $openByMember): ?string
     {
         return match (true) {
-            $recentOnPage >= BCC_DISPUTES_MAX_PER_PAGE         => 'dispute_limit_reached',
             $openByMember >= BCC_DISPUTES_REPORTER_MAX_ACTIVE => 'reporter_limit_reached',
+            $recentOnPage >= BCC_DISPUTES_MAX_PER_PAGE        => 'dispute_limit_reached',
             default                                           => null,
         };
     }
@@ -809,7 +809,7 @@ class DisputeRepository
      * they write anything; null when nothing does. createDispute() decides
      * again, by the same limits. One read, for one card.
      *
-     * `next_action_at` (UTC): for the limit of 30 days, from when the next
+     * `next_action_at` (UTC): for the limit per page, from when the next
      * dispute is possible.
      *
      * @return array{reason_code: string, next_action_at: string|null}|null
@@ -831,7 +831,7 @@ class DisputeRepository
                     )) AS undisputed,
                     (SELECT COUNT(*) FROM {$disputes} WHERE " . self::RECENT_ON_PAGE_SQL . ") AS recent,
                     (SELECT COUNT(*) FROM {$disputes} WHERE " . self::OPEN_BY_MEMBER_SQL . ") AS open_by_member,
-                    (SELECT created_at + INTERVAL 30 DAY + INTERVAL 1 SECOND FROM {$disputes}
+                    (SELECT created_at + INTERVAL " . self::LIMIT_DAYS . " DAY + INTERVAL 1 SECOND FROM {$disputes}
                       WHERE " . self::RECENT_ON_PAGE_SQL . '
                       ORDER BY created_at DESC LIMIT 1 OFFSET %d) AS next_action_at',
             $pageId,

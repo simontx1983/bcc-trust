@@ -10,6 +10,8 @@ namespace BCC\Trust\Disputes\Repositories;
 
 final class DisputeRepository
 {
+    public const LIMIT_DAYS = 30;
+
     /** @var array{reason_code: string, next_action_at: string|null}|null */
     public static ?array $refusal = null;
     public static bool $fails = false;
