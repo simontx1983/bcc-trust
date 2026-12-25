@@ -2876,7 +2876,7 @@ final class CardViewService
         }
 
         return self::deny(match ($refusal['reason_code']) {
-            'dispute_limit_reached'  => BCC_DISPUTES_MAX_PER_PAGE . ' disputes were opened here in the last ' . DisputeRepository::LIMIT_DAYS . ' days. That is the limit.',
+            'dispute_limit_reached'  => 'Only ' . BCC_DISPUTES_MAX_PER_PAGE . ' disputes can be opened here in ' . DisputeRepository::LIMIT_DAYS . ' days, and that limit is reached.',
             'reporter_limit_reached' => 'You have ' . BCC_DISPUTES_REPORTER_MAX_ACTIVE . ' open disputes. You can open another one when one of them has ended.',
             'already_disputed'       => 'Every downvote here already has a dispute.',
             'unavailable'            => MemberTargetAccess::UNAVAILABLE_MESSAGE,

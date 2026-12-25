@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -45,6 +46,39 @@ final class MemberOpenDisputePermissionTest extends TestCase
             ->invoke((new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor(), $card, self::VIEWER)['permissions']['can_open_dispute'];
     }
 
+    /** @return array<string, array{int, bool, string|null}> viewer, allowed, reason */
+    public static function viewersOfAMembersCard(): array
+    {
+        return [
+            'the member'    => [self::VIEWER, true, null],
+            'somebody else' => [8, false, 'not_applicable'],
+            'signed out'    => [0, false, 'not_applicable'],
+        ];
+    }
+
+    /** Only the member owns their profile, so only they can dispute there. */
+    #[DataProvider('viewersOfAMembersCard')]
+    public function testOnAMembersCardOnlyTheMemberMayDispute(int $viewer, bool $allowed, ?string $reason): void
+    {
+        $member = self::VIEWER;
+        $no     = ['allowed' => false, 'unlock_hint' => null];
+        // What this rule doesn't look at is handed in: the attestation answers and the list's bundle.
+        $attestations = (new \ReflectionClass(AttestationService::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(AttestationService::class, 'viewerActionPermsCache'))
+            ->setValue($attestations, [$viewer . ':' . $member => ['can_vouch' => $no, 'can_stand_behind' => $no, 'can_report' => $no]]);
+        $cards = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(CardViewService::class, 'attestationService'))->setValue($cards, $attestations);
+        $bundle = [
+            'review_access'       => ['viewer_id' => $viewer, 'verdicts' => [$member => 'closed']],
+            'message_eligibility' => [$member => $no + ['reason_code' => 'closed']],
+        ];
+
+        $permissions = (new \ReflectionMethod(CardViewService::class, 'resolveMemberPermissions'))->invoke($cards, $member, $viewer, $bundle);
+
+        self::assertSame(['allowed' => $allowed, 'unlock_hint' => null, 'reason_code' => $reason], $permissions['can_open_dispute']);
+        self::assertSame([], DisputeRepository::$asked, 'the limits are asked on one card only');
+    }
+
     public function testNobodyButTheOwnerIsLookedUp(): void
     {
         foreach (['not_page_owner', 'not_applicable', 'unavailable'] as $reason) {
@@ -66,7 +100,7 @@ final class MemberOpenDisputePermissionTest extends TestCase
         return [
             'nothing to dispute' => ['no_contestable_downvote', null, null, null],
             'all disputed'       => ['already_disputed', null, 'Every downvote here already has a dispute.', null],
-            'three in 30 days'   => ['dispute_limit_reached', '2026-12-30 08:15:01', '3 disputes were opened here in the last 30 days. That is the limit.', '2026-12-30T08:15:01Z'],
+            'three in 30 days'   => ['dispute_limit_reached', '2026-12-30 08:15:01', 'Only 3 disputes can be opened here in 30 days, and that limit is reached.', '2026-12-30T08:15:01Z'],
             'five open'          => ['reporter_limit_reached', null, 'You have 5 open disputes. You can open another one when one of them has ended.', null],
         ];
     }
