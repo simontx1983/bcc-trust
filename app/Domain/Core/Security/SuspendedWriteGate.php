@@ -31,7 +31,8 @@ if (!defined('ABSPATH')) {
  *   - /me/notification-prefs, /me/privacy
  *   - /me/profile-prefs, /me/messages-prefs, and the visibility of one
  *     profile field: who sees them and who may write to them. They hold
- *     choices only, no text; the field's text is gated
+ *     choices only, no text; the field's text is gated. The mentor
+ *     switch on /me/profile-prefs is no privacy setting and is refused there
  *   - DELETE /me/push-subscriptions/:id   unsubscribe (subscribing is a write)
  *   - /me/blocks, /me/blocks/:id       block / unblock (safety)
  *   - /me/account/password             password change (user decision)
@@ -145,6 +146,15 @@ final class SuspendedWriteGate
             return null;
         }
 
+        return self::refusalFor($userId);
+    }
+
+    /**
+     * The refusal for one member's write, or null when it may go on. For a
+     * route that stays open but has a field that does not.
+     */
+    public static function refusalFor(int $userId): ?\WP_REST_Response
+    {
         // Admin bypass OFF, as at every write gate (F-109).
         $state = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
 

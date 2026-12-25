@@ -150,6 +150,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Core\Feed\PostVisibilityLevel;
 use BCC\Core\PeepSo\DefaultPostAudience;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
+use BCC\Trust\Core\Security\SuspendedWriteGate;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
@@ -503,6 +504,14 @@ final class MyProfilePrefsEndpoint
         $mentorValue = $mentorOptIn !== null ? StrictBoolParam::parse($mentorOptIn) : null;
         if ($mentorOptIn !== null && $mentorValue === null) {
             return self::notABoolean('mentor_opt_in');
+        }
+        // The other settings here say who sees the member, and stay open while
+        // the account is suspended. Offering help as a mentor does not.
+        if ($mentorValue !== null) {
+            $refusal = SuspendedWriteGate::refusalFor($userId);
+            if ($refusal !== null) {
+                return $refusal;
+            }
         }
 
         if ($profileAcc === null
