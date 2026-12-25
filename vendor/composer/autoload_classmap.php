@@ -8,6 +8,7 @@ $baseDir = dirname($vendorDir);
 return array(
     'AllowDynamicProperties' => $vendorDir . '/symfony/polyfill-php82/Resources/stubs/AllowDynamicProperties.php',
     'Attribute' => $vendorDir . '/symfony/polyfill-php80/Resources/stubs/Attribute.php',
+    'BCC\\Trust\\Core\\Admin\\AccountStanding' => $baseDir . '/app/Domain/Core/Admin/AccountStanding.php',
     'BCC\\Trust\\Core\\Admin\\AdminMenus' => $baseDir . '/app/Domain/Core/Admin/AdminMenus.php',
     'BCC\\Trust\\Core\\Admin\\AdminUiCompat' => $baseDir . '/app/Domain/Core/Admin/AdminUiCompat.php',
     'BCC\\Trust\\Core\\Admin\\EmailDigestPage' => $baseDir . '/app/Domain/Core/Admin/EmailDigestPage.php',
