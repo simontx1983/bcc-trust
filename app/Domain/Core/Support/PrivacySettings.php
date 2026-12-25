@@ -737,6 +737,10 @@ final class PrivacySettings
         // query var and therefore the same surfaces.
         self::excludePublicExclusions($query);
 
+        // Members who blocked each other don't appear in each other's
+        // searches and member lists.
+        self::excludeBlocked($query);
+
         // peepso-friends present ⇒ its own clause owns level 30.
         if (class_exists('\\PeepSoFriendsPlugin')) {
             return;
@@ -846,6 +850,35 @@ final class PrivacySettings
         }
         $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::publicExclusionSqlForUserQuery();
         if (str_contains($query->query_where, $clause)) {
+            return;
+        }
+        $query->query_where .= ' AND ' . $clause;
+    }
+
+    /**
+     * Leave out every member who has a block with the viewer, in either
+     * direction, in SQL: the page stays full and `total` stays exact.
+     *
+     * Every member search and every list that asks PeepSoUserSearch who the
+     * viewer may see (ProfileAccess::filterVisible(), MentionPolicy) gets the
+     * rule here. Staff are exempt, as from the other rules in this class.
+     * PeepSo's own list of the members a viewer blocked is left as it is.
+     *
+     * Once only: `pre_user_query` can fire again on the same object.
+     */
+    private static function excludeBlocked(\WP_User_Query $query): void
+    {
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
+            return;
+        }
+        $filters = $query->query_vars['_peepso_args'] ?? null;
+        if (is_array($filters) && array_key_exists('blocked', $filters)) {
+            return;
+        }
+        $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::withoutBlockedSqlForUserQuery(
+            (int) ($query->query_vars['_peepso_user_id'] ?? 0)
+        );
+        if ($clause === '' || str_contains($query->query_where, $clause)) {
             return;
         }
         $query->query_where .= ' AND ' . $clause;

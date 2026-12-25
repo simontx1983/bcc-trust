@@ -241,6 +241,21 @@ final class UserSyncRepository
     }
 
     /**
+     * TRUE for a member who has no block with the viewer, in either
+     * direction, for a WP_User_Query. The rule itself is
+     * {@see CommentRepository::withoutBlockedSql()}, the one the comment
+     * lists use. '' for a signed-out viewer, who has no blocks.
+     */
+    public static function withoutBlockedSqlForUserQuery(int $viewerId): string
+    {
+        global $wpdb;
+
+        [$sql, $params] = CommentRepository::withoutBlockedSql($wpdb->users . '.ID', $viewerId);
+
+        return $sql === '' ? '' : '(' . (string) $wpdb->prepare($sql, ...$params) . ')';
+    }
+
+    /**
      * Batch-fetch aggregate counts for a chunk of user IDs.
      *
      * Returns pages_owned, groups_owned, posts_created, comments_made,

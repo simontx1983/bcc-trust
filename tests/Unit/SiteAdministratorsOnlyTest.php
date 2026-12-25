@@ -74,6 +74,7 @@ final class SiteAdministratorsOnlyTest extends TestCase
         $query->query_vars = ['_peepso_user_id' => $viewer];
         PrivacySettings::filterPeepSoUserQuery($query);
         self::assertSame($filtered, str_contains($query->query_where, '<> 30'), 'the friends-only level');
+        self::assertSame($filtered && $viewer > 0, str_contains($query->query_where, 'peepso_blocks'), 'blocks');
     }
 
     public function testTheOwnerAndAFriendStillOpenTheProfile(): void
