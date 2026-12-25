@@ -149,8 +149,8 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Feed\PostVisibilityLevel;
 use BCC\Core\PeepSo\DefaultPostAudience;
-use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Repositories\UserSyncRepository;
+use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
