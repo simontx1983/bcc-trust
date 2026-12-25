@@ -10,6 +10,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Core\Crypto\Bech32;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -358,6 +359,98 @@ final class PageClaimBindingIntegrationTest extends TestCase
             ],
             $GLOBALS['__bcc_actions']
         );
+    }
+
+    private function linkedByStaff(int $validatorId): void
+    {
+        global $wpdb;
+        foreach ([['validator', $validatorId], ['page', self::PAGE_A]] as [$type, $entity]) {
+            self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
+                'user_id' => self::USER_ID, 'entity_type' => $type, 'entity_id' => $entity, 'wallet_address' => '', 'chain_id' => 0,
+                'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_by' => 9,
+                'verified_at' => gmdate('Y-m-d H:i:s'),
+            ]), $wpdb->last_error);
+        }
+        $GLOBALS['__bcc_posts'][self::PAGE_A]->post_author = self::USER_ID; // the hand-over is done
+    }
+
+    /** An owner linked by staff can still prove the page with their own wallet, through the ordinary claim. */
+    public function testAnOwnerLinkedByStaffProvesThePageWithTheirWallet(): void
+    {
+        global $wpdb;
+        $validatorA = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        $this->bindPlaceholder(self::PAGE_A, $validatorA);
+        $this->linkedByStaff($validatorA);
+        $this->insertWallet(self::USER_ID, self::BYTES_A, $this->chainOne);
+
+        $response = $this->claim(self::PAGE_A, 'validator', $validatorA);
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame('verified', $response->get_data()['data']['status']);
+        $wallet = $this->bech32('cosmos', self::BYTES_A);
+        self::assertSame(
+            [['validator', 'wallet', $wallet, null], ['page', 'wallet', $wallet, null]],
+            array_map('array_values', (array) $wpdb->get_results(
+                "SELECT entity_type, verification_method, wallet_address, verified_by FROM `{$wpdb->prefix}bcc_onchain_claims` ORDER BY id",
+                ARRAY_A
+            )),
+            'the same two rows, now proven by the wallet'
+        );
+    }
+
+    /** An older contested page: the other owner proved it first, so this proof replaces nobody. */
+    public function testAnOwnerLinkedByStaffBesideAProvenOwnerStaysAsTheyAre(): void
+    {
+        global $wpdb;
+        $validatorA = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        $this->bindPlaceholder(self::PAGE_A, $validatorA);
+        $this->linkedByStaff($validatorA);
+        $this->insertWallet(self::USER_ID, self::BYTES_A, $this->chainOne);
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
+            'user_id' => self::OTHER_USER_ID, 'entity_type' => 'validator', 'entity_id' => $validatorA, 'wallet_address' => 'cosmos1other',
+            'chain_id' => $this->chainOne, 'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet',
+            'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]), $wpdb->last_error);
+
+        $before   = $this->snapshot();
+        $response = $this->claim(self::PAGE_A, 'validator', $validatorA);
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame('already_verified', $response->get_data()['data']['status']);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    /** @return array<string, array{string|null, string|null}> the wallet the member has, the operator address on record */
+    public static function noProof(): array
+    {
+        return [
+            'no wallet'                          => [null, null],
+            'another wallet'                     => [self::BYTES_B, null],
+            'a validator that cannot be claimed' => [self::BYTES_A, ''],
+        ];
+    }
+
+    /** Without a matching wallet they stay the verified owner they are, and nothing changes. */
+    #[DataProvider('noProof')]
+    public function testAnOwnerLinkedByStaffWithoutAProofStaysTheOwner(?string $walletBytes, ?string $operatorAddress): void
+    {
+        global $wpdb;
+        $validatorA = $this->insertValidator(self::BYTES_A, $this->chainOne);
+        $this->bindPlaceholder(self::PAGE_A, $validatorA);
+        $this->linkedByStaff($validatorA);
+        if ($walletBytes !== null) {
+            $this->insertWallet(self::USER_ID, $walletBytes, $this->chainOne);
+        }
+        if ($operatorAddress !== null) {
+            $wpdb->update($wpdb->prefix . 'bcc_onchain_validators', ['operator_address' => $operatorAddress], ['id' => $validatorA]);
+        }
+
+        $before   = $this->snapshot();
+        $response = $this->claim(self::PAGE_A, 'validator', $validatorA);
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame('already_verified', $response->get_data()['data']['status']);
+        $this->assertNoSideEffects($before);
     }
 
     public function testResubmittingAValidClaimChangesNothing(): void

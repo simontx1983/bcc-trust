@@ -13,6 +13,7 @@ use BCC\Trust\Onchain\Services\ValidatorRelationshipService as Service;
 use BCC\Trust\Onchain\Services\ValidatorStepUpService;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -354,6 +355,45 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame($claimId, $this->walletClaim(self::OWNER)['claim_id'] ?? null);
         self::assertSame('solana_identity', $this->row(self::OWNER, 'validator', $this->validatorId)['method'] ?? null);
         self::assertSame([], self::logActions());
+    }
+
+    /**
+     * An owner linked by staff proves the validator with their own wallet: the
+     * same claim becomes a wallet claim, nobody is superseded, the owner keeps
+     * their team, and staff can no longer end it.
+     */
+    #[DataProvider('walletProofs')]
+    public function testAStaffLinkedOwnerIsUpgradedInPlaceByAnyWalletProof(bool $ownerKey): void
+    {
+        global $wpdb;
+        $claimId = $this->link(self::OWNER)['link_id'];
+        self::assertNotFalse($wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'administrator', 'status' => 'active', 'verification_method' => 'staff', 'verified_by' => self::STAFF,
+            'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]));
+
+        $result = $ownerKey ? $this->ownerKeyClaim(self::OWNER) : $this->walletClaim(self::OWNER);
+
+        self::assertSame([true, $claimId, [], true], [$result['success'], $result['claim_id'], $result['superseded_user_ids'], $result['mirror_written']]);
+        $proven = ['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'];
+        self::assertSame($proven, $this->row(self::OWNER, 'validator', $this->validatorId));
+        self::assertSame($proven, $this->row(self::OWNER, 'page', self::PAGE));
+        self::assertSame('active', $this->row(self::OTHER, 'page', self::PAGE)['status'] ?? null, 'the owner did not change, so the team stays');
+        self::assertSame(['owner_linked', 'owner_linked'], self::logActions());
+        self::assertEquals(['user_id' => self::OWNER, 'method' => 'staff'], self::payload(1)['prev'] ?? null);
+
+        // From here it is a proven claim: a second proof writes nothing, staff cannot replace it.
+        self::assertSame($claimId, $this->walletClaim(self::OWNER)['claim_id'] ?? null);
+        self::assertSame(['owner_linked', 'owner_linked'], self::logActions());
+        self::assertSame('wallet_owner_present', $this->link(self::OTHER)['reason'] ?? null);
+        self::assertSame($proven, $this->row(self::OWNER, 'validator', $this->validatorId));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function walletProofs(): array
+    {
+        return ['a wallet' => [false], 'the owner key' => [true]];
     }
 
     /** R3: two wallet proofs of the same kind never replace each other (until A4). */

@@ -228,10 +228,12 @@ final class ValidatorRelationshipService
      * `superseded_by_owner_key`, and is told in-app and by email. A member
      * who already owns the validator by its node key is UPGRADED in place
      * (R4): their claim becomes a wallet claim, `owner_linked` names the
-     * previous method, and their team stays. An owner-key or wallet owner
+     * previous method, and their team stays. An owner linked by STAFF who
+     * proves the validator with their own wallet is upgraded the same way, by
+     * any wallet proof. An owner-key or wallet owner
      * stays `already_claimed` (R3, until co-owners land).
      *
-     * The same user re-claiming is idempotent (no write, no log row). A team
+     * A wallet owner re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
      * end is logged (team_member_removed, became_owner). Every page bound
      * to the validator is locked, and each one the proof passes to the
@@ -291,8 +293,9 @@ final class ValidatorRelationshipService
                     $others[] = $row;
                 }
             }
-            // R4: an owner-key proof upgrades the member's own node-key claim.
-            $upgradeFrom = ($mine !== null && $ownerKey && ClaimService::upgradableToOwnerKey($mine['verification_method']))
+            // A proof that would supersede another owner upgrades the member's
+            // own claim: a staff approval, or a node-key claim (R4).
+            $upgradeFrom = ($mine !== null && self::supersedeReason($mine['verification_method'], $ownerKey) !== null)
                 ? $mine['verification_method']
                 : null;
             if ($mine !== null && $upgradeFrom === null) {
