@@ -114,7 +114,7 @@ final class PageOwnerResolver implements PageOwnerResolverInterface
         } catch (RepositoryReadFailure) {
             $post = get_post($pageId);
 
-            return $post instanceof \WP_Post ? (int) $post->post_author : 0;
+            return $post !== null ? (int) $post->post_author : 0;
         }
     }
 
@@ -148,7 +148,7 @@ final class PageOwnerResolver implements PageOwnerResolverInterface
         }
         foreach ($noRow as $id) {
             $post = get_post($id);
-            if ($post instanceof \WP_Post) {
+            if ($post !== null) {
                 $owners[$id] = array_values(array_filter([(int) $post->post_author]));
             } else {
                 $notFound[] = $id;
