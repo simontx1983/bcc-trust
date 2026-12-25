@@ -741,9 +741,8 @@ final class PrivacySettings
         if (class_exists('\\PeepSoFriendsPlugin')) {
             return;
         }
-        // Admins see everyone, matching both `is_accessible_static` and
-        // PeepSo's own treatment of its hide-from-listing clause.
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin()) {
+        // Site administrators see everyone, by the profile gate's own rule.
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
             return;
         }
 
@@ -892,15 +891,15 @@ final class PrivacySettings
         //
         // ⚠ ADMINS ARE EXEMPT, per the user's "admins exempt" rule:
         // otherwise a moderator cannot find a hidden or opted-out member
-        // in member search, the one job that rule exists for. Mirrors
-        // `PeepSo::is_admin()`, the predicate `is_accessible_static` and
-        // the level-30 clause use, so they cannot drift. (§F-190 widened
-        // it to the legacy opt-out too.)
+        // in member search, the one job that rule exists for. "Admin" is a
+        // site administrator, the one rule the profile gate and the level-30
+        // clause use too, so they cannot drift. (§F-190 widened it to the
+        // legacy opt-out too.)
         //
         // ⚠ An admin gets the caller's args back EXACTLY: no flag and no
         // rewrapping of a `meta_query` the caller set (PeepSo's own VIP
         // filter, for one).
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin()) {
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
             return $args;
         }
 

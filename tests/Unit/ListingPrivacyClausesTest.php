@@ -46,12 +46,13 @@ final class ListingPrivacyClausesTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/listing-privacy-stubs.php';
+        require_once __DIR__ . '/../Stubs/site-administrator-permissions-stub.php';
         $GLOBALS['__bcc_lp'] = ['admin' => false];
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_lp'], $GLOBALS['wpdb']);
+        unset($GLOBALS['__bcc_lp'], $GLOBALS['wpdb'], $GLOBALS['__bcc_site_admin']);
         parent::tearDown();
     }
 
@@ -179,7 +180,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAdminsAreExemptFromThePublicExclusion(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->searchQuery();
 
@@ -324,7 +325,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAdminsAreExemptFromTheOptOut(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->searchQuery();
 
@@ -338,7 +339,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAnAdminGetsTheCallersArgsBackByteForByte(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $incoming = [
             'number'     => 10,
@@ -465,12 +466,12 @@ final class ListingPrivacyClausesTest extends TestCase
 
     public function testAdminsAreNotFiltered(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->query(42);
         PrivacySettings::filterPeepSoUserQuery($q);
 
-        self::assertSame('', $q->query_where, 'admins see everyone, matching is_accessible_static');
+        self::assertSame('', $q->query_where, 'site administrators see everyone, as in the profile gate');
     }
 
     /**
