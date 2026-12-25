@@ -147,9 +147,19 @@ final class UsersScreen
      * For WordPress's link "Send password reset", PeepSo looks something up in
      * every row. Its answer counts for nothing here: only the site itself
      * starts a reset ({@see WordPressSignInGate::allowPasswordReset()}).
+     *
+     * The place is inside WordPress's form, for the search and for a typed page
+     * number. That form keeps only the role, so ours is added to it.
+     *
+     * @param string $which 'top' or 'bottom': the hook fires above and below the rows
      */
-    public static function beforeRows(): void
+    public static function beforeRows(string $which): void
     {
+        $kind = self::kind();
+        if ($which === 'top' && $kind !== null) {
+            echo '<input type="hidden" name="' . esc_attr(self::FILTER) . '" value="' . esc_attr($kind) . '" />';
+        }
+
         add_filter('pre_option_show_avatars', static fn (): string => '0');
         remove_filter('allow_password_reset', ['PeepSoBruteForce', 'allow_password_reset'], 10);
     }

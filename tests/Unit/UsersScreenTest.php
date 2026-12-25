@@ -92,7 +92,7 @@ final class UsersScreenTest extends TestCase
     public function testNoPictureIsLoadedForTheRows(): void
     {
         self::assertArrayNotHasKey('pre_option_show_avatars', \UsersScreenWorld::$hooks);
-        UsersScreen::beforeRows();
+        UsersScreen::beforeRows('top');
         self::assertSame('0', (\UsersScreenWorld::$hooks['pre_option_show_avatars'][0][0])());
     }
 
@@ -104,10 +104,44 @@ final class UsersScreenTest extends TestCase
         UsersScreen::onList();
         self::assertSame([[$check, 10]], \UsersScreenWorld::$hooks['allow_password_reset'], 'only the rows go without it');
 
-        UsersScreen::beforeRows();
+        UsersScreen::beforeRows('top');
         self::assertSame([], \UsersScreenWorld::$hooks['allow_password_reset']);
         self::assertSame([[[UsersScreen::class, 'bulkActions'], PHP_INT_MAX]], \UsersScreenWorld::$hooks['bulk_actions-users']);
         self::assertSame(['delete' => 'Delete'], UsersScreen::bulkActions(['delete' => 'Delete', 'resetpassword' => 'Send password reset']));
+    }
+
+    /** @return array<string, array{array<string, mixed>, string}> address, what is added to WordPress's form */
+    public static function listForms(): array
+    {
+        $field = static fn (string $kind): string => '<input type="hidden" name="bcc_account" value="' . $kind . '" />';
+
+        return [
+            'waiting for email'   => [['bcc_account' => 'waiting'], $field('waiting')],
+            'suspended'           => [['bcc_account' => 'suspended', 's' => 'sam'], $field('suspended')],
+            'banned'              => [['bcc_account' => 'banned'], $field('banned')],
+            'every account'       => [[], ''],
+            'a role'              => [['role' => 'administrator'], ''],
+            'a kind nobody knows' => [['bcc_account' => 'others'], ''],
+            'a list'              => [['bcc_account' => ['banned']], ''],
+        ];
+    }
+
+    /**
+     * A search or a typed page number stays inside the list it was made in.
+     *
+     * @param array<string, mixed> $get
+     */
+    #[DataProvider('listForms')]
+    public function testTheFormKeepsTheKind(array $get, string $added): void
+    {
+        $_GET = $get;
+        ob_start();
+        UsersScreen::beforeRows('top');
+        $top = ob_get_clean();
+        ob_start();
+        UsersScreen::beforeRows('bottom');
+
+        self::assertSame([$added, ''], [$top, ob_get_clean()], 'once, above the rows');
     }
 
     public function testTheListCannotChangeRoles(): void
@@ -136,6 +170,9 @@ final class UsersScreenTest extends TestCase
         self::assertStringContainsString('user_id=2">@sam-rivets</a>', $sam);
         self::assertStringContainsString('>SR</span>', $sam);
         self::assertStringNotContainsString('u_sam', $sam, 'the internal name is not shown');
+
+        \UsersScreenWorld::$meta[2]['bcc_handle'] = 'a"<b>';
+        self::assertStringContainsString('>@a&quot;&lt;b&gt;</a>', UsersScreen::cell('', 'bcc_member', 2));
 
         $old = UsersScreen::cell('', 'bcc_member', 3);
         self::assertStringContainsString('No handle', $old);

@@ -170,6 +170,10 @@ namespace {
     {
         return UsersScreenWorld::$mayManage;
     }
+    function esc_attr(string $text): string
+    {
+        return htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+    }
     function esc_html(string $text): string
     {
         return htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
