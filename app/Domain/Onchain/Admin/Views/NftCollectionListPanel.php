@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Onchain\Admin\Views;
 
 use BCC\Trust\Onchain\Admin\NftCollectionListIntake as Intake;
+use BCC\Trust\Onchain\Admin\NftDiscoveryPage;
 use BCC\Trust\Onchain\Admin\VerifyCollectionsPage;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\CollectionListRun as Run;
@@ -117,7 +118,7 @@ final class NftCollectionListPanel
     {
         $names = [];
         foreach (ChainRepository::getActive() as $chain) {
-            if (Run::takesCollections($chain)) {
+            if (NftDiscoveryPage::takesCollections($chain)) {
                 $names[] = (string) $chain->name;
             }
         }

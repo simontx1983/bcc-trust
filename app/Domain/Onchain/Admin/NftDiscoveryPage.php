@@ -1522,6 +1522,20 @@ class NftDiscoveryPage
     }
 
     /**
+     * May this chain take a collection from an administrator? The same three
+     * answers the intake service asks for, plus a check that exists for it.
+     *
+     * @param ChainRow $chain
+     */
+    public static function takesCollections(object $chain): bool
+    {
+        return (int) $chain->is_active === 1
+            && NftChainCapability::bccNftSupportState($chain) === true
+            && NftChainCapability::manualDiscoveryState($chain) === true
+            && NftChainCapability::canTakeManualIntake($chain);
+    }
+
+    /**
      * Render the chain-locked Add Collection form for one family.
      *
      * ── WHY THE FORM IS RENDERED EVEN WHEN IT CANNOT SUCCEED ────────────

@@ -112,18 +112,19 @@ final class CollectionListRun
      * semicolon or a tab. The chain may have spaces in its name.
      *
      * @param list<ChainRow> $chains every chain, usable or not
+     * @param list<int>      $usable ids of the chains that take collections
      * @return list<ListLine>|null null when there are more than MAX_LINES lines
      */
-    public static function parse(string $raw, array $chains): ?array
+    public static function parse(string $raw, array $chains, array $usable): ?array
     {
-        $usable = [];
-        $known  = [];
+        $open  = [];
+        $known = [];
         foreach ($chains as $chain) {
             foreach ([$chain->name, $chain->slug] as $label) {
                 $key = self::fold((string) $label);
                 $known[$key] = $chain;
-                if (self::takesCollections($chain)) {
-                    $usable[$key] = $chain;
+                if (in_array((int) $chain->id, $usable, true)) {
+                    $open[$key] = $chain;
                 }
             }
         }
@@ -144,7 +145,7 @@ final class CollectionListRun
             $parts    = preg_split('/[\s,;|]+/u', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [];
             $contract = count($parts) > 1 ? (string) array_pop($parts) : '';
             $label    = rtrim(implode(' ', $parts), ':');
-            $chain    = $usable[self::fold($label)] ?? $known[self::fold($label)] ?? null;
+            $chain    = $open[self::fold($label)] ?? $known[self::fold($label)] ?? null;
 
             $line = [
                 'chain'      => $chain === null ? 0 : (int) $chain->id,
@@ -161,7 +162,7 @@ final class CollectionListRun
 
             if ($chain === null) {
                 $line['state'] = self::UNKNOWN_CHAIN;
-            } elseif (!self::takesCollections($chain)) {
+            } elseif (!in_array($line['chain'], $usable, true)) {
                 $line['state'] = self::CHAIN_OFF;
             } else {
                 $identity = NftCollectionIdentifier::canonicalize($line['family'], $contract);
@@ -183,20 +184,6 @@ final class CollectionListRun
         }
 
         return $lines;
-    }
-
-    /**
-     * May this chain take a collection from an administrator? The same three
-     * answers the intake service asks for, plus a check that exists for it.
-     *
-     * @param ChainRow $chain
-     */
-    public static function takesCollections(object $chain): bool
-    {
-        return (int) $chain->is_active === 1
-            && NftChainCapability::bccNftSupportState($chain) === true
-            && NftChainCapability::manualDiscoveryState($chain) === true
-            && NftChainCapability::canTakeManualIntake($chain);
     }
 
     /**
@@ -286,7 +273,7 @@ final class CollectionListRun
     }
 
     /** @param array<string, mixed> $changes */
-    public function update(int $index, array $changes): void
+    public function change(int $index, array $changes): void
     {
         /** @var ListLine $line */
         $line = array_merge($this->lines[$index], $changes);
@@ -325,10 +312,10 @@ final class CollectionListRun
     {
         foreach ($this->lines as $index => $line) {
             if ($line['state'] === self::ASKING) {
-                $this->update($index, ['state' => self::NO_ANSWER]);
+                $this->change($index, ['state' => self::NO_ANSWER]);
                 $this->missed($line['chain'], $line['family']);
             } elseif ($line['state'] === self::CREATING) {
-                $this->update($index, ['state' => self::CREATE_FAILED]);
+                $this->change($index, ['state' => self::CREATE_FAILED]);
             }
         }
     }
@@ -360,7 +347,7 @@ final class CollectionListRun
     {
         foreach ($this->lines as $index => $line) {
             if ($line['chain'] === $chainId && $line['state'] === $from) {
-                $this->update($index, ['state' => $to]);
+                $this->change($index, ['state' => $to]);
             }
         }
     }

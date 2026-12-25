@@ -89,7 +89,11 @@ final class NftCollectionListIntake
                 return self::NOT_SAVED;
             }
 
-            $lines = CollectionListRun::parse($raw, $chains);
+            $usable = array_values(array_map(
+                static fn (object $chain): int => (int) $chain->id,
+                array_filter($chains, [NftDiscoveryPage::class, 'takesCollections'])
+            ));
+            $lines = CollectionListRun::parse($raw, $chains, $usable);
             if ($lines === null) {
                 return self::TOO_MANY;
             }
@@ -175,7 +179,7 @@ final class NftCollectionListIntake
                         $chosen++;
                     }
                 }
-                $run->update($index, $changes);
+                $run->change($index, $changes);
             }
 
             if (!$run->save()) {
@@ -222,7 +226,7 @@ final class NftCollectionListIntake
     {
         // Marked before the call: if the request never comes back, the line
         // says so instead of silently asking again.
-        $run->update($index, ['state' => CollectionListRun::ASKING]);
+        $run->change($index, ['state' => CollectionListRun::ASKING]);
         if (!$run->save()) {
             return false;
         }
@@ -248,7 +252,7 @@ final class NftCollectionListIntake
             $changes = ['state' => CollectionListRun::SAVE_FAILED];
         }
 
-        $run->update($index, $changes);
+        $run->change($index, $changes);
 
         return $run->save();
     }
@@ -347,7 +351,7 @@ final class NftCollectionListIntake
             return false;
         }
 
-        $run->update($index, ['state' => CollectionListRun::CREATING]);
+        $run->change($index, ['state' => CollectionListRun::CREATING]);
         if (!$run->save()) {
             return false;
         }
@@ -370,7 +374,7 @@ final class NftCollectionListIntake
                         if ($named === null) {
                             return false;
                         }
-                        $run->update($index, ['seen' => $named]);
+                        $run->change($index, ['seen' => $named]);
 
                         return $run->save();
                     }
@@ -389,7 +393,7 @@ final class NftCollectionListIntake
             $state = CollectionListRun::CREATE_FAILED;
         }
 
-        $run->update($index, ['state' => $state]);
+        $run->change($index, ['state' => $state]);
 
         return $run->save();
     }
