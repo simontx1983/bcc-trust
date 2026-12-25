@@ -318,13 +318,14 @@ final class MyProfileFieldsEndpoint
      * text it gets with the stored one ("unchanged" would become an error) and
      * counts it against the field's length limit. So a text with a backslash
      * is checked by PeepSo as typed and written here; everything else goes
-     * through PeepSo's own save().
+     * through PeepSo's own save(), which also turns the text of an 'array'
+     * field (a location) into the array it stores.
      *
      * @param mixed $value
      */
     private static function saveValue(\PeepSoField $field, int $userId, $value): bool
     {
-        if (!is_string($value) || !str_contains($value, '\\')) {
+        if (!is_string($value) || !str_contains($value, '\\') || $field->data_type === 'array') {
             return (bool) $field->save($value, false);
         }
 

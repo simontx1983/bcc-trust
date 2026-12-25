@@ -1,7 +1,8 @@
 <?php
 /**
  * PeepSoField's write path, as in PeepSo's classes/fields/field.php: save()
- * validates, hands the value to set_user_field() and announces it;
+ * turns the text of an 'array' field into its array (as fieldlocation.php
+ * does), validates, hands the value to set_user_field() and announces it;
  * set_user_field() treats an unchanged value as saved, and a core field goes
  * to wp_update_user(), which takes one level of backslashes off.
  *
@@ -37,6 +38,7 @@ final class PeepSoField
     public static array $userUpdate = [];
     public static bool $userUpdateFails = false;
 
+    public ?string $data_type = null;
     public mixed $value;
     public mixed $old_value = null;
     /** @var array<string, string> */
@@ -60,7 +62,10 @@ final class PeepSoField
 
     public function save(mixed $value, bool $validate_only = false): bool
     {
-        self::$saves[]   = [$value, $validate_only];
+        self::$saves[] = [$value, $validate_only];
+        if ($this->data_type === 'array' && !is_array($value)) {
+            $value = json_decode(html_entity_decode($value), true) ?: [];
+        }
         $this->old_value = $this->value;
         $this->value     = $value;
 
@@ -93,6 +98,6 @@ final class PeepSoField
         if ($value == get_user_meta($this->userId, $key, true)) {
             return true;
         }
-        return is_array($value) || update_user_meta($this->userId, $key, $value);
+        return update_user_meta($this->userId, $key, $value);
     }
 }

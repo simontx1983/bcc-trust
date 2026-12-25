@@ -24,9 +24,10 @@ namespace {
         return $GLOBALS['__bcc_user_meta'][$userId][$key] ?? '';
     }
 
-    function update_user_meta(int $userId, string $key, string $value): bool
+    /** @param string|array<string, string> $value */
+    function update_user_meta(int $userId, string $key, string|array $value): bool
     {
-        $stored = stripslashes($value);
+        $stored = is_array($value) ? array_map('stripslashes', $value) : stripslashes($value);
         if (($GLOBALS['__bcc_user_meta'][$userId][$key] ?? null) === $stored) {
             return false;
         }

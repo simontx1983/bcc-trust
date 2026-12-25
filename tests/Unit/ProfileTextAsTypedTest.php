@@ -130,6 +130,23 @@ final class ProfileTextAsTypedTest extends TestCase
         self::assertSame('C:\\new', get_user_meta(self::USER, self::KEY, true), 'nothing written');
     }
 
+    /** PeepSo keeps a location as an array and makes it from the text itself. */
+    public function testALocationWithABackslashIsStillStoredAsPeepSosArray(): void
+    {
+        $field = self::field();
+        $field->data_type = 'array';
+        $text = (string) json_encode(['name' => 'The "Dock"', 'latitude' => '1', 'longitude' => '2']);
+        self::assertStringContainsString('\\', $text);
+
+        self::assertTrue(self::save($field, $text));
+
+        self::assertSame([[$text, false]], \PeepSoField::$saves, 'one save() of PeepSo, with the text untouched');
+        self::assertSame(
+            ['name' => 'The "Dock"', 'latitude' => '1', 'longitude' => '2'],
+            get_user_meta(self::USER, self::KEY, true)
+        );
+    }
+
     /** @return array<string, array{mixed}> */
     public static function untouched(): array
     {
