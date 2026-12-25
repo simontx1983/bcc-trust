@@ -37,6 +37,8 @@ final class BlockSeversFollowsTest extends TestCase
         // through the guarded query() path (GuardsReadFailures::runRead).
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
+            public string $posts = 'wp_posts';
+            public string $postmeta = 'wp_postmeta';
             public string $last_error = '';
             /** @var list<object>|null */
             public ?array $last_result = null;
@@ -47,7 +49,11 @@ final class BlockSeversFollowsTest extends TestCase
             }
             public function query(string $sql): int|false
             {
-                [, $args] = explode('|', $sql, 2) + ['', ''];
+                [$statement, $args] = explode('|', $sql, 2) + ['', ''];
+                if (str_starts_with($statement, 'INSERT INTO wp_bcc_rm_dirty_queue ')) {
+                    BlockFollowWorld::$pagesToSync[] = (int) $args;
+                    return 1;
+                }
                 [$active, $passive] = array_map('intval', explode(',', $args)) + [0, 0];
                 $key = $active . ':' . $passive;
                 if (in_array($key, BlockFollowWorld::$failReads, true)) {
@@ -58,6 +64,13 @@ final class BlockSeversFollowsTest extends TestCase
                 $id = BlockFollowWorld::$follows[$key] ?? null;
                 $this->last_result = $id === null ? [] : [(object) ['uf_id' => (string) $id]];
                 return count($this->last_result);
+            }
+            /** @return list<object> the page the asked member owns */
+            public function get_results(string $sql): array
+            {
+                $owner = (int) (explode('|', $sql, 2)[1] ?? 0);
+                $page  = BlockFollowWorld::$pages[$owner] ?? null;
+                return $page === null ? [] : [(object) ['user_id' => $owner, 'page_id' => $page, 'page_slug' => 'p', 'page_type' => '']];
             }
         };
     }
@@ -86,6 +99,16 @@ final class BlockSeversFollowsTest extends TestCase
         self::assertSame(2, $this->service()->severFollowsBetween(self::ME, self::THEM));
         self::assertSame([[self::ME, self::THEM], [self::THEM, self::ME]], BlockFollowWorld::$unfollowCalls);
         self::assertSame([901, 902], BlockFollowWorld::$metaDeleted);
+    }
+
+    public function testThePageOfWhoeverLostAWatcherIsCountedAgain(): void
+    {
+        BlockFollowWorld::$pages         = [self::ME => 61, self::THEM => 62];
+        BlockFollowWorld::$follows       = [self::ME . ':' . self::THEM => 901, self::THEM . ':' . self::ME => 902];
+        BlockFollowWorld::$failUnfollows = [self::THEM . ':' . self::ME];
+
+        self::assertSame(1, $this->service()->severFollowsBetween(self::ME, self::THEM));
+        self::assertSame([62], BlockFollowWorld::$pagesToSync, 'only the follow that went moves a number');
     }
 
     public function testSeveringWithNoFollowsIsANoOp(): void

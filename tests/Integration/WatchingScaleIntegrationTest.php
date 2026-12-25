@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\WatchingRepository;
@@ -106,6 +107,7 @@ final class WatchingScaleIntegrationTest extends TestCase
 
         self::assertSame([], $resolver->forMembers(self::VIEWER, [$member]), 'no longer watched');
         self::assertSame(self::MEMBERS - 1, (new WatchingRepository())->countItemsForUser(self::VIEWER));
+        self::assertSame([self::OWNED_PAGE], $this->pagesToSync(), 'the number on the page this member owns is counted again');
     }
 
     public function testThe105thPageCardKnowsItIsWatchedAndUnwatches(): void
@@ -121,6 +123,11 @@ final class WatchingScaleIntegrationTest extends TestCase
         self::assertSame('unwatched', $result['status'] ?? null, print_r($result, true));
 
         self::assertSame([], $resolver->forPages(self::VIEWER, [$page]));
+        self::assertSame([$page], $this->pagesToSync(), 'the number on this page is counted again');
+
+        $this->clearPagesToSync();
+        self::assertSame('watched', $this->service()->watch(self::VIEWER, 'validator', $page)['status'] ?? null);
+        self::assertSame([$page], $this->pagesToSync(), 'and again when they watch it once more');
     }
 
     public function testUnwatchedCardsAndAnonymousViewersReadAsNotWatching(): void
@@ -148,6 +155,20 @@ final class WatchingScaleIntegrationTest extends TestCase
     private function resolver(): ViewerWatchResolver
     {
         return new ViewerWatchResolver(new WatchingRepository(), new PageFollowRepository());
+    }
+
+    /** @return list<int> pages of this test waiting for the page sync */
+    private function pagesToSync(): array
+    {
+        global $wpdb;
+
+        return array_map('intval', $wpdb->get_col('SELECT page_id FROM `' . TableRegistry::dirtyQueue() . '` ORDER BY page_id'));
+    }
+
+    private function clearPagesToSync(): void
+    {
+        global $wpdb;
+        $wpdb->query('DELETE FROM `' . TableRegistry::dirtyQueue() . '`');
     }
 
     private function followIdOf(int $member): int
@@ -200,6 +221,7 @@ final class WatchingScaleIntegrationTest extends TestCase
 
     private function purge(): void
     {
+        $this->clearPagesToSync();
         global $wpdb;
         $p = $wpdb->prefix;
 
