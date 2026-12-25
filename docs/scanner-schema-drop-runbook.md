@@ -2,9 +2,10 @@
 
 The migration `drop_scanner_schema_v1`
 ([drop-scanner-schema.php](../includes/database/drop-scanner-schema.php)) removed the
-CosmWasm scanner's schema. This page says how to put it back from a backup. Nothing in
-the plugin reads these tables or columns any more, so a restore is only needed when
-somebody wants the old rows.
+CosmWasm scanner's schema. This page says how to put it back from a backup, if there is
+one: **nothing proves that such a backup exists for any environment.** Nothing in the
+plugin reads these tables or columns any more, so a restore is only needed when somebody
+wants the old rows.
 
 Restoring on staging or production changes data there. It needs the project owner's
 explicit approval first.
@@ -22,10 +23,13 @@ Every other column, index and row of the two surviving tables stayed.
 
 ## What you need
 
-The backup taken with [scanner-schema-backup.php](../scripts/scanner-schema-backup.php)
-before the drop on that environment. It holds the table, column and index statements
-captured from `SHOW CREATE TABLE`, the rows, and a manifest with a row count and a digest
-per table. Without that backup there is nothing to restore.
+A backup made with [scanner-schema-backup.php](../scripts/scanner-schema-backup.php)
+before the drop on that environment. Such a file holds the table, column and index
+statements captured from `SHOW CREATE TABLE`, the rows, and a manifest with a row count
+and a digest per table.
+
+Look for that file first, and don't count on finding it. Without it the old rows are gone
+for good, and the rest of this page doesn't apply.
 
 Rehearse the restore in a throwaway database on the same database engine first.
 
