@@ -323,6 +323,7 @@ final class NftCollectionListFlowTest extends TestCase
             'rate limit'           => [$unavailable('provider_rate_limited'), 'no_answer'],
             'nothing there'        => [$unavailable('malformed_response'), 'no_answer_chain'],
             'junk after a yes'     => [$unavailable('interface_confirmed', 'malformed_response'), 'no_answer'],
+            'no contract there'    => [['ok' => false, 'reason' => 'no_contract_at_address', 'evidence' => ['no_code_at_address']], 'no_contract'],
             'not an NFT contract'  => [['ok' => false, 'reason' => 'cw721_validation_failed'], 'not_nft'],
             'other standard'       => [['ok' => false, 'reason' => 'standard_not_supported_yet'], 'unsupported'],
             'address clash'        => [['ok' => false, 'reason' => 'identifier_key_collision'], 'collision'],
@@ -414,6 +415,20 @@ final class NftCollectionListFlowTest extends TestCase
         $this->paste(implode("\n", $lines));
         $this->finish();
         self::assertSame(array_fill(0, 4, 'no_answer_chain'), $this->states());
+    }
+
+    public function testAWrongCosmosAddressDoesNotStopItsChainAndCanBeTriedAgain(): void
+    {
+        \NftListSpy::$answers[self::COSMOS_ADDRESS] = ['ok' => false, 'reason' => 'no_contract_at_address', 'evidence' => ['no_code_at_address']];
+        self::known(self::OTHER_COSMOS_ADDRESS, 51, 'There', self::HUB);
+        $this->paste('Cosmos Hub ' . self::COSMOS_ADDRESS . "\nCosmos Hub " . self::OTHER_COSMOS_ADDRESS);
+        $this->finish();
+        self::assertSame(['no_contract', 'ready'], $this->states());
+        self::assertStringContainsString('No contract found at this address', $this->html());
+
+        self::known(self::COSMOS_ADDRESS, 52, 'Now known', self::HUB);
+        $this->step(0);
+        self::assertSame(['ready', 'ready'], $this->states());
     }
 
     public function testAChainThatIsClosedIsNotKnockedOnTwice(): void

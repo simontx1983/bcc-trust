@@ -61,6 +61,7 @@ final class NftCollectionListPanel
         Run::COLLISION       => ['bad', 'Another collection is stored under almost the same address'],
         Run::NO_ANSWER       => ['warn', 'No answer. This says nothing about the collection.'],
         Run::NO_ANSWER_CHAIN => ['warn', 'No answer. Is the chain right?'],
+        Run::NO_CONTRACT     => ['warn', 'No contract found at this address'],
         Run::NOT_CHECKED     => ['', 'Not checked yet'],
         Run::SAVE_FAILED     => ['warn', 'Couldn’t save this one. Try again.'],
         Run::CHANGED         => ['warn', 'Changed since you looked. Check again.'],

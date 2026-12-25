@@ -461,6 +461,18 @@ final class ManualCollectionIntakeServiceTest extends TestCase
         self::assertStringContainsString('not a judgement about the collection', $message);
     }
 
+    public function testAnAddressWithoutAContractHasItsOwnRefusalAndWritesNothing(): void
+    {
+        $this->seedChain(17, 'dungeon', 'cosmos');
+        \BCC\Trust\Onchain\Fetchers\CosmosFetcher::$noContract = true;
+
+        $result = $this->service->add('cosmos', 17, self::COSMOS_CONTRACT, self::OPERATOR);
+
+        self::assertFalse($result['ok']);
+        self::assertSame(ManualCollectionIntakeService::REFUSED_NO_CONTRACT, $result['reason']);
+        self::assertSame([], \BCC\Trust\Onchain\Repositories\CollectionRepository::$added);
+    }
+
     public function testAFetcherThatThrowsIsTreatedAsUnconfirmedNotAsInvalid(): void
     {
         $this->seedChain(17, 'dungeon', 'cosmos');
@@ -711,6 +723,9 @@ final class ManualCollectionIntakeServiceTest extends TestCase
             ManualCollectionIntakeService::REFUSED_DUPLICATE,
             ManualCollectionIntakeService::REFUSED_NOT_CW721,
             ManualCollectionIntakeService::REFUSED_WRITE_FAILED,
+            ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD,
+            ManualCollectionIntakeService::REFUSED_UNAVAILABLE,
+            ManualCollectionIntakeService::REFUSED_NO_CONTRACT,
         ] as $reason) {
             $message = ManualCollectionIntakeService::refusalMessage($reason);
             self::assertNotSame('', $message, $reason);

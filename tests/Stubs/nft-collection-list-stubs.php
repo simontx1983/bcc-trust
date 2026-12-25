@@ -95,6 +95,7 @@ namespace BCC\Trust\Onchain\Services {
         public const REFUSED_WRITE_FAILED         = 'write_failed';
         public const REFUSED_UNSUPPORTED_STANDARD = 'standard_not_supported_yet';
         public const REFUSED_UNAVAILABLE          = 'could_not_validate';
+        public const REFUSED_NO_CONTRACT          = 'no_contract_at_address';
 
         public function add(string $family, int $chainId, string $identifier, int $operatorId): array
         {

@@ -312,6 +312,10 @@ final class NftCollectionListIntake
                 $run->answered($line['chain']);
                 return CollectionListRun::UNSUPPORTED;
 
+            case ManualCollectionIntakeService::REFUSED_NO_CONTRACT:
+                $run->answered($line['chain']);
+                return CollectionListRun::NO_CONTRACT;
+
             case ManualCollectionIntakeService::REFUSED_UNAVAILABLE:
                 if ($line['family'] === 'evm' && $evidence === [ContractValidationVerdict::EV_MALFORMED_RESPONSE]) {
                     // An EVM node answers an address without a contract like

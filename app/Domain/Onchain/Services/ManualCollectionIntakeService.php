@@ -115,6 +115,12 @@ final class ManualCollectionIntakeService
      */
     public const REFUSED_UNAVAILABLE = 'could_not_validate';
 
+    /**
+     * The chain answered that no contract exists at this address. Not a
+     * verdict either: a node that is behind may not know a new one yet.
+     */
+    public const REFUSED_NO_CONTRACT = 'no_contract_at_address';
+
     /** What was actually proven about the identifier. Recorded on the row's audit. */
     public const VALIDATION_CW721 = 'cw721_contract_info';
     public const VALIDATION_NONE  = 'none';
@@ -264,7 +270,9 @@ final class ManualCollectionIntakeService
             $reason = match ($verdict->state()) {
                 ContractValidationVerdict::INVALID     => self::REFUSED_NOT_CW721,
                 ContractValidationVerdict::UNSUPPORTED => self::REFUSED_UNSUPPORTED_STANDARD,
-                default                                => self::REFUSED_UNAVAILABLE,
+                default                                => $verdict->hasEvidence(ContractValidationVerdict::EV_NO_CODE_AT_ADDRESS)
+                    ? self::REFUSED_NO_CONTRACT
+                    : self::REFUSED_UNAVAILABLE,
             };
 
             $result = $this->refuse($reason, $chainId, $operatorId, $family);
@@ -471,6 +479,8 @@ final class ManualCollectionIntakeService
                 // the contract, and an operator who reads this as "not an NFT"
                 // will stop pursuing a collection that is perfectly fine.
                 return 'BCC could not reach the chain to check this contract, so nothing could be confirmed either way and nothing was added. This is not a judgement about the collection — try again, and if it keeps happening check the chain endpoint and provider credentials.';
+            case self::REFUSED_NO_CONTRACT:
+                return 'We found no contract at this address on this chain. Check the address and the chain. Nothing was added.';
             case self::REFUSED_WRITE_FAILED:
             default:
                 return 'The collection could not be added and nothing was written. See the bcc-trust error log.';

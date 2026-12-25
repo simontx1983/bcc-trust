@@ -64,6 +64,7 @@ final class CollectionListRun
     public const COLLISION       = 'collision';
     public const NO_ANSWER       = 'no_answer';
     public const NO_ANSWER_CHAIN = 'no_answer_chain';
+    public const NO_CONTRACT     = 'no_contract';
     public const NOT_CHECKED     = 'not_checked';
     public const SAVE_FAILED     = 'save_failed';
     public const CHANGED         = 'changed';
@@ -77,7 +78,8 @@ final class CollectionListRun
 
     /** Lines a person may send again. */
     public const RETRY_LOOKUP = [
-        self::NO_ANSWER, self::NO_ANSWER_CHAIN, self::NOT_CHECKED, self::SAVE_FAILED, self::CHANGED,
+        self::NO_ANSWER, self::NO_ANSWER_CHAIN, self::NO_CONTRACT, self::NOT_CHECKED, self::SAVE_FAILED,
+        self::CHANGED,
     ];
 
     /** The same, once the line was ticked. */
