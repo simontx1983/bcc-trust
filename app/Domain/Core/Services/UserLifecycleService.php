@@ -2,14 +2,17 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Media\MemberFolders;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
+use BCC\Trust\Core\Repositories\WatchMetaRepository;
 use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Support\JwtToken;
 use BCC\Trust\Infrastructure\EdgeCache;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -22,6 +25,11 @@ if (!defined('ABSPATH')) {
  */
 class UserLifecycleService
 {
+    /** Watch details per statement when an account is deleted. */
+    private const WATCH_DETAILS_BATCH = 1000;
+    /** How long {@see onUserDeletedWatchDetails()} may work while somebody waits for the answer. */
+    private const WATCH_DETAILS_SECONDS = 3.0;
+
     private UserSyncService $syncService;
     private ScoreRepository $scoreRepo;
 
@@ -53,6 +61,9 @@ class UserLifecycleService
         // gone) so a request racing the purge can't re-cache the member
         // list with the user still present.
         add_action('deleted_user', [$this, 'onUserDeleted']);
+        // Priority 10 is the order: bcc-core removes the follow rows of a
+        // deleted account at 20, and the watch details are found through them.
+        add_action('deleted_user', [$this, 'onUserDeletedWatchDetails'], 10);
 
         // JWT revocation on credential change outside the BCC REST
         // endpoints (audit H-2 residual). WP core reset_password() fires
@@ -451,6 +462,34 @@ class UserLifecycleService
         unset($this->pendingDeleteHandles[$userId]);
         if ($handle !== '') {
             EdgeCache::purgeUrl(rest_url('bcc/v1/users/' . rawurlencode($handle)));
+        }
+    }
+
+    /**
+     * WP `deleted_user`: the details of the watches this member made or got
+     * go (when, at which tier, in which batch).
+     *
+     * The account is already deleted, so a failure is logged and stops
+     * nothing.
+     */
+    public function onUserDeletedWatchDetails(int $userId): void
+    {
+        $answer = 'refused';
+        // The account must be PROVEN gone; a lookup that failed is not proof.
+        if ($userId > 0 && MemberFolders::isGone($userId)) {
+            $until      = microtime(true) + self::WATCH_DETAILS_SECONDS;
+            $repository = new WatchMetaRepository();
+            try {
+                do {
+                    $found = $repository->deleteForMember($userId, self::WATCH_DETAILS_BATCH);
+                } while ($found === self::WATCH_DETAILS_BATCH && microtime(true) < $until);
+                $answer = $found === self::WATCH_DETAILS_BATCH ? 'more' : 'done';
+            } catch (RepositoryReadFailure) {
+                $answer = 'failed';
+            }
+        }
+        if ($answer !== 'done') {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s watch details were not all removed', ['answer' => $answer]);
         }
     }
 
