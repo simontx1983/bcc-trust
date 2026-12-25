@@ -168,6 +168,16 @@ final class CosmosNoContractAtAddressTest extends TestCase
         self::assertCount(2, \BccWire::$urls);
     }
 
+    /** Only the collection check reads "unknown question" as an answer; a holder check repeats it and is charged. */
+    public function testAnUnknownQuestionInAHolderCheckIsRepeatedAndCharged(): void
+    {
+        \BccWire::$always = self::says('Error parsing into type cw20_base::msg::QueryMsg: unknown variant `tokens`, expected one of `balance`');
+
+        self::assertNull(self::tokensOf(self::fetcher()));
+        self::assertCount(4, \BccWire::$urls);
+        self::assertSame(1, self::charges());
+    }
+
     public function testEveryOtherReaderGetsNothingAndChargesNothing(): void
     {
         \BccWire::$always = self::says(self::SENTENCE . self::CONTRACT);
