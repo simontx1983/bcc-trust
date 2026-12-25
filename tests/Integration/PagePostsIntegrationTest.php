@@ -69,13 +69,6 @@ final class PagePostsIntegrationTest extends TestCase
         // takes it off again, so the real writer needs WordPress' filter API.
         require_once dirname(__DIR__) . '/Stubs/kses-window-hook-stubs.php';
 
-        // bcc-trust.php defines these; the harness does not load it. Same values.
-        foreach (['BCC_DISPUTES_MAX_PER_PAGE' => 3, 'BCC_DISPUTES_REPORTER_MAX_ACTIVE' => 5] as $name => $value) {
-            if (!defined($name)) {
-                define($name, $value);
-            }
-        }
-
         $GLOBALS['__bcc_actions']         = [];
         $GLOBALS['__bcc_throttle_calls']  = [];
         $GLOBALS['__bcc_marker_at_event'] = [];
