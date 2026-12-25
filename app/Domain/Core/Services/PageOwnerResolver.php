@@ -5,102 +5,143 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Contracts\PageOwnerResolverInterface;
+use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
 /**
- * Resolves PeepSo page ownership by probing multiple table variants.
+ * Who owns a page: PeepSo's owner rows or, when there are none, the author of
+ * the page's post.
  *
- * PeepSo has changed its schema across versions, so we check three
- * candidate tables in priority order and fall back to WP post author.
- * Table-existence checks are cached for the duration of the request.
+ * Which method to ask:
+ *  - being the owner FORBIDS something: ownersOrFail(). Everyone in the list
+ *    counts.
+ *  - being the owner ALLOWS something: isOwner(). Null is "could not be
+ *    read": answer "try again later".
+ *  - only to show something: getPageOwner(). When the owner can't be read it
+ *    falls back to the page's author.
+ *
+ * Only what was really read is remembered, for the request.
  */
 final class PageOwnerResolver implements PageOwnerResolverInterface
 {
-    /** @var array<int, int> Memoized owner IDs keyed by page ID. */
+    /** @var array<int, list<int>> page id => its owners */
     private static array $ownerCache = [];
 
+    /** @var array<int, true> pages whose second owner is in the log already */
+    private static array $reported = [];
+
     /**
-     * Batch-resolve page owners in a single query per table variant.
-     *
-     * Primes the static ownerCache so subsequent getPageOwner() calls
-     * return instantly without any DB hits.
+     * Read the owners of these pages in one go. If that fails, nothing is
+     * remembered and each later question asks again.
      *
      * @param int[] $pageIds
      */
     public function primeOwnerCache(array $pageIds): void
     {
-        $pageIds = array_values(array_filter(
-            array_map('intval', $pageIds),
-            fn(int $id) => !isset(self::$ownerCache[$id])
-        ));
-
-        if (empty($pageIds)) {
-            return;
-        }
-
-        // Member self-pages resolve with zero DB; split them out before the
-        // PeepSo batch so only real page ids hit the table-variant probes.
-        $realPageIds = [];
-        foreach ($pageIds as $id) {
-            if (MemberSelfPageService::isSelfPage($id)) {
-                self::$ownerCache[$id] = MemberSelfPageService::ownerOfSelfPage($id);
-            } else {
-                $realPageIds[] = $id;
-            }
-        }
-        if (empty($realPageIds)) {
-            return;
-        }
-        $pageIds = $realPageIds;
-
-        // Batch-resolve via PeepSo tables (repository handles table variants).
-        $resolved = \BCC\Trust\Core\Repositories\PeepSoQueryRepository::batchGetPageOwners($pageIds);
-        foreach ($resolved as $pid => $uid) {
-            self::$ownerCache[$pid] = $uid;
-        }
-
-        // Fallback: WP post author for anything still unresolved.
-        $remaining = array_diff($pageIds, array_keys($resolved));
-        if (!empty($remaining)) {
-            _prime_post_caches(array_values($remaining), false, false);
-            foreach ($remaining as $pid) {
-                $post = get_post($pid);
-                self::$ownerCache[$pid] = ($post && $post->post_author) ? (int) $post->post_author : 0;
-            }
-        }
-
-        // Mark any truly missing pages as 0.
-        foreach ($pageIds as $pid) {
-            if (!isset(self::$ownerCache[$pid])) {
-                self::$ownerCache[$pid] = 0;
-            }
+        try {
+            self::load(array_values(array_map('intval', $pageIds)));
+        } catch (RepositoryReadFailure) {
+            // The read has logged it.
         }
     }
 
+    /**
+     * Everyone who owns the page; [] when nobody does.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure when it could not be read
+     */
+    public function ownersOrFail(int $pageId): array
+    {
+        self::load([$pageId]);
+
+        return self::$ownerCache[$pageId] ?? [];
+    }
+
+    /**
+     * Is this member the page's owner? Null when it could not be read.
+     *
+     * With owner rows of more than one person nobody is: a row can be left
+     * over from an earlier owner.
+     */
+    public function isOwner(int $pageId, int $userId): ?bool
+    {
+        if ($pageId <= 0 || $userId <= 0) {
+            return false;
+        }
+        try {
+            $owners = $this->ownersOrFail($pageId);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+        if (count($owners) > 1 && !isset(self::$reported[$pageId])) {
+            self::$reported[$pageId] = true;
+            \BCC\Core\Log\Logger::error('[bcc-trust] a page has more than one owner; what only its owner may do is refused', ['page_id' => $pageId]);
+        }
+
+        return $owners === [$userId];
+    }
+
+    /** To show, never to decide: see the class note. 0 when nobody owns it. */
     public function getPageOwner(int $pageId): int
     {
-        // Member self-pages resolve with zero DB: owner = page_id - ID_BASE.
-        if (MemberSelfPageService::isSelfPage($pageId)) {
-            return MemberSelfPageService::ownerOfSelfPage($pageId);
+        try {
+            return $this->ownersOrFail($pageId)[0] ?? 0;
+        } catch (RepositoryReadFailure) {
+            $post = get_post($pageId);
+
+            return $post !== null ? (int) $post->post_author : 0;
+        }
+    }
+
+    /**
+     * @param list<int> $pageIds
+     * @throws RepositoryReadFailure
+     */
+    private static function load(array $pageIds): void
+    {
+        $missing = [];
+        foreach ($pageIds as $id) {
+            if (isset(self::$ownerCache[$id])) {
+                continue;
+            }
+            if (MemberSelfPageService::isSelfPage($id)) {
+                // No row anywhere: the member's id is in the page id.
+                self::$ownerCache[$id] = array_values(array_filter([MemberSelfPageService::ownerOfSelfPage($id)]));
+            } else {
+                $missing[$id] = $id;
+            }
+        }
+        if ($missing === []) {
+            return;
         }
 
-        if (isset(self::$ownerCache[$pageId])) {
-            return self::$ownerCache[$pageId];
+        $owners   = PeepSoQueryRepository::ownersOrFail(array_values($missing));
+        $noRow    = array_values(array_diff($missing, array_keys($owners)));
+        $notFound = [];
+        if (count($noRow) > 1) {
+            _prime_post_caches($noRow, false, false);
+        }
+        foreach ($noRow as $id) {
+            $post = get_post($id);
+            if ($post !== null) {
+                $owners[$id] = array_values(array_filter([(int) $post->post_author]));
+            } else {
+                $notFound[] = $id;
+            }
+        }
+        if ($notFound !== []) {
+            $authors = PeepSoQueryRepository::postAuthorsOrFail($notFound);
+            foreach ($notFound as $id) {
+                $owners[$id] = array_values(array_filter([$authors[$id] ?? 0]));
+            }
         }
 
-        // Delegate to the PeepSo query repository (probes all table variants).
-        $owner = \BCC\Trust\Core\Repositories\PeepSoQueryRepository::getPageOwner($pageId);
-        if ($owner !== null) {
-            return self::$ownerCache[$pageId] = $owner;
-        }
-
-        // Final fallback: WordPress post author.
-        $post = get_post($pageId);
-
-        return self::$ownerCache[$pageId] = ($post && $post->post_author) ? (int) $post->post_author : 0;
+        self::$ownerCache = $owners + self::$ownerCache;
     }
 
     public function getPageForOwner(int $userId): int

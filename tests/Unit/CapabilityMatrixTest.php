@@ -58,7 +58,7 @@ final class CapabilityMatrixTest extends TestCase
      * @param bool|null $writeReview writeReviewGate() verdict (null = the tier could not be read, F-469)
      * @param \Throwable|null $attestationThrows attestationGate() behavior
      * @param bool $notSuspended notSuspended() verdict
-     * @param bool $ownsPage     ownsPage() verdict
+     * @param bool|null $ownsPage ownsPage() verdict (null = the owner could not be read)
      * @param ?string $rank      rank_state rank_slug (null = New Member / no row)
      * @param string $tier       current reputation tier slug ('unknown' = could not be read, F-469)
      * @param bool $inRecovery   §14.2 recovery pause (rank_state 'grace')
@@ -69,7 +69,7 @@ final class CapabilityMatrixTest extends TestCase
         ?bool $writeReview = false,
         ?\Throwable $attestationThrows = null,
         bool $notSuspended = true,
-        bool $ownsPage = false,
+        ?bool $ownsPage = false,
         ?string $rank = null,
         string $tier = 'neutral',
         bool $inRecovery = false,
@@ -90,7 +90,7 @@ final class CapabilityMatrixTest extends TestCase
                 private readonly ?bool $fakeWriteReview,
                 private readonly ?\Throwable $fakeAttestationThrows,
                 private readonly bool $fakeNotSuspended,
-                private readonly bool $fakeOwnsPage,
+                private readonly ?bool $fakeOwnsPage,
                 private readonly ?string $fakeRank,
                 private readonly string $fakeTier,
                 private readonly bool $fakeInRecovery,
@@ -116,7 +116,7 @@ final class CapabilityMatrixTest extends TestCase
                 return $this->fakeNotSuspended;
             }
 
-            protected function ownsPage(int $pageId, int $userId): bool
+            protected function ownsPage(int $pageId, int $userId): ?bool
             {
                 return $this->fakeOwnsPage;
             }
@@ -334,7 +334,7 @@ final class CapabilityMatrixTest extends TestCase
     public function testOpenDisputeMirrorsDisputeControllerChain(): void
     {
         // §20.4: rank never blocks opening; the live chain is
-        // not-suspended + affected-party (Permissions::owns_page).
+        // not-suspended + affected-party (PageOwnerResolver::isOwner).
         $context = ['page_id' => 5];
 
         self::assertTrue(
@@ -348,6 +348,10 @@ final class CapabilityMatrixTest extends TestCase
         $notOwner = $this->resolver(notSuspended: true, ownsPage: false)->can(7, CapabilityCatalog::OPEN_DISPUTE, $context);
         self::assertTrue($notOwner->isDenied());
         self::assertSame('not_affected_party', $notOwner->reason);
+
+        $unread = $this->resolver(notSuspended: true, ownsPage: null)->can(7, CapabilityCatalog::OPEN_DISPUTE, $context);
+        self::assertTrue($unread->isDenied());
+        self::assertSame('unavailable', $unread->reason);
 
         $noContext = $this->resolver(notSuspended: true, ownsPage: true)->can(7, CapabilityCatalog::OPEN_DISPUTE);
         self::assertSame(CapabilityDecision::UNKNOWN, $noContext->outcome);

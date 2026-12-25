@@ -196,6 +196,27 @@ final class DisputeVotePointsTest extends TestCase
         self::assertSame('party_check_unavailable', $this->refusedVote('uphold')->reason);
     }
 
+    public function testAnOwnerThatCannotBeReadIsTryAgain(): void
+    {
+        $this->points(9.0);
+        $this->service->pageOwners = [self::PAGE => null];
+
+        self::assertSame('standing_unavailable', $this->canVote()['reason_code']);
+        self::assertSame(DisputeVoteException::KIND_UNAVAILABLE, $this->refusedVote('uphold')->kind);
+        self::assertSame([], $this->ballots->rows);
+    }
+
+    /** With two owner rows on the page, neither of the two votes on it. */
+    public function testEveryOwnerOfThePageIsAParty(): void
+    {
+        $this->points(9.0);
+        foreach ([[33, self::MEMBER], [self::MEMBER, 33]] as $owners) {
+            $this->service->pageOwners = [self::PAGE => $owners];
+            self::assertSame('party_to_dispute', $this->refusedVote('uphold')->reason);
+        }
+        self::assertSame([], $this->ballots->rows);
+    }
+
     public function testTheOtherReasonsComeThroughUnchanged(): void
     {
         $this->points(5.0);

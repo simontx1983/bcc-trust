@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -48,6 +50,7 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
     }
 
@@ -81,6 +84,9 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
     /** @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}> */
     private function perms(int $viewerId, int $ownerId): array
     {
+        $resolver = Plugin::instance()->pageOwnerResolver();
+        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, [self::PAGE => $ownerId > 0 ? [$ownerId] : []]);
+
         $m = new ReflectionMethod(CardViewService::class, 'resolvePagePermissions');
         $canMessage = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
 
@@ -158,6 +164,8 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         foreach (['can_vouch', 'can_stand_behind', 'can_report'] as $key) {
             self::assertSame(['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], $p[$key], $key);
         }
+        self::assertSame('not_page_owner', $p['can_open_dispute']['reason_code']);
+        self::assertTrue($this->perms(self::OWNER, self::OWNER)['can_open_dispute']['allowed']);
     }
 
     public function testAClaimedPageStillInvitesAnAnonViewerToSignIn(): void

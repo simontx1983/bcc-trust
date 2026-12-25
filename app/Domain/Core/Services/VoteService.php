@@ -1207,36 +1207,6 @@ class VoteService {
     }
 
     /**
-     * Returns recent votes enriched with the voter's current fraud score and
-     * risk level. Each entry is a shallow array of the VoteByVoterRow columns
-     * plus `voter_fraud_score` and `voter_risk_level` — consumed by the
-     * `recent_votes` payload of getUserVoteSummary().
-     *
-     * Voter-enrichment fields cannot live on the VoteByVoterRow shape (they
-     * are not in the SQL), so the return type widens to associative arrays
-     * to carry the composed shape without mutating the repository result.
-     *
-     * @return list<array<string, mixed>>
-     */
-    public function getUserVotes(?int $userId = null, int $limit = 20): array {
-        $userId = $userId ?? get_current_user_id();
-        if (!$userId) return [];
-        $votes          = $this->voteRepo->getByVoter($userId, $limit);
-        $userInfo       = $this->userInfoRepo->getByUserId($userId);
-        $voterFraud     = $userInfo !== null ? $userInfo->fraud_score : 0;
-        $voterRiskLevel = $userInfo !== null ? $userInfo->risk_level  : 'unknown';
-
-        $enriched = [];
-        foreach ($votes as $vote) {
-            $row = (array) $vote;
-            $row['voter_fraud_score'] = $voterFraud;
-            $row['voter_risk_level']  = $voterRiskLevel;
-            $enriched[] = $row;
-        }
-        return $enriched;
-    }
-
-    /**
      * @return array<string, mixed>
      */
     public function getPageVoteStats(int $pageId): array {
@@ -1254,30 +1224,6 @@ class VoteService {
             'avg_downvote_weight'  => $counts['downvote_avg_weight'] ?? 0,
             'last_vote_at'         => $stats->last_vote_at,
             'has_fraud_alerts'     => $score ? $score->hasFraudAlerts() : false,
-        ];
-    }
-
-    /**
-     * @return object[]
-     */
-    public function getSuspiciousVotesForPage(int $pageId, float $minFraudScore = BCC_TRUST_FRAUD_MEDIUM): array {
-        return $this->voteRepo->getVotesWithFraud($pageId, $minFraudScore);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function getUserVoteSummary(int $userId): array {
-        $userInfo    = $this->userInfoRepo->getByUserId($userId);
-        $recentVotes = $this->getUserVotes($userId, 10);
-        $reputation  = $this->reputationRepo->getByUserId($userId);
-        return [
-            'user_id'          => $userId,
-            'total_votes_cast' => $userInfo ? $userInfo->votes_cast : 0,
-            'recent_votes'     => $recentVotes,
-            'voter_tier'       => $reputation->reputation_tier ?? 'neutral',
-            'fraud_score'      => $userInfo ? $userInfo->fraud_score : 0,
-            'risk_level'       => $userInfo ? $userInfo->risk_level  : 'unknown',
         ];
     }
 

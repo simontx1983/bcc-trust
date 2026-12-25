@@ -179,7 +179,10 @@ class DisputeController
         $voter_id = $vote->voter_user_id;
 
         // Only page owner can dispute
-        $ownsPage = Permissions::owns_page($page_id, $current_user_id);
+        $ownsPage = self::isPageOwner($page_id, $current_user_id);
+        if ($ownsPage === null) {
+            return $this->unavailable();
+        }
         // Rank Phase 3 shadow canary — log-only, never changes the verdict.
         \BCC\Trust\Core\Services\Capability\CapabilityShadow::observe(
             'open_dispute',
@@ -287,8 +290,9 @@ class DisputeController
         $page_id         = (int) $req->get_param('page_id');
         $current_user_id = get_current_user_id();
 
-        if (!Permissions::owns_page($page_id, $current_user_id) && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
-            return $this->error('forbidden', 'Access denied.', 403);
+        $ownsPage = self::isPageOwner($page_id, $current_user_id);
+        if ($ownsPage !== true && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
+            return $ownsPage === null ? $this->unavailable() : $this->error('forbidden', 'Access denied.', 403);
         }
 
         $page     = max(1, (int) $req->get_param('page'));
@@ -300,7 +304,7 @@ class DisputeController
             $total = $repo->countDisputableForPage($page_id);
             $votes = $repo->disputableForPage($page_id, $per_page, $offset);
         } catch (RepositoryReadFailure) {
-            return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
+            return $this->unavailable();
         }
 
         $disputedVoteIds = DisputeRepository::getDisputedVoteIds(array_column($votes, 'id'));
@@ -337,11 +341,9 @@ class DisputeController
         // they own the page. Without this gate an attacker could probe any
         // page_id to learn whether they have disputes against it. Admins
         // bypass via BearerAuth::requireAdmin().
-        if ($page_id !== null && $page_id > 0
-            && !Permissions::owns_page($page_id, $userId)
-            && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()
-        ) {
-            return $this->error('forbidden', 'You do not own this page.', 403);
+        $ownsPage = $page_id === null || $page_id <= 0 ? true : self::isPageOwner($page_id, $userId);
+        if ($ownsPage !== true && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
+            return $ownsPage === null ? $this->unavailable() : $this->error('forbidden', 'You do not own this page.', 403);
         }
 
         $total = DisputeRepository::countByReporter($userId, $page_id);
@@ -875,6 +877,17 @@ class DisputeController
     private function error(string $code, string $message, int $status): WP_REST_Response
     {
         return ApiResponse::error($code, $message, $status);
+    }
+
+    private function unavailable(): WP_REST_Response
+    {
+        return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
+    }
+
+    /** Null when the owner could not be read. */
+    private static function isPageOwner(int $pageId, int $userId): ?bool
+    {
+        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwner($pageId, $userId);
     }
 
     /**

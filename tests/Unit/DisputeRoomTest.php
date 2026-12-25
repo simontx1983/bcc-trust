@@ -490,6 +490,13 @@ final class DisputeRoomTest extends TestCase
         self::assertSame([1], array_column($room['items'], 'id'), 'hidden, their own page, owner unknown');
         self::assertSame([6], array_column($room['ended'], 'id'));
         self::assertSame(['open', 'ended', 'pages', 'owners'], $service->reads);
+
+        $this->service->pageOwners[71] = null;
+        self::assertSame(
+            DisputeVoteException::KIND_UNAVAILABLE,
+            self::refusal(static fn () => $service->forMember(self::MEMBER, null, 20))->kind,
+            'an owner that could not be read is not a shorter list'
+        );
     }
 
     public function testPagesFollowEachOtherAndTheReadsStayTheSame(): void

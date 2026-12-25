@@ -98,7 +98,7 @@ namespace BCC\Trust\Tests\Stubs {
         /** @var list<int> */
         public array $suspended = [];
 
-        /** @var array<int, int> page_id => owner user_id */
+        /** @var array<int, int|list<int>|null> page_id => its owner, its owners, or null for "could not be read" */
         public array $pageOwners = [];
 
         /** @var array<int, array<string, float|string|null>> user_id => §16.6 snapshot override */
@@ -204,9 +204,17 @@ namespace BCC\Trust\Tests\Stubs {
             return !in_array($userId, $this->suspended, true);
         }
 
-        protected function pageOwnerOf(int $pageId): int
+        protected function pageOwnersOf(int $pageId): array
         {
-            return $this->pageOwners[$pageId] ?? 0;
+            if (array_key_exists($pageId, $this->pageOwners) && $this->pageOwners[$pageId] === null) {
+                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(
+                    \BCC\Trust\Core\Repositories\PeepSoQueryRepository::class,
+                    'ownersOrFail',
+                    'test: the owner could not be read'
+                );
+            }
+
+            return array_values(array_filter((array) ($this->pageOwners[$pageId] ?? 0)));
         }
 
         /**

@@ -373,7 +373,7 @@ class CapabilityResolver
     /**
      * open_dispute — context: page_id (int). Mirrors the DisputeController
      * chain: not-suspended (permission callback) + affected-party
-     * (Permissions::owns_page). Rank never blocks opening (§20.4).
+     * (PageOwnerResolver::isOwner). Rank never blocks opening (§20.4).
      *
      * @param array<string, mixed> $context
      */
@@ -388,7 +388,12 @@ class CapabilityResolver
             return CapabilityDecision::unknown('missing_context', 'permissions');
         }
 
-        return $this->ownsPage($pageId, $userId)
+        $owns = $this->ownsPage($pageId, $userId);
+        if ($owns === null) {
+            return CapabilityDecision::denied('unavailable', 'permissions');
+        }
+
+        return $owns
             ? CapabilityDecision::allowed('permissions')
             : CapabilityDecision::denied('not_affected_party', 'permissions');
     }
@@ -427,9 +432,10 @@ class CapabilityResolver
             ->checkCastEligibility($userId, $targetKind, $targetId, $kind);
     }
 
-    protected function ownsPage(int $pageId, int $userId): bool
+    /** Null when the owner could not be read. */
+    protected function ownsPage(int $pageId, int $userId): ?bool
     {
-        return \BCC\Core\Permissions\Permissions::owns_page($pageId, $userId);
+        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwner($pageId, $userId);
     }
 
     // ── Rank Phase 7 delegate hooks (overridden by the matrix test) ──

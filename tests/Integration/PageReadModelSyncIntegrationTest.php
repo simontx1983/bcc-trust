@@ -123,6 +123,10 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         $wpdb->clearFaultInjection();
         \BCC\Core\Log\Logger::reset();
 
+        // A suite in its own process rebuilds the database; what this process
+        // remembers about its tables is from before.
+        (new \ReflectionProperty(TableRegistry::class, 'existsMemo'))->setValue(null, []);
+
         foreach ([
             TableRegistry::pageReadModel(),
             TableRegistry::scores(),
