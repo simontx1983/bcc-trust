@@ -1935,6 +1935,10 @@ final class Plugin
         // flips email_digest = false. Returns HTML, not JSON.
         \BCC\Trust\Core\REST\DigestUnsubscribeEndpoint::register();
 
+        // The page "Do not contact me again": POST /no-more-messages (signed
+        // by our website) and the owner's GET /no-more-messages/list (key).
+        \BCC\Trust\Core\REST\NoMoreMessagesEndpoint::register();
+
         // V1.5: §I1 admin manual-trigger for the weekly digest cron.
         // POST /admin/digest/run-now — manage_options gated, 5-min
         // cooldown. For smoke-test convenience and post-incident

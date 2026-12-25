@@ -119,11 +119,51 @@ final class SuspendedWriteGateTest extends TestCase
         self::assertSame('account_suspended', $body['error']['data']['reason_code']);
     }
 
+    /** A write waits until the state is known, and the next request asks again. */
     #[DataProvider('blocked')]
-    public function testAnUnknownStateFallsThroughToTheRoutesOwnChecks(string $method, string $route): void
+    public function testAnUnknownStateAnswersTryAgainAndIsCounted(string $method, string $route): void
     {
-        self::assertNull(self::answer($method, $route, null), 'a DB blip must not fail the whole write API');
-        self::assertNull(self::answer($method, $route, false));
+        $GLOBALS['__bcc_ph']['metrics'] = [];
+
+        [$status, $body] = self::answer($method, $route, null) ?? [0, []];
+
+        self::assertSame(503, $status);
+        self::assertSame('bcc_unavailable', $body['error']['code']);
+        self::assertSame('We could not confirm your account status. Please try again in a moment.', $body['error']['message']);
+        self::assertSame(['suspension_check:write_refused_unknown'], $GLOBALS['__bcc_ph']['metrics']);
+
+        self::assertNull(self::answer($method, $route, false), 'known again: the write goes on');
+        self::assertCount(1, $GLOBALS['__bcc_ph']['metrics']);
+        self::answer($method, $route, true);
+        self::assertCount(1, $GLOBALS['__bcc_ph']['metrics'], 'a suspension is not a fault');
+    }
+
+    /** One request can carry several writes (/batch/v1): each is refused, and the request counts once. */
+    public function testOneRequestIsCountedOnce(): void
+    {
+        $GLOBALS['__bcc_ph']['metrics'] = [];
+        foreach ([['POST', '/bcc/v1/posts'], ['POST', '/bcc/v1/me/reports'], ['PATCH', '/bcc/v1/me/account/email']] as [$method, $route]) {
+            self::assertSame(503, (self::answer($method, $route, null) ?? [0])[0], $route);
+        }
+        self::assertCount(1, $GLOBALS['__bcc_ph']['metrics']);
+    }
+
+    /** Counting must never change the answer. */
+    public function testACountThatFailsStillAnswersTryAgain(): void
+    {
+        $GLOBALS['__bcc_ph']['metrics'] = 'not a list'; // the recording double throws on this
+
+        self::assertSame(503, (self::answer('POST', '/bcc/v1/posts', null) ?? [0])[0]);
+    }
+
+    /** Signing in and out, renewing the session, push off, blocks, password, privacy, settings, appeal: none waits for the state. */
+    #[DataProvider('allowed')]
+    public function testWhatStaysOpenIsOpenWhileTheStateIsUnknown(string $method, string $route): void
+    {
+        $GLOBALS['__bcc_ph']['metrics'] = [];
+
+        self::assertNull(self::answer($method, $route, null));
+        self::assertSame([], $GLOBALS['__bcc_ph']['metrics']);
     }
 
     /** @return array<string, array{string, string}> */

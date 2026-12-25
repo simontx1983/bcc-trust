@@ -205,7 +205,8 @@ final class AttestationRepository
      *   - kind `vouch` only (a "back" / stand_behind is a separate signal);
      *   - not revoked;
      *   - the attestor exists (wp_users);
-     *   - the attestor is not suspended (user_info.is_suspended, F-182).
+     *   - the attestor is not suspended (user_info.is_suspended, F-182) and
+     *     not banned in PeepSo.
      *
      * A member who hid their real name still COUNTS: the roster lists them
      * (as @handle), and a hidden name is not hidden participation, so the
@@ -229,7 +230,8 @@ final class AttestationRepository
                 AND a.target_id   = %d
                 AND a.kind        = 'vouch'
                 AND a.revoked_at IS NULL
-                AND COALESCE(ui.is_suspended, 0) = 0";
+                AND COALESCE(ui.is_suspended, 0) = 0
+                AND NOT " . MemberBanRepository::bannedSql('a.attestor_user_id');
 
         return [$sql, [$ownerId]];
     }
