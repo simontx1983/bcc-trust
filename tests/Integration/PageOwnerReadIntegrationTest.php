@@ -19,24 +19,18 @@ final class PageOwnerReadIntegrationTest extends TestCase
     private const NONE  = 987103;
 
     private string $table = '';
-    private bool $created = false;
 
     protected function setUp(): void
     {
         global $wpdb;
         $wpdb->clearFaultInjection();
-        $this->table   = $wpdb->prefix . 'peepso_page_members';
-        $this->created = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $this->table)) !== $this->table;
-        if ($this->created) {
-            self::assertNotFalse($wpdb->query(
-                "CREATE TABLE `{$this->table}` (
-                    pm_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                    pm_user_id BIGINT UNSIGNED NOT NULL,
-                    pm_page_id BIGINT UNSIGNED NOT NULL,
-                    pm_user_status VARCHAR(20) NOT NULL
-                )"
-            ), $wpdb->last_error);
-        }
+        $this->table = $wpdb->prefix . 'peepso_page_members';
+        self::assertNotFalse($wpdb->query(
+            "CREATE TABLE IF NOT EXISTS `{$this->table}` (
+                pm_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, pm_user_id BIGINT UNSIGNED NOT NULL,
+                pm_page_id BIGINT UNSIGNED NOT NULL, pm_user_status VARCHAR(32) NOT NULL DEFAULT 'member', PRIMARY KEY (pm_id)
+            )"
+        ), $wpdb->last_error);
         $this->clean();
         foreach ([[self::PAGE, 9, 'member_owner'], [self::PAGE, 4, 'member_owner'], [self::PAGE, 3, 'member'], [self::PAGE, 2, 'banned'],
             [self::TWICE, 7, 'member_owner'], [self::TWICE, 7, 'member_owner'], [self::NONE, 5, 'member_manager']] as [$page, $user, $status]) {
@@ -45,14 +39,12 @@ final class PageOwnerReadIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($wpdb->posts, ['ID' => self::NONE, 'post_type' => 'peepso-page', 'post_author' => 5]), $wpdb->last_error);
     }
 
+    /** The table stays, as after every suite that uses it: TableRegistry remembers that it exists. */
     protected function tearDown(): void
     {
         global $wpdb;
         $wpdb->clearFaultInjection();
         $this->clean();
-        if ($this->created) {
-            $wpdb->query("DROP TABLE `{$this->table}`");
-        }
     }
 
     public function testOwnersAreTheDifferentPeopleWithAnOwnerRowOldestFirst(): void
