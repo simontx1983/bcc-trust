@@ -284,11 +284,6 @@ namespace BCC\Core\Permissions {
                 }
                 return !self::is_not_suspended((int) $userId, $allowAdminBypass);
             }
-
-            public static function owns_page(int $pageId, ?int $userId = null): bool
-            {
-                return (bool) ($GLOBALS['__bcc_owns_page'] ?? false);
-            }
         }
     }
 }

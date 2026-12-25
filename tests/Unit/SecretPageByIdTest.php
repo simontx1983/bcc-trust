@@ -17,6 +17,7 @@ use BCC\Trust\Core\Repositories\WatchMetaRepository;
 use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
 use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\Services\WatchingService;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -122,6 +123,29 @@ final class SecretPageByIdTest extends TestCase
         $this->refusal(self::VIEWER, self::SECRET);
 
         self::assertSame([], Plugin::$ownerCalls, 'the owner is never looked up');
+    }
+
+    /** With owner rows of two people, neither reviews the page. */
+    public function testNobodyReviewsAPageTheyOwn(): void
+    {
+        $own = 'Page owner cannot vote on their own page.';
+        self::assertSame($own, $this->refusal(self::OWNER, self::OPEN)->getMessage());
+
+        foreach ([[self::OWNER, self::VIEWER], [self::VIEWER, self::OWNER]] as $owners) {
+            $GLOBALS['__bcc_spl']['owners'] = [self::OPEN => $owners];
+            self::assertSame($own, $this->refusal(self::VIEWER, self::OPEN)->getMessage());
+            self::assertSame($own, $this->refusal(self::OWNER, self::OPEN)->getMessage());
+        }
+
+        $GLOBALS['__bcc_spl']['owners'] = [self::OPEN => []];
+        self::assertSame('This page is not ready to receive votes.', $this->refusal(self::VIEWER, self::OPEN)->getMessage());
+    }
+
+    public function testAReviewWaitsWhenTheOwnerCannotBeRead(): void
+    {
+        $GLOBALS['__bcc_spl']['owners'] = [self::OPEN => null];
+
+        self::assertInstanceOf(RepositoryReadFailure::class, $this->refusal(self::VIEWER, self::OPEN));
     }
 
     /** @return iterable<string, array{0: list<string>}> */
@@ -249,7 +273,7 @@ final class SecretPageByIdTest extends TestCase
     // ── helpers ─────────────────────────────────────────────────────────
 
     /** check() for an upvote, which every case here expects to refuse. */
-    private function refusal(int $voterId, int $pageId): VoteEligibilityException
+    private function refusal(int $voterId, int $pageId): VoteEligibilityException|RepositoryReadFailure
     {
         $checker = new VoteEligibilityChecker(
             (new \ReflectionClass(VoteRepository::class))->newInstanceWithoutConstructor(),
@@ -260,7 +284,7 @@ final class SecretPageByIdTest extends TestCase
 
         try {
             $checker->check($voterId, $pageId, 1);
-        } catch (VoteEligibilityException $e) {
+        } catch (VoteEligibilityException | RepositoryReadFailure $e) {
             return $e;
         }
 

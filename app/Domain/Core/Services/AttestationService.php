@@ -241,7 +241,7 @@ final class AttestationService
      * This method emits can_vouch + can_stand_behind + can_report only.
      * The sole person-level negative action is can_report; vote-disputes
      * are owner-only via can_open_dispute, resolved by the card composer
-     * (Permissions::owns_page), not here. The dead can_dispute
+     * (PageOwnerResolver::isOwner), not here. The dead can_dispute
      * "attestation cast" gate was retired 2026-07-08.
      *
      * @return array{

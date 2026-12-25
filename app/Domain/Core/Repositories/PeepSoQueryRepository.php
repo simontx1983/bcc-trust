@@ -2,6 +2,9 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -15,6 +18,21 @@ if (!defined('ABSPATH')) {
  */
 final class PeepSoQueryRepository
 {
+    use GuardsReadFailures;
+
+    /**
+     * Where PeepSo versions keep a page's owner, the current one first:
+     * table => [page, member, which rows are owners, order].
+     */
+    private const OWNER_TABLES = [
+        'peepso_page_members' => ['pm_page_id', 'pm_user_id', "pm_user_status = 'member_owner'", 'pm_id'],
+        'peepso_page_users'   => ['page_id', 'user_id', "(role = 'owner' OR role = 'admin')", 'user_id'],
+        'peepso_pages_users'  => ['page_id', 'user_id', "(role = 'owner' OR role = 'admin')", 'user_id'],
+    ];
+
+    /** Owner rows one read returns. A page has one owner, a list 50 pages or so. */
+    private const MAX_OWNER_ROWS = 1000;
+
     /**
      * Check whether a PeepSo table exists (request memo + object cache
      * via the shared TableRegistry::exists seam).
@@ -44,93 +62,77 @@ final class PeepSoQueryRepository
     }
 
     /**
-     * Get page owner from peepso_page_members (single page).
+     * Who owns each of these pages by PeepSo's own records, oldest first. A
+     * page nobody owns there is left out. More than one person can be listed:
+     * the table has no unique key.
      *
-     * @return int|null Owner user ID or null if not found.
+     * @param list<int> $pageIds
+     * @return array<int, non-empty-list<int>> page id => different members
+     * @throws RepositoryReadFailure when a read did not run; "nobody" is only
+     *         ever an answer the database gave
      */
-    public static function getPageOwner(int $pageId): ?int
+    public static function ownersOrFail(array $pageIds): array
     {
         global $wpdb;
 
-        // Try peepso_page_members first (most common PeepSo schema).
-        $table = $wpdb->prefix . 'peepso_page_members';
-        if (self::tableExists($table)) {
-            $owner = $wpdb->get_var($wpdb->prepare(
-                "SELECT pm_user_id FROM {$table}
-                 WHERE pm_page_id = %d AND pm_user_status = 'member_owner'
-                 LIMIT 1",
-                $pageId
-            ));
-            if ($owner) {
-                return (int) $owner;
+        $owners = [];
+        foreach (self::OWNER_TABLES as $suffix => [$pageColumn, $userColumn, $isOwner, $order]) {
+            $rest = array_values(array_diff($pageIds, array_keys($owners)));
+            if ($rest === []) {
+                break;
+            }
+            $table  = $wpdb->prefix . $suffix;
+            $exists = \BCC\Trust\Core\Database\TableRegistry::existsOrUnknown($table);
+            if ($exists === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'could not tell whether the table exists');
+            }
+            if (!$exists) {
+                continue;
+            }
+
+            $rows = self::runRead($wpdb->prepare(
+                "SELECT {$pageColumn} AS page_id, {$userColumn} AS user_id FROM {$table}
+                  WHERE {$pageColumn} IN (" . implode(',', array_fill(0, count($rest), '%d')) . ") AND {$isOwner}
+                  ORDER BY {$order} ASC
+                  LIMIT %d",
+                ...[...$rest, self::MAX_OWNER_ROWS]
+            ), __FUNCTION__, true);
+            if (count($rows) >= self::MAX_OWNER_ROWS) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'there are more owner rows than one read returns');
+            }
+            foreach ($rows as $row) {
+                $pageId = (int) ($row->page_id ?? 0);
+                $userId = (int) ($row->user_id ?? 0);
+                if ($userId > 0 && !in_array($userId, $owners[$pageId] ?? [], true)) {
+                    $owners[$pageId][] = $userId;
+                }
             }
         }
 
-        // Try peepso_page_users (alternative schema).
-        $table = $wpdb->prefix . 'peepso_page_users';
-        if (self::tableExists($table)) {
-            $owner = $wpdb->get_var($wpdb->prepare(
-                "SELECT user_id FROM {$table}
-                 WHERE page_id = %d AND (role = 'owner' OR role = 'admin')
-                 LIMIT 1",
-                $pageId
-            ));
-            if ($owner) {
-                return (int) $owner;
-            }
-        }
-
-        // Try peepso_pages_users (another schema variant).
-        $table = $wpdb->prefix . 'peepso_pages_users';
-        if (self::tableExists($table)) {
-            $owner = $wpdb->get_var($wpdb->prepare(
-                "SELECT user_id FROM {$table}
-                 WHERE page_id = %d AND (role = 'owner' OR role = 'admin')
-                 LIMIT 1",
-                $pageId
-            ));
-            if ($owner) {
-                return (int) $owner;
-            }
-        }
-
-        return null;
+        return $owners;
     }
 
     /**
-     * Batch-resolve page owners from PeepSo tables.
+     * The authors of these posts, for posts WordPress did not find: it gives
+     * the same answer for "no such post" and for a failed read.
      *
-     * @param int[] $pageIds
-     * @return array<int, int> page_id => owner_user_id (only resolved pages)
+     * @param non-empty-list<int> $postIds
+     * @return array<int, int> post id => author
+     * @throws RepositoryReadFailure when the read did not run
      */
-    public static function batchGetPageOwners(array $pageIds): array
+    public static function postAuthorsOrFail(array $postIds): array
     {
         global $wpdb;
-        $resolved = [];
 
-        $tables = [
-            $wpdb->prefix . 'peepso_page_members' => ['pm_page_id', 'pm_user_id', "pm_user_status = 'member_owner'"],
-            $wpdb->prefix . 'peepso_page_users'    => ['page_id', 'user_id', "(role = 'owner' OR role = 'admin')"],
-            $wpdb->prefix . 'peepso_pages_users'   => ['page_id', 'user_id', "(role = 'owner' OR role = 'admin')"],
-        ];
-
-        foreach ($tables as $table => [$pageCol, $userCol, $roleFilter]) {
-            $remaining = array_diff($pageIds, array_keys($resolved));
-            if (empty($remaining) || !self::tableExists($table)) {
-                continue;
-            }
-            $ph   = implode(',', array_fill(0, count($remaining), '%d'));
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT {$pageCol} AS pid, {$userCol} AS uid FROM {$table}
-                 WHERE {$pageCol} IN ({$ph}) AND {$roleFilter}",
-                array_values($remaining)
-            ));
-            foreach ($rows as $row) {
-                $resolved[(int) $row->pid] = (int) $row->uid;
-            }
+        $authors = [];
+        foreach (self::runRead($wpdb->prepare(
+            "SELECT ID, post_author FROM {$wpdb->posts} WHERE ID IN (" . implode(',', array_fill(0, count($postIds), '%d')) . ') LIMIT %d',
+            ...[...$postIds, count($postIds)]
+        ), __FUNCTION__, true) as $row) {
+            $authors[(int) ($row->ID ?? 0)] = (int) ($row->post_author ?? 0);
         }
 
-        return $resolved;
+        return $authors;
     }
 
     /**

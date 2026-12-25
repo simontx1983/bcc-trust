@@ -109,29 +109,6 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
  *   reputation_tier: string|null,
  *   trust_rank: float|numeric-string|null
  * }
- * @phpstan-type VoteByVoterRow object{
- *   id: int|numeric-string,
- *   voter_user_id: int|numeric-string,
- *   page_id: int|numeric-string,
- *   category_id: int|numeric-string,
- *   vote_type: int|numeric-string,
- *   weight: float|numeric-string,
- *   vested_weight: float|numeric-string,
- *   fraud_score_at_vote: int|numeric-string|null,
- *   vesting_stage: int|numeric-string,
- *   vesting_started_at: string|null,
- *   fully_vested_at: string|null,
- *   weight_corrected_at: string|null,
- *   reason: string|null,
- *   explanation: string|null,
- *   status: int|numeric-string,
- *   ip_address: string|null,
- *   created_at: string,
- *   updated_at: string,
- *   page_title: string|null,
- *   page_score: float|numeric-string|null,
- *   page_tier: string|null
- * }
  * @phpstan-type VoteDistributionByTierRow object{
  *   reputation_tier: string|null,
  *   vote_count: int|numeric-string,
@@ -1093,33 +1070,6 @@ class VoteRepository {
     }
 
     /**
-     * Get votes by voter.
-     *
-     * @return object[]
-     * @phpstan-return list<VoteByVoterRow>
-     */
-    public function getByVoter( int $voterId, int $limit = 20 ): array {
-        global $wpdb;
-
-        return $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT v.id, v.voter_user_id, v.page_id, v.category_id, v.vote_type, v.weight, v.vested_weight, v.fraud_score_at_vote, v.vesting_stage, v.vesting_started_at, v.fully_vested_at, v.weight_corrected_at, v.reason, v.explanation, v.status, v.ip_address, v.created_at, v.updated_at, p.post_title as page_title,
-                        s.total_score as page_score,
-                        s.reputation_tier as page_tier
-                 FROM {$this->table} v
-                 LEFT JOIN {$wpdb->posts} p ON v.page_id = p.ID
-                 LEFT JOIN " . \BCC\Trust\Core\Database\TableRegistry::scores() . " s ON v.page_id = s.page_id
-                 WHERE v.voter_user_id = %d
-                   AND v.status        = 1
-                 ORDER BY v.created_at DESC
-                 LIMIT %d",
-                $voterId,
-                $limit
-            )
-        );
-    }
-
-    /**
      * Paginated review list for the §V1.5 /users/:handle/reviews tab.
      *
      * Joins post_name + post_type so the service can compose `subject_handle`
@@ -1964,32 +1914,6 @@ class VoteRepository {
 
         return $counts;
     }
-
-    /**
-     * Get votes with fraud indicators using config threshold.
-     *
-     * @return object[]
-     */
-    public function getVotesWithFraud( int $pageId, ?float $minFraudScore = null ): array {
-        global $wpdb;
-
-        $minFraudScore = $minFraudScore ?? $this->fraudMedium;
-
-        return $wpdb->get_results( $wpdb->prepare(
-            "SELECT v.id, v.voter_user_id, v.page_id, v.category_id, v.vote_type, v.weight, v.vested_weight, v.fraud_score_at_vote, v.vesting_stage, v.vesting_started_at, v.fully_vested_at, v.weight_corrected_at, v.reason, v.explanation, v.status, v.ip_address, v.created_at, v.updated_at, u.display_name, ui.fraud_score, ui.risk_level, ui.automation_score
-             FROM {$this->table} v
-             JOIN " . \BCC\Trust\Core\Database\TableRegistry::userInfo() . " ui ON v.voter_user_id = ui.user_id
-             JOIN {$wpdb->users} u ON v.voter_user_id = u.ID
-             WHERE v.page_id      = %d
-               AND v.status       = 1
-               AND ui.fraud_score >= %f
-             ORDER BY ui.fraud_score DESC
-             LIMIT 500",
-            $pageId,
-            $minFraudScore
-        ) );
-    }
-
 
     /**
      * Clean up old deleted votes using config.

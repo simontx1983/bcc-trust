@@ -2622,14 +2622,14 @@ final class CardViewService
                 'can_review_caution' => null, // One card only: withCautionPermission().
                 // §4.4 can_open_dispute — the OWNER vote-dispute entry
                 // (DisputeCallout → OpenDisputeModal → POST /disputes).
-                // Mirrors the write gate exactly: DisputeController
-                // requires Permissions::owns_page and nothing else — no
-                // feature-ladder gate on the write path. owns_page
-                // resolves through PageOwnerResolver, request-cached and
-                // pre-primed on cards-list paths. This is the SOLE
+                // Mirrors the write gate exactly: DisputeController asks
+                // PageOwnerResolver::isOwner and nothing else — no
+                // feature-ladder gate on the write path. It is
+                // request-cached and pre-primed on cards-list paths; an
+                // owner that can't be read hides it. This is the SOLE
                 // dispute gate — the retired can_dispute (a dead "§J
                 // attestation cast" that had no attestation kind) is gone.
-                'can_open_dispute'   => \BCC\Core\Permissions\Permissions::owns_page($targetId, $viewerId)
+                'can_open_dispute'   => \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwner($targetId, $viewerId) === true
                     ? self::allow()
                     : self::deny(null, 'not_page_owner'),
                 // §V1.5 — endorse eligibility is precomputed by

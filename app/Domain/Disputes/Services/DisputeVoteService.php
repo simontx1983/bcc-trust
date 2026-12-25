@@ -278,13 +278,20 @@ class DisputeVoteService
         }
     }
 
-    /** Not a party to it, by the rule a vote is refused with. */
+    /**
+     * Not a party to it, by the rule a vote is refused with.
+     *
+     * @throws DisputeVoteException only when it could not be read
+     */
     public function isOutsider(DisputeCoreDTO $dispute, int $viewerId): bool
     {
         try {
             $this->assertOutsider($dispute, $viewerId);
             return true;
-        } catch (DisputeVoteException) {
+        } catch (DisputeVoteException $refusal) {
+            if ($refusal->kind === DisputeVoteException::KIND_UNAVAILABLE) {
+                throw $refusal;
+            }
             return false;
         }
     }
@@ -417,9 +424,9 @@ class DisputeVoteService
     }
 
     /**
-     * §18 conflict exclusions: the opener, the disputed voter, and the owner
-     * of the page the disputed vote sits on. Owner resolution failing
-     * resolves DENY (cannot prove non-party).
+     * §18 conflict exclusions: the opener, the disputed voter, and everyone
+     * who owns the page the disputed vote sits on. An owner that can't be
+     * read is "try again", a page without one a refusal.
      *
      * @throws DisputeVoteException
      */
@@ -428,11 +435,15 @@ class DisputeVoteService
         if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
             throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
         }
-        $ownerId = $this->pageOwnerOf($dispute->page_id);
-        if ($ownerId <= 0) {
+        try {
+            $owners = $this->pageOwnersOf($dispute->page_id);
+        } catch (RepositoryReadFailure) {
+            throw $this->unavailable();
+        }
+        if ($owners === []) {
             throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
         }
-        if ($voterId === $ownerId) {
+        if (in_array($voterId, $owners, true)) {
             throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
         }
     }
@@ -895,9 +906,13 @@ class DisputeVoteService
         return \BCC\Core\Permissions\Permissions::is_not_suspended($userId, false);
     }
 
-    protected function pageOwnerOf(int $pageId): int
+    /**
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    protected function pageOwnersOf(int $pageId): array
     {
-        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
+        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->ownersOrFail($pageId);
     }
 
     /**

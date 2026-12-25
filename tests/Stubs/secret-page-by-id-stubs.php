@@ -9,7 +9,8 @@
  *  - Plugin::rankStateRepository(): every voter is an Apprentice or higher,
  *    so assertAuthenticated() lets them through.
  *  - Plugin::pageOwnerResolver(): a page's owner is its post_author (from
- *    $GLOBALS['__bcc_spl']['posts']); each lookup is recorded in $ownerCalls.
+ *    $GLOBALS['__bcc_spl']['posts']) unless ['owners'][page id] lists them
+ *    (null: could not be read); each lookup is recorded in $ownerCalls.
  *  - wp_cache_get()/wp_cache_set(): an in-memory object cache, so a test can
  *    seed the voter's cached eligibility verdict. That verdict is the first
  *    thing check() reads AFTER the page checks, which is how a test sees
@@ -70,12 +71,17 @@ namespace BCC\Trust\Core {
             public function pageOwnerResolver(): object
             {
                 return new class {
-                    public function getPageOwner(int $pageId): int
+                    /** @return list<int> */
+                    public function ownersOrFail(int $pageId): array
                     {
                         Plugin::$ownerCalls[] = $pageId;
+                        $owners = $GLOBALS['__bcc_spl']['owners'] ?? [];
+                        if (array_key_exists($pageId, $owners)) {
+                            return $owners[$pageId] ?? throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('PeepSoQueryRepository', 'ownersOrFail', 'test');
+                        }
                         $post = $GLOBALS['__bcc_spl']['posts'][$pageId] ?? null;
 
-                        return $post instanceof \WP_Post ? (int) $post->post_author : 0;
+                        return $post instanceof \WP_Post && (int) $post->post_author > 0 ? [(int) $post->post_author] : [];
                     }
                 };
             }

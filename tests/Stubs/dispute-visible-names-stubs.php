@@ -10,6 +10,8 @@
  *   'viewer'   => int,
  *   'votes'    => list<array<string, mixed>>   VoteRepository::disputableForPage() rows
  *   'disputes' => list<DisputeDetailDTO>
+ *   'owns'     => ?bool   PageOwnerResolver::isOwner()'s answer, true when left out
+ *   'admin'    => bool
  *   'members'  => [id => ['login' => , 'name' => , 'handle' => , 'hidden' => ?'1']]
  * ].
  */
@@ -61,6 +63,15 @@ namespace {
         }
     }
 
+    if (!function_exists('current_user_can')) {
+        function current_user_can(string $capability): bool
+        {
+            unset($capability);
+
+            return $GLOBALS['__bcc_dvn']['admin'] ?? false;
+        }
+    }
+
     /** Answers UserMiniRepository's one batched read and counts statements. */
     final class BccDisputeNamesWpdb
     {
@@ -93,12 +104,35 @@ namespace {
     }
 }
 
-namespace BCC\Core\Permissions {
-    final class Permissions
+namespace BCC\Core {
+    final class ServiceLocator
     {
-        public static function owns_page(int $pageId, int $userId): bool
+        public static function hasRealService(string $contract): bool
         {
-            unset($pageId, $userId);
+            unset($contract);
+
+            return true;
+        }
+
+        public static function resolveTrustReadService(): object
+        {
+            return new class {
+                /** An upvote: opening a dispute about it is refused right after the owner check. */
+                public function getVoteById(int $voteId): array
+                {
+                    return ['id' => $voteId, 'page_id' => 10, 'voter_user_id' => 7, 'vote_type' => 1, 'status' => 1];
+                }
+            };
+        }
+    }
+}
+
+namespace BCC\Core\Security {
+    final class Throttle
+    {
+        public static function allow(string $action, int $limit, int $window, string $key): bool
+        {
+            unset($action, $limit, $window, $key);
 
             return true;
         }
@@ -167,6 +201,19 @@ namespace BCC\Trust\Core {
         public function userMiniRepository(): Repositories\UserMiniRepository
         {
             return new Repositories\UserMiniRepository();
+        }
+
+        public function pageOwnerResolver(): object
+        {
+            return new class {
+                public function isOwner(int $pageId, int $userId): ?bool
+                {
+                    unset($pageId, $userId);
+                    $world = $GLOBALS['__bcc_dvn'];
+
+                    return array_key_exists('owns', $world) ? $world['owns'] : true;
+                }
+            };
         }
 
         public function voteRepository(): Repositories\VoteRepository

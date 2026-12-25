@@ -395,6 +395,10 @@ class VoteEligibilityChecker {
         }
     }
 
+    /**
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
     private function assertNotSelfVote(int $voterId, int $pageId): void {
         // Only BCC_TRUST_TEST_MODE may bypass self-vote. The previous
         // manage_options exemption allowed any admin account to inflate
@@ -403,18 +407,15 @@ class VoteEligibilityChecker {
             return;
         }
 
-        $ownerId = $this->resolvePageOwner($pageId);
+        // Everyone with an owner row counts. A read that failed throws, and
+        // the member is told to try again.
+        $owners = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->ownersOrFail($pageId);
 
-        // Fail CLOSED if the owner resolver returned 0. That means either:
-        //  - PeepSo is inactive and the ServiceLocator returned a NullObject,
-        //  - the page has no owner yet (race with page creation), or
-        //  - the resolver threw and was silently swallowed upstream.
-        // In all three cases we cannot distinguish "not self" from "we
-        // don't know" — the only safe choice is to refuse the vote rather
-        // than let a self-vote slip through a degraded resolver.
-        if ($ownerId <= 0) {
+        // Nobody owns it, for example while it is being created: a review
+        // waits until the page has an owner.
+        if ($owners === []) {
             if (class_exists('\\BCC\\Core\\Log\\Logger')) {
-                \BCC\Core\Log\Logger::warning('[bcc-trust] assertNotSelfVote: resolver returned 0 — failing closed', [
+                \BCC\Core\Log\Logger::warning('[bcc-trust] assertNotSelfVote: the page has no owner — failing closed', [
                     'page_id'  => $pageId,
                     'voter_id' => $voterId,
                 ]);
@@ -422,7 +423,7 @@ class VoteEligibilityChecker {
             throw new VoteEligibilityException('This page is not ready to receive votes.');
         }
 
-        if ($ownerId === $voterId) {
+        if (in_array($voterId, $owners, true)) {
             throw new VoteEligibilityException('Page owner cannot vote on their own page.');
         }
     }
@@ -628,9 +629,5 @@ class VoteEligibilityChecker {
             BCC_TRUST_RATE_WINDOW_DEFAULT,
             'Too many reviews. Please wait a moment and try again.'
         );
-    }
-
-    private function resolvePageOwner(int $pageId): int {
-        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
     }
 }

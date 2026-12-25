@@ -156,6 +156,36 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertFalse(self::service()->answersFor(self::PLACEHOLDER, 0));
     }
 
+    public function testWhenThePagesOwnerCannotBeReadNobodyRepliesAndItIsTryAgain(): void
+    {
+        \ReplyWorld::$reviews[self::VOTE]        = ['voter' => self::REVIEWER, 'page' => self::PROJECT_PAGE];
+        \ReplyWorld::$owners[self::PROJECT_PAGE] = self::OWNER;
+        self::assertNull(self::code(self::service()->create(self::OWNER, self::VOTE, 'owner reply')));
+        $published = \ReplyWorld::$published;
+
+        \ReplyWorld::$ownersUnread = true;
+        self::assertSame('bcc_unavailable', self::code(self::service()->update(self::OWNER, self::VOTE, 'edited')));
+        \ReplyWorld::$replies = [];
+        self::assertSame('bcc_unavailable', self::code(self::service()->create(self::OWNER, self::VOTE, 'again')));
+        self::assertSame($published, \ReplyWorld::$published, 'nothing written');
+    }
+
+    public function testAListWhoseOwnerCannotBeReadStillRendersWithoutTheReply(): void
+    {
+        \ReplyWorld::$reviews[self::VOTE]        = ['voter' => self::REVIEWER, 'page' => self::PROJECT_PAGE];
+        \ReplyWorld::$owners[self::PROJECT_PAGE] = self::OWNER;
+        self::service()->create(self::OWNER, self::VOTE, 'owner reply');
+        \ReplyWorld::$reviews[71]  = ['voter' => self::REVIEWER, 'page' => self::selfPage()];
+        \ReplyWorld::$ownersUnread = true;
+
+        foreach ([self::OWNER, self::STRANGER] as $viewer) {
+            $out = self::service()->forReviews($viewer, self::rows(self::VOTE, 71));
+            self::assertSame([null, null], [$out[self::VOTE]['reply'], $out[self::VOTE]['viewer_stale_reply']], 'never "handed over"');
+            self::assertSame('unavailable', $out[self::VOTE]['can_reply']['reason_code']);
+            self::assertSame('not_applicable', $out[71]['can_reply']['reason_code'], 'the other rows are answered');
+        }
+    }
+
     // ── one reply, and the review's state ───────────────────────────────
 
     public function testASecondReplyIsAConflictEvenWhenTheFirstIsHidden(): void

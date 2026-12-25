@@ -1425,7 +1425,6 @@ final class PagePostsIntegrationTest extends TestCase
     public function testMirrorRowAndOwnershipGrantNeitherTheComposerNorThePost(): void
     {
         global $wpdb;
-        $GLOBALS['__bcc_owns_page'] = true;
         $wpdb->update($wpdb->posts, ['post_author' => self::STRANGER], ['ID' => self::PAGE_A]);
         $ok = $wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
             'user_id'        => self::STRANGER,

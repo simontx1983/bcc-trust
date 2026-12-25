@@ -124,6 +124,38 @@ final class DisputeVisibleNamesTest extends TestCase
         self::assertSame([], UserMetaRepository::$reads);
     }
 
+    // ── who gets these lists, and who may open a dispute ────────────────
+
+    /** @return iterable<string, array{string, string}> route, code for somebody else */
+    public static function ownerRoutes(): iterable
+    {
+        yield 'open a dispute'  => ['submit', 'not_page_owner'];
+        yield 'votes on a page' => ['list_votes', 'forbidden'];
+        yield 'my disputes'     => ['mine', 'forbidden'];
+    }
+
+    #[DataProvider('ownerRoutes')]
+    public function testOnlyTheOwnerIsLetInAndAnUnreadOwnerIsTryAgain(string $route, string $refusal): void
+    {
+        $answer = function (?bool $owns, bool $admin = false) use ($route): array {
+            $GLOBALS['__bcc_dvn']['owns']  = $owns;
+            $GLOBALS['__bcc_dvn']['admin'] = $admin;
+            $response = $this->controller()->{$route}(new \WP_REST_Request(['page_id' => 10, 'vote_id' => 1, 'reason' => 'x']));
+
+            return [$response->get_status(), $response->get_data()['error']['code'] ?? null];
+        };
+        // The vote is an upvote, so opening a dispute stops at the next check.
+        $past = $route === 'submit' ? [400, 'upvote_not_disputable'] : [200, null];
+
+        self::assertSame($past, $answer(true));
+        self::assertSame([403, $refusal], $answer(false));
+        self::assertSame([503, 'trust_service_unavailable'], $answer(null));
+        foreach ([false, null] as $owns) {
+            $asAdmin = $route === 'submit' ? $answer($owns) : $past;
+            self::assertSame($asAdmin, $answer($owns, true), 'an administrator reads any list, but opens no dispute for others');
+        }
+    }
+
     /**
      * @param list<int> $voters
      * @return list<array<string, mixed>>
