@@ -143,7 +143,7 @@ final class ChainsCapabilityColumnAnchorIntegrationTest extends TestCase
      *     return INCOMPLETE and retry on a later request;
      *   - a restored backup is in it by construction (the restore re-adds
      *     exactly this column, by design — see
-     *     `docs/scanner-schema-drop-runbook.md` §6);
+     *     `docs/scanner-schema-drop-runbook.md`, "Restore");
      *   - and the claim under test — that the projection reads the same with
      *     the column present and absent — is only meaningful if BOTH shapes
      *     can be built.
