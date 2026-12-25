@@ -583,6 +583,7 @@ final class CardsSearchEndpoint
      *   trust_score: int|null,
      *   is_verified: bool,
      *   is_claim_verified: bool,
+     *   chain_name: string|null,
      *   href: string
      * }|null
      */
@@ -643,6 +644,8 @@ final class CardsSearchEndpoint
             'trust_score'         => $trustScore,
             'is_verified'         => $isVerified,
             'is_claim_verified'   => $isClaimVerified,
+            // bcc-search's answer. Null: not a validator, or not known now.
+            'chain_name'          => isset($row['chain_name']) && is_string($row['chain_name']) && $row['chain_name'] !== '' ? $row['chain_name'] : null,
             'href'                => self::KIND_TO_ROUTE_PREFIX[$kind] . $handle,
         ];
     }

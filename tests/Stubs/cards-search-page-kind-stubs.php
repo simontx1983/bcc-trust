@@ -27,7 +27,8 @@
  *   pages  array<int, array{name: string, type: string, category: ?string}>
  *          every page that matches the query, in bcc-search's ranked order:
  *          `type` is its stored `_bcc_page_type`, `category` the PeepSo
- *          category slug bcc-search reports as `category_slug`
+ *          category slug bcc-search reports as `category_slug`, and the
+ *          optional `chain` its `chain_name` (absent: an older bcc-search)
  *   gone   list<int>   ids bcc-search still returns but get_post() no longer finds
  *   calls  list<array{string, array<string, mixed>}>  every rest_do_request(): route, params
  */
@@ -101,7 +102,7 @@ namespace {
                     'tier'          => 'steady',
                     'verified'      => false,
                     'category_slug' => $page['category'],
-                ];
+                ] + (array_key_exists('chain', $page) ? ['chain_name' => $page['chain']] : []);
             }
 
             return new WP_REST_Response(['results' => $results, 'categories' => []], 200);
