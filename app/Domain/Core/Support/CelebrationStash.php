@@ -6,8 +6,9 @@
  * the originating action (rank-up, level-up, tier upgrade). Per §A3
  * subscribers run async, so the response from the user's triggering
  * request can't include the celebration inline. The stash decouples
- * the two: the subscriber pushes, the next /me/celebrations/pending
- * fetch reads-and-clears.
+ * the two: the subscriber pushes, the website reads it (with
+ * /me/badges, or from /me/celebrations/pending) and clears it with
+ * /me/celebrations/consume once it has been shown.
  *
  * Single-slot by design: rank-ups are rare, and stacking heavy
  * celebrations in a queue would dilute the moment. If a second
@@ -65,15 +66,19 @@ final class CelebrationStash
     }
 
     /**
-     * Read the pending celebration without clearing it. Used by the
-     * GET /me/celebrations/pending endpoint so the frontend can render
-     * the toast and then decide when to consume.
+     * Read the pending celebration without clearing it. Used by GET
+     * /me/badges and GET /me/celebrations/pending so the frontend can
+     * render the toast and then decide when to consume.
+     *
+     * `id` stands for this one celebration: the same on every read of it,
+     * another one for the next celebration. A client remembers it to show a
+     * celebration once, and sends it back to consume exactly that one.
      *
      * Returns null when nothing is stashed OR when the stored payload
      * fails to decode (defensive — a corrupt blob shouldn't break the
      * /me endpoint).
      *
-     * @return array{kind: string, label: string, icon: string, fired_at: int}|null
+     * @return array{id: string, kind: string, label: string, icon: string}|null the wire shape
      */
     public static function peek(int $userId): ?array
     {
@@ -91,15 +96,14 @@ final class CelebrationStash
         $kind  = isset($decoded['kind']) && is_string($decoded['kind']) ? $decoded['kind'] : '';
         $label = isset($decoded['label']) && is_string($decoded['label']) ? $decoded['label'] : '';
         $icon  = isset($decoded['icon']) && is_string($decoded['icon']) ? $decoded['icon'] : '';
-        $firedAt = isset($decoded['fired_at']) && is_int($decoded['fired_at']) ? $decoded['fired_at'] : 0;
         if ($kind === '' || $label === '') {
             return null;
         }
         return [
-            'kind'     => $kind,
-            'label'    => $label,
-            'icon'     => $icon,
-            'fired_at' => $firedAt,
+            'id'    => self::idOf($raw),
+            'kind'  => $kind,
+            'label' => $label,
+            'icon'  => $icon,
         ];
     }
 
@@ -107,8 +111,11 @@ final class CelebrationStash
      * Clear the pending celebration. Returns true when something was
      * cleared, false when nothing was stashed (lets the consume
      * endpoint stay idempotent).
+     *
+     * With an `$id`, only that celebration is cleared: a newer one that
+     * landed while the first was on screen stays pending.
      */
-    public static function clear(int $userId): bool
+    public static function clear(int $userId, ?string $id = null): bool
     {
         if ($userId <= 0) {
             return false;
@@ -117,7 +124,22 @@ final class CelebrationStash
         if (!is_string($existing) || $existing === '') {
             return false;
         }
-        delete_user_meta($userId, self::META_KEY);
-        return true;
+        if ($id === null) {
+            delete_user_meta($userId, self::META_KEY);
+            return true;
+        }
+        if (!hash_equals(self::idOf($existing), $id)) {
+            return false;
+        }
+        // The value goes into the DELETE too, so a celebration stashed
+        // after the read above is not removed. Slashed, because
+        // delete_metadata() unslashes it.
+        return delete_user_meta($userId, self::META_KEY, wp_slash($existing));
+    }
+
+    /** Stands for one stored celebration; `fired_at` is part of the value. */
+    private static function idOf(string $raw): string
+    {
+        return substr(hash('sha256', $raw), 0, 16);
     }
 }

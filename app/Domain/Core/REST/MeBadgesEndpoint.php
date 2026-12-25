@@ -19,6 +19,12 @@
  *     via the §5 generation-counter pattern, invalidated on bell-row
  *     creation, mark-read, DM send, and DM view.
  *
+ * The answer also carries the viewer's pending celebration, the same object
+ * as GET /me/celebrations/pending, so the website needs no second poll. It is
+ * read on every request, outside the cached counts, and an answer that holds
+ * one is `no-store`: once a celebration is consumed, no cache can hand it out
+ * again.
+ *
  * Auth: required. Anonymous → 401 envelope.
  *
  * @package BCC\Trust\Core\REST
@@ -30,6 +36,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\BadgesService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\CelebrationStash;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -86,14 +93,37 @@ final class MeBadgesEndpoint
             return $resp;
         }
 
+        $payload['celebration'] = self::pendingCelebration($viewerId);
+
         $resp = ApiResponse::ok($payload);
         // Browser-side dedupe so a tab that fires two badge requests
         // within 10s (e.g. visibility change + interval tick) gets one
-        // network hit. The server-side 15s cache catches the rest.
-        $resp->header('Cache-Control', 'private, max-age=10');
+        // network hit. The server-side 15s cache catches the rest. A
+        // celebration is shown once, so an answer holding one is never kept.
+        $resp->header('Cache-Control', $payload['celebration'] === null ? 'private, max-age=10' : 'private, no-store');
         // Per-viewer body: key the stored copy on the credential too.
         $resp->header('Vary', 'Authorization, Cookie');
         return $resp;
+    }
+
+    /**
+     * The pending celebration, or null when there is none or it could not be
+     * read. It stays stashed until it is consumed, so the next poll asks
+     * again; the counts are answered either way.
+     *
+     * @return array{id: string, kind: string, label: string, icon: string}|null
+     */
+    private static function pendingCelebration(int $viewerId): ?array
+    {
+        try {
+            return CelebrationStash::peek($viewerId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::warning('[MeBadgesEndpoint] pending celebration unreadable; badges answered without it', [
+                'error_class' => get_class($e),
+            ]);
+
+            return null;
+        }
     }
 
     /**
