@@ -15,6 +15,7 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\WalletSignalRepository;
@@ -62,6 +63,7 @@ if (!defined('ABSPATH')) {
 class PageReadModelRepository
 {
     use GuardsReadFailures;
+    use ProbesReads;
 
     /** @var string Object-cache group. */
     private const CACHE_GROUP = 'bcc_page_rm';
@@ -675,17 +677,30 @@ class PageReadModelRepository
      */
     public function syncAll(int $batchSize = 200): int
     {
+        return $this->runFullSync($batchSize)['synced'];
+    }
+
+    /**
+     * syncAll(), for a caller that must know whether every page was reached.
+     *
+     * @return array{synced: int, list_read: bool} list_read is false when the
+     *         page list, or a later part of it, could not be read: pages may
+     *         be missing from the run. True for a site without pages, and
+     *         when single pages failed: those are counted in the summary.
+     */
+    public function runFullSync(int $batchSize = 200): array
+    {
         global $wpdb;
 
-        $synced = 0;
-        $failed = 0;
+        $synced   = 0;
+        $listRead = true;
+        $failed   = 0;
         /** @var array<string, int> $failureReasons */
         $failureReasons = [];
         $offset = 0;
 
         do {
-            $wpdb->last_error = '';
-            $pageIds = $wpdb->get_col($wpdb->prepare(
+            $pages = self::trustedRows((string) $wpdb->prepare(
                 "SELECT ID FROM {$wpdb->posts}
                  WHERE post_type = 'peepso-page' AND post_status = 'publish'
                  ORDER BY ID ASC
@@ -695,15 +710,15 @@ class PageReadModelRepository
             ));
 
             // A page list that could not be read is not an empty site.
-            $listError = (string) $wpdb->last_error;
-            if (strlen($listError) > 0) {
+            if ($pages === null) {
+                $listRead = false;
                 $failureReasons[self::FAILURE_PAGE_LIST_READ] = ($failureReasons[self::FAILURE_PAGE_LIST_READ] ?? 0) + 1;
                 break;
             }
 
-            foreach ($pageIds as $id) {
+            foreach ($pages as $page) {
                 try {
-                    $this->syncPageInternal((int) $id, false);
+                    $this->syncPageInternal((int) ($page->ID ?? 0), false);
                     $synced++;
                 } catch (\Throwable $e) {
                     $failed++;
@@ -713,9 +728,13 @@ class PageReadModelRepository
             }
 
             $offset += $batchSize;
-        } while (count($pageIds) === $batchSize);
+        } while (count($pages) === $batchSize);
 
-        wp_cache_set('rm_has_data', $synced > 0 ? 1 : 0, self::CACHE_GROUP, 3600);
+        // Nothing synced because the list was unreadable says nothing about
+        // the table: leave the flag to hasData().
+        if ($listRead || $synced > 0) {
+            wp_cache_set('rm_has_data', $synced > 0 ? 1 : 0, self::CACHE_GROUP, 3600);
+        }
 
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
             $summary = [
@@ -730,7 +749,7 @@ class PageReadModelRepository
             }
         }
 
-        return $synced;
+        return ['synced' => $synced, 'list_read' => $listRead];
     }
 
     /**
