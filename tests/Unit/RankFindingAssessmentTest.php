@@ -57,6 +57,134 @@ final class RankFindingAssessmentTest extends TestCase
         $memo->setValue(null, null);
     }
 
+    protected function tearDown(): void
+    {
+        // suspendedMember() puts a double there; the plugin makes the real one again.
+        (new \ReflectionProperty(\BCC\Trust\Core\Plugin::class, 'userInfoRepository'))
+            ->setValue(\BCC\Trust\Core\Plugin::instance(), null);
+    }
+
+    /** Permissions says "suspended"; $info is BCC's own record, or that record can't be read. */
+    private static function suspendedMember(?object $info, bool $readFails = false): void
+    {
+        \BCC\Core\Permissions\Permissions::$suspended = [self::USER];
+        $plugin = new \ReflectionProperty(\BCC\Trust\Core\Plugin::class, 'userInfoRepository');
+        $plugin->setValue(\BCC\Trust\Core\Plugin::instance(), new class ($info, $readFails) extends \BCC\Trust\Core\Repositories\UserInfoRepository {
+            public function __construct(private ?object $info, private bool $readFails)
+            {
+            }
+            public function getByUserIdOrThrow(int $userId): ?object
+            {
+                if ($this->readFails) {
+                    throw new \BCC\Trust\Core\Exceptions\RepositoryException('simulated read failure');
+                }
+                return $this->info;
+            }
+        });
+    }
+
+    public function testASuspensionByBccStartsARecovery(): void
+    {
+        self::suspendedMember((object) ['is_suspended' => '1']);
+        [$engine, $state] = $this->engine(['rank_slug' => 'veteran', 'recovery_status' => '', 'recovery_deadline' => null], [], $this->veteranEvidence());
+
+        $engine->evaluate(self::USER);
+
+        self::assertSame('grace', $state->persisted[0][2]);
+        self::assertSame(['bcc_rank_recovery_started'], RankUnitWpFakes::firedHooks());
+        self::assertSame(0, $state->pauses);
+    }
+
+    public function testWhenItCannotBeReadWhoSuspendedNothingHappens(): void
+    {
+        self::suspendedMember(null, true);
+        [$engine, $state] = $this->engine(['rank_slug' => 'veteran', 'recovery_status' => '', 'recovery_deadline' => null], [], []);
+
+        $engine->evaluate(self::USER);
+        $engine->evaluateImmediate(self::USER);
+
+        self::assertSame([], $state->persisted);
+        self::assertSame(0, $state->pauses);
+        self::assertSame([], RankUnitWpFakes::firedHooks());
+    }
+
+    /**
+     * Only banned in PeepSo. Without the ban each of these changes something.
+     *
+     * @return array<string, array{string, bool, int|null, string|null, string}> rank, evidence for veteran, recovery ends in days, last sign-in, what an ordinary run fires
+     */
+    public static function banned(): array
+    {
+        return [
+            'a promotion is due'      => ['apprentice', true, null, null, 'bcc_rank_awarded'],
+            'a recovery ran out'      => ['veteran', false, -1, null, 'bcc_rank_demoted'],
+            'a recovery is running'   => ['veteran', false, 30, null, 'bcc_rank_recovery_reminder'],
+            'the evidence is gone'    => ['veteran', false, null, null, 'bcc_rank_recovery_started'],
+            'long not signed in'      => ['apprentice', false, null, '2025-01-01', 'bcc_rank_decay_warning'],
+        ];
+    }
+
+    #[DataProvider('banned')]
+    public function testTheRankStandsStillDuringABan(string $rank, bool $evidence, ?int $endsIn, ?string $lastLogin, string $otherwise): void
+    {
+        $row = [
+            'rank_slug'         => $rank,
+            'recovery_status'   => $endsIn === null ? '' : 'grace',
+            'recovery_deadline' => $endsIn === null ? null : gmdate('Y-m-d H:i:s', time() + $endsIn * 86400 + 7200),
+        ];
+        foreach ([null, (object) ['is_suspended' => '0']] as $info) {
+            self::suspendedMember($info);
+            [$engine, $state] = $this->engine($row, [], $evidence ? $this->veteranEvidence() : [], $lastLogin);
+            $engine->evaluate(self::USER);
+
+            self::assertSame([], $state->persisted);
+            self::assertSame(1, $state->pauses, 'a running recovery waits');
+            self::assertSame([], RankUnitWpFakes::firedHooks());
+        }
+
+        \BCC\Core\Permissions\Permissions::$suspended = [];
+        [$engine, $state] = $this->engine($row, [], $evidence ? $this->veteranEvidence() : [], $lastLogin);
+        $engine->evaluate(self::USER);
+        self::assertContains($otherwise, RankUnitWpFakes::firedHooks(), 'control: the same member without the ban');
+        self::assertSame(0, $state->pauses);
+    }
+
+    /** Staff take a rank for a severe finding; a ban does not stand in the way. */
+    public function testASevereFindingStillDemotesDuringABan(): void
+    {
+        self::suspendedMember(null);
+        $row = ['rank_slug' => 'veteran', 'recovery_status' => 'grace', 'recovery_deadline' => $this->future(10)];
+        [$engine, $state] = $this->engine($row, [$this->finding(40.0, $this->future(365), 'apprentice', $this->future(365))], $this->veteranEvidence());
+
+        $engine->evaluateImmediate(self::USER);
+
+        self::assertSame([[self::USER, 'apprentice', '', null]], $state->persisted);
+        self::assertSame(['bcc_rank_demoted'], RankUnitWpFakes::firedHooks());
+    }
+
+    public function testAFindingThatTakesNoRankLeavesABannedMemberAlone(): void
+    {
+        self::suspendedMember(null);
+        [$engine, $state] = $this->engine(['rank_slug' => 'journeyman', 'recovery_status' => '', 'recovery_deadline' => null], [], $this->veteranEvidence());
+
+        $engine->evaluateImmediate(self::USER);
+
+        self::assertSame([], $state->persisted);
+        self::assertSame([], RankUnitWpFakes::firedHooks());
+    }
+
+    /** What the recovery waits for does not depend on the findings. */
+    public function testARecoveryWaitsAlsoWhenTheFindingsCannotBeRead(): void
+    {
+        self::suspendedMember(null);
+        [$engine, $state] = $this->engine(['rank_slug' => 'veteran', 'recovery_status' => 'grace', 'recovery_deadline' => $this->future(1)], [], [], null, 'findings');
+
+        $engine->evaluate(self::USER);
+
+        self::assertSame(1, $state->pauses);
+        self::assertSame([], $state->persisted);
+    }
+
     /** Ledger-row shape (RankEventsRepository::listActiveForSubject). */
     private function event(string $category, string $sourceType, float $capped, int $relationship = 0): object
     {
@@ -124,6 +252,7 @@ final class RankFindingAssessmentTest extends TestCase
         $state = new class ($row) extends RankStateRepository {
             /** @var list<array{0: int, 1: string, 2: string, 3: string|null}> */
             public array $persisted = [];
+            public int $pauses = 0;
             public function __construct(private readonly object $row)
             {
             }
@@ -142,6 +271,12 @@ final class RankFindingAssessmentTest extends TestCase
             ): bool {
                 unset($score, $categories);
                 $this->persisted[] = [$userId, $rankSlug, $recoveryStatus, $recoveryDeadline];
+                return true;
+            }
+            public function pauseRecovery(int $userId): bool
+            {
+                unset($userId);
+                $this->pauses++;
                 return true;
             }
         };

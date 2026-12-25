@@ -178,12 +178,6 @@ namespace {
                 return 10;
             }
 
-            /** PeepSo's ladder, public rung only (all this suite uses). */
-            public static function is_accessible_static(int $level, int $ownerId): bool
-            {
-                return $level <= 10;
-            }
-
             /**
              * Profile CHROME the /users/:handle composer reads (avatar,
              * names, cover, ...) has no bearing on which groups are shown,

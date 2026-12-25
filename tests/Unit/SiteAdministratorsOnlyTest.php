@@ -29,10 +29,11 @@ final class SiteAdministratorsOnlyTest extends TestCase
     protected function setUp(): void
     {
         $stubs = dirname(__DIR__) . '/Stubs/';
+        // First: the friends filter, not the fixed answers of profile-access-stubs.php.
+        require_once $stubs . 'accessible-filter-stub.php';
         require_once $stubs . 'filter-visible-stubs.php';
         require_once $stubs . 'profile-access-stubs.php';
         require_once $stubs . 'listing-privacy-stubs.php';
-        require_once $stubs . 'accessible-filter-stub.php';
         $GLOBALS['__bcc_friends_of_viewer'] = [];
     }
 
@@ -47,6 +48,7 @@ final class SiteAdministratorsOnlyTest extends TestCase
         yield 'a member'             => [self::VIEWER, false, false, [self::PUBLIC, self::MEMBERS]];
         yield 'a PeepSo role only'   => [self::VIEWER, false, true, [self::PUBLIC, self::MEMBERS]];
         yield 'a site administrator' => [self::VIEWER, true, true, $everyone];
+        yield 'a site administrator, answer kept' => [self::VIEWER, true, false, $everyone];
     }
 
     /** @param list<int> $opens */
@@ -88,6 +90,16 @@ final class SiteAdministratorsOnlyTest extends TestCase
         self::assertFalse(ProfileAccess::canViewProfile(self::PRIVATE), 'only me');
     }
 
+    /** The level is read first: a profile whose level can't be read stays closed, also for a site administrator. */
+    public function testALevelThatCannotBeReadStaysClosed(): void
+    {
+        $this->viewAs(self::VIEWER, true, true);
+        $GLOBALS['__bcc_profile_access']['levels'][self::PUBLIC] = null;
+
+        self::assertFalse(ProfileAccess::canViewProfile(self::PUBLIC));
+        self::assertTrue(ProfileAccess::canViewProfile(self::PRIVATE));
+    }
+
     /** The profile is closed by its level, as it is for any member. */
     public function testAClosedProfileCountsAsClosedByItsLevel(): void
     {
@@ -102,12 +114,10 @@ final class SiteAdministratorsOnlyTest extends TestCase
 
     private function viewAs(int $viewer, bool $siteAdmin, bool $peepSo): void
     {
-        // PeepSo's ladder opens every rung to its own staff.
         $GLOBALS['__bcc_profile_access'] = [
             'viewer_id' => $viewer,
             'is_admin'  => $siteAdmin,
             'levels'    => [self::PUBLIC => 10, self::MEMBERS => 20, self::FRIENDS => 30, self::PRIVATE => 40],
-            'verdicts'  => [10 => true, 20 => $viewer > 0, 30 => $peepSo, 40 => $peepSo],
         ];
         $GLOBALS['__bcc_fv'] = [
             'visible'     => array_filter([self::PUBLIC => true, self::MEMBERS => $viewer > 0]),

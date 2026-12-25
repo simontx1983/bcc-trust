@@ -35,6 +35,8 @@ final class TrustReadServiceSuspensionTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/trust-read-service-stubs.php';
+        // $wpdb: nobody is banned unless a test scripts it.
+        require_once dirname(__DIR__) . '/Stubs/user-info-read-stubs.php';
     }
 
     /** @return iterable<string, array{0: ?object, 1: bool}> */
@@ -62,6 +64,23 @@ final class TrustReadServiceSuspensionTest extends TestCase
         $this->expectException(\BCC\Core\Contracts\SuspensionUnknownException::class);
 
         self::service(null, true)->isSuspended(140);
+    }
+
+    public function testAPeepSoBanIsASuspension(): void
+    {
+        $GLOBALS['wpdb']->script = [['rows' => [(object) ['usr_id' => '140']]]];
+
+        self::assertTrue(self::service((object) ['is_suspended' => '0'], false)->isSuspended(140));
+    }
+
+    public function testABanThatCannotBeReadIsUnknownUnlessWeSuspendedTheMember(): void
+    {
+        $GLOBALS['wpdb']->script = [['error' => 'Lost connection'], ['rows' => [(object) ['Tables' => 'wp_peepso_users']]]];
+
+        self::assertTrue(self::service((object) ['is_suspended' => '1'], false)->isSuspended(140));
+        self::assertSame(0, $GLOBALS['wpdb']->queries, 'our own answer needs no second read');
+        $this->expectException(\BCC\Core\Contracts\SuspensionUnknownException::class);
+        self::service(null, false)->isSuspended(140);
     }
 
     private static function service(?object $row, bool $readFails): TrustReadService

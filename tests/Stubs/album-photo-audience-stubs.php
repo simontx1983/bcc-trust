@@ -55,16 +55,6 @@ namespace {
             {
                 return '';
             }
-
-            public static function is_accessible_static(int $level, int $ownerId): bool
-            {
-                $viewer = get_current_user_id();
-                if ($viewer === $ownerId || PeepSo::is_admin()) {
-                    return true;
-                }
-
-                return $level <= 10 || ($level <= 20 && $viewer > 0);
-            }
         }
     }
 
