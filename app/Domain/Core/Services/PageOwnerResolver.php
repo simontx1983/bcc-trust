@@ -123,7 +123,7 @@ final class PageOwnerResolver implements PageOwnerResolverInterface
         $owners   = PeepSoQueryRepository::ownersOrFail(array_values($missing));
         $noRow    = array_values(array_diff($missing, array_keys($owners)));
         $notFound = [];
-        if ($noRow !== []) {
+        if (count($noRow) > 1) {
             _prime_post_caches($noRow, false, false);
         }
         foreach ($noRow as $id) {
