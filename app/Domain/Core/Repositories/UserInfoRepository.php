@@ -1529,7 +1529,8 @@ class UserInfoRepository {
     }
 
     /**
-     * Get suspended user IDs from a set of user IDs.
+     * Get suspended user IDs from a set of user IDs: suspended by BCC or
+     * banned in PeepSo. A failed read counts as nobody.
      *
      * @param int[] $userIds
      * @return int[]
@@ -1544,11 +1545,18 @@ class UserInfoRepository {
 
         $safe = implode(',', array_map('intval', $userIds));
 
-        return array_map('intval', $wpdb->get_col(
+        $suspended = array_map('intval', $wpdb->get_col(
             "SELECT user_id FROM {$this->table}
              WHERE is_suspended = 1
                AND user_id IN ({$safe})"
         ));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong(array_map('intval', array_values($userIds)));
+        } catch (RepositoryException) {
+            $banned = []; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
     }
 
     /**

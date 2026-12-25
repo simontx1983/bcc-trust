@@ -154,6 +154,7 @@ final class MemberBanIntegrationTest extends TestCase
         $expected = [...self::BANNED, self::SUSPENDED];
 
         self::assertEqualsCanonicalizing($expected, (new UserInfoRepository())->suspendedAmongOrUnknown(self::ALL));
+        self::assertEqualsCanonicalizing($expected, (new UserInfoRepository())->getSuspendedUserIds(self::ALL), 'the daily fraud refresh skips them');
         foreach (self::ALL as $id) {
             self::assertSame(in_array($id, $expected, true), Permissions::suspensionState($id), (string) $id);
         }
@@ -217,6 +218,7 @@ final class MemberBanIntegrationTest extends TestCase
             self::assertNull(Permissions::suspensionState(self::FREE), 'nobody is cleared by a failed read');
             self::assertTrue(Permissions::suspensionState(self::SUSPENDED), 'our own suspension is known without it');
             self::assertNull((new UserInfoRepository())->suspendedAmongOrUnknown([self::FREE]));
+            self::assertSame([self::SUSPENDED], (new UserInfoRepository())->getSuspendedUserIds(self::ALL), 'this one never stops its job');
             self::assertFalse(Permissions::is_not_suspended(self::FREE), 'a check in a route refuses');
         } finally {
             self::banUnreadable(false);
