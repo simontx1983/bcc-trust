@@ -96,7 +96,7 @@ final class PageOwnerResolver implements PageOwnerResolverInterface
             return false;
         }
         $post = MemberSelfPageService::isSelfPage($pageId) ? null : get_post($pageId);
-        if ($post instanceof \WP_Post && (int) $post->post_author === $userId) {
+        if ($post !== null && (int) $post->post_author === $userId) {
             return true;
         }
         try {
