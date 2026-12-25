@@ -33,7 +33,7 @@ if (!defined('ABSPATH')) {
 
 /**
  * @phpstan-type HookMeta array{interval?: string, description?: string, source?: string}
- * @phpstan-type JobHealth array{interval: string, description: string, last_success_ts: int|null, age_seconds: int|null, threshold_seconds: int|null, state: string}
+ * @phpstan-type JobHealth array{interval: string, description: string, last_success_ts: int|null, last_failed_age_seconds: int|null, age_seconds: int|null, threshold_seconds: int|null, state: string}
  */
 final class CronHealthSnapshot
 {
@@ -45,6 +45,13 @@ final class CronHealthSnapshot
 
     /** Option key suffix written by the per-hook success heartbeat. */
     public const HEARTBEAT_SUFFIX = '_last_success';
+
+    /**
+     * Option key suffix for the time of a failed last run; no row when the
+     * last counted run was good. (Not `_last_failure`: DisputeScheduler keeps
+     * an array under that name.)
+     */
+    public const FAILED_SUFFIX = '_last_failed_run';
 
     /**
      * Hooks whose current run does not count, until their heartbeat callback
@@ -83,6 +90,20 @@ final class CronHealthSnapshot
     }
 
     /**
+     * The run that is happening now failed: it doesn't count, and System
+     * Health says that $hook's last run failed until its next good run. Only
+     * the time is kept, never the error; the caller logs that.
+     *
+     * @param string $hook The job, also when its last part runs under another
+     *                     hook.
+     */
+    public static function recordFailure(string $hook): void
+    {
+        self::withhold();
+        update_option($hook . self::FAILED_SUFFIX, time(), false);
+    }
+
+    /**
      * Record a finished run of $hook, unless this run was withheld. Called by
      * the heartbeat, and by a job whose last part runs under another hook.
      */
@@ -94,6 +115,9 @@ final class CronHealthSnapshot
         }
 
         update_option($hook . self::HEARTBEAT_SUFFIX, time(), false);
+        if (get_option($hook . self::FAILED_SUFFIX) !== false) {
+            delete_option($hook . self::FAILED_SUFFIX);
+        }
     }
 
     /**
@@ -108,19 +132,29 @@ final class CronHealthSnapshot
         /** @var array<string, HookMeta> $hooks */
         $hooks = (array) apply_filters('bcc_expected_cron_hooks', []);
 
+        // One read for all of them: neither option is autoloaded.
+        $names = [];
+        foreach (array_keys($hooks) as $hook) {
+            $names[] = $hook . self::HEARTBEAT_SUFFIX;
+            $names[] = $hook . self::FAILED_SUFFIX;
+        }
+        wp_prime_option_caches($names);
+
         $lastSuccess     = [];
+        $lastFailed      = [];
         $intervalSeconds = [];
         $schedules       = wp_get_schedules();
 
         foreach ($hooks as $hook => $meta) {
             $lastSuccess[$hook] = (int) get_option($hook . self::HEARTBEAT_SUFFIX, 0);
+            $lastFailed[$hook]  = (int) get_option($hook . self::FAILED_SUFFIX, 0);
             $slug = is_array($meta) && isset($meta['interval']) ? (string) $meta['interval'] : '';
             if ($slug !== '' && isset($schedules[$slug]['interval'])) {
                 $intervalSeconds[$slug] = (int) $schedules[$slug]['interval'];
             }
         }
 
-        $health['crons'] = self::evaluate($hooks, $lastSuccess, $intervalSeconds, time());
+        $health['crons'] = self::evaluate($hooks, $lastSuccess, $intervalSeconds, time(), $lastFailed);
 
         return $health;
     }
@@ -132,20 +166,24 @@ final class CronHealthSnapshot
      * @param array<string, int>      $lastSuccess      hook => last-success unix ts (0 = never)
      * @param array<string, int>      $intervalSeconds  interval slug => seconds
      * @param int                     $now              current unix time
-     * @return array{summary: array{total: int, ok: int, stale: int, pending: int, has_stale: bool}, jobs: array<string, JobHealth>}
+     * @param array<string, int>      $lastFailed       hook => unix ts of a failed last run (0 = it didn't fail)
+     * @return array{summary: array{total: int, ok: int, stale: int, pending: int, last_run_failed: int, has_stale: bool}, jobs: array<string, JobHealth>}
      */
-    public static function evaluate(array $hooks, array $lastSuccess, array $intervalSeconds, int $now): array
+    public static function evaluate(array $hooks, array $lastSuccess, array $intervalSeconds, int $now, array $lastFailed = []): array
     {
         $jobs    = [];
         $ok      = 0;
         $stale   = 0;
         $pending = 0;
+        $failed  = 0;
 
         foreach ($hooks as $hook => $meta) {
             $slug        = is_array($meta) && isset($meta['interval']) ? (string) $meta['interval'] : '';
             $description = is_array($meta) && isset($meta['description']) ? (string) $meta['description'] : '';
             $intervalSec = $intervalSeconds[$slug] ?? null;
             $ts          = $lastSuccess[$hook] ?? 0;
+            $failedTs    = $lastFailed[$hook] ?? 0;
+            $failed     += $failedTs > 0 ? 1 : 0;
 
             $threshold = $intervalSec !== null
                 ? max($intervalSec * self::STALE_INTERVAL_MULTIPLIER, self::STALE_FLOOR_SECONDS)
@@ -172,6 +210,7 @@ final class CronHealthSnapshot
                 'interval'          => $slug,
                 'description'       => $description,
                 'last_success_ts'   => $ts > 0 ? $ts : null,
+                'last_failed_age_seconds' => $failedTs > 0 ? max(0, $now - $failedTs) : null,
                 'age_seconds'       => $age,
                 'threshold_seconds' => $threshold,
                 'state'             => $state,
@@ -184,6 +223,8 @@ final class CronHealthSnapshot
                 'ok'        => $ok,
                 'stale'     => $stale,
                 'pending'   => $pending,
+                // Counted next to the three states, not instead of them.
+                'last_run_failed' => $failed,
                 'has_stale' => $stale > 0,
             ],
             'jobs' => $jobs,

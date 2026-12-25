@@ -87,6 +87,7 @@ final class CronHeartbeatTest extends TestCase
         do_action($hook);
 
         self::assertKept($hook);
+        self::assertEqualsWithDelta(time(), \HeartbeatWorld::$options[$hook . '_last_failed_run'], 5, 'only the time');
         self::assertCount(1, \HeartbeatWorld::$logs, 'the job logs its failure once, as before');
         self::assertLessThanOrEqual(1, count(\HeartbeatWorld::$metrics));
 
@@ -94,6 +95,7 @@ final class CronHeartbeatTest extends TestCase
         do_action($hook);
 
         self::assertStamped($hook);
+        self::assertArrayNotHasKey($hook . '_last_failed_run', \HeartbeatWorld::$options, 'a good run clears it');
     }
 
     public function testARunThatDidNotFinishTheDayKeepsTheOldStampWithoutALogLine(): void
@@ -105,6 +107,7 @@ final class CronHeartbeatTest extends TestCase
         do_action(RankScheduler::EVENT_DAILY_TIER_SNAPSHOT);
 
         self::assertKept(RankScheduler::EVENT_DAILY_TIER_SNAPSHOT);
+        self::assertArrayNotHasKey(RankScheduler::EVENT_DAILY_TIER_SNAPSHOT . '_last_failed_run', \HeartbeatWorld::$options, 'not a failure');
         self::assertSame([], \HeartbeatWorld::$logs);
         self::assertSame([], \HeartbeatWorld::$metrics);
     }
@@ -130,6 +133,58 @@ final class CronHeartbeatTest extends TestCase
         do_action(RankScheduler::EVENT_DAILY_EVALUATE_CONTINUE);
 
         self::assertStamped(RankScheduler::EVENT_DAILY_EVALUATE);
+    }
+
+    /** @return array<string, array{string, string, mixed}> */
+    public static function continuations(): array
+    {
+        return [
+            'tier snapshot' => [RankScheduler::EVENT_DAILY_TIER_SNAPSHOT_CONTINUE, RankScheduler::EVENT_DAILY_TIER_SNAPSHOT, true],
+            'evaluate'      => [RankScheduler::EVENT_DAILY_EVALUATE_CONTINUE, RankScheduler::EVENT_DAILY_EVALUATE, null],
+        ];
+    }
+
+    #[DataProvider('continuations')]
+    public function testAFailedContinuationShowsOnTheDailyJobUntilTheDayIsDone(string $continue, string $daily, mixed $answer): void
+    {
+        \HeartbeatWorld::$ending = new \RuntimeException('failed');
+        do_action($continue);
+        self::assertArrayHasKey($daily . '_last_failed_run', \HeartbeatWorld::$options);
+        self::assertArrayNotHasKey($continue . '_last_failed_run', \HeartbeatWorld::$options);
+
+        \HeartbeatWorld::$ending = $answer;
+        do_action($continue);
+        self::assertArrayNotHasKey($daily . '_last_failed_run', \HeartbeatWorld::$options);
+    }
+
+    public function testASkipDoesNotClearAnEarlierFailure(): void
+    {
+        $hook = RankScheduler::EVENT_DAILY_TIER_SNAPSHOT;
+        \HeartbeatWorld::$options[$hook . '_last_failed_run'] = self::OLD;
+        \HeartbeatWorld::$ending = false;
+
+        do_action($hook);
+
+        self::assertSame(self::OLD, \HeartbeatWorld::$options[$hook . '_last_failed_run']);
+    }
+
+    public function testThePageGetsTheFailureAndReadsEveryStampAtOnce(): void
+    {
+        $hook = RankScheduler::EVENT_DAILY_TIER_SNAPSHOT;
+        \HeartbeatWorld::$ending = new \RuntimeException('failed');
+        do_action($hook);
+
+        $crons = CronHealthSnapshot::contribute([])['crons'];
+
+        self::assertSame('pending', $crons['jobs'][$hook]['state'], 'never a good run');
+        self::assertEqualsWithDelta(0, $crons['jobs'][$hook]['last_failed_age_seconds'], 5);
+        self::assertNull($crons['jobs'][RankScheduler::EVENT_DAILY_EVALUATE]['last_failed_age_seconds']);
+        self::assertSame(1, $crons['summary']['last_run_failed']);
+
+        self::assertCount(1, \HeartbeatWorld::$primed);
+        self::assertCount(2 * count($crons['jobs']), \HeartbeatWorld::$primed[0]);
+        self::assertContains($hook . '_last_success', \HeartbeatWorld::$primed[0]);
+        self::assertContains($hook . '_last_failed_run', \HeartbeatWorld::$primed[0]);
     }
 
     public function testAFailedContinuationNeitherStampsNorBlocksTheDailyJob(): void
