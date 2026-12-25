@@ -174,34 +174,22 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         self::assertTrue($this->perms(self::OWNER, self::OWNER)['can_open_dispute']['allowed']);
     }
 
-    public function testWhenTheOwnersCannotBeReadItIsTryAgain(): void
+    /** An owner that could not be read is neither a yes nor a no, on the card and in the capability check. */
+    public function testAnOwnerThatCouldNotBeReadIsUnavailable(): void
     {
-        $GLOBALS['wpdb'] = new class {
-            public string $prefix     = 'wp_';
-            public string $last_error = 'test';
+        defined('HOUR_IN_SECONDS') || define('HOUR_IN_SECONDS', 3600);
+        (new \ReflectionProperty(\BCC\Trust\Core\Database\TableRegistry::class, 'existsMemo'))->setValue(null, ['wp_peepso_page_members' => true]);
+        $GLOBALS['wpdb']       = new \BCC\Trust\Tests\Stubs\FakeReportWpdb();
+        $GLOBALS['wpdb']->fail = true;
 
-            public function prepare(string $sql, mixed ...$args): string
-            {
-                return $sql;
-            }
-
-            public function query(string $sql): bool
-            {
-                return false;
-            }
-        };
-        if (!defined('HOUR_IN_SECONDS')) {
-            define('HOUR_IN_SECONDS', 3600);
-        }
-        if (!function_exists('wp_cache_get')) {
-            eval('function wp_cache_get(string $key, string $group = ""): bool { return false; }');
-        }
         $p = $this->perms(self::VIEWER, self::OWNER, [], false);
-
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $p['can_open_dispute']);
         foreach (['can_vouch', 'can_stand_behind'] as $key) {
             self::assertSame(['allowed' => false, 'unlock_hint' => 'We could not complete this right now. Please try again.', 'reason_code' => null], $p[$key], $key);
         }
-        self::assertSame('unavailable', $p['can_open_dispute']['reason_code']);
+
+        $capability = (new \ReflectionClass(CapabilityResolver::class))->newInstanceWithoutConstructor();
+        self::assertNull((new ReflectionMethod(CapabilityResolver::class, 'ownsPage'))->invoke($capability, self::PAGE, self::OWNER));
     }
 
     /** An owner by the page's owner records, who is not its author. */
