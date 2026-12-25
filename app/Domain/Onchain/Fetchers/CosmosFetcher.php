@@ -12,6 +12,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
@@ -2369,7 +2370,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         if (is_wp_error($response)) {
             $message = $response->get_error_message();
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD error for ' . $path . ': ' . $message);
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD error for ' . LogText::clean($path) . ': ' . $message);
 
             return [
                 'ok'              => false,
@@ -2384,7 +2385,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $body = wp_remote_retrieve_body($response);
 
         if ($code !== 200) {
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . LogText::clean($path));
 
             $message = self::extractLcdErrorMessage($body);
 

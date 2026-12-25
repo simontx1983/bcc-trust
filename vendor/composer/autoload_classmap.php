@@ -664,6 +664,7 @@ return array(
     'BCC\\Trust\\Onchain\\Support\\HallTopicRules' => $baseDir . '/app/Domain/Onchain/Support/HallTopicRules.php',
     'BCC\\Trust\\Onchain\\Support\\HeliusEndpoint' => $baseDir . '/app/Domain/Onchain/Support/HeliusEndpoint.php',
     'BCC\\Trust\\Onchain\\Support\\LocalUploadUrl' => $baseDir . '/app/Domain/Onchain/Support/LocalUploadUrl.php',
+    'BCC\\Trust\\Onchain\\Support\\LogText' => $baseDir . '/app/Domain/Onchain/Support/LogText.php',
     'BCC\\Trust\\Onchain\\Support\\MarketplaceLinkBuilder' => $baseDir . '/app/Domain/Onchain/Support/MarketplaceLinkBuilder.php',
     'BCC\\Trust\\Onchain\\Support\\NftChainCapability' => $baseDir . '/app/Domain/Onchain/Support/NftChainCapability.php',
     'BCC\\Trust\\Onchain\\Support\\NftCollectionIdentifier' => $baseDir . '/app/Domain/Onchain/Support/NftCollectionIdentifier.php',

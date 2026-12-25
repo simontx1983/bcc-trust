@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Support\StakeAmount;
 
@@ -358,8 +359,9 @@ class ThorchainFetcher implements FetcherInterface
      */
     private function apiGet(string $path, ?ProviderOutcomeReceipt $outcome = null): ?array
     {
-        $url     = $this->base_url . $path;
-        $chainId = (int) $this->chain->id;
+        $url      = $this->base_url . $path;
+        $chainId  = (int) $this->chain->id;
+        $safePath = LogText::clean($path); // for every text below
 
         $response = ApiRetry::get($url, [
             'timeout' => $this->timeout,
@@ -375,15 +377,15 @@ class ThorchainFetcher implements FetcherInterface
 
         if (is_wp_error($response)) {
             $msg = $response->get_error_message();
-            $this->lastError = "transport error for {$path}: {$msg}";
-            \BCC\Core\Log\Logger::error('[THORChain Fetcher] error for ' . $path . ': ' . $msg);
+            $this->lastError = "transport error for {$safePath}: {$msg}";
+            \BCC\Core\Log\Logger::error('[THORChain Fetcher] error for ' . $safePath . ': ' . $msg);
             return null;
         }
 
         $code = wp_remote_retrieve_response_code($response);
         if ($code !== 200) {
-            $this->lastError = "HTTP {$code} for {$path}";
-            \BCC\Core\Log\Logger::error('[THORChain Fetcher] HTTP ' . $code . ' for ' . $path);
+            $this->lastError = "HTTP {$code} for {$safePath}";
+            \BCC\Core\Log\Logger::error('[THORChain Fetcher] HTTP ' . $code . ' for ' . $safePath);
             return null;
         }
 
@@ -391,7 +393,7 @@ class ThorchainFetcher implements FetcherInterface
         $data = json_decode($body, true);
 
         if (!is_array($data)) {
-            $this->lastError = "malformed response body for {$path} (not a JSON array)";
+            $this->lastError = "malformed response body for {$safePath} (not a JSON array)";
             return null;
         }
 

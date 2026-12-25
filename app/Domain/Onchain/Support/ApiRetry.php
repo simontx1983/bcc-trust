@@ -276,7 +276,8 @@ final class ApiRetry
     public static function request(callable $fn, array $options = [])
     {
         $maxRetries = (int) ($options['max_retries'] ?? self::DEFAULT_MAX_RETRIES);
-        $label      = $options['label'] ?? 'API call';
+        // For the log and for the errors returned below ({@see LogText}).
+        $label      = LogText::clean((string) ($options['label'] ?? 'API call'));
         $chainId    = (int) ($options['chain_id'] ?? 0);
 
         // An absolute instant, or 0 for "no deadline" — which is the default
@@ -587,7 +588,10 @@ final class ApiRetry
             }
 
             // ── WP_Error (timeout, DNS, connection refused) — retryable ─
-            $errorMsg = $lastResponse->get_error_message();
+            // Cleaned HERE, once for every provider: the caller gets this same
+            // error back and usually logs its text again.
+            $lastResponse = self::withCleanText($lastResponse);
+            $errorMsg     = $lastResponse->get_error_message();
             self::log(sprintf(
                 'NETWORK ERROR %s — attempt %d/%d: %s',
                 $label, $attempt + 1, $maxRetries + 1, $errorMsg
@@ -813,7 +817,7 @@ final class ApiRetry
 
         $urls    = array_values($urls);
         $chainId = (int) ($options['chain_id'] ?? 0);
-        $label   = (string) ($options['label'] ?? 'API batch');
+        $label   = LogText::clean((string) ($options['label'] ?? 'API batch'));
 
         // Circuit breaker: check ONCE before the whole batch (mirrors the
         // single-request guard at the top of request()).
@@ -861,7 +865,10 @@ final class ApiRetry
         $args = self::capTimeoutToDeadline($args, $deadlineAt);
 
         try {
-            $results = \BCC\Core\Http\SafeHttpClient::getBatchSameHost($urls, $args);
+            $results = array_map(
+                static fn($result) => $result instanceof \WP_Error ? self::withCleanText($result) : $result,
+                \BCC\Core\Http\SafeHttpClient::getBatchSameHost($urls, $args)
+            );
 
             if ($chainId > 0) {
                 $anyResponse = false;
@@ -1122,10 +1129,17 @@ final class ApiRetry
         return self::DEFAULT_429_FALLBACK;
     }
 
+    /** The same error, by code, with a text that is safe to log ({@see LogText}). */
+    private static function withCleanText(\WP_Error $error): \WP_Error
+    {
+        return new \WP_Error($error->get_error_code(), LogText::clean($error->get_error_message()));
+    }
+
+    /** The one way out of this class into the log, so nothing gets past {@see LogText}. */
     private static function log(string $message): void
     {
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
-            \BCC\Core\Log\Logger::warning('[ApiRetry] ' . $message);
+            \BCC\Core\Log\Logger::warning('[ApiRetry] ' . LogText::clean($message));
         }
     }
 }
