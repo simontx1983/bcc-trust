@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Repositories\PeepSoHashtagRepository;
+use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -74,6 +76,7 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
         $this->post('#' . self::HIDDEN . ' for the members of a group', group: self::GROUP, visibility: 'members_only');
         $this->post('#' . self::HIDDEN . ' group post, no visibility meta', group: self::GROUP);
         $this->post('#' . self::HIDDEN . ' members only', access: 20);
+        $this->post('#' . self::HIDDEN . ' written on somebody\'s profile', access: PeepSoActivityWriter::ACCESS_MEMBERS, module: FeedItemNormalizer::PROFILE_POST_MODULE_ID);
         $this->post('#' . self::HIDDEN . ' private post', access: 40);
         $this->post('#' . self::HIDDEN . ' by a private profile', author: self::PRIVATE_AUTHOR);
         $this->post('#' . self::HIDDEN . ' a draft', status: 'draft');
@@ -232,12 +235,13 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
         int $group = 0,
         ?string $visibility = null,
         string $status = 'publish',
-        ?string $privacyAtPost = null
+        ?string $privacyAtPost = null,
+        int $module = 1
     ): int {
         global $wpdb;
 
         $postId = $this->nextId++;
-        $this->seedFeedActivity($this->nextId++, $postId, '1', $author);
+        $this->seedFeedActivity($this->nextId++, $postId, (string) $module, $author);
         self::assertNotFalse($wpdb->update($wpdb->posts, ['post_content' => $content, 'post_status' => $status], ['ID' => $postId]), $wpdb->last_error);
         $this->setAccessOfLastActivity($access);
 
