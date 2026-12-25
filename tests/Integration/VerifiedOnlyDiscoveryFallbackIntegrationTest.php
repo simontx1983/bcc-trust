@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -494,19 +495,8 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
             'usermeta fixture: ' . $wpdb->last_error
         );
 
-        self::assertNotFalse(
-            $wpdb->query("CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_user_followers` (
-                uf_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                uf_passive_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                uf_active_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                uf_follow TINYINT(1) NOT NULL DEFAULT 1
-            )"),
-            'follows fixture: ' . $wpdb->last_error
-        );
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', TableRegistry::pageFollows())) !== TableRegistry::pageFollows()) {
-            require_once dirname(__DIR__, 2) . '/includes/database/schema-page-follows.php';
-            \bcc_trust_create_page_follows_table();
-        }
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
     }
 
     private function seed(): void

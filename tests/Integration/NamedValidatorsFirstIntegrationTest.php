@@ -8,6 +8,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -59,6 +60,8 @@ final class NamedValidatorsFirstIntegrationTest extends TestCase
     protected function setUp(): void
     {
         $this->ensureTables();
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
         $GLOBALS['wpdb']->clearFaultInjection();
         $chainId = ChainRepository::resolveIdAnyState('solana');
         self::assertIsInt($chainId, 'the chain registry must be seeded');

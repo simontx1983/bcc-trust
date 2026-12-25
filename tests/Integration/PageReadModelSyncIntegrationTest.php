@@ -9,6 +9,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Services\PageReadModelSync;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -92,7 +93,6 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             [TableRegistry::pageReadModel(), $root . '/includes/database/schema-project.php', 'bcc_trust_create_page_tables'],
             [TableRegistry::userVerifications(), $root . '/includes/database/schema-user-verifications.php', 'bcc_trust_create_user_verifications_table'],
             [TableRegistry::trustAttestations(), $root . '/includes/database/schema-trust-attestations.php', 'bcc_trust_create_trust_attestations_table'],
-            [TableRegistry::pageFollows(), $root . '/includes/database/schema-page-follows.php', 'bcc_trust_create_page_follows_table'],
         ];
         foreach ($installers as [$table, $file, $installer]) {
             if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
@@ -102,13 +102,9 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             self::assertSame($table, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)), "{$table} must exist");
         }
 
-        // PeepSo's follow rows, and the author the shared wp_posts lacks: a page's watchers follow its author.
-        $wpdb->query("CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_user_followers` (
-            uf_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            uf_passive_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-            uf_active_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-            uf_follow TINYINT(1) NOT NULL DEFAULT 1
-        )");
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
+        // The shared wp_posts lacks the author, whom a page's watchers follow.
         if (!in_array('post_author', (array) $wpdb->get_col($wpdb->prepare(
             'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
             $wpdb->posts
