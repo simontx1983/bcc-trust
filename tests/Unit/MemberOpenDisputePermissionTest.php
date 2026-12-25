@@ -4,93 +4,122 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
-use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\CardViewService;
-use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
-use ReflectionMethod;
-use ReflectionObject;
 
 /**
- * Pins the §4.4 can_open_dispute gate for member self-pages
- * (CardViewService::resolveMemberOpenDispute).
- *
- * Owner-only by construction:
- *   - non-owner  → not_applicable (never the owner dispute entry point);
- *   - owner with a contestable active downvote on selfPageId → allowed;
- *   - owner with nothing to contest → no_contestable_downvote denial.
- *
- * Isolation: CardViewService has an eleven-dependency constructor we do
- * NOT want to build, so the instance is created via
- * newInstanceWithoutConstructor() and a fake VoteRepository (overriding
- * only hasActiveDownvoteForPage, no DB) is injected into the typed
- * `voteRepo` property by reflection. The private method is invoked by
- * reflection. MemberSelfPageService stays real (pure static selfPageId).
+ * `can_open_dispute` on one card: only the owner's is looked up, about their
+ * own page, and it says why not and until when. The limits themselves run on a
+ * real database in DisputeRoomIntegrationTest.
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class MemberOpenDisputePermissionTest extends TestCase
 {
-    private const TARGET_USER_ID = 7;
+    private const VIEWER = 7;
+    private const PAGE   = 1000000007;
+    private const YES    = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
 
-    private function makeService(bool $hasDownvote, int $expectedPageId): CardViewService
+    protected function setUp(): void
     {
-        $fakeVoteRepo = new class($hasDownvote, $expectedPageId) extends VoteRepository {
-            public function __construct(
-                private readonly bool $hasDownvote,
-                private readonly int $expectedPageId
-            ) {
-                // Skip parent constructor (TableRegistry + BCC_TRUST_* consts).
-            }
-
-            public function hasActiveDownvoteForPage(int $pageId): bool
-            {
-                // The id-duality proof: the gate must read the SELF-PAGE id.
-                MemberOpenDisputePermissionTest::assertSame($this->expectedPageId, $pageId);
-                return $this->hasDownvote;
-            }
-        };
-
-        $instance = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
-        $prop = (new ReflectionObject($instance))->getProperty('voteRepo');
-        $prop->setValue($instance, $fakeVoteRepo);
-
-        return $instance;
+        parent::setUp();
+        require_once dirname(__DIR__) . '/Stubs/open-dispute-permission-stubs.php';
+        define('BCC_DISPUTES_MAX_PER_PAGE', 3);
+        define('BCC_DISPUTES_REPORTER_MAX_ACTIVE', 5);
     }
 
-    /** @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null} */
-    private function invoke(CardViewService $service, int $targetUserId, bool $isSelf): array
+    /**
+     * @param array{allowed: bool, unlock_hint: string|null, reason_code: string|null} $inList
+     * @return array<string, mixed>
+     */
+    private function onCard(array $inList): array
     {
-        $method = new ReflectionMethod(CardViewService::class, 'resolveMemberOpenDispute');
-        /** @var array{allowed: bool, unlock_hint: string|null, reason_code: string|null} $result */
-        $result = $method->invoke($service, $targetUserId, $isSelf);
-        return $result;
+        $no   = ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'self_action_blocked'];
+        $card = ['id' => self::VIEWER, 'review_target_id' => self::PAGE, 'permissions' => ['can_review' => $no, 'can_open_dispute' => $inList]];
+
+        return (new \ReflectionMethod(CardViewService::class, 'withOneCardPermissions'))
+            ->invoke((new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor(), $card, self::VIEWER)['permissions']['can_open_dispute'];
     }
 
-    public function testNonOwnerNeverGetsOpenDispute(): void
+    /** @return array<string, array{int, bool, string|null}> viewer, allowed, reason */
+    public static function viewersOfAMembersCard(): array
     {
-        // Non-owner: gate short-circuits before any vote read, so the
-        // expected page id is irrelevant (downvote presence never read).
-        $service = $this->makeService(true, MemberSelfPageService::selfPageId(self::TARGET_USER_ID));
-        $perm = $this->invoke($service, self::TARGET_USER_ID, false);
-
-        self::assertFalse($perm['allowed']);
-        self::assertSame('not_applicable', $perm['reason_code']);
+        return [
+            'the member'    => [self::VIEWER, true, null],
+            'somebody else' => [8, false, 'not_applicable'],
+            'signed out'    => [0, false, 'not_applicable'],
+        ];
     }
 
-    public function testOwnerWithContestableDownvoteIsAllowed(): void
+    /** Only the member owns their profile, so only they can dispute there. */
+    #[DataProvider('viewersOfAMembersCard')]
+    public function testOnAMembersCardOnlyTheMemberMayDispute(int $viewer, bool $allowed, ?string $reason): void
     {
-        $service = $this->makeService(true, MemberSelfPageService::selfPageId(self::TARGET_USER_ID));
-        $perm = $this->invoke($service, self::TARGET_USER_ID, true);
+        $member = self::VIEWER;
+        $no     = ['allowed' => false, 'unlock_hint' => null];
+        // What this rule doesn't look at is handed in: the attestation answers and the list's bundle.
+        $attestations = (new \ReflectionClass(AttestationService::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(AttestationService::class, 'viewerActionPermsCache'))
+            ->setValue($attestations, [$viewer . ':' . $member => ['can_vouch' => $no, 'can_stand_behind' => $no, 'can_report' => $no]]);
+        $cards = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(CardViewService::class, 'attestationService'))->setValue($cards, $attestations);
+        $bundle = [
+            'review_access'       => ['viewer_id' => $viewer, 'verdicts' => [$member => 'closed']],
+            'message_eligibility' => [$member => $no + ['reason_code' => 'closed']],
+        ];
 
-        self::assertTrue($perm['allowed']);
-        self::assertNull($perm['reason_code']);
+        $permissions = (new \ReflectionMethod(CardViewService::class, 'resolveMemberPermissions'))->invoke($cards, $member, $viewer, $bundle);
+
+        self::assertSame(['allowed' => $allowed, 'unlock_hint' => null, 'reason_code' => $reason], $permissions['can_open_dispute']);
+        self::assertSame([], DisputeRepository::$asked, 'the limits are asked on one card only');
     }
 
-    public function testOwnerWithNoContestableDownvoteIsDenied(): void
+    public function testNobodyButTheOwnerIsLookedUp(): void
     {
-        $service = $this->makeService(false, MemberSelfPageService::selfPageId(self::TARGET_USER_ID));
-        $perm = $this->invoke($service, self::TARGET_USER_ID, true);
+        foreach (['not_page_owner', 'not_applicable', 'unavailable'] as $reason) {
+            $answer = ['allowed' => false, 'unlock_hint' => null, 'reason_code' => $reason];
+            self::assertSame($answer, $this->onCard($answer));
+        }
+        self::assertSame([], DisputeRepository::$asked);
+    }
 
-        self::assertFalse($perm['allowed']);
-        self::assertSame('no_contestable_downvote', $perm['reason_code']);
+    public function testTheOwnerMayWhenNothingIsInTheWay(): void
+    {
+        self::assertSame(self::YES + ['next_action_at' => null], $this->onCard(self::YES));
+        self::assertSame([[self::PAGE, self::VIEWER]], DisputeRepository::$asked);
+    }
+
+    /** @return array<string, array{string, string|null, string|null, string|null}> reason, time read, hint, time answered */
+    public static function refusals(): array
+    {
+        return [
+            'nothing to dispute' => ['no_contestable_downvote', null, null, null],
+            'all disputed'       => ['already_disputed', null, 'Every downvote here already has a dispute.', null],
+            'three in 30 days'   => ['dispute_limit_reached', '2026-12-30 08:15:01', 'Only 3 disputes can be opened here in 30 days, and that limit is reached.', '2026-12-30T08:15:01Z'],
+            'five open'          => ['reporter_limit_reached', null, 'You have 5 open disputes. You can open another one when one of them has ended.', null],
+        ];
+    }
+
+    #[DataProvider('refusals')]
+    public function testWhatIsInTheWayIsSaid(string $reason, ?string $read, ?string $hint, ?string $at): void
+    {
+        DisputeRepository::$refusal = ['reason_code' => $reason, 'next_action_at' => $read];
+
+        self::assertSame(['allowed' => false, 'unlock_hint' => $hint, 'reason_code' => $reason, 'next_action_at' => $at], $this->onCard(self::YES));
+    }
+
+    public function testAReadThatFailedIsNeitherYesNorALimit(): void
+    {
+        DisputeRepository::$fails = true;
+
+        self::assertSame(
+            ['allowed' => false, 'unlock_hint' => 'We could not complete this right now. Please try again.', 'reason_code' => 'unavailable', 'next_action_at' => null],
+            $this->onCard(self::YES)
+        );
     }
 }

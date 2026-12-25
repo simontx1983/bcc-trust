@@ -1000,7 +1000,6 @@ final class Plugin
         return $this->cardViewService ??= new Services\CardViewService(
             $this->pageReadModelRepository(),
             $this->reputationRepository(),
-            $this->voteRepository(),
             $this->capabilityResolver(),
             $this->voteService(),
             $this->endorsementService(),
