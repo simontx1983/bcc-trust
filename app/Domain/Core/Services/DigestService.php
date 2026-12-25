@@ -132,6 +132,8 @@ final class DigestService
      */
     public function sendWeeklyDigest(string $trigger = self::TRIGGER_CRON): int
     {
+        $run = (string) current_action(); // before anything else: see withhold()
+
         // ⚠ Belt and braces: DigestScheduler unschedules the hook when the
         // digest is switched off, but a stray event (or an older scheduler)
         // must still not mail anyone. A manual run is an explicit admin act.
@@ -147,6 +149,7 @@ final class DigestService
             Logger::warning('[DigestService] a run is already in progress; this one sent nothing', [
                 'trigger' => $trigger,
             ]);
+            CronHealthSnapshot::withhold($run);
             return 0;
         }
 
