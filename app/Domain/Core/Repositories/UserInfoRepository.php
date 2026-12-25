@@ -1552,7 +1552,10 @@ class UserInfoRepository {
     }
 
     /**
-     * Which of $userIds are suspended, or NULL when that could not be READ.
+     * Which of $userIds are suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ. The same rule as
+     * {@see \BCC\Trust\Core\Application\TrustReadService::isSuspended()}, so
+     * a list and a profile agree about a member.
      *
      * getSuspendedUserIds() above answers `[]` on a database error
      * (`get_col()` never returns null), which reads as "nobody is suspended";
@@ -1590,8 +1593,15 @@ class UserInfoRepository {
             ]);
             return null;
         }
+        $suspended = array_map('intval', $wpdb->get_col(null));
 
-        return array_values(array_map('intval', $wpdb->get_col(null)));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong($ids);
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
     }
 
     /**

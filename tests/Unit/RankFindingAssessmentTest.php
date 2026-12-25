@@ -57,6 +57,56 @@ final class RankFindingAssessmentTest extends TestCase
         $memo->setValue(null, null);
     }
 
+    /**
+     * Permissions says "suspended". Whether that costs a rank depends on who
+     * said it: BCC's own suspension does, a ban in PeepSo leaves no trace, and
+     * a failed read decides nothing.
+     *
+     * @return array<string, array{object|null, bool, bool, bool}> info row, read fails, persists, recovery starts
+     */
+    public static function whoSuspended(): array
+    {
+        return [
+            'suspended by BCC'      => [(object) ['is_suspended' => '1'], false, true, true],
+            'only banned in PeepSo' => [(object) ['is_suspended' => '0'], false, true, false],
+            'banned, no info row'   => [null, false, true, false],
+            'cannot be read'        => [null, true, false, false],
+        ];
+    }
+
+    #[DataProvider('whoSuspended')]
+    public function testOnlyABccSuspensionCostsARank(?object $info, bool $readFails, bool $persists, bool $recovery): void
+    {
+        \BCC\Core\Permissions\Permissions::$suspended = [self::USER];
+        $plugin = new \ReflectionProperty(\BCC\Trust\Core\Plugin::class, 'userInfoRepository');
+        $before = $plugin->getValue(\BCC\Trust\Core\Plugin::instance());
+        $plugin->setValue(\BCC\Trust\Core\Plugin::instance(), new class ($info, $readFails) extends \BCC\Trust\Core\Repositories\UserInfoRepository {
+            public function __construct(private ?object $info, private bool $readFails)
+            {
+            }
+            public function getByUserIdOrThrow(int $userId): ?object
+            {
+                if ($this->readFails) {
+                    throw new \BCC\Trust\Core\Exceptions\RepositoryException('simulated read failure');
+                }
+                return $this->info;
+            }
+        });
+
+        try {
+            [$engine, $state] = $this->engine(['rank_slug' => 'veteran', 'recovery_status' => '', 'recovery_deadline' => null], [], $this->veteranEvidence());
+            $engine->evaluate(self::USER);
+        } finally {
+            $plugin->setValue(\BCC\Trust\Core\Plugin::instance(), $before);
+        }
+
+        self::assertCount($persists ? 1 : 0, $state->persisted);
+        self::assertSame($recovery, in_array('bcc_rank_recovery_started', RankUnitWpFakes::firedHooks(), true));
+        if ($persists) {
+            self::assertSame('veteran', $state->persisted[0][1]);
+        }
+    }
+
     /** Ledger-row shape (RankEventsRepository::listActiveForSubject). */
     private function event(string $category, string $sourceType, float $capped, int $relationship = 0): object
     {

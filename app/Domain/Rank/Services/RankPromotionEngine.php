@@ -227,6 +227,9 @@ class RankPromotionEngine
         // DB blip must never do that. Read-only callers (progressionFor) still
         // get a full assessment.
         $suspension      = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
+        if ($suspension === true) {
+            $suspension = $this->suspendedByBcc($userId);
+        }
         $suspensionClear = $suspension === false;
 
         // §15.3 ceiling AND-term (mirrors $suspensionClear): any rung
@@ -287,6 +290,24 @@ class RankPromotionEngine
             'suspension_unknown' => $suspension === null,
             'findings_unknown'   => $findingsUnknown,
         ];
+    }
+
+    /**
+     * Suspended by BCC itself, or only banned in PeepSo? A PeepSo ban stops
+     * the member's writes, but it is lifted elsewhere and must leave nothing
+     * behind: it never starts a recovery and never costs a rank.
+     *
+     * @return bool|null null = could not be read
+     */
+    protected function suspendedByBcc(int $userId): ?bool
+    {
+        try {
+            $info = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->getByUserIdOrThrow($userId);
+        } catch (\BCC\Trust\Core\Exceptions\RepositoryException) {
+            return null;
+        }
+
+        return $info !== null && (int) $info->is_suspended === 1;
     }
 
     /**

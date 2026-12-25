@@ -1787,6 +1787,7 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // (auth, appeal, prefs, push unsubscribe, blocks, password change); see
 // SuspendedWriteGate.
 \BCC\Trust\Core\Security\SuspendedWriteGate::register();
+\BCC\Trust\Core\Integration\PeepSoBanListener::register(); // a ban in PeepSo counts as a suspension
 
 // Security review 2026-11-18: non-admins may call BCC's own REST namespaces
 // only, reads included (signed out: also RestRouteAllowlist::EXEMPT_ROUTES,
