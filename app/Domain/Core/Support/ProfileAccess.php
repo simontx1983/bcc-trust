@@ -13,14 +13,13 @@
  * that made an access decision — `PeepSoUser::is_accessible*` was called
  * zero times anywhere in this plugin. The setting was inert.
  *
- * ── Why this delegates instead of implementing the ladder ────────────
+ * ── PeepSo's ladder, and the one step this gate replaces ─────────────
  *
- * PeepSo already owns the ladder, and it already encodes two rules this
- * codebase would otherwise have to restate. `PeepSoUser::is_accessible_static`
- * (peepso/classes/user.php) does, in order:
+ * `PeepSoUser::is_accessible_static` (peepso/classes/user.php) does, in
+ * order:
  *
  *   1. TRUE when `get_current_user_id() === $userId`  — OWNER EXEMPT
- *   2. PeepSo's own staff step (not used here, see below)
+ *   2. PeepSo's own staff step (replaced here, see below)
  *   3. switch: 0 and ACCESS_PUBLIC (10) → TRUE;
  *      ACCESS_MEMBERS (20) → `is_user_logged_in()`;
  *      ACCESS_PRIVATE (40) → FALSE
@@ -34,12 +33,12 @@
  * ⚠ 30 is `PeepSoFriendsPlugin::ACCESS_FRIENDS` — defined in
  * peepso-friends, NOT in PeepSo core, which declares only 10, 20 and 40.
  *
- * So delegating buys owner-exempt and friends-aware 30 for free, and keeps
- * this gate on the same rungs as the gates PeepSo applies on its own
- * surfaces (messages, user search, the friends list).
+ * {@see levelAdmits()} runs steps 1, 3 and 4 as PeepSo does, filter
+ * included, so this gate stays on the same rungs as the gates PeepSo
+ * applies on its own surfaces (messages, user search, the friends list).
  *
- * ⚠ STAFF IS THE ONE THING NOT DELEGATED. Private profiles and lists are
- * open to site administrators only (`manage_options`), and
+ * ⚠ STAFF IS THE ONE STEP REPLACED. Private profiles and lists are open to
+ * site administrators only (`manage_options`), and
  * {@see viewerIsExemptFromVisibility()} is the one definition. Every other
  * viewer is judged on steps 1, 3 and 4.
  *
@@ -513,7 +512,7 @@ final class ProfileAccess
      *
      * Private profiles are open to site administrators only
      * ({@see viewerIsExemptFromVisibility()}); every other viewer is judged
-     * on the rungs.
+     * on the rungs. A level that cannot be read is null for both.
      */
     private static function profileLevelAdmitsOrUnknown(int $ownerId): ?bool
     {
@@ -530,19 +529,15 @@ final class ProfileAccess
         // and why the feed and this gate would otherwise disagree.
         $level = self::canonicalProfileLevel((int) $acc);
 
-        // is_admin() without an argument, as is_accessible_static() asks it.
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin() && !self::viewerIsExemptFromVisibility()) {
-            return self::levelAdmitsWithoutStaffStep($level, $ownerId);
-        }
-
-        return (bool) \PeepSoUser::is_accessible_static($level, $ownerId);
+        return self::viewerIsExemptFromVisibility() || self::levelAdmits($level, $ownerId);
     }
 
     /**
-     * PeepSo's ladder without its staff step: the owner, then the rung, then
-     * the filter peepso-friends answers level 30 through.
+     * PeepSo's ladder (`PeepSoUser::is_accessible_static()`) without its staff
+     * step: the owner, then the rung, then the filter peepso-friends answers
+     * level 30 through.
      */
-    private static function levelAdmitsWithoutStaffStep(int $level, int $ownerId): bool
+    private static function levelAdmits(int $level, int $ownerId): bool
     {
         $viewerId = (int) get_current_user_id();
         if ($viewerId === $ownerId) {
