@@ -390,6 +390,70 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame($proven, $this->row(self::OWNER, 'validator', $this->validatorId));
     }
 
+    /** A validator with two pages: the upgrade reaches both, so the claim ends on both. */
+    public function testAnUpgradedClaimEndsOnEveryPageOfTheValidator(): void
+    {
+        global $wpdb;
+        $second = self::PAGE + 2;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => $second, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        try {
+            $claimId = $this->link(self::OWNER)['link_id'];
+            // Another member's owner row on the page itself: it stays, and only the member's own changes.
+            $wpdb->insert(ClaimRepository::table(), [
+                'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => 'cosmos1other', 'chain_id' => 7,
+                'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet',
+            ]);
+
+            $result = $this->walletClaim(self::OWNER);
+
+            self::assertSame([true, $claimId, false], [$result['success'], $result['claim_id'], $result['mirror_written']]);
+            foreach ([self::PAGE, $second] as $page) {
+                self::assertSame(['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'], $this->row(self::OWNER, 'page', $page));
+            }
+            self::assertSame('cosmos1other', $wpdb->get_var($wpdb->prepare('SELECT wallet_address FROM `' . ClaimRepository::table() . "` WHERE user_id = %d AND entity_type = 'page'", self::OTHER)));
+
+            delete_option(PageOwnershipAligner::PENDING);
+            self::assertTrue(Service::endOwnerClaim($claimId, 'wallet_unlinked', 'system', null));
+
+            foreach ([self::PAGE, $second] as $page) {
+                self::assertSame('revoked', $this->row(self::OWNER, 'page', $page)['status'] ?? null);
+                self::assertTrue(ClaimRepository::userHadRevokedOwnerRowOnPage(self::OWNER, $page), 'the aligner may take the page off them');
+            }
+            self::assertEqualsCanonicalizing([self::PAGE, $second], PageOwnershipAligner::pending());
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", $second));
+        }
+    }
+
+    /** A page row the member holds through another claim, or another member's row, is not this claim's to change. */
+    public function testAnUpgradeLeavesAPageRowOfAnotherClaim(): void
+    {
+        global $wpdb;
+        $second = self::PAGE + 2;
+        $third  = self::PAGE + 3;
+        $this->link(self::OWNER);
+        foreach ([$second, $third] as $page) {
+            $wpdb->insert($wpdb->postmeta, ['post_id' => $page, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        }
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => $third, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_by' => self::STAFF,
+        ]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OWNER, 'entity_type' => 'page', 'entity_id' => $second, 'wallet_address' => 'cosmos1elsewhere', 'chain_id' => 9,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet',
+        ]);
+        try {
+            self::assertTrue($this->walletClaim(self::OWNER)['success']);
+
+            self::assertSame('cosmos1elsewhere', $wpdb->get_var($wpdb->prepare('SELECT wallet_address FROM `' . ClaimRepository::table() . "` WHERE user_id = %d AND entity_type = 'page' AND entity_id = %d", self::OWNER, $second)));
+            self::assertNull($this->row(self::OWNER, 'page', $third));
+            self::assertSame('staff', $this->row(self::OTHER, 'page', $third)['method'] ?? null);
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id IN (%d, %d) AND meta_key = '_bcc_onchain_validator_id'", $second, $third));
+        }
+    }
+
     /** @return array<string, array{bool}> */
     public static function walletProofs(): array
     {

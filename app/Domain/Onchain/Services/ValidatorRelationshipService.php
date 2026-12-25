@@ -364,6 +364,9 @@ final class ValidatorRelationshipService
                     $mirror = true;
                 }
             }
+            if ($upgradeFrom !== null) {
+                self::bringOwnPageRowsAlong($teamPages, $userId, $upgradeFrom, $walletAddress, $chainId);
+            }
             self::appendMembershipEnds($converted, $userId, $userId, 'member');
             // A page is taken when it now resolves to the claimer, did not
             // before, and no other user still holds an owner row on it (the
@@ -724,6 +727,28 @@ final class ValidatorRelationshipService
         }
 
         return array_values($byClaim);
+    }
+
+    /**
+     * An upgraded claim has a new wallet, chain and method. The page rows it
+     * wrote before must follow on EVERY bound page: ending a claim finds them
+     * by exactly these. Only the member's own rows of the old method change,
+     * so a row they hold through another claim stays as it is.
+     *
+     * @param list<int> $pages bound to the validator and locked in this run
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function bringOwnPageRowsAlong(array $pages, int $userId, string $oldMethod, string $walletAddress, int $chainId): void
+    {
+        foreach ($pages as $page) {
+            foreach (ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $page) as $row) {
+                if ($row['user_id'] === $userId && $row['verification_method'] === $oldMethod
+                    && ClaimRepository::upsert($userId, 'page', $page, $walletAddress, $chainId, 'operator') === false
+                ) {
+                    throw new \RuntimeException('page row upgrade failed');
+                }
+            }
+        }
     }
 
     /**
