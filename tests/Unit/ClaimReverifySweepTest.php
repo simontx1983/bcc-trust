@@ -920,6 +920,22 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             }
         }
 
+        /** An ended EVM creator claim costs two units: three pay for one and a half. */
+        public function testBothQuestionsAreTakenFromTheBudget(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2)];
+            TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
+            TestSweep::$owners = ['0xfeed', '0xfeed'];
+            TestSweep::$secondOwners = [self::names('0xfeed'), self::names('0xfeed')];
+            TestSweep::$budgetRequests = 3;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertTrue($stats['stopped_on_budget']);
+            self::assertCount(1, TestSweep::$secondCalls);
+            self::assertSame([[1, 'no_longer_owner']], TestSweep::$wouldRevoke);
+        }
+
         // ── lock, cursor, continuation ──────────────────────────────────────
 
         public function testAHeldLockSkipsTheTick(): void
