@@ -67,37 +67,86 @@ final class MemberBanRepository
      */
     public function bannedAmong(array $userIds): array
     {
-        global $wpdb;
-
         $ids = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
 
         $banned = [];
         foreach (array_chunk($ids, self::CHUNK) as $chunk) {
-            // query() can fail without setting last_error, and then leaves the
-            // previous query's rows in place: both signals are checked.
-            self::clearLastError();
-            $ok = $wpdb->query(
-                "SELECT bcc_ban.usr_id FROM {$wpdb->prefix}peepso_users bcc_ban
-                  WHERE bcc_ban.usr_id IN (" . implode(',', $chunk) . ')
-                    AND ' . self::rule()
-            );
-            if ($ok === false || self::lastReadFailed()) {
-                $error = (string) $wpdb->last_error;
-                if (self::peepSoTableIsMissing()) {
-                    return []; // PeepSo was never here: nobody can be banned in it
-                }
-                \BCC\Core\Log\Logger::error('[MemberBanRepository] ban read failed', [
-                    'members' => count($chunk),
-                    'error'   => $error,
-                ]);
-                throw new RepositoryException('ban read failed' . ($error !== '' ? ': ' . $error : ''));
-            }
-            foreach ($wpdb->get_col(null) as $id) {
-                $banned[] = (int) $id;
-            }
+            array_push($banned, ...self::readIds('bcc_ban.usr_id IN (' . implode(',', $chunk) . ') AND ' . self::rule(), count($chunk)));
         }
 
         return $banned;
+    }
+
+    /**
+     * Members PeepSo still calls banned although the end of the ban is reached.
+     *
+     * @return list<int>
+     * @throws RepositoryException when it could not be read
+     */
+    public function runOut(int $limit): array
+    {
+        return self::readIds("bcc_ban.usr_role = 'ban' AND " . self::endIsReached(), max(1, $limit));
+    }
+
+    /**
+     * End one ban whose end is reached. The condition is part of the write, so
+     * a ban that staff renewed, with an end or without one, goes on.
+     *
+     * PeepSo does not hear of it from here: the caller announces it
+     * ({@see \BCC\Trust\Core\Integration\PeepSoBanListener::announceRunOut()}).
+     *
+     * @return bool whether this call ended it
+     * @throws RepositoryException when it could not be written
+     */
+    public function endIfRunOut(int $userId): bool
+    {
+        global $wpdb;
+
+        self::clearLastError();
+        $changed = $wpdb->query(
+            "UPDATE {$wpdb->prefix}peepso_users bcc_ban
+                SET bcc_ban.usr_role = 'member'
+              WHERE bcc_ban.usr_id = {$userId} AND bcc_ban.usr_role = 'ban'
+                AND " . self::endIsReached()
+        );
+        if ($changed === false || self::lastReadFailed()) {
+            $error = (string) $wpdb->last_error;
+            \BCC\Core\Log\Logger::error('[MemberBanRepository] ban not ended', ['error' => $error]);
+            throw new RepositoryException('ban not ended' . ($error !== '' ? ': ' . $error : ''));
+        }
+
+        return $changed > 0;
+    }
+
+    /**
+     * @param string $where a condition from this class, never input
+     * @return list<int>
+     * @throws RepositoryException when it could not be read
+     */
+    private static function readIds(string $where, int $limit): array
+    {
+        global $wpdb;
+
+        // query() can fail without setting last_error, and then leaves the
+        // previous query's rows in place: both signals are checked.
+        self::clearLastError();
+        $ok = $wpdb->query(
+            "SELECT bcc_ban.usr_id FROM {$wpdb->prefix}peepso_users bcc_ban
+              WHERE {$where} ORDER BY bcc_ban.usr_id LIMIT {$limit}"
+        );
+        if ($ok === false || self::lastReadFailed()) {
+            $error = (string) $wpdb->last_error;
+            if (self::peepSoTableIsMissing()) {
+                return []; // PeepSo was never here: nobody can be banned in it
+            }
+            \BCC\Core\Log\Logger::error('[MemberBanRepository] ban read failed', [
+                'members' => $limit,
+                'error'   => $error,
+            ]);
+            throw new RepositoryException('ban read failed' . ($error !== '' ? ': ' . $error : ''));
+        }
+
+        return array_map('intval', array_values($wpdb->get_col(null)));
     }
 
     /**
@@ -147,9 +196,21 @@ final class MemberBanRepository
      */
     public function removeLeftoverEnd(int $userId, bool $banned): void
     {
+        $this->removeEnds($userId, $banned ? time() - self::LEFTOVER_AFTER : null);
+    }
+
+    /** After a ban ran out: the end that is reached goes, one of a new ban stays. */
+    public function removeReachedEnd(int $userId): void
+    {
+        $this->removeEnds($userId, time());
+    }
+
+    /** @param int|null $upTo only ends up to this time, or all of them */
+    private function removeEnds(int $userId, ?int $upTo): void
+    {
         $ends = array_filter((array) get_user_meta($userId, self::END_META), static fn ($end): bool => is_string($end) && $end !== '');
         foreach (array_unique($ends) as $end) {
-            if ($banned && !self::isLeftover($end)) {
+            if ($upTo !== null && !(ctype_digit($end) && (int) $end >= 1 && (int) $end <= $upTo)) {
                 continue;
             }
             // By its value, so a date written in the meantime stays.
@@ -157,12 +218,6 @@ final class MemberBanRepository
                 \BCC\Core\Log\Logger::error('[MemberBanRepository] old end date not removed', ['user_id' => $userId]);
             }
         }
-    }
-
-    /** A plain number, not 0, and passed more than a day ago. */
-    private static function isLeftover(string $end): bool
-    {
-        return ctype_digit($end) && (int) $end >= 1 && (int) $end < time() - self::LEFTOVER_AFTER;
     }
 
     /**
@@ -180,10 +235,15 @@ final class MemberBanRepository
 
     private static function rule(): string
     {
+        return "bcc_ban.usr_role = 'ban' AND NOT " . self::endIsReached();
+    }
+
+    /** The end of the ban is a plain number, not 0, and not ahead. */
+    private static function endIsReached(): string
+    {
         global $wpdb;
 
-        return "bcc_ban.usr_role = 'ban'
-                    AND NOT EXISTS (
+        return "EXISTS (
                         SELECT 1 FROM {$wpdb->usermeta} bcc_ban_end
                          WHERE bcc_ban_end.user_id = bcc_ban.usr_id
                            AND bcc_ban_end.meta_key = '" . self::END_META . "'

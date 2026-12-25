@@ -54,6 +54,7 @@ return array(
     'BCC\\Trust\\Core\\Exceptions\\OAuthLinkException' => $baseDir . '/app/Domain/Core/Exceptions/OAuthLinkException.php',
     'BCC\\Trust\\Core\\Exceptions\\RepositoryException' => $baseDir . '/app/Domain/Core/Exceptions/RepositoryException.php',
     'BCC\\Trust\\Core\\Exceptions\\VoteEligibilityException' => $baseDir . '/app/Domain/Core/Exceptions/VoteEligibilityException.php',
+    'BCC\\Trust\\Core\\Integration\\PeepSoBanExpiry' => $baseDir . '/app/Domain/Core/Integration/PeepSoBanExpiry.php',
     'BCC\\Trust\\Core\\Integration\\PeepSoBanListener' => $baseDir . '/app/Domain/Core/Integration/PeepSoBanListener.php',
     'BCC\\Trust\\Core\\Integration\\PeepSoIntegration' => $baseDir . '/app/Domain/Core/Integration/PeepSoIntegration.php',
     'BCC\\Trust\\Core\\Integration\\PeepSoMailSilence' => $baseDir . '/app/Domain/Core/Integration/PeepSoMailSilence.php',
