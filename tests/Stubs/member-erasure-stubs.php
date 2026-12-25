@@ -284,6 +284,33 @@ namespace BCC\Trust\Core\Database {
     }
 }
 
+namespace BCC\Core\PeepSo {
+    /** bcc-core's own answers; which rows go is its own test's. */
+    final class PeepSoMemberEraser
+    {
+        public const DONE            = 'done';
+        public const MORE            = 'more';
+        public const FAILED          = 'failed';
+        public const REFUSED         = 'refused';
+        public const STEP_ON_PROFILE = 'on_profile';
+
+        public static function run(string $step, int $userId): string
+        {
+            \ErasureWorld::$events[] = "{$step}:{$userId}";
+            if (isset(\ErasureWorld::$users[$userId])) {
+                return self::REFUSED;
+            }
+            if (isset(\ErasureWorld::$fails[$step])) {
+                return \ErasureWorld::$fails[$step];
+            }
+            $left = max(0, (\ErasureWorld::$held["{$step}.{$userId}"] ?? 0) - 50);
+            \ErasureWorld::$held["{$step}.{$userId}"] = $left;
+
+            return $left > 0 ? self::MORE : self::DONE;
+        }
+    }
+}
+
 namespace BCC\Trust\Core\Services {
     // time() is cron-schedule-stubs.php's; the test points it at $now.
 
