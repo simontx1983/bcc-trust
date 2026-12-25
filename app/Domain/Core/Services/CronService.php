@@ -41,14 +41,19 @@ class CronService
         }
 
         try {
-        // Audit-log retention is handled by archiveActivity() below (line ~74),
-        // which archives 90+ day rows into bcc_trust_activity_archive in 5000-row
-        // batches and only then DELETEs from the source table. A prior standalone
-        // AuditLogger::cleanOldLogs() call lived here and preempted the archive
-        // path (hard-deleted the same rows the archive would have copied), so
-        // the archive table was silently empty in production. cleanOldLogs()
-        // remains as a callable helper on AuditLogger but is no longer in the
-        // production hot path.
+        // The security log has two steps: archiveActivity() below moves rows
+        // older than 90 days into the archive, and this deletes rows older than
+        // 12 months for good. It is first and has its own catch, so neither it
+        // nor the steps below can hold the other up. deleteExpired() logs a
+        // failed delete itself.
+        try {
+            (new \BCC\Trust\Core\Repositories\AuditLogRepository())->deleteExpired();
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[CronService] deleting expired security log rows failed', [
+                'type'  => get_class($e),
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         // Clean old fingerprint records
         Plugin::instance()->deviceFingerprinter()->cleanOldRecords();

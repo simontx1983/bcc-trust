@@ -268,17 +268,4 @@ class AuditLogger {
         return ($ip && $ip !== '0.0.0.0') ? $ip : 'unknown';
     }
 
-    /**
-     * Clean old logs using config retention period
-     */
-    public static function cleanOldLogs(): int {
-        if (!self::getRepo()->tableExists()) {
-            return 0;
-        }
-
-        $retentionDays = BCC_TRUST_CLEANUP_ACTIVITY;
-
-        return self::getRepo()->deleteOlderThan($retentionDays);
-    }
-
 }

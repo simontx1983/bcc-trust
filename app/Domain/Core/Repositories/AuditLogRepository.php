@@ -104,19 +104,70 @@ class AuditLogRepository {
     }
 
     /**
-     * Delete activity records older than a retention period.
+     * Delete log rows that are older than BCC_TRUST_CLEANUP_ACTIVITY_MONTHS,
+     * from the archive and from the live table.
      *
-     * @param int $retentionDays Number of days to retain.
-     * @return int Number of deleted rows.
+     * Each row is judged by its own `created_at` only. The live table normally
+     * holds nothing that old, because archiveBatch() moves rows out after 90
+     * days; it is swept too, so a row that could not be archived still goes.
+     *
+     * Per table at most $maxBatches statements of $batchSize rows, oldest first
+     * (idx_archive_created / idx_created). When that is not enough, a warning
+     * says so and the next daily run goes on.
+     *
+     * created_at is written by the column's CURRENT_TIMESTAMP default, so the
+     * limit uses MySQL NOW(), like archiveBatch().
+     *
+     * @return int|null Rows deleted, or null when a delete failed. A failure is
+     *                  logged as an error and never reads as "nothing to do";
+     *                  the other table is still swept.
      */
-    public function deleteOlderThan( int $retentionDays ): int {
+    public function deleteExpired( int $batchSize = 5000, int $maxBatches = 20 ): ?int {
         global $wpdb;
 
-        return (int) $wpdb->query( $wpdb->prepare(
-            "DELETE FROM {$this->table}
-             WHERE created_at < UTC_TIMESTAMP() - INTERVAL %d DAY",
-            $retentionDays
-        ) );
+        $batchSize  = max( 1, $batchSize );
+        $maxBatches = max( 1, $maxBatches );
+        $total      = 0;
+        $failed     = false;
+
+        foreach ( [ TableRegistry::activityArchive(), $this->table ] as $table ) {
+            $affected = 0;
+            for ( $batch = 1; $batch <= $maxBatches; $batch++ ) {
+                $affected = $wpdb->query( $wpdb->prepare(
+                    "DELETE FROM {$table}
+                      WHERE created_at < DATE_SUB(NOW(), INTERVAL %d MONTH)
+                      ORDER BY created_at ASC
+                      LIMIT %d",
+                    BCC_TRUST_CLEANUP_ACTIVITY_MONTHS,
+                    $batchSize
+                ) );
+
+                if ( $affected === false ) {
+                    $failed = true;
+                    \BCC\Core\Log\Logger::error( '[bcc-trust] audit log: deleting expired rows failed', [
+                        'table'    => $table,
+                        'batch'    => $batch,
+                        'deleted'  => $total,
+                        'db_error' => $wpdb->last_error,
+                    ] );
+                    break;
+                }
+
+                $total += (int) $affected;
+                if ( (int) $affected < $batchSize ) {
+                    break;
+                }
+            }
+
+            if ( $batch > $maxBatches ) {
+                \BCC\Core\Log\Logger::warning( '[bcc-trust] audit log: the daily limit for expired rows is used up; the next run goes on', [
+                    'table'   => $table,
+                    'deleted' => $total,
+                ] );
+            }
+        }
+
+        return $failed ? null : $total;
     }
 
     // -------------------------------------------------------------------------
