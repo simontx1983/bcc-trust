@@ -130,6 +130,36 @@ final class MemberBanRepository
     }
 
     /**
+     * Remove an end date that belongs to an earlier ban, when PeepSo reports
+     * the member's new role.
+     *
+     * PeepSo's own unban leaves the date behind, and so does a role chosen in
+     * its wp-admin member list. A later ban from that list would then count as
+     * over. PeepSo's ban() writes the date BEFORE the role, so the date of a
+     * new ban is already there: only one that has passed is a leftover. A date
+     * nobody can read, and a failed read, leave everything as it is.
+     */
+    public function removeLeftoverEnd(int $userId, bool $banned): void
+    {
+        $ends = array_filter((array) get_user_meta($userId, self::END_META), static fn ($end): bool => is_string($end) && $end !== '');
+        foreach (array_unique($ends) as $end) {
+            if ($banned && !self::hasPassed($end)) {
+                continue;
+            }
+            // By its value, so a date written in the meantime stays.
+            if (!delete_user_meta($userId, self::END_META, $end)) {
+                \BCC\Core\Log\Logger::error('[MemberBanRepository] old end date not removed', ['user_id' => $userId]);
+            }
+        }
+    }
+
+    /** The PHP side of {@see rule()}: a plain number, not 0, not ahead. */
+    private static function hasPassed(string $end): bool
+    {
+        return ctype_digit($end) && (int) $end >= 1 && (int) $end <= time();
+    }
+
+    /**
      * The same rule as a condition for another repository's query.
      *
      * @param string $userColumn a column name from code, never input

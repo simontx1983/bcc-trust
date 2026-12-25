@@ -18,6 +18,9 @@ if (!defined('ABSPATH')) {
  * ban by itself, but its answer is remembered for a minute. PeepSo reports
  * every change of a member's role, so what is remembered is dropped then.
  *
+ * An end date left over from an earlier ban goes too, so that it cannot end
+ * the next one ({@see MemberBanRepository::removeLeftoverEnd()}).
+ *
  * On a ban the member's BCC sign-ins end too, as on a suspension. They may
  * sign in again, read-only.
  *
@@ -43,7 +46,9 @@ final class PeepSoBanListener
             return;
         }
 
-        (new MemberBanRepository())->forget($userId);
+        $bans = new MemberBanRepository();
+        $bans->removeLeftoverEnd($userId, $role === 'ban');
+        $bans->forget($userId);
         if ($role === 'ban') {
             JwtToken::revokeAllForUser($userId); // logs its own failure
         }
