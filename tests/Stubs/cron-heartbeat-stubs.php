@@ -25,13 +25,16 @@ namespace {
         public static array $logs = [];
         /** @var list<string> */
         public static array $metrics = [];
-        /** What the rank service of the job answers; a Throwable is thrown. */
+        /** What the rank service of the job answers; a Throwable is thrown, a Closure is run. */
         public static mixed $ending = null;
 
         public static function finish(): mixed
         {
             if (self::$ending instanceof \Throwable) {
                 throw self::$ending;
+            }
+            if (self::$ending instanceof \Closure) {
+                return (self::$ending)();
             }
             return self::$ending;
         }
@@ -48,15 +51,13 @@ namespace {
         $byPriority = HeartbeatWorld::$hooks[$hook] ?? [];
         ksort($byPriority);
         HeartbeatWorld::$firing[] = $hook;
-        try {
-            foreach ($byPriority as $callbacks) {
-                foreach ($callbacks as $cb) {
-                    $cb(...$args);
-                }
+        foreach ($byPriority as $callbacks) {
+            foreach ($callbacks as $cb) {
+                $cb(...$args);
             }
-        } finally {
-            array_pop(HeartbeatWorld::$firing);
         }
+        // Like WordPress: a callback that throws leaves its hook on the stack.
+        array_pop(HeartbeatWorld::$firing);
     }
 
     function current_action(): string|false

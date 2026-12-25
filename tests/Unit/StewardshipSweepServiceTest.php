@@ -53,7 +53,7 @@ final class StewardshipSweepServiceTest extends TestCase
             candidates: [[self::GROUP_A, self::OWNER_A]],
             actives:    [self::GROUP_A => 5],
         );
-        $svc->run();
+        self::assertTrue($svc->run());
 
         self::assertSame(
             [[self::OWNER_A, StewardshipSweepService::periodSourceId(self::GROUP_A, self::PERIOD)]],
@@ -101,12 +101,22 @@ final class StewardshipSweepServiceTest extends TestCase
         $svc->heatUnknown = true;
         $cursorBefore     = $svc->cursor;
 
-        $svc->run();
+        self::assertFalse($svc->run(), 'the run did not do its work');
 
         self::assertSame([], $svc->ingestCalls, 'no credit on unknown counts');
         self::assertSame([], $svc->cursorWrites, 'the cursor is not moved');
         self::assertSame($cursorBefore, $svc->cursor);
         self::assertSame([], $svc->advances);
+    }
+
+    public function testNothingToDoIsAGoodRun(): void
+    {
+        foreach ([0, 5] as $cursor) {
+            $svc = new RecordingStewardshipSweep([], [], [], [], self::PERIOD, initialCursor: $cursor);
+
+            self::assertTrue($svc->run(), "cursor {$cursor}");
+            self::assertSame(0, $svc->cursor);
+        }
     }
 
     public function testCommunityWithNoHeatRowCreditsNothing(): void
