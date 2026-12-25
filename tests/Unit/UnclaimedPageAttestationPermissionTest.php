@@ -168,6 +168,22 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         self::assertTrue($this->perms(self::OWNER, self::OWNER)['can_open_dispute']['allowed']);
     }
 
+    /** An owner that could not be read is neither a yes nor a no, on the card and in the capability check. */
+    public function testAnOwnerThatCouldNotBeReadIsUnavailable(): void
+    {
+        defined('HOUR_IN_SECONDS') || define('HOUR_IN_SECONDS', 3600);
+        (new \ReflectionProperty(\BCC\Trust\Core\Database\TableRegistry::class, 'existsMemo'))->setValue(null, ['wp_peepso_page_members' => true]);
+        $GLOBALS['wpdb']       = new \BCC\Trust\Tests\Stubs\FakeReportWpdb();
+        $GLOBALS['wpdb']->fail = true;
+
+        $card = (new ReflectionMethod(CardViewService::class, 'resolvePagePermissions'))
+            ->invoke($this->service(), self::OWNER, false, ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], self::OWNER, 'validator_card', self::PAGE);
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $card['can_open_dispute']);
+
+        $capability = (new \ReflectionClass(CapabilityResolver::class))->newInstanceWithoutConstructor();
+        self::assertNull((new ReflectionMethod(CapabilityResolver::class, 'ownsPage'))->invoke($capability, self::PAGE, self::OWNER));
+    }
+
     public function testAClaimedPageStillInvitesAnAnonViewerToSignIn(): void
     {
         $p = $this->perms(0, self::OWNER);
