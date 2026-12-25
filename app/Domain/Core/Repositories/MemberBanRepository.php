@@ -215,7 +215,7 @@ final class MemberBanRepository
             }
             // By its value, so a date written in the meantime stays.
             if (!delete_user_meta($userId, self::END_META, $end)) {
-                \BCC\Core\Log\Logger::error('[MemberBanRepository] old end date not removed', ['user_id' => $userId]);
+                \BCC\Core\Log\Logger::error('[MemberBanRepository] old end date not removed');
             }
         }
     }

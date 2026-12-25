@@ -140,28 +140,32 @@ final class PeepSoBanExpiryIntegrationTest extends TestCase
         self::assertSame($before, $GLOBALS['bcc_itest_fired'], 'a second run finds nothing');
     }
 
-    /** @return array<string, array{?string}> the end of the renewed ban */
-    public static function renewals(): array
+    /** @return array<string, array{string, ?string}> role and end that staff set */
+    public static function changesByStaff(): array
     {
-        return ['with an end' => [(string) (time() + 86400)], 'without an end' => [null]];
+        return [
+            'renewed with an end'             => ['ban', (string) (time() + 86400)],
+            'renewed without an end'          => ['ban', null],
+            'another role, the old end stays' => ['register', '1700000000'],
+        ];
     }
 
-    /** Staff renew the second ban after the list was read and before its turn. */
-    #[DataProvider('renewals')]
-    public function testABanRenewedBeforeItsTurnGoesOn(?string $end): void
+    /** Staff change the second member after the list was read and before their turn. */
+    #[DataProvider('changesByStaff')]
+    public function testWhatStaffChangeBeforeTheTurnStays(string $role, ?string $end): void
     {
         self::member(self::FIRST, 'ban', '1700000000');
         self::member(self::SECOND, 'ban', '1700000000');
-        $GLOBALS['bcc_itest_hooks'][self::EVENT][] = static function (int $userId) use ($end): void {
+        $GLOBALS['bcc_itest_hooks'][self::EVENT][] = static function (int $userId) use ($role, $end): void {
             self::assertSame(self::FIRST, $userId);
-            self::member(self::SECOND, 'ban', $end);
+            self::member(self::SECOND, $role, $end);
         };
         PeepSoBanListener::register();
 
         self::assertTrue((new PeepSoBanExpiry())->run());
 
         self::assertSame(['member', []], self::state(self::FIRST));
-        self::assertSame(['ban', $end === null ? [] : [$end]], self::state(self::SECOND));
+        self::assertSame([$role, $end === null ? [] : [$end]], self::state(self::SECOND));
         self::assertSame([self::FIRST], self::announced());
         self::assertSame(['count' => 1], Logger::$lines[0]['context']);
     }
