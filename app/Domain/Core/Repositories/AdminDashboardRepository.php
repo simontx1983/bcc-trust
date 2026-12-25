@@ -13,6 +13,8 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Support\FraudClassification;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -20,6 +22,8 @@ if (!defined('ABSPATH')) {
 
 class AdminDashboardRepository
 {
+    use GuardsReadFailures;
+
     private const CACHE_GROUP = 'bcc_trust_admin';
     private const CACHE_TTL   = 300; // 5 minutes
 
@@ -1317,16 +1321,66 @@ class AdminDashboardRepository
     // ─────────────────────────────────────────────────────────────
 
     /**
-     * Check if the page_flags table exists.
+     * Whether the page_flags table exists.
      *
-     * @return bool
+     * @return bool|null null = could not be read; never read it as "no flags"
      */
-    public function pageFlagsTableExists(): bool
+    public function pageFlagsTableExists(): ?bool
     {
         global $wpdb;
         $flagsTable = TableRegistry::pageFlags();
 
-        return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $flagsTable)) === $flagsTable;
+        try {
+            return self::runReadVar((string) $wpdb->prepare('SHOW TABLES LIKE %s', $flagsTable), __FUNCTION__, true) === $flagsTable;
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
+    }
+
+    /**
+     * A page's stored kind: its first `_bcc_page_type`, as the site reads it,
+     * '' without one. Not the read model's `page_type`, which stores a page
+     * without a kind as a project page.
+     */
+    private function pageKindSql(): string
+    {
+        global $wpdb;
+
+        return "COALESCE((SELECT pt.meta_value FROM {$wpdb->postmeta} pt
+                           WHERE pt.post_id = p.ID AND pt.meta_key = '_bcc_page_type'
+                           ORDER BY pt.meta_id ASC LIMIT 1), '')";
+    }
+
+    /**
+     * How many pages of the moderation list have each stored kind.
+     *
+     * @return array<string, int>|null by the stored word, '' = none stored; null = the read failed
+     */
+    public function getPageKindCounts(): ?array
+    {
+        global $wpdb;
+
+        try {
+            $rows = self::runRead(
+                "SELECT sub.page_kind, COUNT(*) AS n
+                   FROM (SELECT {$this->pageKindSql()} AS page_kind
+                           FROM {$wpdb->posts} p
+                          WHERE p.post_type = 'peepso-page') AS sub
+                  GROUP BY sub.page_kind",
+                __FUNCTION__,
+                true
+            );
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $row = get_object_vars($row);
+            $counts[(string) $row['page_kind']] = (int) $row['n'];
+        }
+
+        return $counts;
     }
 
     /**
@@ -1335,22 +1389,26 @@ class AdminDashboardRepository
      * @param string  $whereClause  WHERE clause for the outer (subquery) filter.
      * @param mixed[] $params       Parameters for prepare().
      * @param bool    $flagsExist   Whether page_flags table exists.
-     * @return int
+     * @return int|null null = could not be read
      */
-    public function getPageListCount(string $whereClause, array $params, bool $flagsExist): int
+    public function getPageListCount(string $whereClause, array $params, bool $flagsExist): ?int
     {
         global $wpdb;
 
         $selectSql = $this->buildPageListSelectSql($flagsExist);
         $countSql  = "SELECT COUNT(*) FROM ({$selectSql}) AS sub WHERE {$whereClause}";
 
-        return (int) ($params
-            ? $wpdb->get_var($wpdb->prepare($countSql, $params))
-            : $wpdb->get_var($countSql));
+        try {
+            return (int) self::runReadVar($params ? (string) $wpdb->prepare($countSql, $params) : $countSql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
     }
 
     /**
-     * Get the paginated page list for moderation.
+     * Get the paginated page list for moderation. Pages that are equal in the
+     * chosen column follow their id, so that none is repeated or left out from
+     * one page of the list to the next.
      *
      * @param string $whereClause
      * @param mixed[] $params
@@ -1359,7 +1417,7 @@ class AdminDashboardRepository
      * @param int    $perPage
      * @param int    $offset
      * @param bool   $flagsExist
-     * @return array<string, mixed>
+     * @return list<object>|null null = could not be read, never "no pages"
      */
     public function getPageListData(
         string $whereClause,
@@ -1369,7 +1427,7 @@ class AdminDashboardRepository
         int $perPage,
         int $offset,
         bool $flagsExist
-    ): array {
+    ): ?array {
         global $wpdb;
 
         $selectSql = $this->buildPageListSelectSql($flagsExist);
@@ -1377,15 +1435,17 @@ class AdminDashboardRepository
                              sub.confidence_score, sub.vote_count, sub.unique_voters,
                              sub.endorsement_count, sub.is_verified, sub.has_wallet,
                              sub.github_username, sub.last_vote_at, sub.updated_at,
-                             sub.post_title, sub.owner_name, sub.flag_count
+                             sub.post_title, sub.owner_name, sub.flag_count, sub.page_kind
                       FROM ({$selectSql}) AS sub
                       WHERE {$whereClause}
-                      ORDER BY {$sortColumn} {$order}
+                      ORDER BY {$sortColumn} {$order}, page_id ASC
                       LIMIT %d OFFSET %d";
 
-        return $wpdb->get_results(
-            $wpdb->prepare($dataSql, array_merge($params, [$perPage, $offset]))
-        ) ?: [];
+        try {
+            return self::runRead((string) $wpdb->prepare($dataSql, array_merge($params, [$perPage, $offset])), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
     }
 
     /**
@@ -1427,7 +1487,8 @@ class AdminDashboardRepository
                        COALESCE(rm.updated_at, p.post_modified) AS updated_at,
                        p.post_title,
                        u.display_name AS owner_name,
-                       {$flagsCol}
+                       {$flagsCol},
+                       {$this->pageKindSql()} AS page_kind
                 FROM {$wpdb->posts} p
                 LEFT JOIN {$rmTable} rm ON p.ID = rm.page_id
                 LEFT JOIN {$wpdb->users} u ON COALESCE(rm.owner_id, p.post_author) = u.ID

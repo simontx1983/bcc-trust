@@ -13,11 +13,46 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+/** The kinds of pages for staff: stored word => label, label of its link, badge tone. */
+const BCC_TRUST_PAGE_KINDS = [
+    'validator' => [ 'Validator', 'Validators', \BCC\Trust\Core\Admin\AdminUiCompat::OK ],
+    'builder'   => [ 'Project', 'Projects', \BCC\Trust\Core\Admin\AdminUiCompat::INFO ],
+    'nft'       => [ 'NFT collection', 'NFT collections', \BCC\Trust\Core\Admin\AdminUiCompat::WARN ],
+    ''          => [ 'No kind stored', 'No kind stored', \BCC\Trust\Core\Admin\AdminUiCompat::MUTED ],
+];
+
+/** Escaped HTML. A stored word nobody knows is said to be unclear. */
+function bcc_trust_page_kind_badge( string $stored ): string {
+    [ $label, , $tone ] = BCC_TRUST_PAGE_KINDS[ $stored ] ?? [ 'Kind unclear', '', \BCC\Trust\Core\Admin\AdminUiCompat::BAD ];
+    return \BCC\Trust\Core\Admin\AdminUiCompat::badge( $label, $tone );
+}
+
+/**
+ * The links above the Pages list. In the address, "none" and "unclear" stand
+ * for no stored kind and for a word nobody knows.
+ *
+ * @param array<string, int>|null $counts by the stored word; null = could not be read
+ */
+function bcc_trust_page_kind_links( ?array $counts, string $current, string $url ): string {
+    $links = [ 'all' => [ 'label' => 'All', 'url' => $url, 'count' => $counts === null ? null : array_sum( $counts ), 'always' => true ] ];
+    foreach ( BCC_TRUST_PAGE_KINDS as $stored => [ , $label ] ) {
+        $kind           = $stored === '' ? 'none' : $stored;
+        $links[ $kind ] = [ 'label' => $label, 'url' => $url . '&kind=' . $kind, 'count' => $counts === null ? null : ( $counts[ $stored ] ?? 0 ), 'always' => true ];
+    }
+    $links['unclear'] = [
+        'label'  => 'Kind unclear',
+        'url'    => $url . '&kind=unclear',
+        'count'  => $counts === null ? null : array_sum( array_diff_key( $counts, BCC_TRUST_PAGE_KINDS ) ),
+        'always' => false,
+    ];
+    return \BCC\Trust\Core\Admin\KindLinks::html( $links, $current );
+}
+
 function bcc_trust_render_page_list() {
     $repo = \BCC\Trust\Core\Plugin::instance()->adminDashboardRepository();
 
     // ── Filters & pagination ──────────────────────────────────
-    $search = isset( $_GET['s'] )      ? sanitize_text_field( $_GET['s'] ) : '';
+    $search = isset( $_GET['s'] )      ? sanitize_text_field( wp_unslash( $_GET['s'] ) ) : '';
     $filter = isset( $_GET['filter'] ) ? sanitize_key( $_GET['filter'] )   : 'all';
     $sort   = isset( $_GET['orderby'] ) ? sanitize_key( $_GET['orderby'] ) : 'trust_score';
     $order  = isset( $_GET['order'] ) && strtoupper( $_GET['order'] ) === 'ASC' ? 'ASC' : 'DESC';
@@ -40,10 +75,12 @@ function bcc_trust_render_page_list() {
     $params = [];
 
     if ( $search ) {
-        $like     = '%' . \BCC\Trust\Core\Repositories\AdminDashboardRepository::escLike( $search ) . '%';
-        $where[]  = '(post_title LIKE %s OR owner_id = %d)';
-        $params[] = $like;
-        $params[] = (int) $search;
+        $is_id    = ctype_digit( $search ); // a word is no owner ID; as a number it would be 0
+        $where[]  = $is_id ? '(post_title LIKE %s OR owner_id = %d)' : 'post_title LIKE %s';
+        $params[] = '%' . \BCC\Trust\Core\Repositories\AdminDashboardRepository::escLike( $search ) . '%';
+        if ( $is_id ) {
+            $params[] = (int) $search;
+        }
     }
 
     switch ( $filter ) {
@@ -67,21 +104,39 @@ function bcc_trust_render_page_list() {
             break;
     }
 
+    $kind = isset( $_GET['kind'] ) ? sanitize_key( $_GET['kind'] ) : 'all';
+    if ( $kind === 'unclear' ) {
+        $where[] = 'page_kind NOT IN (' . implode( ',', array_fill( 0, count( BCC_TRUST_PAGE_KINDS ), '%s' ) ) . ')';
+        array_push( $params, ...array_keys( BCC_TRUST_PAGE_KINDS ) );
+    } elseif ( $kind === 'none' || ( $kind !== '' && isset( BCC_TRUST_PAGE_KINDS[ $kind ] ) ) ) {
+        $where[]  = 'page_kind = %s';
+        $params[] = $kind === 'none' ? '' : $kind;
+    } else {
+        $kind = 'all';
+    }
+
     $where_clause = implode( ' AND ', $where );
 
     $flags_exists = $repo->pageFlagsTableExists();
-    $total_items  = $repo->getPageListCount( $where_clause, $params, $flags_exists );
-    $pages        = $repo->getPageListData( $where_clause, $params, $sort_column, $order, $per_page, $offset, $flags_exists );
+    $total_items  = $flags_exists === null ? null : $repo->getPageListCount( $where_clause, $params, $flags_exists );
+    $pages        = $flags_exists === null ? null : $repo->getPageListData( $where_clause, $params, $sort_column, $order, $per_page, $offset, $flags_exists );
 
     $base_url = admin_url( 'admin.php?page=bcc-trust-moderation&tab=pages' );
+    echo bcc_trust_page_kind_links( $repo->getPageKindCounts(), $kind, $base_url );
+    if ( $kind !== 'all' ) {
+        $base_url .= '&kind=' . $kind; // sorting, searching and "Clear" stay with the kind
+    }
     ?>
 
-    <div style="margin-top:0;">
+    <div style="margin-top:0;clear:both;">
 
         <!-- ── Filters ────────────────────────────────────── -->
         <form method="get">
             <input type="hidden" name="page" value="bcc-trust-moderation">
             <input type="hidden" name="tab" value="pages">
+            <?php if ( $kind !== 'all' ): ?>
+                <input type="hidden" name="kind" value="<?php echo esc_attr( $kind ); ?>">
+            <?php endif; ?>
             <div class="tablenav top">
                 <div class="alignleft actions">
                     <select name="filter">
@@ -105,28 +160,24 @@ function bcc_trust_render_page_list() {
             </div>
         </form>
 
+        <?php if ( $pages === null || $total_items === null ): ?>
+            <div class="notice notice-error inline" style="margin:0;">
+                <p>
+                    <strong><?php esc_html_e( 'The page list could not be read.', 'bcc-trust' ); ?></strong>
+                    <?php esc_html_e( 'This is a database read failure, not a statement that there are no pages. The failure is recorded in the application log.', 'bcc-trust' ); ?>
+                </p>
+            </div>
+        <?php else: ?>
+
         <!-- ── Table ──────────────────────────────────────── -->
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <?php
-                    $columns = [
-                        'trust_score'       => 'Score',
-                        '' => 'Page',
-                        '' => 'Owner',
-                        '' => 'Tier',
-                        'vote_count'        => 'Votes',
-                        'endorsement_count' => 'Endorsements',
-                        'flag_count'        => 'Flags',
-                        '' => 'Verified',
-                        'updated_at'        => 'Last Updated',
-                        '' => 'Actions',
-                    ];
-                    ?>
                     <th width="70">
                         <?php bcc_trust_sortable_th( 'Score', 'trust_score', $sort, $order, $base_url, $filter, $search ); ?>
                     </th>
                     <th>Page</th>
+                    <th width="120">Kind</th>
                     <th>Owner</th>
                     <th width="80">Tier</th>
                     <th width="60">
@@ -148,7 +199,7 @@ function bcc_trust_render_page_list() {
             <tbody>
                 <?php if ( empty( $pages ) ): ?>
                     <tr>
-                        <td colspan="10" style="text-align:center; padding:20px;">
+                        <td colspan="11" style="text-align:center; padding:20px;">
                             <strong>No pages found.</strong>
                         </td>
                     </tr>
@@ -172,6 +223,8 @@ function bcc_trust_render_page_list() {
                                 <strong><?php echo esc_html( $pg->post_title ?: '(No title)' ); ?></strong>
                                 <br><small>ID: <?php echo (int) $pg->page_id; ?></small>
                             </td>
+
+                            <td><?php echo bcc_trust_page_kind_badge( (string) $pg->page_kind ); ?></td>
 
                             <td>
                                 <?php if ( $pg->owner_id ): ?>
@@ -246,6 +299,7 @@ function bcc_trust_render_page_list() {
                 ] ); ?>
             </div>
         </div>
+        <?php endif; ?>
         <?php endif; ?>
     </div>
     <?php
