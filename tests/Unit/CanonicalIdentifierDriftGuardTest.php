@@ -147,7 +147,7 @@ final class CanonicalIdentifierDriftGuardTest extends TestCase
             ],
             // The resolver itself — the one place gate identity is derived.
             'app/Domain/Onchain/Services/GateIdentityResolver.php' => [
-                'resolve',
+                'resolveFromRows',
             ],
         ];
     }

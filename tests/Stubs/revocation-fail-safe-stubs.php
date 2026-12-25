@@ -125,6 +125,12 @@ namespace {
             public static array $gateConfigs = [];
             /** @var array<int, \BCC\Trust\Onchain\ValueObjects\GateIdentity> */
             public static array $identities = [];
+            /** @var array<int, object> collectionId => row, what the collection read finds */
+            public static array $collections = [];
+            /** @var list<list<int>> the ids of every collection read, in order */
+            public static array $collectionReads = [];
+            /** The collection read fails: like the real one, it answers with no rows. */
+            public static bool $failCollectionRead = false;
             /** @var array<int, list<object>> groupId => ordered member rows {user_id, role} */
             public static array $members = [];
             /** @var array<int, true>|null groups that are not published; null = the read fails */
@@ -192,6 +198,8 @@ namespace {
                 self::$maxRequestsPerRead = 1;
                 self::$fetcherCalls = [];
                 self::$gateConfigs = self::$identities = self::$members = [];
+                self::$collections = self::$collectionReads = [];
+                self::$failCollectionRead = false;
                 self::$notPublished = [];
                 self::$leaves = self::$joins = self::$audit = [];
                 $GLOBALS['__bcc_sched'] = [];
@@ -785,7 +793,16 @@ namespace BCC\Trust\Onchain\Repositories {
              */
             public static function findManyByIds(array $ids): array
             {
-                return [];
+                if ($ids === []) {
+                    return [];
+                }
+                \BccRevokeWorld::$collectionReads[] = $ids;
+                if (\BccRevokeWorld::$failCollectionRead) {
+                    return [];
+                }
+
+                // The real query ends in LIMIT 200.
+                return array_slice(array_intersect_key(\BccRevokeWorld::$collections, array_flip($ids)), 0, 200, true);
             }
         }
     }
@@ -934,6 +951,12 @@ namespace BCC\Trust\Onchain\Services {
             {
                 return \BccRevokeWorld::$identities[$config->groupId]
                     ?? \BCC\Trust\Onchain\ValueObjects\GateIdentity::unresolved();
+            }
+
+            /** @param array<int, object> $rowsById */
+            public static function resolveFromRows(\BCC\Trust\Onchain\ValueObjects\GatedGroupConfig $config, array $rowsById): \BCC\Trust\Onchain\ValueObjects\GateIdentity
+            {
+                return self::resolve($config);
             }
         }
     }
