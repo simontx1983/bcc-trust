@@ -444,24 +444,36 @@ final class CosmwasmClassifier
     }
 
     /**
-     * What the wasm module says about an address without a contract, followed
-     * by that address. Measured 2026-12-25 on eleven public nodes of five
-     * chains, all HTTP 500.
+     * What the wasm module says about an address without a contract, with that
+     * address in the place of `%s`. All HTTP 500. The first is what most chains
+     * send, the second comes from Dungeon's own node. Measured 2026-12-25.
      */
-    private const NO_CONTRACT_SENTENCE = 'codespace wasm code 22: no such contract: address ';
+    private const NO_CONTRACT_SENTENCES = [
+        'codespace wasm code 22: no such contract: address %s',
+        'address %s: no such contract: unknown request',
+    ];
 
     /**
      * PURE. Did the node say that there is no contract at THIS address?
      *
      * The whole message, with exactly the address that was asked. Another
      * address, a longer message or another wording is no such answer and
-     * keeps the ordinary treatment of a 5xx. The sentence belongs to the
-     * nodes' software: if it changes, this stops matching and nothing else
+     * keeps the ordinary treatment of a 5xx. The sentences belong to the
+     * nodes' software: if one changes, it stops matching and nothing else
      * changes.
      */
     public static function isNoContractAt(string $message, string $contract): bool
     {
-        return $contract !== '' && $message === self::NO_CONTRACT_SENTENCE . $contract;
+        if ($contract === '') {
+            return false;
+        }
+        foreach (self::NO_CONTRACT_SENTENCES as $sentence) {
+            if ($message === str_replace('%s', $contract, $sentence)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

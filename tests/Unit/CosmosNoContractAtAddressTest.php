@@ -80,9 +80,19 @@ final class CosmosNoContractAtAddressTest extends TestCase
         return \BccBreakerStore::counter(self::CHAIN) ?? 0;
     }
 
-    public function testTheCheckAsksOnceAndSaysThatNothingIsThere(): void
+    /** @return array<string, array{0: string}> */
+    public static function noContractSentences(): array
     {
-        \BccWire::$always = self::says(self::SENTENCE . self::CONTRACT);
+        return [
+            'most chains'  => [self::SENTENCE . self::CONTRACT],
+            'Dungeon node' => ['address ' . self::CONTRACT . ': no such contract: unknown request'],
+        ];
+    }
+
+    #[DataProvider('noContractSentences')]
+    public function testTheCheckAsksOnceAndSaysThatNothingIsThere(string $message): void
+    {
+        \BccWire::$always = self::says($message);
 
         $verdict = self::validate();
 
@@ -116,6 +126,9 @@ final class CosmosNoContractAtAddressTest extends TestCase
             'inside a longer error'     => ['rpc error: code = Unknown desc = ' . self::SENTENCE . self::CONTRACT],
             'with something after it'   => [self::SENTENCE . self::CONTRACT . ': query wasm contract failed'],
             'worded in another way'     => ['no such contract: address ' . self::CONTRACT],
+            'second one, other address' => ['address ' . self::OTHER . ': no such contract: unknown request'],
+            'second one, cut short'     => ['address ' . self::CONTRACT . ': no such contract'],
+            'second one, inside'        => ['rpc error: address ' . self::CONTRACT . ': no such contract: unknown request'],
             'written in capitals'       => [strtoupper(self::SENTENCE) . self::CONTRACT],
             'nothing at all'            => [''],
         ];
@@ -217,5 +230,6 @@ final class CosmosNoContractAtAddressTest extends TestCase
             self::assertSame('contract_not_found', $verdict['reason']);
         }
         self::assertFalse(CosmwasmClassifier::isNoContractAt(self::SENTENCE, ''));
+        self::assertFalse(CosmwasmClassifier::isNoContractAt('address : no such contract: unknown request', ''));
     }
 }
