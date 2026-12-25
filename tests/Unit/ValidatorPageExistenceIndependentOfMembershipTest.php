@@ -181,7 +181,7 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
     {
         $repo = self::code(self::repository());
 
-        self::assertSame(2, substr_count($repo, 'self::withoutPage($chainId'), 'the list and the counts share one rule');
+        self::assertSame(3, substr_count($repo, 'self::withoutPage($chainId'), 'the list and the counts share one rule');
         self::assertStringContainsString("AND NOT \" . StoppedNetworks::stoppedSql('v.operator_address')", $repo, 'stopped networks stay excluded');
         self::assertStringContainsString('JOIN {$chains} c ON c.id = v.chain_id', $repo, 'orphan chains stay excluded');
         self::assertStringContainsString('WHERE v.id NOT IN (', $repo, 'rows with a page stay excluded');

@@ -30,7 +30,8 @@
  *   post_status  = publish
  *   post_author  = 0  (no human owner until a real claim transfers it;
  *                       see PeepSoIntegration::onPageClaimed for the
- *                       handoff that fires from bcc_page_claimed)
+ *                       handoff that fires from bcc_page_claimed. A claim
+ *                       older than the page: see giveOwner())
  *   post_title   = moniker  (followed afterwards by ValidatorPageTitleSync)
  *   post_name    = {moniker-sanitized}-{chain-slug}-{addr-tail-6}
  *                  (locked at creation; never recomputed — links must be
@@ -63,6 +64,8 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 
@@ -425,6 +428,8 @@ final class ValidatorPageMinter
 
         $pageId = (int) $insert;
 
+        self::giveOwner($pageId);
+
         // ⚠ NO SCORE ROW IS SEEDED HERE, DELIBERATELY.
         //
         // A placeholder is UNOWNED by design — `post_author => 0` above,
@@ -468,6 +473,28 @@ final class ValidatorPageMinter
         }
 
         return $pageId;
+    }
+
+    /**
+     * The validator may have been claimed before it had a page. That claim
+     * counts on the page from its first second, so the page must also say that
+     * it is claimed (its owner row), and its PeepSo owner follows from the
+     * aligner's queue. What fails here the aligner does again.
+     */
+    private static function giveOwner(int $pageId): void
+    {
+        try {
+            if (ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId)['state'] !== ClaimRepository::OPERATOR_RESOLVED) {
+                return;
+            }
+            ValidatorRelationshipService::giveNewPageItsOwner($pageId);
+        } catch (RepositoryReadFailure $e) {
+            \BCC\Core\Log\Logger::warning('[ValidatorPageMinter] could not read who owns the new page; the aligner asks again', [
+                'page_id' => $pageId,
+                'error'   => $e->getMessage(),
+            ]);
+        }
+        PageOwnershipAligner::schedule($pageId);
     }
 
     /**

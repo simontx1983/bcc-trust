@@ -112,6 +112,8 @@ final class BackfillValidatorPagesCommand
         if ($unclear > 0) {
             WP_CLI::line(sprintf('Left out, unclear whether they have a page: %d', $unclear));
         }
+        $owned = ValidatorRepository::idsWithOwnerAndWithoutPage($chainId);
+        WP_CLI::line(sprintf('Their new page has an owner at once: %d%s', count($owned), $owned === [] ? '' : ' (validators ' . implode(', ', $owned) . ')'));
         WP_CLI::line('');
 
         if ($eligible === 0) {

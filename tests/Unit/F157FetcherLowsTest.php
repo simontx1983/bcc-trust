@@ -48,6 +48,7 @@ final class F157FetcherLowsTest extends TestCase
                 final class ValidatorRepository {
                     public static function countMissingPlaceholderPage(?int $chainId): int { return 3; }
                     public static function countUnclearPlaceholderPage(?int $chainId): int { return 0; }
+                    public static function idsWithOwnerAndWithoutPage(?int $chainId): array { return [4, 9]; }
                 }
                 final class ChainRepository {
                     public static function getBySlug(string $slug): ?object { return null; }
@@ -65,7 +66,7 @@ final class F157FetcherLowsTest extends TestCase
             namespace {
                 final class F157CliStop extends \RuntimeException {}
                 final class WP_CLI {
-                    public static function line(string $m = ''): void {}
+                    public static function line(string $m = ''): void { $GLOBALS['__f157']['lines'][] = $m; }
                     public static function success(string $m): void {}
                     public static function warning(string $m): void {}
                     public static function error(string $m, bool $exit = true): void {
@@ -115,6 +116,7 @@ final class F157FetcherLowsTest extends TestCase
         (new BackfillValidatorPagesCommand())->backfill_pages([], ['dry-run' => '1']);
         self::assertSame(['dry'], $GLOBALS['__f157']['minted']);
         self::assertSame([], $GLOBALS['__f157']['acquired']);
+        self::assertContains('Their new page has an owner at once: 2 (validators 4, 9)', $GLOBALS['__f157']['lines'], 'so a person can look at them first');
     }
 
     /** @return array<string, array{string, string}> */

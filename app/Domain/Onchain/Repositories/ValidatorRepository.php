@@ -2079,8 +2079,8 @@ final class ValidatorRepository
      *  - the page the wallet names says nothing about its kind, or two
      *    validators share that wallet;
      *  - the validator has a verified claim that must not count on a new page:
-     *    its wallet is no longer linked (the weekly re-check ends that claim,
-     *    the next run makes the page), or PeepSo has banned its member.
+     *    its wallet is no longer linked, or PeepSo has banned its member. The
+     *    page is made on the next run after that claim has ended.
      *
      * A stopped network's pages stay, but it gets no new ones.
      *
@@ -2260,6 +2260,29 @@ final class ValidatorRepository
     public static function countUnclearPlaceholderPage(?int $chainId): int
     {
         return self::countWithoutPage($chainId, true);
+    }
+
+    /**
+     * The validators whose new page would have an owner at once: exactly one
+     * member holds a verified claim on them. At most 500, one run's worth.
+     *
+     * @return list<int>
+     */
+    public static function idsWithOwnerAndWithoutPage(?int $chainId): array
+    {
+        global $wpdb;
+        ['sql' => $withoutPage, 'params' => $params] = self::withoutPage($chainId);
+        $claims = ClaimRepository::table();
+
+        $sql = "SELECT v.id {$withoutPage}
+                   AND (SELECT COUNT(DISTINCT cl.user_id)
+                          FROM {$claims} cl
+                         WHERE cl.entity_type = 'validator' AND cl.entity_id = v.id
+                           AND cl.status = 'verified' AND cl.claim_role = 'operator') = 1
+                 ORDER BY v.id ASC
+                 LIMIT 500";
+
+        return array_values(array_map('intval', $wpdb->get_col($params === [] ? $sql : $wpdb->prepare($sql, ...$params))));
     }
 
     private static function countWithoutPage(?int $chainId, bool $unclear): int

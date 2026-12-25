@@ -1797,6 +1797,69 @@ class ClaimRepository {
     }
 
     /**
+     * Give a page made after its validator was claimed the page row that claim
+     * would have written, INSIDE the caller's TransactionManager run. It is a
+     * copy of the claim (wallet, chain, role, method, who approved it), so
+     * ending the claim ends this row too ({@see flipRevoked()} matches a page
+     * row on them). Nothing is written when the claim no longer stands or the
+     * member already owns the page.
+     *
+     * @return bool was a row written
+     * @throws RepositoryReadFailure on a failed read
+     * @throws \RuntimeException on a failed write
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function copyValidatorClaimToPage(int $claimId, int $pageId): bool
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($claimId <= 0 || $pageId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{user_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, verified_by: numeric-string|null}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT user_id, wallet_address, chain_id, claim_role, verified_at, verification_method, verified_by
+               FROM {$table}
+              WHERE id = %d AND entity_type = 'validator' AND status = 'verified' AND claim_role = 'operator'
+              FOR UPDATE",
+            $claimId
+        ), __FUNCTION__, true);
+        $claim = $rows[0] ?? null;
+        if ($claim === null) {
+            return false;
+        }
+
+        $userId = (int) $claim->user_id;
+        $row    = self::lockedUserRow($userId, 'page', $pageId);
+        if ($row !== null && $row->status === ClaimStatus::VERIFIED) {
+            return false;
+        }
+        self::writeRow($row, [
+            'user_id'             => $userId,
+            'entity_type'         => 'page',
+            'entity_id'           => $pageId,
+            'wallet_address'      => (string) $claim->wallet_address,
+            'chain_id'            => (int) $claim->chain_id,
+            'claim_role'          => (string) $claim->claim_role,
+            'status'              => ClaimStatus::VERIFIED,
+            'verified_at'         => $claim->verified_at,
+            'verification_method' => (string) $claim->verification_method,
+            'verified_by'         => $claim->verified_by === null ? null : (int) $claim->verified_by,
+            'invited_by'          => null,
+            'invite_expires_at'   => null,
+            'accepted_at'         => null,
+            'added_by_staff'      => 0,
+            'reconfirmed'         => 0,
+            'show_publicly'       => 0,
+            'created_at'          => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        return true;
+    }
+
+    /**
      * Every VERIFIED owner-role row (operator / creator) on one entity, any
      * user: a validator or collection claim, or a page row. Read fail-closed,
      * for exclusivity checks made under the entity's claim lock.

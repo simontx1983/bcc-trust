@@ -23,11 +23,8 @@ require_once __DIR__ . '/PeepSoUsersTableFixture.php';
  * source; this one runs the query and proves an `inactive` row is actually
  * returned as a candidate.
  *
- * ⚠ An end-to-end mint cannot be tested here: the harness `wp_posts` has five
- * columns with no `post_author`/`post_date_gmt` and there is no
- * `wp_insert_post`, so ValidatorPageMinter::mintForValidator() cannot run.
- * What IS testable — and is the thing this change alters — is which rows the
- * repository offers as candidates.
+ * Which rows the repository offers is tested here; the page job itself, end to
+ * end, in ValidatorPageMadeAfterItsClaimIntegrationTest.
  *
  * ⛔ `bcc_chains` is NOT truncated. The bootstrap seeds it, other suites
  * depend on those rows, and the candidate query INNER JOINs it, so the
@@ -332,10 +329,10 @@ final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
 
     /**
      * A verified claim whose wallet is gone (removed, or its member deleted),
-     * or belongs to someone else now: no page until the re-check has ended the
+     * or belongs to someone else now: no page until something has ended the
      * claim, so nobody can hold rights on a new page through it.
      */
-    public function testAClaimWithoutItsWalletWaitsForTheRecheck(): void
+    public function testAClaimWithoutItsWalletWaitsUntilItHasEnded(): void
     {
         global $wpdb;
 

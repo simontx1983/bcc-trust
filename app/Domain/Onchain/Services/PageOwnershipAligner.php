@@ -195,6 +195,10 @@ final class PageOwnershipAligner
             if ($author !== 0 && $author !== $desiredId) {
                 return self::swapFromDepartedOwner($pageId, $author, $desiredId, $peepso);
             }
+            // A page made after the claim has no owner row yet.
+            if (!ValidatorRelationshipService::giveNewPageItsOwner($pageId)) {
+                return self::OUTCOME_UNKNOWN;
+            }
             $peepso->onPageClaimed($desiredId, $pageId); // moves post_author only from 0; ensures the owner row
 
             return self::author($pageId) === $desiredId ? ($author === 0 ? self::OUTCOME_ALIGNED : self::OUTCOME_NOOP) : self::OUTCOME_MISALIGNED;
