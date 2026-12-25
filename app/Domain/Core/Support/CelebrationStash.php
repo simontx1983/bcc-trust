@@ -131,10 +131,19 @@ final class CelebrationStash
         if (!hash_equals(self::idOf($existing), $id)) {
             return false;
         }
-        // The value goes into the DELETE too, so a celebration stashed
-        // after the read above is not removed. Slashed, because
-        // delete_metadata() unslashes it.
-        return delete_user_meta($userId, self::META_KEY, wp_slash($existing));
+        // WordPress looks the row up by this value before it deletes it, so
+        // a celebration stashed since the read above stays (only one landing
+        // between those two queries would go). Slashed, because
+        // delete_metadata() unslashes the value.
+        $deleted = delete_user_meta($userId, self::META_KEY, wp_slash($existing));
+        if (!$deleted) {
+            // The row no longer holds what was read: a cached copy of this
+            // member's meta is out of date, and WordPress drops it only
+            // after a delete that found something.
+            wp_cache_delete($userId, 'user_meta');
+        }
+
+        return $deleted;
     }
 
     /** Stands for one stored celebration; `fired_at` is part of the value. */

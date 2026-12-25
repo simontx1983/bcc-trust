@@ -13,6 +13,9 @@ declare(strict_types=1);
  *    value removes only a row that holds exactly that value;
  *  - $GLOBALS['__bcc_bc'] = ['viewer' => int, 'meta_throws' => bool,
  *    'before_delete' => ?callable, run after the read and before the delete];
+ *  - $GLOBALS['__bcc_bc_cached'][userId] = [key => value], a cached copy of a
+ *    member's meta: reads prefer it, and only a write, a delete that found
+ *    its row, or wp_cache_delete() drops it;
  *  - REST request and response doubles that keep params and headers;
  *  - Plugin::instance()->badgesService(), the real service.
  */
@@ -34,7 +37,7 @@ namespace {
                 throw new \RuntimeException('user meta unreadable');
             }
 
-            return $GLOBALS['__bcc_bc_meta'][$userId][$key] ?? '';
+            return $GLOBALS['__bcc_bc_cached'][$userId][$key] ?? $GLOBALS['__bcc_bc_meta'][$userId][$key] ?? '';
         }
     }
 
@@ -42,6 +45,7 @@ namespace {
         function update_user_meta(int $userId, string $key, mixed $value): bool
         {
             $GLOBALS['__bcc_bc_meta'][$userId][$key] = is_string($value) ? stripslashes($value) : $value;
+            unset($GLOBALS['__bcc_bc_cached'][$userId]);
 
             return true;
         }
@@ -59,7 +63,18 @@ namespace {
             if ($stored === null || ($value !== '' && $stored !== stripslashes((string) $value))) {
                 return false;
             }
-            unset($GLOBALS['__bcc_bc_meta'][$userId][$key]);
+            unset($GLOBALS['__bcc_bc_meta'][$userId][$key], $GLOBALS['__bcc_bc_cached'][$userId]);
+
+            return true;
+        }
+    }
+
+    if (!function_exists('wp_cache_delete')) {
+        function wp_cache_delete(int|string $key, string $group = ''): bool
+        {
+            if ($group === 'user_meta') {
+                unset($GLOBALS['__bcc_bc_cached'][$key]);
+            }
 
             return true;
         }

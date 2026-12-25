@@ -39,11 +39,12 @@ final class BadgesCarryCelebrationTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/badges-celebration-stubs.php';
-        $GLOBALS['__bcc_bd_cache'] = [];
-        $GLOBALS['__bcc_bd']       = ['open' => 0, 'mode' => 'ok'];
-        $GLOBALS['__bcc_bc_meta']  = [];
-        $GLOBALS['__bcc_bc']       = ['viewer' => self::VIEWER, 'meta_throws' => false, 'before_delete' => null];
-        $GLOBALS['wpdb']           = new \BadgesDisputesWpdb();
+        $GLOBALS['__bcc_bd_cache']  = [];
+        $GLOBALS['__bcc_bd']        = ['open' => 0, 'mode' => 'ok'];
+        $GLOBALS['__bcc_bc_meta']   = [];
+        $GLOBALS['__bcc_bc_cached'] = [];
+        $GLOBALS['__bcc_bc']        = ['viewer' => self::VIEWER, 'meta_throws' => false, 'before_delete' => null];
+        $GLOBALS['wpdb']            = new \BadgesDisputesWpdb();
     }
 
     public function testNothingPendingIsNullAndTheAnswerMayBeKeptTenSeconds(): void
@@ -115,6 +116,19 @@ final class BadgesCarryCelebrationTest extends TestCase
         self::stash('First post on the floor.');
         $shown = self::badges()->get_data()['data']['celebration']['id'];
         $GLOBALS['__bcc_bc']['before_delete'] = static fn () => self::stash('Your standing is now Trusted.');
+
+        self::consume($shown);
+
+        self::assertSame('Your standing is now Trusted.', self::badges()->get_data()['data']['celebration']['label']);
+    }
+
+    public function testAnOutOfDateCachedCopyDoesNotBringTheShownOneBack(): void
+    {
+        self::stash('First post on the floor.');
+        $copy  = $GLOBALS['__bcc_bc_meta'][self::VIEWER];
+        $shown = self::badges()->get_data()['data']['celebration']['id'];
+        self::stash('Your standing is now Trusted.');
+        $GLOBALS['__bcc_bc_cached'][self::VIEWER] = $copy; // still holds the first one
 
         self::consume($shown);
 

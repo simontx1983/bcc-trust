@@ -15,7 +15,7 @@
  * Cache posture:
  *   - Cache-Control: private, max-age=10 (per-viewer browser-side
  *     dedupe; safe because the payload is user-specific)
- *   - Server-side: BadgesService caches the composed payload for 15s
+ *   - Server-side: BadgesService caches the composed payload for 30s
  *     via the §5 generation-counter pattern, invalidated on bell-row
  *     creation, mark-read, DM send, and DM view.
  *
@@ -98,11 +98,14 @@ final class MeBadgesEndpoint
         $resp = ApiResponse::ok($payload);
         // Browser-side dedupe so a tab that fires two badge requests
         // within 10s (e.g. visibility change + interval tick) gets one
-        // network hit. The server-side 15s cache catches the rest. A
-        // celebration is shown once, so an answer holding one is never kept.
-        $resp->header('Cache-Control', $payload['celebration'] === null ? 'private, max-age=10' : 'private, no-store');
+        // network hit. The server-side 30s cache catches the rest.
+        $resp->header('Cache-Control', 'private, max-age=10');
         // Per-viewer body: key the stored copy on the credential too.
         $resp->header('Vary', 'Authorization, Cookie');
+        if ($payload['celebration'] !== null) {
+            // Shown once, so an answer holding one is never kept.
+            $resp->header('Cache-Control', 'private, no-store');
+        }
         return $resp;
     }
 
