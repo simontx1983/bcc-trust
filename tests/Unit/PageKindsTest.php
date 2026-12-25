@@ -22,16 +22,21 @@ final class PageKindsTest extends TestCase
     {
         require_once __DIR__ . '/../Stubs/communities-tab-stubs.php';
         require_once dirname(__DIR__, 2) . '/includes/admin/moderation-pages.php';
+        $GLOBALS['wpdb'] = new \CommunitiesWpdb(); // for esc_like()
         Plugin::$pages = new class {
             /** @var array<string, int>|null */
             public ?array $counts = ['validator' => 1200, '' => 3, 'nft' => 2];
+            public ?bool $flags = true;
+            public ?int $total = 0;
+            /** @var list<object>|null */
+            public ?array $rows = [];
             public string $where = '';
             /** @var list<mixed> */
             public array $params = [];
 
-            public function pageFlagsTableExists(): bool
+            public function pageFlagsTableExists(): ?bool
             {
-                return true;
+                return $this->flags;
             }
 
             /** @return array<string, int>|null */
@@ -41,17 +46,17 @@ final class PageKindsTest extends TestCase
             }
 
             /** @param list<mixed> $params */
-            public function getPageListCount(string $where, array $params, bool $flags): int
+            public function getPageListCount(string $where, array $params, bool $flags): ?int
             {
                 [$this->where, $this->params] = [$where, $params];
-                return 0;
+                return $this->total;
             }
 
-            /** @return list<object> */
-            public function getPageListData(string $where, mixed ...$rest): array
+            /** @return list<object>|null */
+            public function getPageListData(string $where, mixed ...$rest): ?array
             {
                 TestCase::assertSame([$this->where, $this->params], [$where, $rest[0]], 'the list and its number ask the same');
-                return [];
+                return $this->rows;
             }
         };
     }
@@ -106,7 +111,34 @@ final class PageKindsTest extends TestCase
             'with a filter'       => [['kind' => 'nft', 'filter' => 'no_votes'], '1=1 AND vote_count = 0 AND page_kind = %s', ['nft'], 'nft'],
             'not a kind'          => [['kind' => 'dao'], '1=1', [], ''],
             'an empty kind'       => [['kind' => ''], '1=1', [], ''],
+            "an apostrophe"       => [['s' => "O\\'Neil"], '1=1 AND post_title LIKE %s', ["%O'Neil%"], ''],
+            'a number'            => [['s' => '51'], '1=1 AND (post_title LIKE %s OR owner_id = %d)', ['%51%', 51], ''],
+            'a word with a number' => [['s' => '51st', 'kind' => 'nft'], '1=1 AND post_title LIKE %s AND page_kind = %s', ['%51st%', 'nft'], 'nft'],
         ];
+    }
+
+    public function testNoPagesIsSaidOnlyWhenThereAreNone(): void
+    {
+        $html = self::html();
+        self::assertStringContainsString('No pages found.', $html);
+        self::assertStringNotContainsString('could not be read', $html);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unread(): array
+    {
+        return ['the list' => ['rows'], 'its number' => ['total'], 'whether there are flags' => ['flags']];
+    }
+
+    #[DataProvider('unread')]
+    public function testAListThatCouldNotBeReadSaysSo(string $what): void
+    {
+        Plugin::$pages->$what = null;
+        $html = self::html(['kind' => 'nft']);
+
+        self::assertStringContainsString('The page list could not be read.', $html);
+        self::assertStringNotContainsString('No pages found.', $html);
+        self::assertStringContainsString('name="kind" value="nft"', $html, 'links, filter and search stay');
     }
 
     /**

@@ -193,6 +193,10 @@ namespace {
     {
         return true;
     }
+    function esc_html_e(string $text, string $domain): void
+    {
+        echo esc_html($text);
+    }
     function __(string $text): string
     {
         return $text;

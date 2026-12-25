@@ -119,11 +119,11 @@ final class PageKindsIntegrationTest extends TestCase
     public function testTheListBehindANumber(string $where, array $params, array $expected): void
     {
         $repo  = new AdminDashboardRepository();
-        $flags = $repo->pageFlagsTableExists();
+        $flags = $repo->pageFlagsTableExists() ?? self::fail('could not be read');
         $where .= ' AND page_id ' . self::RANGE;
 
         $kinds = [];
-        foreach ($repo->getPageListData($where, $params, 'page_id', 'ASC', 50, 0, $flags) as $page) {
+        foreach ($repo->getPageListData($where, $params, 'page_id', 'ASC', 50, 0, $flags) ?? [] as $page) {
             $kinds[(int) $page->page_id] = (string) $page->page_kind;
         }
 
@@ -147,6 +147,32 @@ final class PageKindsIntegrationTest extends TestCase
         $wpdb->$how = '/AS page_kind/';
 
         self::assertNull($repo->getPageKindCounts());
-        self::assertCount(1, Logger::$lines);
+        self::assertNull($repo->getPageListData('1=1', [], 'page_id', 'ASC', 5, 0, false));
+        self::assertNull($repo->getPageListCount('1=1', [], false));
+        self::assertCount(3, Logger::$lines);
+
+        $wpdb->$how = '/SHOW TABLES/';
+        self::assertNull($repo->pageFlagsTableExists());
+        $wpdb->clearFaultInjection();
+        self::assertIsBool($repo->pageFlagsTableExists());
+    }
+
+    /** Turning the pages of a list in which many are equal shows each page once, whatever way it is sorted. */
+    public function testEqualPagesKeepOneOrder(): void
+    {
+        $repo = new AdminDashboardRepository();
+        foreach (['ASC', 'DESC'] as $order) {
+            $seen = [];
+            for ($offset = 0; $offset < 6; $offset += 2) {
+                foreach ($repo->getPageListData('page_id ' . self::RANGE, [], 'trust_score', $order, 2, $offset, false) ?? [] as $page) {
+                    $seen[] = (int) $page->page_id;
+                }
+            }
+            self::assertSame(range(939001, 939006), $seen, $order);
+        }
+
+        // Equal rows can come out right by chance, so the query itself is asked too.
+        $GLOBALS['wpdb']->failQueriesMatching = '/ORDER BY trust_score DESC, page_id ASC/';
+        self::assertNull($repo->getPageListData('1=1', [], 'trust_score', 'DESC', 2, 0, false));
     }
 }

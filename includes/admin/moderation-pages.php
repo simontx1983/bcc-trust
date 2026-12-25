@@ -52,7 +52,7 @@ function bcc_trust_render_page_list() {
     $repo = \BCC\Trust\Core\Plugin::instance()->adminDashboardRepository();
 
     // ── Filters & pagination ──────────────────────────────────
-    $search = isset( $_GET['s'] )      ? sanitize_text_field( $_GET['s'] ) : '';
+    $search = isset( $_GET['s'] )      ? sanitize_text_field( wp_unslash( $_GET['s'] ) ) : '';
     $filter = isset( $_GET['filter'] ) ? sanitize_key( $_GET['filter'] )   : 'all';
     $sort   = isset( $_GET['orderby'] ) ? sanitize_key( $_GET['orderby'] ) : 'trust_score';
     $order  = isset( $_GET['order'] ) && strtoupper( $_GET['order'] ) === 'ASC' ? 'ASC' : 'DESC';
@@ -75,10 +75,12 @@ function bcc_trust_render_page_list() {
     $params = [];
 
     if ( $search ) {
-        $like     = '%' . \BCC\Trust\Core\Repositories\AdminDashboardRepository::escLike( $search ) . '%';
-        $where[]  = '(post_title LIKE %s OR owner_id = %d)';
-        $params[] = $like;
-        $params[] = (int) $search;
+        $is_id    = ctype_digit( $search ); // a word is no owner ID; as a number it would be 0
+        $where[]  = $is_id ? '(post_title LIKE %s OR owner_id = %d)' : 'post_title LIKE %s';
+        $params[] = '%' . \BCC\Trust\Core\Repositories\AdminDashboardRepository::escLike( $search ) . '%';
+        if ( $is_id ) {
+            $params[] = (int) $search;
+        }
     }
 
     switch ( $filter ) {
@@ -116,8 +118,8 @@ function bcc_trust_render_page_list() {
     $where_clause = implode( ' AND ', $where );
 
     $flags_exists = $repo->pageFlagsTableExists();
-    $total_items  = $repo->getPageListCount( $where_clause, $params, $flags_exists );
-    $pages        = $repo->getPageListData( $where_clause, $params, $sort_column, $order, $per_page, $offset, $flags_exists );
+    $total_items  = $flags_exists === null ? null : $repo->getPageListCount( $where_clause, $params, $flags_exists );
+    $pages        = $flags_exists === null ? null : $repo->getPageListData( $where_clause, $params, $sort_column, $order, $per_page, $offset, $flags_exists );
 
     $base_url = admin_url( 'admin.php?page=bcc-trust-moderation&tab=pages' );
     echo bcc_trust_page_kind_links( $repo->getPageKindCounts(), $kind, $base_url );
@@ -158,24 +160,19 @@ function bcc_trust_render_page_list() {
             </div>
         </form>
 
+        <?php if ( $pages === null || $total_items === null ): ?>
+            <div class="notice notice-error inline" style="margin:0;">
+                <p>
+                    <strong><?php esc_html_e( 'The page list could not be read.', 'bcc-trust' ); ?></strong>
+                    <?php esc_html_e( 'This is a database read failure, not a statement that there are no pages. The failure is recorded in the application log.', 'bcc-trust' ); ?>
+                </p>
+            </div>
+        <?php else: ?>
+
         <!-- ── Table ──────────────────────────────────────── -->
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
-                    <?php
-                    $columns = [
-                        'trust_score'       => 'Score',
-                        '' => 'Page',
-                        '' => 'Owner',
-                        '' => 'Tier',
-                        'vote_count'        => 'Votes',
-                        'endorsement_count' => 'Endorsements',
-                        'flag_count'        => 'Flags',
-                        '' => 'Verified',
-                        'updated_at'        => 'Last Updated',
-                        '' => 'Actions',
-                    ];
-                    ?>
                     <th width="70">
                         <?php bcc_trust_sortable_th( 'Score', 'trust_score', $sort, $order, $base_url, $filter, $search ); ?>
                     </th>
@@ -302,6 +299,7 @@ function bcc_trust_render_page_list() {
                 ] ); ?>
             </div>
         </div>
+        <?php endif; ?>
         <?php endif; ?>
     </div>
     <?php
