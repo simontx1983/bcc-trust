@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Tests\Integration;
 
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Tests\Integration\PeepSoUsersTableFixture;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
 
 /**
  * The page-candidate query, against real SQL: `status` must not decide
@@ -32,13 +37,19 @@ use PHPUnit\Framework\TestCase;
 #[Group('mariadb')]
 final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private int $chainId = 0;
 
     protected function setUp(): void
     {
         global $wpdb;
 
-        $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . 'bcc_onchain_validators` ');
+        foreach (['bcc_onchain_validators', 'bcc_wallet_links', 'bcc_onchain_claims'] as $table) {
+            $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . $table . '`');
+        }
+
+        $this->ensurePeepSoUsersTable();
 
         // Attach to a seeded chain rather than inventing one: the query
         // INNER JOINs bcc_chains, and that table carries a UNIQUE slug.
@@ -50,6 +61,66 @@ final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
         $wpdb->query(
             "DELETE FROM `{$wpdb->postmeta}` WHERE meta_key = '_bcc_onchain_validator_id'"
         );
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->posts}` WHERE ID BETWEEN %d AND %d", self::PAGE, self::PAGE + 9));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id BETWEEN %d AND %d", self::PAGE, self::PAGE + 9));
+    }
+
+    protected function tearDown(): void
+    {
+        $this->dropPeepSoUsersTable();
+    }
+
+    private const PAGE   = 910001;
+    private const MEMBER = 7701;
+
+    /** A verified wallet of a member; $page is the page the link names (0 = none, as every link since the mark exists). */
+    private function seedWallet(int $userId, string $address, int $page = 0): int
+    {
+        global $wpdb;
+
+        $ok = $wpdb->insert($wpdb->prefix . 'bcc_wallet_links', [
+            'user_id' => $userId, 'post_id' => $page, 'wallet_address' => $address, 'chain_id' => $this->chainId,
+            'wallet_type' => 'user', 'verified_at' => '2026-06-01 00:00:00',
+        ]);
+        self::assertNotFalse($ok, 'fixture wallet must insert');
+
+        return (int) $wpdb->insert_id;
+    }
+
+    private function seedPage(int $pageId, ?string $kind, string $status = 'publish'): void
+    {
+        global $wpdb;
+
+        self::assertNotFalse($wpdb->insert($wpdb->posts, ['ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => $status]));
+        if ($kind !== null) {
+            self::assertNotFalse($wpdb->insert($wpdb->postmeta, ['post_id' => $pageId, 'meta_key' => '_bcc_page_type', 'meta_value' => $kind]));
+        }
+    }
+
+    private function seedClaim(int $userId, int $validatorId, string $wallet, string $status = 'verified', string $method = 'wallet'): void
+    {
+        global $wpdb;
+
+        $ok = $wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
+            'user_id' => $userId, 'entity_type' => 'validator', 'entity_id' => $validatorId, 'wallet_address' => $wallet,
+            'chain_id' => $this->chainId, 'claim_role' => 'operator', 'status' => $status, 'verified_at' => '2026-06-01 00:00:00',
+            'created_at' => '2026-06-01 00:00:00', 'verification_method' => $method,
+        ]);
+        self::assertNotFalse($ok, 'fixture claim must insert');
+    }
+
+    /**
+     * The list, its count and the count of the unclear ones, in one look.
+     *
+     * @param list<int> $candidates
+     */
+    private function assertPageless(array $candidates, int $unclear = 0): void
+    {
+        self::assertSame($candidates, self::ids(ValidatorRepository::findMissingPlaceholderPage($this->chainId, 50, 0, null)));
+        self::assertSame(count($candidates), ValidatorRepository::countMissingPlaceholderPage($this->chainId));
+        self::assertSame(count($candidates), ValidatorRepository::countMissingPlaceholderPage(null));
+        self::assertSame($unclear, ValidatorRepository::countUnclearPlaceholderPage($this->chainId));
+        self::assertSame($unclear, ValidatorRepository::countUnclearPlaceholderPage(null));
     }
 
     /** @return int inserted validator id */
@@ -122,22 +193,186 @@ final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
 
     /**
      * ⛔ The guards that are NOT about membership must keep excluding, or
-     * widening the allowlist would also mint for claimed validators and for
-     * rows that already have a page.
+     * widening the allowlist would also mint for rows that already have a
+     * page: a published one, or one in the trash.
      */
-    public function testClaimedRowsAndRowsWithAPageAreStillExcluded(): void
+    public function testRowsWithAPageAreStillExcluded(): void
     {
         $paged   = $this->seedValidator('fixturevaloper1paged', 'inactive');
-        $claimed = $this->seedValidator('fixturevaloper1claimed', 'inactive', 4242);
+        $trashed = $this->seedValidator('fixturevaloper1trashed', 'active');
         $open    = $this->seedValidator('fixturevaloper1open', 'inactive');
 
-        $this->givePage($paged, 910001);
+        $this->givePage($paged, self::PAGE);
+        $this->seedPage(self::PAGE + 1, 'validator', 'trash');
+        $this->givePage($trashed, self::PAGE + 1);
 
-        $ids = self::ids(ValidatorRepository::findMissingPlaceholderPage($this->chainId, 50, 0, null));
+        $this->assertPageless([$open]);
 
-        self::assertSame([$open], $ids, 'only the unclaimed, page-less row is a candidate');
-        self::assertNotContains($paged, $ids);
-        self::assertNotContains($claimed, $ids);
+        // A broken mark names no validator, and hides none.
+        global $wpdb;
+        foreach ([null, '', 'x'] as $value) {
+            $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE + 2, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => $value]);
+        }
+        $this->assertPageless([$open]);
+    }
+
+    /** A linked wallet is not a page: every validator gets a page to claim. */
+    public function testALinkedWalletAloneIsNotAPage(): void
+    {
+        $first  = $this->seedValidator('fixturevaloper1first', 'active', $this->seedWallet(self::MEMBER, 'fixture1a'));
+        $second = $this->seedValidator('fixturevaloper1second', 'active', $this->seedWallet(self::MEMBER + 1, 'fixture1b'));
+        $gone   = $this->seedValidator('fixturevaloper1gone', 'active', 4242); // the wallet was removed
+
+        $this->assertPageless([$first, $second, $gone]);
+
+        $this->givePage($second, self::PAGE);
+        $this->assertPageless([$first, $gone]);
+    }
+
+    /**
+     * Links made before the page mark existed name the page themselves.
+     *
+     * @return array<string, array{string|null, bool, bool, int}> kind of the named page, does it exist, may the validator get a page, unclear
+     */
+    public static function namedPages(): array
+    {
+        return [
+            'this validator\'s page'     => ['validator', true, false, 0],
+            'a project page'             => ['builder', true, true, 0],
+            'a creator page'             => ['nft', true, true, 0],
+            'a page that says nothing'   => [null, true, false, 1],
+            'a page deleted for good'    => ['validator', false, true, 0],
+        ];
+    }
+
+    #[DataProvider('namedPages')]
+    public function testThePageAWalletNamesMustBeThisValidators(?string $kind, bool $exists, bool $getsPage, int $unclear): void
+    {
+        if ($exists) {
+            $this->seedPage(self::PAGE, $kind);
+        }
+        $id = $this->seedValidator('fixturevaloper1named', 'active', $this->seedWallet(self::MEMBER, 'fixture1a', self::PAGE));
+
+        $this->assertPageless($getsPage ? [$id] : [], $unclear);
+    }
+
+    public function testAnotherValidatorsPageIsNotThisValidatorsPage(): void
+    {
+        $owner = $this->seedValidator('fixturevaloper1owner', 'active');
+        $this->seedPage(self::PAGE, 'validator');
+        $this->givePage($owner, self::PAGE);
+        $id = $this->seedValidator('fixturevaloper1other', 'active', $this->seedWallet(self::MEMBER, 'fixture1a', self::PAGE));
+
+        $this->assertPageless([$id]);
+    }
+
+    public function testTwoValidatorsOnOneWalletWithAnUnmarkedPageAreLeftOutAndCounted(): void
+    {
+        $this->seedPage(self::PAGE, 'validator');
+        $link = $this->seedWallet(self::MEMBER, 'fixture1a', self::PAGE);
+        $this->seedValidator('fixturevaloper1one', 'active', $link);
+        $this->seedValidator('fixturevaloper1two', 'active', $link);
+
+        $this->assertPageless([], 2);
+    }
+
+    // ── who has rights on the new page ─────────────────────────────────
+
+    /** The page the job would make: published, marked for the validator. */
+    private function operatorOfNewPage(int $validatorId): array
+    {
+        $this->givePage($validatorId, self::PAGE);
+
+        return ClaimRepository::resolveVerifiedOperatorForPage(self::PAGE);
+    }
+
+    /** A claim that still stands counts on the new page, as on every page of that validator. */
+    public function testAStandingClaimCountsOnTheNewPage(): void
+    {
+        $link = $this->seedWallet(self::MEMBER, 'fixture1a');
+        $id   = $this->seedValidator('fixturevaloper1standing', 'active', $link);
+        $this->seedClaim(self::MEMBER, $id, 'fixture1a');
+
+        $this->assertPageless([$id]);
+        self::assertSame(['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::MEMBER], $this->operatorOfNewPage($id));
+    }
+
+    /** An owner linked by staff never had a wallet on the claim: nothing to wait for. */
+    public function testAStaffClaimNeedsNoWallet(): void
+    {
+        $id = $this->seedValidator('fixturevaloper1staff', 'active');
+        $this->seedClaim(self::MEMBER, $id, '', 'verified', 'staff');
+
+        $this->assertPageless([$id]);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function endedClaims(): array
+    {
+        return ['revoked' => ['revoked'], 'pending' => ['pending']];
+    }
+
+    #[DataProvider('endedClaims')]
+    public function testAClaimThatDoesNotStandGivesNobodyRights(string $status): void
+    {
+        $id = $this->seedValidator('fixturevaloper1ended', 'active', $this->seedWallet(self::MEMBER, 'fixture1a'));
+        $this->seedClaim(self::MEMBER, $id, 'fixture1a', $status);
+
+        $this->assertPageless([$id]);
+        self::assertSame(ClaimRepository::OPERATOR_UNCLAIMED, $this->operatorOfNewPage($id)['state']);
+    }
+
+    /** Neither does a linked wallet without a claim. */
+    public function testALinkedWalletGivesNobodyRights(): void
+    {
+        $id = $this->seedValidator('fixturevaloper1linked', 'active', $this->seedWallet(self::MEMBER, 'fixture1a'));
+
+        self::assertSame(ClaimRepository::OPERATOR_UNCLAIMED, $this->operatorOfNewPage($id)['state']);
+    }
+
+    /**
+     * A verified claim whose wallet is gone (removed, or its member deleted),
+     * or belongs to someone else now: no page until the re-check has ended the
+     * claim, so nobody can hold rights on a new page through it.
+     */
+    public function testAClaimWithoutItsWalletWaitsForTheRecheck(): void
+    {
+        global $wpdb;
+
+        $id = $this->seedValidator('fixturevaloper1waiting', 'active', 4242);
+        $this->seedClaim(self::MEMBER, $id, 'fixture1a');
+        $this->assertPageless([], 1);
+
+        $this->seedWallet(self::MEMBER + 1, 'fixture1a');
+        $this->assertPageless([], 1);
+
+        // Theirs again, but not proven.
+        $wpdb->update($wpdb->prefix . 'bcc_wallet_links', ['user_id' => self::MEMBER, 'verified_at' => null], ['wallet_address' => 'fixture1a']);
+        $this->assertPageless([], 1);
+
+        $wpdb->update($wpdb->prefix . 'bcc_onchain_claims', ['status' => 'revoked'], ['entity_id' => $id]);
+        $this->assertPageless([$id]);
+        self::assertSame(ClaimRepository::OPERATOR_UNCLAIMED, $this->operatorOfNewPage($id)['state']);
+    }
+
+    /** A member PeepSo has banned gets no rights through a new page either: none is made while the claim stands. */
+    public function testNoPageIsMadeOnTheClaimOfABannedMember(): void
+    {
+        global $wpdb;
+
+        $users = $wpdb->prefix . 'peepso_users';
+        $id    = $this->seedValidator('fixturevaloper1banned', 'active', $this->seedWallet(self::MEMBER, 'fixture1a'));
+        $this->seedClaim(self::MEMBER, $id, 'fixture1a');
+        self::assertNotFalse($wpdb->insert($users, ['usr_id' => self::MEMBER, 'usr_role' => 'ban']));
+
+        try {
+            $this->assertPageless([], 1);
+
+            $wpdb->update($users, ['usr_role' => 'member'], ['usr_id' => self::MEMBER]);
+            $this->assertPageless([$id]);
+        } finally {
+            $wpdb->delete($users, ['usr_id' => self::MEMBER]);
+        }
     }
 
     /** Both stopped networks, whatever the row's status; the count agrees. */

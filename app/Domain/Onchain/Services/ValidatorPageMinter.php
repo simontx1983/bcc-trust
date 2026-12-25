@@ -156,8 +156,8 @@ final class ValidatorPageMinter
         //          It is bounded: $chainId scopes the query, $maxToMint and
         //          the caller's MINT_SCAN_BUDGET scope the volume, and
         //          findMissingPlaceholderPage() already excludes rows that
-        //          have a page, are claimed, or sit on a chain with no
-        //          bcc_chains row.
+        //          have a page, may have one, or sit on a chain with no
+        //          bcc_chains row. A linked wallet alone is not a page.
         //   []   — MINT NONE, immediately. An allowlist that resolved to
         //          nothing must never widen back to 'every validator'; that is
         //          the difference between failing closed and failing open.

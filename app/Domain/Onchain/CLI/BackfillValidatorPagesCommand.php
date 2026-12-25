@@ -48,7 +48,7 @@ final class BackfillValidatorPagesCommand
 {
     /**
      * Mint placeholder peepso-page posts for chain-indexed validators
-     * that have no operator-claimed page yet.
+     * that have no page yet. A linked wallet alone is not a page.
      *
      * ## OPTIONS
      *
@@ -108,6 +108,10 @@ final class BackfillValidatorPagesCommand
             $max,
             $dryRun ? 'DRY-RUN' : 'LIVE'
         ));
+        $unclear = ValidatorRepository::countUnclearPlaceholderPage($chainId);
+        if ($unclear > 0) {
+            WP_CLI::line(sprintf('Left out, unclear whether they have a page: %d', $unclear));
+        }
         WP_CLI::line('');
 
         if ($eligible === 0) {

@@ -47,6 +47,7 @@ final class F157FetcherLowsTest extends TestCase
             namespace BCC\Trust\Onchain\Repositories {
                 final class ValidatorRepository {
                     public static function countMissingPlaceholderPage(?int $chainId): int { return 3; }
+                    public static function countUnclearPlaceholderPage(?int $chainId): int { return 0; }
                 }
                 final class ChainRepository {
                     public static function getBySlug(string $slug): ?object { return null; }
