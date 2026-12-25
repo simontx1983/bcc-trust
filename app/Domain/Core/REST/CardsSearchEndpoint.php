@@ -109,6 +109,12 @@ final class CardsSearchEndpoint
                         'type'              => 'string',
                         'sanitize_callback' => 'sanitize_key',
                     ],
+                    // `name` = one page suggestion per name, as on GET /search.
+                    'group' => [
+                        'required'          => false,
+                        'type'              => 'string',
+                        'sanitize_callback' => 'sanitize_key',
+                    ],
                 ],
             ]
         );
@@ -132,6 +138,11 @@ final class CardsSearchEndpoint
                 'kind must be validator, project, creator, member, or community.',
                 400
             );
+        }
+
+        $group = (string) $request->get_param('group');
+        if ($group !== '' && $group !== 'name') {
+            return ApiResponse::error('bcc_invalid_request', 'group must be name.', 400);
         }
 
         // Scoped single-vertical paths (v1.70): member/community skip
@@ -162,6 +173,9 @@ final class CardsSearchEndpoint
         if ($kindParam !== '') {
             $internal->set_param('kind', $kindParam);
         }
+        if ($group !== '') {
+            $internal->set_param('group', $group);
+        }
         $upstream = rest_do_request($internal);
 
         $incomplete = false;
@@ -190,14 +204,16 @@ final class CardsSearchEndpoint
         }
 
         // Batch-resolve on-chain claim-verified status for every result
-        // page in a SINGLE bounded query (autocomplete tops out at
-        // bcc-search's page cap) so per-row buildSuggestion() stays N+1-free.
+        // page, those inside a name's group included, in a SINGLE bounded
+        // query (autocomplete tops out at bcc-search's page cap) so per-row
+        // buildSuggestion() stays N+1-free.
         $resultPageIds = [];
         foreach ($rows as $row) {
-            $rowArr = is_array($row) ? $row : (array) $row;
-            $pid    = isset($rowArr['page_id']) ? (int) $rowArr['page_id'] : 0;
-            if ($pid > 0) {
-                $resultPageIds[] = $pid;
+            foreach (self::pageRowsOf((array) $row) as $pageRow) {
+                $pid = isset($pageRow['page_id']) ? (int) $pageRow['page_id'] : 0;
+                if ($pid > 0) {
+                    $resultPageIds[] = $pid;
+                }
             }
         }
         $claimVerifiedMap = $resultPageIds !== []
@@ -217,8 +233,10 @@ final class CardsSearchEndpoint
 
         $items = [];
         foreach ($rows as $row) {
-            $rowArr = is_array($row) ? $row : (array) $row;
-            $suggestion = self::buildSuggestion($rowArr, $claimVerifiedMap);
+            $rowArr = (array) $row;
+            $suggestion = isset($rowArr['pages'])
+                ? self::buildNameGroup($rowArr, $claimVerifiedMap)
+                : self::buildSuggestion($rowArr, $claimVerifiedMap);
             if ($suggestion !== null) {
                 $items[] = $suggestion;
             }
@@ -562,6 +580,60 @@ final class CardsSearchEndpoint
         // like the other per-viewer `private, max-age` responses.
         $response->header('Vary', 'Authorization, Cookie');
         return $response;
+    }
+
+    /**
+     * The page rows of one bcc-search result: the pages of a name's group, or
+     * the row itself.
+     *
+     * @param array<string, mixed> $row
+     * @return list<array<string, mixed>>
+     */
+    private static function pageRowsOf(array $row): array
+    {
+        if (!isset($row['pages'])) {
+            return [$row];
+        }
+
+        return is_array($row['pages']) ? array_map(static fn ($page): array => (array) $page, array_values($row['pages'])) : [];
+    }
+
+    /**
+     * Build the suggestion for a name with several pages (`group=name`). It
+     * carries no tier, check mark, chain or link of its own: sharing a name
+     * says nothing about who owns a page. Each page inside is a normal page
+     * suggestion.
+     *
+     * A page buildSuggestion() drops isn't counted, and a name with one page
+     * left is that page's own suggestion.
+     *
+     * @param array<string, mixed> $row
+     * @param array<int, true> $claimVerifiedMap
+     * @return array<string, mixed>|null
+     */
+    private static function buildNameGroup(array $row, array $claimVerifiedMap): ?array
+    {
+        $rows  = self::pageRowsOf($row);
+        $pages = [];
+        foreach ($rows as $pageRow) {
+            $page = self::buildSuggestion($pageRow, $claimVerifiedMap);
+            if ($page !== null) {
+                $pages[] = $page;
+            }
+        }
+        if (count($pages) < 2) {
+            return $pages[0] ?? null;
+        }
+
+        $found = isset($row['page_count']) ? (int) $row['page_count'] : count($rows);
+
+        return [
+            'card_kind'             => 'name_group',
+            'name'                  => $pages[0]['name'],
+            'page_count'            => max($found - (count($rows) - count($pages)), count($pages)),
+            'page_count_is_minimum' => (bool) ($row['page_count_is_minimum'] ?? false),
+            'pages'                 => $pages,
+        ];
     }
 
     /**

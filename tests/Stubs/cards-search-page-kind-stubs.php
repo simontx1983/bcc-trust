@@ -21,7 +21,9 @@
  *     empty. The slugs are the real ones, typo included;
  *   - `kind` (validator | project | creator) keeps the pages whose stored
  *     type, with none meaning builder, is that kind's type. Anything else
- *     is a 400.
+ *     is a 400;
+ *   - `group=name` puts the pages that share a name (capitals aside) in one
+ *     entry; a name with one page keeps its row.
  *
  * Fixture ($GLOBALS['__bcc_cspk']):
  *   pages  array<int, array{name: string, type: string, category: ?string}>
@@ -29,6 +31,10 @@
  *          `type` is its stored `_bcc_page_type`, `category` the PeepSo
  *          category slug bcc-search reports as `category_slug`, and the
  *          optional `chain` its `chain_name` (absent: an older bcc-search)
+ *   found  array<string, int>, optional  lower-case name => pages bcc-search
+ *          found, when that is more than it sends (the count is then a minimum)
+ *   verified list<int>, optional  pages with a verified claim
+ *   claimReads list<list<int>>  the ids of every getVerifiedPagesMap() call
  *   gone   list<int>   ids bcc-search still returns but get_post() no longer finds
  *   calls  list<array{string, array<string, mixed>}>  every rest_do_request(): route, params
  */
@@ -40,7 +46,7 @@ namespace BCC\Trust\Onchain\Repositories {
     // real class, the guard would always be true and this double would
     // never be declared.
     if (!\class_exists('BCC\Trust\Onchain\Repositories\ClaimRepository', false)) {
-        /** No page carries a verified claim in this suite. */
+        /** The fixture's `verified` pages; none when it names none. */
         final class ClaimRepository
         {
             /**
@@ -49,8 +55,8 @@ namespace BCC\Trust\Onchain\Repositories {
              */
             public static function getVerifiedPagesMap(array $pageIds): array
             {
-                unset($pageIds);
-                return [];
+                $GLOBALS['__bcc_cspk']['claimReads'][] = $pageIds;
+                return array_fill_keys(array_intersect($pageIds, $GLOBALS['__bcc_cspk']['verified'] ?? []), true);
             }
         }
     }
@@ -103,6 +109,23 @@ namespace {
                     'verified'      => false,
                     'category_slug' => $page['category'],
                 ] + (array_key_exists('chain', $page) ? ['chain_name' => $page['chain']] : []);
+            }
+
+            if (($params['group'] ?? '') === 'name') {
+                $byName = [];
+                foreach ($results as $row) {
+                    $byName[strtolower($row['page_name'])][] = $row;
+                }
+                $results = [];
+                foreach ($byName as $name => $rows) {
+                    $found     = $GLOBALS['__bcc_cspk']['found'][$name] ?? null;
+                    $results[] = count($rows) === 1 ? $rows[0] : [
+                        'page_name'             => $rows[0]['page_name'],
+                        'page_count'            => $found ?? count($rows),
+                        'page_count_is_minimum' => $found !== null,
+                        'pages'                 => $rows,
+                    ];
+                }
             }
 
             return new WP_REST_Response(['results' => $results, 'categories' => []], 200);
