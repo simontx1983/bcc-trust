@@ -262,10 +262,13 @@ final class MemberBanIntegrationTest extends TestCase
             self::assertNull((new UserInfoRepository())->suspendedAmongOrUnknown([self::FREE]));
             self::assertSame([self::SUSPENDED], (new UserInfoRepository())->getSuspendedUserIds(self::ALL), 'this one never stops its job');
             self::assertFalse(Permissions::is_not_suspended(self::FREE), 'a check in a route refuses');
+            self::assertSame(503, SuspendedWriteGate::decide('POST', '/bcc/v1/posts', self::FREE)?->get_status(), 'a write waits');
+            self::assertNull(SuspendedWriteGate::decide('POST', '/bcc/v1/auth/logout', self::FREE), 'signing out does not');
         } finally {
             self::banUnreadable(false);
         }
 
+        self::assertNull(SuspendedWriteGate::decide('POST', '/bcc/v1/posts', self::FREE), 'the next request reads again');
         self::assertTrue(Permissions::suspensionState(self::FOREVER));
         self::assertFalse(Permissions::suspensionState(self::FREE));
     }
