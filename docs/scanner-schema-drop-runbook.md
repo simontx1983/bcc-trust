@@ -23,10 +23,15 @@ Every other column, index and row of the two surviving tables stayed.
 
 ## What you need
 
-A backup made with [scanner-schema-backup.php](../scripts/scanner-schema-backup.php)
-before the drop on that environment. Such a file holds the table, column and index
-statements captured from `SHOW CREATE TABLE`, the rows, and a manifest with a row count
-and a digest per table.
+A backup made before the drop on that environment. It holds:
+
+- the table, column and index statements, captured from `SHOW CREATE TABLE`;
+- the rows: `INSERT`s for the three tables, `UPDATE`s for the eight columns;
+- a manifest with a row count and a digest per table.
+
+[scanner-schema-backup.php](../scripts/scanner-schema-backup.php) has the functions for the
+statements, the `INSERT`s and the digests. It writes no file by itself. Whoever makes a
+backup writes the file, the manifest and the `UPDATE`s.
 
 Look for that file first, and don't count on finding it. Without it the old rows are gone
 for good, and the rest of this page doesn't apply.
@@ -41,9 +46,14 @@ position. The restore then stops halfway with `ERROR 1060 Duplicate column name`
 tables exist without their rows.
 
 1. **The drop is complete.** The option `bcc_trust_scanner_schema_dropped` is present. If it
-   is absent, the migration is still pending and would remove what you restore. Let it
-   finish first.
-2. **Nothing is there yet.** All three counts must be 0:
+   is absent, don't restore: the migration isn't done and can remove what you put back.
+   - With nothing left to drop, it finishes by itself.
+   - With something left to drop, it changes nothing until the option
+     `bcc_trust_allow_drop_scanner_schema` is set, and logs "not armed". The old tables may
+     then still be there with their rows; the counts in step 3 show it.
+2. **The switch is off.** `bcc_trust_allow_drop_scanner_schema` is not set. The migration
+   never clears it.
+3. **Nothing is there yet.** All three counts must be 0:
 
    ```sql
    SELECT COUNT(*) FROM information_schema.TABLES
@@ -62,7 +72,7 @@ tables exist without their rows.
    ```
 
    If a count isn't 0, find out why before you go on. Remove only what the check reports.
-3. **Both surviving tables are whole.** Note the row counts of `wp_bcc_chains` and
+4. **Both surviving tables are whole.** Note the row counts of `wp_bcc_chains` and
    `wp_bcc_chain_checkpoints`; they must be the same afterwards.
 
 ## Restore
@@ -106,14 +116,19 @@ Run all of it.
 - The restored tables stay. The migration doesn't run a second time while
   `bcc_trust_scanner_schema_dropped` is present, and a deploy doesn't touch them.
 - The umbrella's schema-drift guard lists them as leftovers and stays green.
-- Removing them again is a decision of its own. Delete both options,
-  `bcc_trust_scanner_schema_dropped` and `bcc_trust_migrations_all_done_signature`, and the
-  migration runs on the next request. With only the first one gone, the runner still counts
-  everything as done and skips it.
+- Removing them again is a decision of its own, and it needs the project owner's approval
+  like the restore. In this order:
+  1. Make a fresh backup and check it.
+  2. Set the switch: `wp option update bcc_trust_allow_drop_scanner_schema 1`. Without it
+     the migration changes nothing and waits.
+  3. Delete both options, `bcc_trust_scanner_schema_dropped` and
+     `bcc_trust_migrations_all_done_signature`. The migration runs on the next request. With
+     only the first one gone, the runner still counts everything as done and skips it.
+  4. When `bcc_trust_scanner_schema_dropped` is back, delete the switch.
 
 ## If the drop itself reports INCOMPLETE
 
-The migration checks every step for itself and tries again on the next request, so a
+The migration checks every step for itself and tries again after an hour, so a
 half-finished drop is a normal state. Read the reason in the log and don't repair the
 schema by hand. Never write `bcc_trust_scanner_schema_dropped` yourself.
 

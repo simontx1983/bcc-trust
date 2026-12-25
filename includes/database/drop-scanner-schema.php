@@ -8,7 +8,8 @@
  *
  * ── A FRESH, VERIFIED BACKUP IS REQUIRED IMMEDIATELY BEFORE EXECUTION ───
  * Take it with `scripts/scanner-schema-backup.php`, restore it into a
- * throwaway database, compare its digests with the live tables, then deploy.
+ * throwaway database, compare its digests with the live tables, then set the
+ * option `bcc_trust_allow_drop_scanner_schema`. Without it nothing is dropped.
  * `docs/scanner-schema-drop-runbook.md` says how to restore it.
  *
  * ── WHAT IT DROPS, EXPLICITLY AND NOTHING ELSE ──────────────────────────
