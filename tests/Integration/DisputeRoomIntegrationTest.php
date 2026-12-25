@@ -707,6 +707,8 @@ final class DisputeRoomIntegrationTest extends TestCase
 
     private function submit(int $voteId): \WP_REST_Response
     {
+        $this->forgetThrottle();
+
         return (new DisputeController())->submit(new \WP_REST_Request(['vote_id' => $voteId, 'reason' => 'Why this downvote is unfair']));
     }
 
@@ -837,6 +839,12 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertNotFalse($GLOBALS['wpdb']->insert($table, $row), $table . ': ' . $GLOBALS['wpdb']->last_error);
     }
 
+    /** One dispute a minute is not what these tests are about. */
+    private function forgetThrottle(): void
+    {
+        $GLOBALS['wpdb']->query("DELETE FROM `{$GLOBALS['wpdb']->options}` WHERE option_name LIKE '\\\\_transient\\\\_%bcc\\\\_rl\\\\_%'");
+    }
+
     private function purge(): void
     {
         $wpdb  = $GLOBALS['wpdb'];
@@ -852,10 +860,10 @@ final class DisputeRoomIntegrationTest extends TestCase
             [TableRegistry::votes(), "voter_user_id IN ({$users})"],
             [TableRegistry::rankState(), "user_id IN ({$users})"],
             [TableRegistry::scores(), "page_owner_id IN ({$users})"],
-            [$wpdb->options, "option_name LIKE '\\\\_transient\\\\_%bcc\\\\_rl\\\\_%'"], // one dispute a minute
         ] as [$table, $where]) {
             $wpdb->query("DELETE FROM `{$table}` WHERE {$where}");
         }
+        $this->forgetThrottle();
         self::assertSame('', $wpdb->last_error);
     }
 }
