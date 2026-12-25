@@ -226,6 +226,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
         do_action('bcc_gated_group_provision');
         $this->assertNoGroupExists();
+        self::assertFalse(get_option('bcc_gated_group_provision_last_failed_run'), 'a readable queue is no failed run');
 
         global $wpdb;
         \BCC\Core\Log\Logger::reset();
@@ -239,6 +240,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
             static fn (array $l): bool => $l['message'] === '[bcc-trust] Holder-group provisioning sweep'
         );
         self::assertCount(1, $swept, 'the handler must still surface the holder sweep result');
+        self::assertIsInt(get_option('bcc_gated_group_provision_last_failed_run'), 'an unreadable queue is a failed run');
         $this->assertNoGroupExists();
     }
 
