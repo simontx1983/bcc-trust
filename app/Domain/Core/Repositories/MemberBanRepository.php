@@ -35,6 +35,9 @@ final class MemberBanRepository
     /** Members per read; a longer list is read in chunks of this size. */
     private const CHUNK = 200;
 
+    /** Seconds after which an end date can't be the one just chosen; see {@see removeLeftoverEnd()}. */
+    private const LEFTOVER_AFTER = 86400;
+
     /**
      * What {@see primeFor()} read, for this request only: a ban that ended is
      * remembered nowhere longer than bcc-core remembers its own answer.
@@ -127,6 +130,39 @@ final class MemberBanRepository
     public function forget(int $userId): void
     {
         unset(self::$listed[$userId]);
+    }
+
+    /**
+     * Remove an end date that belongs to an earlier ban, when PeepSo reports
+     * the member's new role.
+     *
+     * PeepSo's own unban leaves the date behind, and so does a role chosen in
+     * its wp-admin member list. A later ban from that list would then count as
+     * over. PeepSo's ban() writes the date BEFORE the role, so the date of a
+     * new ban is already there: only one that passed more than a day ago is a
+     * leftover. PeepSo's dialog offers "until today" and counts the day in
+     * UTC, so a date just chosen can have passed, and a ban with an end must
+     * not become one without. A date nobody can read, and a failed read,
+     * leave everything as it is.
+     */
+    public function removeLeftoverEnd(int $userId, bool $banned): void
+    {
+        $ends = array_filter((array) get_user_meta($userId, self::END_META), static fn ($end): bool => is_string($end) && $end !== '');
+        foreach (array_unique($ends) as $end) {
+            if ($banned && !self::isLeftover($end)) {
+                continue;
+            }
+            // By its value, so a date written in the meantime stays.
+            if (!delete_user_meta($userId, self::END_META, $end)) {
+                \BCC\Core\Log\Logger::error('[MemberBanRepository] old end date not removed', ['user_id' => $userId]);
+            }
+        }
+    }
+
+    /** A plain number, not 0, and passed more than a day ago. */
+    private static function isLeftover(string $end): bool
+    {
+        return ctype_digit($end) && (int) $end >= 1 && (int) $end < time() - self::LEFTOVER_AFTER;
     }
 
     /**
