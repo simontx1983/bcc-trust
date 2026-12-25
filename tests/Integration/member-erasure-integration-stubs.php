@@ -18,6 +18,18 @@ namespace {
         }
     }
 
+    // bcc-core only believes "no such member" from WordPress's own class.
+    if (!class_exists('wpdb', false)) {
+        class_alias($GLOBALS['wpdb']::class, 'wpdb');
+    }
+
+    function wp_delete_post(int $postId, bool $force = false): bool
+    {
+        global $wpdb;
+
+        return (bool) $wpdb->delete($wpdb->posts, ['ID' => $postId]);
+    }
+
     function get_userdata(int $userId): \WP_User|false
     {
         global $wpdb;

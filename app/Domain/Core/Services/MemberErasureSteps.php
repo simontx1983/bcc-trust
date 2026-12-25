@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\PeepSo\PeepSoMemberEraser;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
@@ -64,6 +65,7 @@ final class MemberErasureSteps
         'attestations',
         'disputes',
         'reports',
+        'on_profile',
     ];
 
     private const BATCH = 1000;
@@ -159,6 +161,7 @@ final class MemberErasureSteps
             'attestations' => self::answer(Plugin::instance()->userLifecycleService()->purgeAttestationsFor($userId)),
             'disputes'     => self::answer(self::closeDisputes($userId)),
             'reports'      => self::answer(DisputeRepository::deleteForUser($userId)),
+            'on_profile'   => self::postsOnProfile($userId, $deadline),
             // A name an older version wrote: nothing to do for it any more.
             default        => self::DONE,
         };
@@ -292,6 +295,24 @@ final class MemberErasureSteps
         wp_cache_delete('report_status_counts', 'bcc_disputes');
 
         return true;
+    }
+
+    /**
+     * What others wrote on their profile. bcc-core finds it by the profile's
+     * owner, so it doesn't matter that PeepSo removed the member's own posts
+     * before. It refuses while the account may still exist.
+     */
+    private static function postsOnProfile(int $userId, float $deadline): string
+    {
+        do {
+            $answer = PeepSoMemberEraser::run(PeepSoMemberEraser::STEP_ON_PROFILE, $userId);
+        } while ($answer === PeepSoMemberEraser::MORE && microtime(true) < $deadline);
+
+        return match ($answer) {
+            PeepSoMemberEraser::DONE => self::DONE,
+            PeepSoMemberEraser::MORE => self::MORE,
+            default                  => self::FAILED,
+        };
     }
 
     private static function answer(bool $done): string
