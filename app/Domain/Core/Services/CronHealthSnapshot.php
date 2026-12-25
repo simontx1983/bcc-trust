@@ -9,6 +9,9 @@
  * model) appeared. Phase 4 registers a uniform success-heartbeat per hook
  * (`<hook>_last_success`, written at PHP_INT_MAX priority so a throwing
  * handler halts do_action before it records — a failing cron stays stale).
+ * A handler that returns normally without having done its work (it caught its
+ * own error, or another run holds its lock) says so with withhold(), and the
+ * heartbeat keeps its old time.
  * This snapshot reads those heartbeats and reports each job's age + a
  * pending/ok/stale state, mirroring the /system/ping recalc-freshness
  * precedent (0 ⇒ pending install-grace; age > threshold ⇒ stale).
@@ -42,6 +45,56 @@ final class CronHealthSnapshot
 
     /** Option key suffix written by the per-hook success heartbeat. */
     public const HEARTBEAT_SUFFIX = '_last_success';
+
+    /**
+     * Hooks whose current run does not count, until their heartbeat callback
+     * has run. This request only.
+     *
+     * @var array<string, true>
+     */
+    private static array $withheld = [];
+
+    /**
+     * Put the heartbeat behind every expected recurring hook. PHP_INT_MAX: a
+     * handler that throws ends do_action before it.
+     */
+    public static function registerHeartbeats(): void
+    {
+        foreach (array_keys((array) apply_filters('bcc_expected_cron_hooks', [])) as $hook) {
+            $hookName = (string) $hook;
+            add_action($hookName, static function () use ($hookName): void {
+                self::record($hookName);
+            }, PHP_INT_MAX);
+        }
+    }
+
+    /**
+     * The run of the hook that is firing now does not count as a success.
+     *
+     * For a handler that returns normally although the work was not done: it
+     * caught its own error, another run holds its lock, or the rest of the
+     * work follows under another hook. NOT for "nothing to do" or "switched
+     * off": those are healthy runs. Writes nothing and logs nothing; the
+     * caller logs its own failure. Outside a hook it does nothing.
+     */
+    public static function withhold(): void
+    {
+        self::$withheld[(string) current_action()] = true;
+    }
+
+    /**
+     * Record a finished run of $hook, unless this run was withheld. Called by
+     * the heartbeat, and by a job whose last part runs under another hook.
+     */
+    public static function record(string $hook): void
+    {
+        if (isset(self::$withheld[$hook])) {
+            unset(self::$withheld[$hook]);
+            return;
+        }
+
+        update_option($hook . self::HEARTBEAT_SUFFIX, time(), false);
+    }
 
     /**
      * bcc_system_health filter contributor. Gathers the live WP data and

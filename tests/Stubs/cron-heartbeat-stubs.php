@@ -1,0 +1,132 @@
+<?php
+/**
+ * A small hook runner, options, and the rank services behind Plugin, for
+ * CronHeartbeatTest. Load only in a separate process.
+ */
+
+declare(strict_types=1);
+
+namespace {
+    if (!defined('ABSPATH')) {
+        define('ABSPATH', '/');
+    }
+
+    final class HeartbeatWorld
+    {
+        /** @var array<string, array<int, list<callable>>> */
+        public static array $hooks = [];
+        /** @var list<string> */
+        public static array $firing = [];
+        /** @var array<string, mixed> */
+        public static array $options = [];
+        /** @var list<string> */
+        public static array $logs = [];
+        /** @var list<string> */
+        public static array $metrics = [];
+        /** What the rank service of the job answers; a Throwable is thrown. */
+        public static mixed $ending = null;
+
+        public static function finish(): mixed
+        {
+            if (self::$ending instanceof \Throwable) {
+                throw self::$ending;
+            }
+            return self::$ending;
+        }
+    }
+
+    function add_action(string $hook, callable $cb, int $priority = 10, int $args = 1): bool
+    {
+        HeartbeatWorld::$hooks[$hook][$priority][] = $cb;
+        return true;
+    }
+
+    function do_action(string $hook, mixed ...$args): void
+    {
+        $byPriority = HeartbeatWorld::$hooks[$hook] ?? [];
+        ksort($byPriority);
+        HeartbeatWorld::$firing[] = $hook;
+        try {
+            foreach ($byPriority as $callbacks) {
+                foreach ($callbacks as $cb) {
+                    $cb(...$args);
+                }
+            }
+        } finally {
+            array_pop(HeartbeatWorld::$firing);
+        }
+    }
+
+    function current_action(): string|false
+    {
+        return end(HeartbeatWorld::$firing);
+    }
+
+    function apply_filters(string $hook, mixed $value, mixed ...$args): mixed
+    {
+        if ($hook !== 'bcc_expected_cron_hooks') {
+            return $value;
+        }
+        $registry = require dirname(__DIR__, 2) . '/includes/cron-hooks.php';
+        return $registry['recurring'];
+    }
+
+    function update_option(string $name, mixed $value, mixed $autoload = null): bool
+    {
+        HeartbeatWorld::$options[$name] = $value;
+        return true;
+    }
+
+    function get_option(string $name, mixed $default = false): mixed
+    {
+        return HeartbeatWorld::$options[$name] ?? $default;
+    }
+
+    function wp_next_scheduled(string $hook): int
+    {
+        return 1;
+    }
+}
+
+namespace BCC\Core\Log {
+    final class Logger
+    {
+        /** @param array<string, mixed> $context */
+        public static function error(string $message, array $context = []): void
+        {
+            \HeartbeatWorld::$logs[] = $message;
+        }
+    }
+}
+
+namespace BCC\Core\Observability {
+    final class DegradationMetrics
+    {
+        public static function record(string $subsystem, string $event): void
+        {
+            \HeartbeatWorld::$metrics[] = $subsystem . '.' . $event;
+        }
+    }
+}
+
+namespace BCC\Trust\Core {
+    /** Every rank service is this one object: the job's own method ends as scripted. */
+    final class Plugin
+    {
+        public static function instance(): self
+        {
+            return new self();
+        }
+
+        /** @param array<int, mixed> $args */
+        public function __call(string $name, array $args): mixed
+        {
+            return match ($name) {
+                'apprenticeReadinessService', 'rankPromotionEngine', 'pollService',
+                'stewardshipSweepService', 'tierSnapshotService' => $this,
+                'runConfirmationSweep', 'runDailyEvaluate', 'closeDuePolls',
+                'run', 'runDailySnapshot' => \HeartbeatWorld::finish(),
+            };
+        }
+    }
+}

@@ -228,11 +228,14 @@ namespace BCC\Trust\Rank\Tests\Unit {
             \RankSweepWorld::$userIds = self::users(1300);
             TestSnapshot::$secondsPerBatch = 9;
 
-            $runs = 0;
+            $runs    = 0;
+            $answers = [];
             do {
-                self::snapshot()->runDailySnapshot();
+                $answers[] = self::snapshot()->runDailySnapshot();
                 $runs++;
             } while (!(TestSnapshot::$state['complete'] ?? false) && $runs < 50);
+
+            self::assertSame([false, false, true], $answers, 'only the last part reports the day complete');
 
             self::assertSame(self::users(1300), \RankSweepWorld::$recorded['2026-11-11'] ?? [], 'every user, today, once');
             self::assertSame(3, $runs);
@@ -244,8 +247,8 @@ namespace BCC\Trust\Rank\Tests\Unit {
         {
             \RankSweepWorld::$userIds = self::users(5);
 
-            self::snapshot()->runDailySnapshot();
-            self::snapshot()->runDailySnapshot();
+            self::assertTrue(self::snapshot()->runDailySnapshot());
+            self::assertTrue(self::snapshot()->runDailySnapshot(), 'a day that is already done is done');
 
             self::assertSame(self::users(5), \RankSweepWorld::$recorded['2026-11-11']);
             self::assertSame(1, \RankSweepWorld::$purges);
@@ -351,7 +354,7 @@ namespace BCC\Trust\Rank\Tests\Unit {
             \RankSweepWorld::$userIds = self::users(5);
             AdvisoryLock::$held = [self::SNAPSHOT_LOCK => true];
 
-            self::snapshot()->runDailySnapshot();
+            self::assertFalse(self::snapshot()->runDailySnapshot(), 'a skipped tick is not a completed day');
 
             self::assertSame([self::SNAPSHOT_LOCK], AdvisoryLock::$acquired, 'asked once, through bcc-core');
             self::assertSame([], \RankSweepWorld::$recorded);

@@ -87,11 +87,14 @@ class TierSnapshotService
      *     since F-469 so is the tier read) throws
      *     to RankScheduler, which records `rank_scoring.tier_snapshot_failed`,
      *     and the cursor stays for the retry.
+     *
+     * @return bool True when today's snapshot is complete; false when another
+     *              run holds the lock or the rest follows in a continuation.
      */
-    public function runDailySnapshot(): void
+    public function runDailySnapshot(): bool
     {
         if (!$this->tierDays->acquireSnapshotLock()) {
-            return; // Another process is running — skip this tick.
+            return false; // Another process is running — skip this tick.
         }
 
         try {
@@ -100,7 +103,7 @@ class TierSnapshotService
             $state    = $this->readSnapshotCursor();
 
             if ($state !== null && $state['day'] === $day && $state['complete']) {
-                return; // Today's snapshot is already complete.
+                return true; // Today's snapshot is already complete.
             }
 
             $cursor = 0;
@@ -153,7 +156,7 @@ class TierSnapshotService
                         'written' => $written,
                         'cursor'  => $cursor,
                     ]);
-                    return;
+                    return false;
                 }
             }
 
@@ -163,6 +166,8 @@ class TierSnapshotService
             ]);
 
             $this->purgeExpired($deadline);
+
+            return true;
         } finally {
             $this->tierDays->releaseSnapshotLock();
         }
