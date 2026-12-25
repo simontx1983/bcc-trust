@@ -210,6 +210,7 @@ final class ValidatorTeamEndpointTest extends TestCase
     {
         return [['forbidden', 403, 'bcc_forbidden', null], ['credential_invalid', 403, 'bcc_forbidden', 'credential_invalid'],
             ['step_up_invalid', 403, 'bcc_step_up_failed', 'mismatch'], ['password_required', 422, 'bcc_invalid_request', null],
+            ['password_not_set', 422, 'bcc_invalid_request', null], ['password_unknown', 403, 'bcc_forbidden', 'credential_invalid'],
             ['membership_not_found', 404, 'bcc_not_found', null], ['invite_not_possible', 409, 'bcc_conflict', 'invite_not_possible'],
             ['revert_stale', 409, 'bcc_conflict', 'revert_stale'], ['not_revertable', 409, 'bcc_conflict', 'not_revertable'],
             ['unavailable', 503, 'bcc_unavailable', null], ['private_unknown_failure', 503, 'bcc_unavailable', null]];

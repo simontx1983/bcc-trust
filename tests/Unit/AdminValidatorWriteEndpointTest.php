@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Core\REST\AdminValidatorWriteEndpoint;
 use BCC\Trust\Core\Support\BearerAuth;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -92,6 +93,25 @@ final class AdminValidatorWriteEndpointTest extends TestCase
         $start = $endpoint->start($this->request(['action' => 'link_owner', 'target_user_id' => 22, 'current_password' => 'password']));
         $this->assertError($start, 503, 'bcc_unavailable', 'mail_unavailable');
         $this->assertError($endpoint->resend($this->request()), 503, 'bcc_unavailable', 'mail_unavailable');
+    }
+
+    /** @return array<string, array{string, string}> the service's reason => the public one */
+    public static function passwordReasons(): array
+    {
+        return [
+            'none sent'                         => ['password_required', 'password'],
+            'wrong'                             => ['credential_invalid', 'password'],
+            'wrong, not known if there is one'  => ['password_unknown', 'password_unknown'],
+            'the account has none'              => ['password_not_set', 'password_not_set'],
+        ];
+    }
+
+    #[DataProvider('passwordReasons')]
+    public function testEachPasswordRefusalHasItsPublicReason(string $reason, string $public): void
+    {
+        $GLOBALS['validator_write']['step_result'] = ['ok' => false, 'error' => $reason, 'status' => 403];
+        $start = (new AdminValidatorWriteEndpoint())->start($this->request(['action' => 'link_owner', 'target_user_id' => 22, 'current_password' => 'password']));
+        $this->assertError($start, 403, 'bcc_step_up_failed', $public);
     }
 
     public function testQueryPasswordCannotSupplyMissingJsonCredential(): void
