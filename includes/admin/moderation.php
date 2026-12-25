@@ -313,11 +313,15 @@ function bcc_trust_render_moderation(): void {
                class="nav-tab <?php echo $tab === 'users' ? 'nav-tab-active' : ''; ?>">Users</a>
             <a href="<?php echo esc_url( add_query_arg( 'tab', 'pages', $base_url ) ); ?>"
                class="nav-tab <?php echo $tab === 'pages' ? 'nav-tab-active' : ''; ?>">Pages</a>
+            <a href="<?php echo esc_url( add_query_arg( 'tab', 'communities', $base_url ) ); ?>"
+               class="nav-tab <?php echo $tab === 'communities' ? 'nav-tab-active' : ''; ?>">Communities</a>
         </nav>
 
     <?php
     if ( $tab === 'pages' ) {
         bcc_trust_render_page_list();
+    } elseif ( $tab === 'communities' ) {
+        \BCC\Trust\Core\Admin\CommunitiesTab::render();
     } else {
         bcc_trust_render_user_list();
     }

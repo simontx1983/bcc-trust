@@ -13,6 +13,8 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Support\FraudClassification;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -20,6 +22,8 @@ if (!defined('ABSPATH')) {
 
 class AdminDashboardRepository
 {
+    use GuardsReadFailures;
+
     private const CACHE_GROUP = 'bcc_trust_admin';
     private const CACHE_TTL   = 300; // 5 minutes
 
@@ -1330,6 +1334,52 @@ class AdminDashboardRepository
     }
 
     /**
+     * A page's stored kind: its first `_bcc_page_type`, as the site reads it,
+     * '' without one. Not the read model's `page_type`, which stores a page
+     * without a kind as a project page.
+     */
+    private function pageKindSql(): string
+    {
+        global $wpdb;
+
+        return "COALESCE((SELECT pt.meta_value FROM {$wpdb->postmeta} pt
+                           WHERE pt.post_id = p.ID AND pt.meta_key = '_bcc_page_type'
+                           ORDER BY pt.meta_id ASC LIMIT 1), '')";
+    }
+
+    /**
+     * How many pages of the moderation list have each stored kind.
+     *
+     * @return array<string, int>|null by the stored word, '' = none stored; null = the read failed
+     */
+    public function getPageKindCounts(): ?array
+    {
+        global $wpdb;
+
+        try {
+            $rows = self::runRead(
+                "SELECT sub.page_kind, COUNT(*) AS n
+                   FROM (SELECT {$this->pageKindSql()} AS page_kind
+                           FROM {$wpdb->posts} p
+                          WHERE p.post_type = 'peepso-page') AS sub
+                  GROUP BY sub.page_kind",
+                __FUNCTION__,
+                true
+            );
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $row = get_object_vars($row);
+            $counts[(string) $row['page_kind']] = (int) $row['n'];
+        }
+
+        return $counts;
+    }
+
+    /**
      * Get the page list count for moderation with filters.
      *
      * @param string  $whereClause  WHERE clause for the outer (subquery) filter.
@@ -1377,7 +1427,7 @@ class AdminDashboardRepository
                              sub.confidence_score, sub.vote_count, sub.unique_voters,
                              sub.endorsement_count, sub.is_verified, sub.has_wallet,
                              sub.github_username, sub.last_vote_at, sub.updated_at,
-                             sub.post_title, sub.owner_name, sub.flag_count
+                             sub.post_title, sub.owner_name, sub.flag_count, sub.page_kind
                       FROM ({$selectSql}) AS sub
                       WHERE {$whereClause}
                       ORDER BY {$sortColumn} {$order}
@@ -1427,7 +1477,8 @@ class AdminDashboardRepository
                        COALESCE(rm.updated_at, p.post_modified) AS updated_at,
                        p.post_title,
                        u.display_name AS owner_name,
-                       {$flagsCol}
+                       {$flagsCol},
+                       {$this->pageKindSql()} AS page_kind
                 FROM {$wpdb->posts} p
                 LEFT JOIN {$rmTable} rm ON p.ID = rm.page_id
                 LEFT JOIN {$wpdb->users} u ON COALESCE(rm.owner_id, p.post_author) = u.ID
