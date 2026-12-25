@@ -249,12 +249,13 @@ final class AdminHallsService
         try {
             $post = array_intersect_key($changes, ['name' => true, 'description' => true]);
             if ($post !== []) {
-                // A PeepSo model write: `update()` runs wp_update_post().
+                // A PeepSo model write: `update()` runs wp_update_post(), which
+                // takes one level of backslashes off.
                 PeepSoAddPostGuard::pinOnly(
                     [], // an edit drives no post through the request
                     static function () use ($groupId, $post): bool {
                         /** @phpstan-ignore-next-line — PeepSo classes are runtime-only. */
-                        (new \PeepSoGroup($groupId))->update($post);
+                        (new \PeepSoGroup($groupId))->update(wp_slash($post));
                         return true;
                     }
                 );
