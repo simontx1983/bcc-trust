@@ -308,6 +308,10 @@ final class NftCollectionListIntake
                 $run->answered($line['chain']);
                 return CollectionListRun::NOT_NFT;
 
+            case ManualCollectionIntakeService::REFUSED_NOT_DECLARED:
+                $run->answered($line['chain']);
+                return CollectionListRun::NOT_DECLARED;
+
             case ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD:
                 $run->answered($line['chain']);
                 return CollectionListRun::UNSUPPORTED;

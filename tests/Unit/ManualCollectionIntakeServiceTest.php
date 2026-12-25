@@ -473,6 +473,27 @@ final class ManualCollectionIntakeServiceTest extends TestCase
         self::assertSame([], \BCC\Trust\Onchain\Repositories\CollectionRepository::$added);
     }
 
+    /** @return array<string, array{0: string}> how the contract refuses: by an error, or by a plain no */
+    public static function undeclared(): array
+    {
+        return ['it refuses the question' => ['reverted'], 'it says no' => ['none']];
+    }
+
+    #[DataProvider('undeclared')]
+    public function testAContractThatDoesNotSayItIsAnNftIsNeverCalledNotAnNft(string $kind): void
+    {
+        $this->seedChain(4, 'ethereum', 'evm');
+        $no = '0x' . str_repeat('0', 64);
+        \BCC\Trust\Onchain\Fetchers\EvmFetcher::$ethCallKind = $kind;
+        \BCC\Trust\Onchain\Fetchers\EvmFetcher::$interfaceAnswers = ['0x80ac58cd' => $no, '0xd9b67a26' => $no];
+
+        $result = $this->service->add('evm', 4, self::EVM_ADDRESS, self::OPERATOR);
+
+        self::assertFalse($result['ok']);
+        self::assertSame(ManualCollectionIntakeService::REFUSED_NOT_DECLARED, $result['reason']);
+        self::assertSame([], \BCC\Trust\Onchain\Repositories\CollectionRepository::$added);
+    }
+
     public function testAFetcherThatThrowsIsTreatedAsUnconfirmedNotAsInvalid(): void
     {
         $this->seedChain(17, 'dungeon', 'cosmos');
@@ -726,6 +747,7 @@ final class ManualCollectionIntakeServiceTest extends TestCase
             ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD,
             ManualCollectionIntakeService::REFUSED_UNAVAILABLE,
             ManualCollectionIntakeService::REFUSED_NO_CONTRACT,
+            ManualCollectionIntakeService::REFUSED_NOT_DECLARED,
         ] as $reason) {
             $message = ManualCollectionIntakeService::refusalMessage($reason);
             self::assertNotSame('', $message, $reason);

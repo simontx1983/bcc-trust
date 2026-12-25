@@ -57,6 +57,7 @@ final class NftCollectionListPanel
         Run::BAD_ADDRESS     => ['bad', 'This address isn’t valid for this chain'],
         Run::OTHER_CHAIN     => ['bad', 'This address belongs to another chain'],
         Run::NOT_NFT         => ['bad', 'This isn’t an NFT collection'],
+        Run::NOT_DECLARED    => ['bad', 'This contract doesn’t say it is an NFT collection'],
         Run::UNSUPPORTED     => ['', 'This kind of NFT isn’t supported yet'],
         Run::COLLISION       => ['bad', 'Another collection is stored under almost the same address'],
         Run::NO_ANSWER       => ['warn', 'No answer. This says nothing about the collection.'],

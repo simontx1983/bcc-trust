@@ -60,6 +60,7 @@ final class CollectionListRun
     public const EXISTS          = 'exists';
     public const HIDDEN          = 'hidden';
     public const NOT_NFT         = 'not_nft';
+    public const NOT_DECLARED    = 'not_declared';
     public const UNSUPPORTED     = 'unsupported';
     public const COLLISION       = 'collision';
     public const NO_ANSWER       = 'no_answer';
