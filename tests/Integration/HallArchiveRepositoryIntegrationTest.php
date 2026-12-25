@@ -18,8 +18,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Topic Halls 3b (F-597), on a real server: the reads archive / unarchive and
- * the admin list decide from, and the resolver's "an unpublished Hall has no
- * context" on real rows.
+ * the admin list decide from, and the resolver's "a group that is not
+ * published has no context" on real rows.
  *
  * Separate processes: forGroup() needs the harness's real-row get_post
  * doubles (blog-tab-visibility-integration-stubs.php), which are global
@@ -163,13 +163,13 @@ final class HallArchiveRepositoryIntegrationTest extends TestCase
         self::assertTrue($threw, 'a read that did not run throws');
     }
 
-    /** ⭐ On real rows: an archived Hall resolves like a missing group; a published one, and another private group, do not. */
-    public function testAnArchivedHallHasNoContext(): void
+    /** ⭐ On real rows: a group that is not published resolves like a missing group, a Hall or not; a published one does not. */
+    public function testAGroupThatIsNotPublishedHasNoContext(): void
     {
         self::assertNull((new GroupContextResolver())->forGroup(self::ARCHIVED_TOPIC));
         self::assertNull((new GroupContextResolver())->forGroup(self::DRAFT_HALL));
         self::assertSame(GroupType::Hall, (new GroupContextResolver())->forGroup(self::PUBLISHED_TOPIC)?->type);
-        self::assertSame(GroupType::Nft, (new GroupContextResolver())->forGroup(self::PRIVATE_GROUP)?->type, 'Halls only');
+        self::assertNull((new GroupContextResolver())->forGroup(self::PRIVATE_GROUP), 'not only Halls');
     }
 
     // ── fixture ─────────────────────────────────────────────────────────

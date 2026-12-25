@@ -33,11 +33,9 @@
  * resolves the privacy, membership status, and opt-in flag and delegates
  * here.
  *
- * The posting-capable set mirrors
- * {@see \BCC\Trust\Core\Services\CommentService::WRITE_ALLOWED_STATUSES}
- * byte-for-byte (that const is private to the comment domain; posting a
- * status is a distinct action, so the parity is documented rather than
- * shared to avoid coupling comment-write policy to post-write policy).
+ * The posting-capable set also decides who may comment: CommentService asks
+ * {@see \BCC\Trust\Core\Services\GroupsService::viewerCanAuthorInGroup()},
+ * which reads it from here.
  *
  * @package BCC\Trust\Core\Support
  */
@@ -56,8 +54,8 @@ final class PublicAllPolicy
 {
     /**
      * PeepSo membership statuses that may author a post at all
-     * (`member_readonly` reads but cannot contribute). Mirrors
-     * CommentService::WRITE_ALLOWED_STATUSES.
+     * (`member_readonly` reads but cannot contribute). The one list for
+     * posting and commenting.
      *
      * @var list<string>
      */

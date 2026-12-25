@@ -355,6 +355,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_trust_rank_pending';
     }
 
+    /** Handles of deleted accounts, as fingerprints (GoneHandleRepository). */
+    public static function goneHandles(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_gone_handles';
+    }
+
     public static function communityOwnershipLog(): string
     {
         global $wpdb;

@@ -179,7 +179,10 @@ final class HandleService
         ]);
 
         if ($users === []) {
-            return true;
+            // Nobody has it now. The handle of a deleted account stays taken,
+            // for everyone, and so does any handle while that list can't be
+            // read. The caller says the same as for any taken handle.
+            return !GoneHandles::isTaken($handle);
         }
 
         $foundId = (int) $users[0];

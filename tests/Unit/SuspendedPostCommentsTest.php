@@ -27,6 +27,7 @@ final class SuspendedPostCommentsTest extends TestCase
     private const READER = 10;
     private const ADMIN  = 11;
     private const POSTER = 20;
+    private const OWNER  = 22; // whose stream the post is on: not its author
 
     private const ACT        = 500;
     private const POST       = 5000;
@@ -46,7 +47,7 @@ final class SuspendedPostCommentsTest extends TestCase
             CommentDeleteFakes::$activities[$act] = (object) [
                 'act_id'          => $act,
                 'act_external_id' => $post,
-                'act_owner_id'    => self::POSTER,
+                'act_owner_id'    => self::OWNER,
                 'act_user_id'     => self::POSTER,
                 'act_module_id'   => 1,
                 'act_status'      => 'publish',

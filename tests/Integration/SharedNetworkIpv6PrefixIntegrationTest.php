@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AuditLogRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -77,5 +78,34 @@ final class SharedNetworkIpv6PrefixIntegrationTest extends TestCase
         $this->seen(4, '::ffff:198.51.100.20');                // 16-byte form: different
 
         self::assertSame(2, $this->usersOnNetwork('198.51.100.20'));
+    }
+
+    /** @return array<string, array{string, string}> the address asked about, and another one on its network */
+    public static function networks(): array
+    {
+        return [
+            'IPv4' => ['198.51.100.30', '198.51.100.30'],
+            'IPv6' => ['2001:db8:aa:3::1', '2001:db8:aa:3:1234:5678:9abc:def0'],
+        ];
+    }
+
+    /** Activity without a signed-in member is stored as account 0. It is nobody's account. */
+    #[DataProvider('networks')]
+    public function testSignedOutActivityIsNotCountedAsAnAccount(string $ip, string $sameNetwork): void
+    {
+        $this->seen(0, $ip);
+        $this->seen(0, $sameNetwork);
+        self::assertSame(0, $this->usersOnNetwork($ip), 'nobody was signed in');
+
+        $this->seen(1, $sameNetwork);
+        $this->seen(2, $ip);
+        $this->seen(2, $sameNetwork);                          // same user again: counted once
+        $this->seen(self::SELF, $ip);                          // the asking user is excluded
+        $this->seen(3, $ip, 30);                               // outside the window
+        $this->seen(0, $ip, 30);
+
+        self::assertSame(2, $this->usersOnNetwork($ip));
+        self::assertSame(3, $this->usersOnNetwork($ip, 60), 'the older member is inside a longer window');
+        self::assertSame(2, (new AuditLogRepository())->countDistinctUsersForIpOrFail((string) inet_pton($ip), self::SELF, 7), 'the check after a vote counts the same');
     }
 }

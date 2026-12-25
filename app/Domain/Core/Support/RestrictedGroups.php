@@ -61,8 +61,9 @@ final class RestrictedGroups
      * The groups the viewer may not see, or NULL when the non-open set may
      * be incomplete or the viewer's memberships could not be read. Every
      * non-open group, minus the published ones they are a member of; an
-     * anonymous viewer (id <= 0) is restricted from all of them. An
-     * unpublished (archived) Hall stays restricted for its members too.
+     * anonymous viewer (id <= 0) is restricted from all of them. A
+     * community that is not published (an archived Hall is one) stays
+     * restricted for its members too.
      *
      * For a caller that replaces a visibility gate with this list — the
      * profile Blog tab does exactly that — an incomplete list is not a
@@ -101,10 +102,11 @@ final class RestrictedGroups
             return $nonOpen;
         }
 
-        // Membership lifts a non-open group's restriction, but not an
-        // archived Hall's (topic Halls 3b, F-597): bcc-core's list holds
-        // every unpublished Hall, and its posts are hidden from everyone,
-        // its own members too. Asked only about the denied groups this
+        // Membership lifts a non-open group's restriction, but not that of a
+        // community that is not published (owner decision, 2026-12-22;
+        // archived Halls came first, topic Halls 3b): bcc-core's list holds
+        // every one of them, and their posts are hidden from everyone, their
+        // own members too. Asked only about the denied groups this
         // viewer belongs to; a read that cannot be verified fails closed.
         $lifted = array_values(array_intersect($nonOpen, $myGroups));
         if ($lifted !== []) {

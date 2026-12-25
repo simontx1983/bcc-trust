@@ -248,12 +248,12 @@ class ScoreRepository {
     }
 
     /**
-     * Atomically bump the cache generation for a page score.
+     * Bump the cache generation for a page score.
      *
-     * With persistent object cache: CacheGeneration::bump() (atomic incr,
-     * re-seeded from the clock when the key was evicted).
+     * With persistent object cache: CacheGeneration::bump() (a new number
+     * from the clock).
      * Without: INSERT ... ON DUPLICATE KEY UPDATE gen = gen + 1 in wp_options.
-     * Both paths are atomic under concurrency.
+     * Neither loses a change when two requests bump at the same moment.
      */
     private function bumpCacheGeneration(int $pageId): void
     {

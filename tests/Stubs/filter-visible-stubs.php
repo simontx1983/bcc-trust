@@ -22,6 +22,13 @@
  *   visible[<uid>] => true     ids PeepSo's privacy SQL would return
  *   admin          => bool     what PeepSo::is_admin() answers
  *   constructed    => list<array{args: array, user_id: ?int, search: string}>
+ *   kept           => array<string, list<int>>  results WordPress keeps
+ *
+ * ⚠ The double keeps results as WordPress's WP_User_Query does (7.0.2,
+ * `user-queries`): an identical search is answered from the kept result
+ * unless its args say `cache_results => false`. Changing `visible` models a
+ * write to PeepSo's own tables (profile level, block), which does not clear
+ * it; only bcc_fv_a_user_changed() does.
  */
 
 declare(strict_types=1);
@@ -38,6 +45,12 @@ namespace {
             'admin'       => (bool) ($f['admin'] ?? false),
             'constructed' => is_array($f['constructed'] ?? null) ? $f['constructed'] : [],
         ];
+    }
+
+    /** What a user, user meta or role change does: every kept search result is dropped. */
+    function bcc_fv_a_user_changed(): void
+    {
+        $GLOBALS['__bcc_fv']['kept'] = [];
     }
 
     if (!class_exists('PeepSo', false)) {
@@ -75,6 +88,16 @@ namespace {
                     'search'  => $search,
                 ];
 
+                $keeps = (bool) ($args['cache_results'] ?? true);
+                $query = $args;
+                unset($query['cache_results'], $query['count_total']);
+                $key = md5(serialize([$query, $user_id, $search]));
+                if ($keeps && isset($GLOBALS['__bcc_fv']['kept'][$key])) {
+                    $this->results = $GLOBALS['__bcc_fv']['kept'][$key];
+                    $this->total   = count($this->results);
+                    return;
+                }
+
                 // Model the real thing: it returns only the ids its
                 // privacy SQL admits, constrained to `include`.
                 $visible = bcc_fv_fixture()['visible'];
@@ -91,6 +114,9 @@ namespace {
                 }
                 $this->results = $out;
                 $this->total   = count($out);
+                if ($keeps) {
+                    $GLOBALS['__bcc_fv']['kept'][$key] = $out;
+                }
             }
         }
     }

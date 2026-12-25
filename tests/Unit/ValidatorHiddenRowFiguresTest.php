@@ -29,14 +29,14 @@ namespace BCC\Trust\Onchain\Tests\Unit {
     use PHPUnit\Framework\TestCase;
 
     /**
-     * F-635: a row the status projection hides shows no rank or stake.
+     * F-635: a row the status projection hides shows no rank, stake or commission.
      *
      * The index writes rank and stake only on the rows a run returns. A
      * validator that left the set keeps the figures of its last run, and a
      * listed validator may hold that rank now. F-584 already reads such a row
      * (and every row on a stale chain) as `unknown`. The member-facing readers
-     * now serve its rank, stake and delegator figures as null from the same
-     * decision, and the Hall chain preview leaves the row out.
+     * now serve its rank, stake, commission and delegator figures as null from
+     * the same decision, and the Hall chain preview leaves the row out.
      *
      * Driven through the real ValidatorStatusProjection, ValidatorIndexCleanRuns
      * and OnchainCircuitBreaker over breaker-real-stubs' option store.
@@ -159,7 +159,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame(['active', 3, '1000.00000000', '10.00000000', 12], [$s['status'], $s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
         }
 
-        public function testAnUnlistedRowShowsNoRankStakeOrDelegators(): void
+        public function testAnUnlistedRowShowsNoRankStakeCommissionOrDelegators(): void
         {
             self::current();
             self::threeCleanRuns();
@@ -169,8 +169,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertIsArray($s);
             self::assertSame('unknown', $s['status']);
             self::assertSame([null, null, null, null], [$s['voting_power_rank'], $s['total_stake'], $s['self_stake'], $s['delegator_count']]);
-            // Uptime, commission and jailed count are not part of F-635 and keep showing.
-            self::assertSame([null, 0.05, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
+            // Past jailings are history, not a current figure: the one count that stays.
+            self::assertSame([null, null, 0], [$s['uptime_30d'], $s['commission_rate'], $s['jailed_count']]);
         }
 
         /** A Cosmos signing figure reaches the card with the blocks it covers, and not from a hidden row. */
@@ -259,7 +259,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
 
         // ── validator_stats ─────────────────────────────────────────────
 
-        public function testValidatorStatsShowNoStakeOrDelegatorsForAHiddenRow(): void
+        public function testValidatorStatsShowNoStakeCommissionOrDelegatorsForAHiddenRow(): void
         {
             self::current();
             self::threeCleanRuns();
@@ -270,17 +270,24 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertIsArray($listed);
             self::assertIsArray($unlisted);
             self::assertSame(['active', 1000.0, 12, 5.0], [$listed['status'], $listed['total_stake'], $listed['delegator_count'], $listed['commission']]);
-            self::assertSame(['unknown', null, null, 5.0], [$unlisted['status'], $unlisted['total_stake'], $unlisted['delegator_count'], $unlisted['commission']]);
+            self::assertSame(['unknown', null, null, null], [$unlisted['status'], $unlisted['total_stake'], $unlisted['delegator_count'], $unlisted['commission']]);
+
+            // Not hidden: a status a fetch saw, on a row no run returns.
+            foreach (['inactive', 'jailed', 'unknown'] as $status) {
+                $kept = self::stats(null, $status);
+                self::assertIsArray($kept);
+                self::assertSame([$status, 5.0], [$kept['status'], $kept['commission']]);
+            }
         }
 
-        public function testValidatorStatsOnAStaleChainShowNoStakeOrDelegators(): void
+        public function testValidatorStatsOnAStaleChainShowNoStakeCommissionOrDelegators(): void
         {
             self::stale();
 
             $s = self::stats(self::R0);
 
             self::assertIsArray($s);
-            self::assertSame(['unknown', null, null], [$s['status'], $s['total_stake'], $s['delegator_count']]);
+            self::assertSame(['unknown', null, null, null], [$s['status'], $s['total_stake'], $s['delegator_count'], $s['commission']]);
         }
 
         // ── The Hall chain preview ──────────────────────────────────────

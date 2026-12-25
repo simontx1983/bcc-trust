@@ -242,6 +242,22 @@ final class RepostPublicOnlyGateTest extends TestCase
         );
     }
 
+    /** Shared with everyone while the group was closed: repostable, but not while the group is not published. */
+    public function testAPostOfAGroupThatIsNotPublishedIsNotPublic(): void
+    {
+        PublicOnlyFakes::$postMeta[self::POST] = [
+            'peepso_group_id'                 => [self::GROUP],
+            '_bcc_post_visibility'            => 'public_all',
+            '_bcc_post_group_privacy_at_post' => '1',
+        ];
+        PublicOnlyFakes::$nonOpenGroups = [self::GROUP];
+
+        self::assertTrue(FeedItemReportVisibility::isPublicToEveryMember(self::row(10)), 'published');
+
+        PublicOnlyFakes::$unpublishedGroups = [self::GROUP];
+        self::assertFalse(FeedItemReportVisibility::isPublicToEveryMember(self::row(10)), 'not published');
+    }
+
     /**
      * ⚠ FAIL-CLOSED on an unprovable non-open list: null means the gate
      * cannot tell which groups are non-open, and an unreadable deny-list

@@ -67,6 +67,23 @@ final class FeedCommentCountGatingTest extends TestCase
         ];
     }
 
+    // ── Blocks: the count is what this reader's thread shows ──────────
+
+    /**
+     * Signed out, a site admin: every comment. Signed out is also how the
+     * shared hot page is hydrated, so no reader's count can enter it.
+     */
+    public function testTheCountAppliesTheReadersOwnBlocks(): void
+    {
+        $GLOBALS['__bcc_gate_fixture']['admins'] = [8];
+
+        foreach ([9, 8, 0] as $viewer) {
+            self::hydrate([['external_id' => 77, 'post_kind' => 'status'], ['external_id' => 78, 'post_kind' => 'status']], $viewer);
+        }
+
+        self::assertSame([9, 0, 0], $GLOBALS['__bcc_gate_fixture']['hides_for'], 'one read per page, for its reader');
+    }
+
     // ── Announcements: no count at all, never a wrong one ─────────────
 
     /**

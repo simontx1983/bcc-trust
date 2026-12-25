@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\MyProfilePrefsEndpoint;
 use BCC\Trust\Core\Services\MentorListingService;
@@ -169,6 +170,53 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
 
         self::assertSame('friends', $data['default_post_audience']);
         self::assertNotSame('members', $data['default_post_audience'], 'the loosening was members');
+    }
+
+    /**
+     * The form shows the level the member's next post on their profile gets.
+     *
+     * @return iterable<string, array{0: string|null, 1: int, 2: string}>
+     */
+    public static function levelsTheNextPostGets(): iterable
+    {
+        yield 'never chosen, public profile'   => [null, 10, 'public'];
+        yield 'never chosen, members profile'  => [null, 20, 'members'];
+        yield 'never chosen, friends profile'  => [null, 30, 'friends'];
+        yield 'never chosen, private profile'  => [null, 40, 'private'];
+        yield 'an empty row, private profile'  => ['', 40, 'private'];
+        yield 'chosen public, private profile' => ['10', 40, 'public'];
+        yield 'chosen private, public profile' => ['40', 10, 'private'];
+        yield 'between two levels'             => ['25', 10, 'friends'];
+        yield 'no level at all'                => ['10.5', 10, 'private'];
+    }
+
+    #[DataProvider('levelsTheNextPostGets')]
+    public function testTheDefaultAudienceIsTheLevelTheNextPostGets(?string $stored, int $profile, string $shown): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';
+
+        $GLOBALS['__bcc_prefs_profile_acc'] = $profile;
+        if ($stored !== null) {
+            $GLOBALS['__bcc_prefs_meta'][self::USER_ID]['peepso_last_used_post_privacy'] = $stored;
+        }
+
+        $data = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request())->get_data()['data'];
+
+        self::assertSame($shown, $data['default_post_audience']);
+        self::assertSame([], $GLOBALS['__bcc_prefs_writes'], 'reading the form stores nothing');
+    }
+
+    /** A setting that could not be read never shows wider than it is. */
+    public function testAnUnreadableDefaultAudienceShowsAsOnlyMe(): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';
+
+        UserMetaRepository::$unreadableKeys = ['peepso_last_used_post_privacy' => true];
+
+        $response = (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request());
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame('private', $response->get_data()['data']['default_post_audience']);
     }
 
     /** The other side of the trip: `friends` must write 30, not 20. */

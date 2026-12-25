@@ -65,12 +65,14 @@
  *                               the legacy opt-out until the F-257 fold is
  *                               done; see PrivacySettings::flag().
  *   - default_post_audience  → `peepso_last_used_post_privacy` user_meta, int
- *                               10/20/40 matching PeepSo::ACCESS_*. Read by
- *                               PeepSo's posting UI to default the audience
- *                               picker on new wall posts. Note that PeepSo
- *                               itself overwrites this on every post — this
- *                               setting lets the user manually nudge the
- *                               default forward.
+ *                               10/20/30/40 matching PeepSo::ACCESS_*. The
+ *                               level of the member's own text, photo and GIF
+ *                               posts on their profile. Only the member
+ *                               changes it: posting does not. READ through the
+ *                               reader those posts use, bcc-core's
+ *                               DefaultPostAudience, so the form shows the
+ *                               level the next post gets. Never chosen = the
+ *                               profile's level.
  *   - show_groups_on_profile → `bcc_show_groups_on_profile` user_meta,
  *                             "1"/"0". ⚠ ABSENT MEANS ON (F-270): the
  *                             default preserves today's behaviour, so an
@@ -145,6 +147,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Feed\PostVisibilityLevel;
+use BCC\Core\PeepSo\DefaultPostAudience;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -700,14 +704,10 @@ final class MyProfilePrefsEndpoint
             // wrote 20 back and loosened friends to members. 30 now has a
             // token, so the round trip preserves it.
             //
-            // ⚠ The 'members' fallback below is for a value with NO token
-            // at all — an unparseable or out-of-range meta value, which
-            // this column can hold since PeepSo does not validate it. It
-            // is no longer reachable for 30.
             'default_post_audience' => self::tokenForAcc(
-                self::readLastUsedPostPrivacy($userId),
+                self::nextPostLevel($userId),
                 self::POST_AUDIENCE_TOKENS,
-                'members' // PeepSo's safest default for posts
+                'private' // unreachable: every level has a token
             ),
             // ⚠ default TRUE, unlike every other flag here — see the
             // header note and ProfileAccess::showsGroupsOnProfile().
@@ -761,17 +761,21 @@ final class MyProfilePrefsEndpoint
     }
 
     /**
-     * Read peepso_last_used_post_privacy as int. Returns 0 when unset
-     * (no prior post) — readAll() then falls through to the "members"
-     * fallback in tokenForAcc().
+     * The level this member's next text, photo or GIF post on their own
+     * profile gets, from the reader the post writers use.
+     *
+     * ⚠ A setting that could not be read shows as "only me". Nothing is
+     * posted at that moment either: the writers refuse.
      */
-    private static function readLastUsedPostPrivacy(int $userId): int
+    private static function nextPostLevel(int $userId): int
     {
-        $raw = get_user_meta($userId, 'peepso_last_used_post_privacy', true);
-        if (!is_numeric($raw)) {
-            return 0;
+        $extra = DefaultPostAudience::extraFor($userId, 0);
+        if ($extra === null) {
+            return PostVisibilityLevel::ONLY_ME;
         }
-        return (int) $raw;
+
+        // No level of its own = never chosen, and PeepSo uses the profile's.
+        return PostVisibilityLevel::rung($extra['act_access'] ?? self::readProfileAccessibility($userId));
     }
 
     private static function readProfileAccessibility(int $userId): int
