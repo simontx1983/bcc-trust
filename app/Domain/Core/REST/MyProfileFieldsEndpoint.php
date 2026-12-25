@@ -208,7 +208,7 @@ final class MyProfileFieldsEndpoint
         $rawValue = $request->get_param('value');
         $sanitized = self::sanitizeValueForField($field, $rawValue);
 
-        if (!$field->save($sanitized, false)) {
+        if (!self::saveValue($field, $userId, $sanitized)) {
             return ApiResponse::error(
                 'bcc_invalid_request',
                 self::firstValidationMessage($field->validation_errors, 'Could not save field.'),
@@ -308,6 +308,49 @@ final class MyProfileFieldsEndpoint
         }
 
         return \PeepSoUser::get_instance($userId);
+    }
+
+    /**
+     * Save a value through PeepSo, with its backslashes.
+     *
+     * PeepSo hands the value on without the extra level WordPress takes off.
+     * Giving PeepSo the slashed text instead would not do: it compares the
+     * text it gets with the stored one ("unchanged" would become an error) and
+     * counts it against the field's length limit. So a text with a backslash
+     * is checked by PeepSo as typed and written here; everything else goes
+     * through PeepSo's own save().
+     *
+     * @param mixed $value
+     */
+    private static function saveValue(\PeepSoField $field, int $userId, $value): bool
+    {
+        if (!is_string($value) || !str_contains($value, '\\')) {
+            return (bool) $field->save($value, false);
+        }
+
+        if (!$field->save($value, true)) {
+            return false; // PeepSo's own checks, on the text as typed.
+        }
+
+        if (self::propInt($field, 'meta', 'is_core') === 1) {
+            // Kept by WordPress itself: PeepSo passes it to wp_update_user().
+            $saved = $field->set_user_field($field->key, wp_slash($value));
+            if (!$saved || is_wp_error($saved)) {
+                return false;
+            }
+        } else {
+            $metaKey = \PeepSoField::user_meta_key_add($field->key);
+            if (get_user_meta($userId, $metaKey, true) !== $value
+                && update_user_meta($userId, $metaKey, wp_slash($value)) === false
+            ) {
+                return false;
+            }
+        }
+
+        // What PeepSo's save() announces after a write.
+        do_action('peepso_action_profile_field_save', $field);
+
+        return true;
     }
 
     /**

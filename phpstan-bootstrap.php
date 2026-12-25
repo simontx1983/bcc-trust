@@ -211,6 +211,11 @@ if (!class_exists('PeepSoField')) {
         public function save($value, bool $validate_only = false): bool { return true; }
         public function save_acc(int $acc): bool { return true; }
         /**
+         * @param mixed $value
+         * @return bool|int|WP_Error
+         */
+        public function set_user_field(string $key, $value) { return true; }
+        /**
          * @param string|null $key1
          * @param string|null $key2
          * @return mixed

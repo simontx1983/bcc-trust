@@ -117,6 +117,10 @@ namespace {
                     if (\HallTestState::$createThrows) {
                         throw new \RuntimeException('PeepSo exploded');
                     }
+                    // Kept as WordPress stores it: one level of backslashes off.
+                    foreach (['name', 'description'] as $text) {
+                        $data[$text] = stripslashes((string) $data[$text]);
+                    }
                     \HallTestState::$created[] = $data;
                     if (\HallTestState::$createReturnsZero) {
                         $this->id = 0;
@@ -867,6 +871,13 @@ namespace BCC\Trust\Onchain\Services {
         function wp_cache_delete($key, string $group = ''): bool
         {
             return true;
+        }
+    }
+
+    if (!function_exists('BCC\\Trust\\Onchain\\Services\\wp_slash')) {
+        function wp_slash(string $value): string
+        {
+            return addslashes($value);
         }
     }
 
