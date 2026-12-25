@@ -22,6 +22,7 @@ if (!defined('ABSPATH')) {
 // The remaining dependencies serve chain settings, contract lookup and
 // explicit community confirmation through the existing domain services.
 use BCC\Trust\Onchain\Admin\Views\NftCapabilityEditorPanel;
+use BCC\Trust\Onchain\Admin\Views\NftCollectionListPanel;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Services\NftDiscoveryControlPlaneSnapshot;
 use BCC\Trust\Onchain\Support\NftChainCapability;
@@ -74,6 +75,8 @@ use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
  * Changing a capability never starts work. The separate contract lookup
  * submits one identifier to the canonical intake service; collection review
  * and an explicit confirmation then request and attempt community creation.
+ * {@see NftCollectionListIntake} does the same for a pasted list, still one
+ * contract per form post.
  *
  * A consequence worth stating plainly, because an operator will meet it
  * first: both capability columns are `DEFAULT 0` with no backfill, so on a
@@ -172,6 +175,7 @@ class NftDiscoveryPage
         add_action('admin_post_' . self::ACTION_CAP_STALE_REMOVE,    [self::class, 'handle_cap_stale_remove']);
         add_action('admin_post_' . self::ACTION_ADD_COLLECTION,      [self::class, 'handle_add_collection']);
         add_action('admin_post_' . self::ACTION_CREATE_COMMUNITY,    [self::class, 'handle_create_community']);
+        NftCollectionListIntake::register_actions();
 
         // ── S4: THE SIX COSMWASM ROUTES ARE GONE, NOT FROZEN ────────────
         //
@@ -704,6 +708,10 @@ class NftDiscoveryPage
             );
             self::render_collection_preview($family);
             self::render_add_collection($family, $snapshot['chains']);
+            NftCollectionListPanel::render(
+                $family,
+                isset($_GET['bcc_nftlist']) && is_string($_GET['bcc_nftlist']) ? sanitize_key($_GET['bcc_nftlist']) : ''
+            );
             ?>
 
             <details class="bcc-help" <?php echo $selected !== null ? 'open' : ''; ?>>
