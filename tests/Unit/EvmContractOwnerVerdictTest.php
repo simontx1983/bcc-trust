@@ -82,6 +82,20 @@ final class EvmContractOwnerVerdictTest extends TestCase
         self::assertSame(Q::OWNER_VERDICT_NOT_OWNER, Q::evmContractOwnerVerdict(self::chain(), self::WALLET, self::CONTRACT));
     }
 
+    /** The address behind the verdict, for a caller that compares several wallets with one read. */
+    public function testTheOwnerIsGivenOnceInLowercaseOrNotAtAll(): void
+    {
+        self::answer(['ok' => true, 'result' => strtoupper(self::word('0xabcdef0000000000000000000000000000000009')), 'kind' => 'none']);
+        self::assertSame('0xabcdef0000000000000000000000000000000009', Q::evmContractOwner(self::chain(), self::CONTRACT));
+        self::assertCount(1, self::$calls);
+
+        self::answer(['ok' => true, 'result' => '0x' . str_repeat('0', 64), 'kind' => 'none']);
+        self::assertNull(Q::evmContractOwner(self::chain(), self::CONTRACT), 'renounced');
+        self::answer(['ok' => false, 'result' => null, 'kind' => 'transport']);
+        self::assertNull(Q::evmContractOwner(self::chain(), self::CONTRACT));
+        self::assertNull(Q::evmContractOwner(self::chain('solana'), self::CONTRACT));
+    }
+
     public function testARenouncedZeroOwnerIsUnknownNeverNotOwner(): void
     {
         self::answer(['ok' => true, 'result' => '0x' . str_repeat('0', 64), 'kind' => 'none']);

@@ -596,6 +596,7 @@ return array(
     'BCC\\Trust\\Onchain\\Services\\DelegationEligibilityService' => $baseDir . '/app/Domain/Onchain/Services/DelegationEligibilityService.php',
     'BCC\\Trust\\Onchain\\Services\\DelegatorGroupView' => $baseDir . '/app/Domain/Onchain/Services/DelegatorGroupView.php',
     'BCC\\Trust\\Onchain\\Services\\EnrichmentScheduler' => $baseDir . '/app/Domain/Onchain/Services/EnrichmentScheduler.php',
+    'BCC\\Trust\\Onchain\\Services\\EvmOwnerSecondSource' => $baseDir . '/app/Domain/Onchain/Services/EvmOwnerSecondSource.php',
     'BCC\\Trust\\Onchain\\Services\\GateIdentityResolver' => $baseDir . '/app/Domain/Onchain/Services/GateIdentityResolver.php',
     'BCC\\Trust\\Onchain\\Services\\GatedGroupProvisioningService' => $baseDir . '/app/Domain/Onchain/Services/GatedGroupProvisioningService.php',
     'BCC\\Trust\\Onchain\\Services\\HallProvisioningService' => $baseDir . '/app/Domain/Onchain/Services/HallProvisioningService.php',
