@@ -45,7 +45,9 @@
  *   1. per-key transforms for the known-sensitive keys (drop / mask / truncate)
  *   2. VALUE-SHAPE scrubbing regardless of key name — anything that looks like
  *      an IP or an email address is masked, and a device print is shortened,
- *      wherever it appears, including inside a raw exception message
+ *      wherever it appears, including inside a raw exception message.
+ *      Values only: the NAME of a field is stored as the caller wrote it, so
+ *      never use an address or a print as one
  *   3. structural caps (depth, elements, scalar length, total encoded bytes)
  *      so no payload can bloat the table, truncating with an explicit marker
  *      rather than silently
@@ -398,9 +400,10 @@ final class AuditMeta {
         $value = self::maskIpv6($value);
 
         // IPv4 dotted quad, only when every octet is in range. An underscore
-        // next to it is a border ("limit_203.0.113.7"), a letter is not ("v1.2.3.4").
+        // in front is a border ("limit_203.0.113.7"), a letter is not ("v1.2.3.4").
+        // What follows doesn't matter, except one more digit.
         $value = (string) preg_replace_callback(
-            '/(?<![0-9A-Za-z])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![0-9A-Za-z])/',
+            '/(?<![0-9A-Za-z])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![0-9])/',
             static function (array $m): string {
                 foreach ([1, 2, 3, 4] as $i) {
                     if ((int) $m[$i] > 255) {
@@ -445,6 +448,11 @@ final class AuditMeta {
      * Within a run, an address starts at the run's start or after ':' or '.'.
      * The first start wins, then the longest address from there. What follows
      * doesn't matter: in "2001:db8::7ms" the address is masked too.
+     * Groups directly after it go with it, also when the last one is a port:
+     * behind a label such as "a:" they can be the end of the address.
+     *
+     * Inside a word only a full address with eight groups that starts with a
+     * digit counts, because "Web3::call" has the short form as well.
      *
      * An address without any digit stays: "Feed::add" is more likely a method
      * name, and every public address starts with a digit.
@@ -455,17 +463,21 @@ final class AuditMeta {
         $start  = 0;
 
         while ($start < $length) {
-            $mayStart = $start === 0
-                ? !$startsInWord
-                : ($run[$start - 1] === ':' || $run[$start - 1] === '.');
+            $mayStart = $start === 0 || $run[$start - 1] === ':' || $run[$start - 1] === '.';
+            $piece    = $mayStart ? self::longestPossibleIpv6($run, $start) : '';
 
-            $piece = $mayStart ? self::longestPossibleIpv6($run, $start) : '';
+            if ($start === 0 && $startsInWord && (strpos($piece, '::') !== false || !ctype_digit($run[0]))) {
+                $piece = '';
+            }
 
             for ($size = strlen($piece); $size > 1; $size--) {
                 $candidate = substr($piece, 0, $size);
                 if (strpbrk($candidate, '0123456789') !== false && @inet_pton($candidate) !== false) {
                     $out   .= self::maskIpString($candidate);
                     $start += $size;
+                    if (preg_match('/\G(?:[:.]++[0-9A-Fa-f]{1,4}+)++/', $run, $rest, 0, $start) === 1) {
+                        $start += strlen($rest[0]);
+                    }
                     continue 2;
                 }
             }
