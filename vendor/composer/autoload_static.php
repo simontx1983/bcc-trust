@@ -210,6 +210,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Exceptions\\OAuthLinkException' => __DIR__ . '/../..' . '/app/Domain/Core/Exceptions/OAuthLinkException.php',
         'BCC\\Trust\\Core\\Exceptions\\RepositoryException' => __DIR__ . '/../..' . '/app/Domain/Core/Exceptions/RepositoryException.php',
         'BCC\\Trust\\Core\\Exceptions\\VoteEligibilityException' => __DIR__ . '/../..' . '/app/Domain/Core/Exceptions/VoteEligibilityException.php',
+        'BCC\\Trust\\Core\\Integration\\PeepSoBanExpiry' => __DIR__ . '/../..' . '/app/Domain/Core/Integration/PeepSoBanExpiry.php',
         'BCC\\Trust\\Core\\Integration\\PeepSoBanListener' => __DIR__ . '/../..' . '/app/Domain/Core/Integration/PeepSoBanListener.php',
         'BCC\\Trust\\Core\\Integration\\PeepSoIntegration' => __DIR__ . '/../..' . '/app/Domain/Core/Integration/PeepSoIntegration.php',
         'BCC\\Trust\\Core\\Integration\\PeepSoMailSilence' => __DIR__ . '/../..' . '/app/Domain/Core/Integration/PeepSoMailSilence.php',
