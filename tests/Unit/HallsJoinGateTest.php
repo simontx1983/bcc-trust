@@ -26,10 +26,8 @@ use PHPUnit\Framework\TestCase;
  * Runs in its own subprocess; setUp() pulls in tests/Stubs/halls-gate-stubs.php
  * which defines the WordPress functions (get_post / get_post_meta) that the
  * REAL GroupContextResolver + PeepSoPrivacy call, backed by a per-test
- * fixture. The main process is untouched. Every case but the last two is
- * rejected at the gate BEFORE any PeepSo / $wpdb membership read; those two
- * (an open Hall) load tests/Stubs/halls-join-membership-stubs.php
- * themselves.
+ * fixture, and tests/Stubs/halls-join-membership-stubs.php for bcc-core's
+ * Hall look-up, membership reads and writer. The main process is untouched.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -39,7 +37,9 @@ final class HallsJoinGateTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/halls-gate-stubs.php';
+        require_once __DIR__ . '/../Stubs/halls-join-membership-stubs.php';
         $GLOBALS['__bcc_halls_gate_fixture'] = [];
+        $GLOBALS['__bcc_halls_join']         = ['status' => null, 'writes' => []];
     }
 
     /**
@@ -92,20 +92,44 @@ final class HallsJoinGateTest extends TestCase
         self::assertSame(['reason_code' => 'hall_not_open'], $result['data'] ?? null);
     }
 
-    public function testSecretHallIsRejectedAsForbidden(): void
+    /** A person who may not see the Hall gets the answer of a Hall that is not there. */
+    public function testSecretHallIsNotFoundForAnOutsider(): void
     {
+        $this->registerGroup(601, 'hall', 2);
+
+        self::assertSame($this->service()->joinHall(7, 999999), $this->service()->joinHall(7, 601));
+        self::assertSame([], $GLOBALS['__bcc_halls_join']['writes']);
+    }
+
+    /** Its members know it exists; the door is as closed as before. */
+    public function testSecretHallIsNotOpenForAMember(): void
+    {
+        $GLOBALS['__bcc_halls_join']['status'] = 'member';
         $this->registerGroup(601, 'hall', 2);
         $result = $this->service()->joinHall(7, 601);
         self::assertSame('bcc_forbidden', $result['error'] ?? null);
         self::assertSame(['reason_code' => 'hall_not_open'], $result['data'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_halls_join']['writes']);
+    }
+
+    /** Neither "no such Hall" nor a way in, and the same for every Hall. */
+    public function testALookupThatDidNotRunIsTryAgainForEveryHall(): void
+    {
+        $GLOBALS['__bcc_halls_join']['lookup_fails'] = true;
+        $this->registerGroup(601, 'hall', 2);
+        $this->registerGroup(603, 'hall', 0);
+
+        $secret = $this->service()->joinHall(7, 601);
+
+        self::assertSame('bcc_unavailable', $secret['error'] ?? null);
+        self::assertSame($secret, $this->service()->joinHall(7, 603));
+        self::assertSame($secret, $this->service()->joinHall(7, 999999));
+        self::assertSame([], $GLOBALS['__bcc_halls_join']['writes']);
     }
 
     public function testABannedViewerIsRefusedAsRemovedBeforeTheWriter(): void
     {
-        // Only this case passes the gate, so only it loads the membership
-        // doubles (see the stub file's header).
-        require_once __DIR__ . '/../Stubs/halls-join-membership-stubs.php';
-        $GLOBALS['__bcc_halls_join'] = ['status' => 'banned', 'writes' => []];
+        $GLOBALS['__bcc_halls_join']['status'] = 'banned';
         $this->registerGroup(602, 'hall', 0);
 
         $result = $this->service()->joinHall(7, 602);
@@ -122,8 +146,6 @@ final class HallsJoinGateTest extends TestCase
         // Control for the case above: the same fixture without the ban gets
         // to PeepSoGroupWriter::join (the double answers false, so the
         // service reports the writer as unavailable).
-        require_once __DIR__ . '/../Stubs/halls-join-membership-stubs.php';
-        $GLOBALS['__bcc_halls_join'] = ['status' => null, 'writes' => []];
         $this->registerGroup(603, 'hall', 0);
 
         $result = $this->service()->joinHall(7, 603);

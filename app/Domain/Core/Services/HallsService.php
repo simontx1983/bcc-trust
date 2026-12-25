@@ -162,13 +162,16 @@ final class HallsService
      * answer is null: a caller says so, and never shows a failure as "no
      * Halls" or a wrong total.
      *
+     * Secret Halls are left out unless `$includeSecret` is on, which only
+     * the administrators' list does.
+     *
      * @param PeepSoGroupRepository::HALL_KIND_*|null $hallKind
      * @return array{
      *   rows: list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>,
      *   pagination: array{page: int, page_size: int, total: int, total_pages: int}
      * }|null
      */
-    public function hallRows(int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): ?array
+    public function hallRows(int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null, bool $includeSecret = false): ?array
     {
         $page     = max(1, $page);
         $pageSize = max(1, min(self::MAX_PAGE_SIZE, $pageSize));
@@ -192,11 +195,11 @@ final class HallsService
         }
 
         $offset = ($page - 1) * $pageSize;
-        $rows   = PeepSoGroupRepository::listHallsOrUnknown($chainId, $offset, $pageSize, $query, $hallKind);
+        $rows   = PeepSoGroupRepository::listHallsOrUnknown($chainId, $offset, $pageSize, $query, $hallKind, $includeSecret);
         if ($rows === null) {
             return null;
         }
-        $total = PeepSoGroupRepository::countHallsOrUnknown($chainId, $query, $hallKind);
+        $total = PeepSoGroupRepository::countHallsOrUnknown($chainId, $query, $hallKind, $includeSecret);
         if ($total === null) {
             return null;
         }
@@ -270,6 +273,8 @@ final class HallsService
      * `validators` / `collections` previews the detail page renders above
      * the feed. A miss returns null so the endpoint can map to the
      * canonical 404 envelope; a look-up that did not run is not a miss.
+     * A secret Hall is a miss for everybody but its members and the people
+     * invited to it, as on GET /groups/{slug} (GroupsService::getGroup()).
      *
      * @return array{
      *   id: int,
@@ -291,7 +296,7 @@ final class HallsService
      */
     public function getHall(int $viewerId, string $slug): ?array
     {
-        $row = PeepSoGroupRepository::findHallBySlugOrUnknown($slug);
+        $row = PeepSoGroupRepository::findHallBySlugOrUnknown($slug, max(0, $viewerId));
         if ($row === false) {
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the Hall could not be looked up');
         }
@@ -730,7 +735,9 @@ final class HallsService
      * Pre-checks (in order):
      *   - viewer authed                   → bcc_unauthorized
      *   - groupId > 0                     → bcc_invalid_request
-     *   - group exists AND is a Hall      → bcc_not_found
+     *   - a Hall this viewer may see      → bcc_not_found (the same answer for
+     *                                       a missing Hall and a secret one),
+     *                                       bcc_unavailable if it can't be read
      *   - Hall is open                    → bcc_forbidden, reason_code `hall_not_open`
      *   - already a member                → idempotent success
      *   - not banned                      → bcc_forbidden, reason_code `opt_out_active`
@@ -767,7 +774,14 @@ final class HallsService
         // could be joined through this door. Halls are open by definition;
         // NFT and plain groups have their own gated endpoints
         // (/me/holder-groups, /me/groups) and MUST NOT be joinable here.
-        $context = $this->groupContext->forGroup($groupId);
+        $refusal = self::hallRefusal($viewerId, $groupId);
+        if ($refusal !== null) {
+            return $refusal;
+        }
+        $context = $this->groupContext->forManyGroups([$groupId])[$groupId] ?? null;
+        if (!$this->groupContext->couldRead([$groupId])) {
+            return self::membershipUnavailable();
+        }
         if ($context === null || $context->type !== GroupType::Hall) {
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
@@ -826,7 +840,10 @@ final class HallsService
     /**
      * Remove the viewer from $groupId via PeepSo's canonical write path.
      *
-     * The membership is read first, fail-closed, through the same decision
+     * The Hall is looked up as in joinHall(): a secret Hall is "not found"
+     * for an outsider, and its members can leave it.
+     *
+     * The membership is read next, fail-closed, through the same decision
      * the other leave routes use (GroupLeaveGuard::classify, F-667):
      *   - the read failed       → bcc_unavailable, nothing written;
      *   - the viewer is owner   → 403 `hall_owner`, and the writer is never
@@ -857,8 +874,9 @@ final class HallsService
         if ($groupId <= 0) {
             return ['error' => 'bcc_invalid_request', 'message' => 'Invalid group id.'];
         }
-        if (PeepSoGroupRepository::findHallById($groupId) === null) {
-            return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
+        $missing = self::hallRefusal($viewerId, $groupId);
+        if ($missing !== null) {
+            return $missing;
         }
 
         [$refusal, $status] = GroupLeaveGuard::classify($viewerId, $groupId);
@@ -900,6 +918,28 @@ final class HallsService
                 'joined_at'  => null,
             ],
         ];
+    }
+
+    /**
+     * Join and leave start here: null when $groupId is a Hall this viewer
+     * may see. A missing Hall and one the viewer may not see get the same
+     * answer, and so does a look-up that did not run, whichever Hall it was.
+     *
+     * @return array{error: string, message: string}|null
+     */
+    private static function hallRefusal(int $viewerId, int $groupId): ?array
+    {
+        return match (PeepSoGroupRepository::findHallByIdOrUnknown($groupId, $viewerId)) {
+            false   => self::membershipUnavailable(),
+            null    => ['error' => 'bcc_not_found', 'message' => 'Hall not found.'],
+            default => null,
+        };
+    }
+
+    /** @return array{error: string, message: string} */
+    private static function membershipUnavailable(): array
+    {
+        return ['error' => 'bcc_unavailable', 'message' => 'Group membership service is unavailable.'];
     }
 
     /**
