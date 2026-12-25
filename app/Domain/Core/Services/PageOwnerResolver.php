@@ -86,6 +86,26 @@ final class PageOwnerResolver implements PageOwnerResolverInterface
         return $owners === [$userId];
     }
 
+    /**
+     * Is this the member's own page, for what nobody may do for their own
+     * page? Every owner counts, and the author too. Null when not read.
+     */
+    public function isOwnPage(int $pageId, int $userId): ?bool
+    {
+        if ($pageId <= 0 || $userId <= 0) {
+            return false;
+        }
+        $post = MemberSelfPageService::isSelfPage($pageId) ? null : get_post($pageId);
+        if ($post !== null && (int) $post->post_author === $userId) {
+            return true;
+        }
+        try {
+            return in_array($userId, $this->ownersOrFail($pageId), true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+    }
+
     /** To show, never to decide: see the class note. 0 when nobody owns it. */
     public function getPageOwner(int $pageId): int
     {
