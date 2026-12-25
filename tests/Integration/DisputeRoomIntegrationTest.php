@@ -72,6 +72,7 @@ final class DisputeRoomIntegrationTest extends TestCase
     private const HIDDEN_ACT   = 961191;
 
     private bool $activitiesWereOurs = false;
+    private ?int $now = null;
 
     protected function setUp(): void
     {
@@ -474,14 +475,13 @@ final class DisputeRoomIntegrationTest extends TestCase
     #[DataProvider('ownPages')]
     public function testAPageWhoseOnlyDownvoteIsHiddenHasNothingToDispute(int $page): void
     {
-        $votes = new VoteRepository();
         $this->vote($page, ['vote_type' => 1]);
         $only = $this->vote($page);
-        self::assertTrue($votes->hasActiveDownvoteForPage($page));
+        self::assertNull(DisputeRepository::openingRefusal($page, self::VIEWER));
 
         $this->hideVote($only);
 
-        self::assertFalse($votes->hasActiveDownvoteForPage($page));
+        self::assertSame('no_contestable_downvote', DisputeRepository::openingRefusal($page, self::VIEWER)['reason_code'] ?? null);
         self::assertSame([], $this->disputable($page)->get_data()['data']);
     }
 
@@ -570,6 +570,96 @@ final class DisputeRoomIntegrationTest extends TestCase
 
         $this->assertNoDispute($vote, 503, 'db_transient');
         self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
+    }
+
+    // ── what stops a dispute, said before anything is written ────────────
+
+    /** The card's answer and the refusal of the click are the same limits. */
+    #[DataProvider('ownPages')]
+    public function testThreeDisputesInThirtyDaysAreTheLimit(int $page): void
+    {
+        $free = $this->vote($page);
+        foreach ([1, 12, 29] as $days) {
+            $this->filed($this->dispute($page, 1, status: 'rejected'), $days);
+        }
+        $this->filed($this->dispute($page, 1, status: 'rejected'), 31);
+        $this->filed($this->dispute(self::PAGE, 1), 2);
+
+        self::assertSame(
+            ['reason_code' => 'dispute_limit_reached', 'next_action_at' => $this->filedAt(29, '+30 days +1 second')],
+            DisputeRepository::openingRefusal($page, self::VIEWER)
+        );
+        self::assertSame('dispute_limit_reached', $this->submit($free)->get_data()['error']['code']);
+
+        // Four of them: two have to leave the window, not one.
+        $this->filed($this->dispute($page, 1, status: 'rejected'), 5);
+        self::assertSame($this->filedAt(12, '+30 days +1 second'), DisputeRepository::openingRefusal($page, self::VIEWER)['next_action_at'] ?? null);
+
+        // The oldest two are out of the window.
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET created_at = '2026-01-01 00:00:00' WHERE created_at < '" . $this->filedAt(11) . "'");
+        self::assertNull(DisputeRepository::openingRefusal($page, self::VIEWER));
+        self::assertSame(200, $this->submit($free)->get_status());
+    }
+
+    #[DataProvider('ownPages')]
+    public function testFiveOpenDisputesOfOneMemberAreTheLimit(int $page): void
+    {
+        $free  = $this->vote($page);
+        $mine  = [];
+        for ($i = 0; $i < 5; $i++) {
+            $mine[] = $this->dispute(self::PAGE, 1, filer: self::VIEWER, status: $i === 0 ? 'awaiting_staff' : 'reviewing');
+        }
+        $this->dispute($page, 1, status: 'rejected');
+
+        self::assertSame(['reason_code' => 'reporter_limit_reached', 'next_action_at' => null], DisputeRepository::openingRefusal($page, self::VIEWER));
+        self::assertSame('reporter_limit_reached', $this->submit($free)->get_data()['error']['code']);
+
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'rejected' WHERE id = {$mine[0]}");
+        self::assertNull(DisputeRepository::openingRefusal($page, self::VIEWER));
+        self::assertSame(200, $this->submit($free)->get_status());
+    }
+
+    #[DataProvider('ownPages')]
+    public function testWhenEveryDownvoteHasADisputeThatIsSaidFirst(int $page): void
+    {
+        self::assertSame('no_contestable_downvote', DisputeRepository::openingRefusal($page, self::VIEWER)['reason_code'] ?? null);
+
+        foreach (['reviewing', 'awaiting_staff', 'accepted'] as $status) {
+            $this->filed($this->dispute($page, 1, status: $status), 1);
+        }
+        self::assertSame(['reason_code' => 'already_disputed', 'next_action_at' => null], DisputeRepository::openingRefusal($page, self::VIEWER));
+        self::assertSame([true, true, true], array_column($this->disputable($page)->get_data()['data'], 'already_disputed'), 'as the list says');
+
+        // Rejected: this downvote can be disputed again.
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'rejected', created_at = '2026-01-01 00:00:00' WHERE status = 'reviewing'");
+        self::assertNull(DisputeRepository::openingRefusal($page, self::VIEWER));
+        self::assertSame([true, true, false], array_column($this->disputable($page)->get_data()['data'], 'already_disputed'));
+    }
+
+    public function testWhatStopsADisputeIsOneReadAndAFailureIsNotAnAnswer(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $this->vote(self::OWN);
+        DisputeRepository::openingRefusal(self::OWN, self::VIEWER); // table checks are remembered from here on
+        $wpdb->resetQueryCount();
+        DisputeRepository::openingRefusal(self::OWN, self::VIEWER);
+        self::assertSame(1, $wpdb->queryCount);
+
+        $wpdb->failQueriesMatching = '/AS open_by_member/';
+        $this->expectException(RepositoryReadFailure::class);
+        DisputeRepository::openingRefusal(self::OWN, self::VIEWER);
+    }
+
+    private function filed(int $disputeId, int $daysAgo): void
+    {
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET created_at = '" . $this->filedAt($daysAgo) . "' WHERE id = {$disputeId}");
+    }
+
+    private function filedAt(int $daysAgo, string $plus = '+0 days'): string
+    {
+        $this->now ??= time();
+
+        return gmdate('Y-m-d H:i:s', (int) strtotime($plus, $this->now - $daysAgo * 86400));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

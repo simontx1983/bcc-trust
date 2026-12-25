@@ -26,6 +26,15 @@ class DisputeRepository
     /** Cache group for all dispute-related keys. */
     private const CACHE_GROUP = DisputeRepositorySupport::CACHE_GROUP;
 
+    /**
+     * The disputes that count against BCC_DISPUTES_MAX_PER_PAGE: the page's
+     * last 30 days. UTC_TIMESTAMP(), because created_at is written in UTC.
+     */
+    private const RECENT_ON_PAGE_SQL = 'page_id = %d AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)';
+
+    /** The disputes that count against BCC_DISPUTES_REPORTER_MAX_ACTIVE. */
+    private const OPEN_BY_MEMBER_SQL = 'reporter_id = %d AND status IN (' . DisputeStatus::OPEN_SQL . ')';
+
     /** TTL for data that changes frequently (counts, active queues). */
     private const TTL_HOT = DisputeRepositorySupport::TTL_HOT;
 
@@ -612,33 +621,20 @@ class DisputeRepository
         global $wpdb;
         $disputeTable = self::disputes_table();
 
-        // Atomic dispute limit check: count recent disputes FOR UPDATE to
-        // prevent race where two concurrent requests both read count=2.
-        // UTC_TIMESTAMP() (not NOW()): created_at is written in UTC on
-        // insert (see below), so this 30-day window must compare on the
-        // same clock. NOW() is the MySQL session tz (time_zone=SYSTEM),
-        // which skews the window by the server's UTC offset.
-        $recentCount = self::lockedCount((string) $wpdb->prepare(
-            "SELECT COUNT(*) AS n FROM {$disputeTable}
-             WHERE page_id = %d
-               AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)
-             FOR UPDATE",
-            (int) $disputeData['page_id']
-        ));
-        if ($recentCount >= BCC_DISPUTES_MAX_PER_PAGE) {
-            return ['id' => null, 'db_error' => 'dispute_limit_reached'];
-        }
-
-        // Per-reporter global limit: max active disputes at any time.
-        // Prevents dispute-queue flooding by users with many pages.
-        $activeReporterCount = self::lockedCount((string) $wpdb->prepare(
-            "SELECT COUNT(*) AS n FROM {$disputeTable}
-             WHERE reporter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")
-             FOR UPDATE",
-            (int) $disputeData['reporter_id']
-        ));
-        if ($activeReporterCount >= BCC_DISPUTES_REPORTER_MAX_ACTIVE) {
-            return ['id' => null, 'db_error' => 'reporter_limit_reached'];
+        // Both counts FOR UPDATE, so two requests at the same moment can't
+        // both read one below the limit. The second limit is across pages.
+        $limit = self::limitReached(
+            self::lockedCount((string) $wpdb->prepare(
+                "SELECT COUNT(*) AS n FROM {$disputeTable} WHERE " . self::RECENT_ON_PAGE_SQL . ' FOR UPDATE',
+                (int) $disputeData['page_id']
+            )),
+            self::lockedCount((string) $wpdb->prepare(
+                "SELECT COUNT(*) AS n FROM {$disputeTable} WHERE " . self::OPEN_BY_MEMBER_SQL . ' FOR UPDATE',
+                (int) $disputeData['reporter_id']
+            ))
+        );
+        if ($limit !== null) {
+            return ['id' => null, 'db_error' => $limit];
         }
 
         // Atomic duplicate check: verify no active dispute exists for this
@@ -798,6 +794,75 @@ class DisputeRepository
         return in_array(DisputeStatus::ACCEPTED, array_column($rows, 'status'), true);
     }
 
+    /** The limit that stops a new dispute, as POST /disputes names it. */
+    private static function limitReached(int $recentOnPage, int $openByMember): ?string
+    {
+        return match (true) {
+            $recentOnPage >= BCC_DISPUTES_MAX_PER_PAGE         => 'dispute_limit_reached',
+            $openByMember >= BCC_DISPUTES_REPORTER_MAX_ACTIVE => 'reporter_limit_reached',
+            default                                           => null,
+        };
+    }
+
+    /**
+     * What would stop the page's owner from opening a dispute now, before
+     * they write anything; null when nothing does. createDispute() decides
+     * again, by the same limits. One read, for one card.
+     *
+     * `next_action_at` (UTC): for the limit of 30 days, from when the next
+     * dispute is possible.
+     *
+     * @return array{reason_code: string, next_action_at: string|null}|null
+     * @throws RepositoryReadFailure
+     */
+    public static function openingRefusal(int $pageId, int $ownerId): ?array
+    {
+        global $wpdb;
+
+        $disputes = self::disputes_table();
+        $downvote = 'SELECT 1 FROM ' . TableRegistry::votes() . ' v WHERE v.page_id = %d AND '
+            . \BCC\Trust\Core\Plugin::instance()->voteRepository()->countingDownvote('v');
+
+        /** @var object{downvotes: numeric-string, undisputed: numeric-string, recent: numeric-string, open_by_member: numeric-string, next_action_at: string|null}|null $row */
+        $row = self::runReadRow((string) $wpdb->prepare(
+            "SELECT EXISTS({$downvote}) AS downvotes,
+                    EXISTS({$downvote} AND NOT EXISTS (
+                        SELECT 1 FROM {$disputes} d WHERE d.vote_id = v.id AND " . self::disputedSql() . "
+                    )) AS undisputed,
+                    (SELECT COUNT(*) FROM {$disputes} WHERE " . self::RECENT_ON_PAGE_SQL . ") AS recent,
+                    (SELECT COUNT(*) FROM {$disputes} WHERE " . self::OPEN_BY_MEMBER_SQL . ") AS open_by_member,
+                    (SELECT created_at + INTERVAL 30 DAY + INTERVAL 1 SECOND FROM {$disputes}
+                      WHERE " . self::RECENT_ON_PAGE_SQL . '
+                      ORDER BY created_at DESC LIMIT 1 OFFSET %d) AS next_action_at',
+            $pageId,
+            $pageId,
+            $pageId,
+            $ownerId,
+            $pageId,
+            BCC_DISPUTES_MAX_PER_PAGE - 1
+        ), __FUNCTION__, true);
+        if ($row === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the one row did not come back');
+        }
+
+        $code = match (true) {
+            (int) $row->downvotes === 0  => 'no_contestable_downvote',
+            (int) $row->undisputed === 0 => 'already_disputed',
+            default                      => self::limitReached((int) $row->recent, (int) $row->open_by_member),
+        };
+
+        return $code === null ? null : [
+            'reason_code'    => $code,
+            'next_action_at' => $code === 'dispute_limit_reached' ? $row->next_action_at : null,
+        ];
+    }
+
+    /** SQL condition on a dispute `d`: its downvote can't be disputed again. */
+    private static function disputedSql(): string
+    {
+        return '(d.status IN (' . DisputeStatus::OPEN_SQL . ") OR (d.status = 'accepted' AND " . self::countsForSomeoneSql() . '))';
+    }
+
     /**
      * SQL condition on a dispute `d`: there was still a downvote to remove or
      * keep when the staff decision was carried out. Also true for a dispute
@@ -855,8 +920,7 @@ class DisputeRepository
             "SELECT DISTINCT d.vote_id
              FROM {$table} d
              WHERE d.vote_id IN ({$placeholders})
-               AND (d.status IN (" . DisputeStatus::OPEN_SQL . ")
-                    OR (d.status = 'accepted' AND " . self::countsForSomeoneSql() . "))",
+               AND " . self::disputedSql(),
             ...$uncached
         );
 

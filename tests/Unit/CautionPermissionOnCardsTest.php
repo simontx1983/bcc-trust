@@ -41,7 +41,7 @@ final class CautionPermissionOnCardsTest extends TestCase
         $cards = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(CardViewService::class, 'voteService'))->setValue($cards, $votes);
 
-        return (new \ReflectionMethod(CardViewService::class, 'withCautionPermission'))->invoke($cards, $card, self::VIEWER);
+        return (new \ReflectionMethod(CardViewService::class, 'withOneCardPermissions'))->invoke($cards, $card, self::VIEWER);
     }
 
     /** @return array<string, array{array<string, int>, int}> */
@@ -58,7 +58,7 @@ final class CautionPermissionOnCardsTest extends TestCase
     public function testTheAnswerIsAboutThePageTheReviewGoesTo(array $ids, int $page): void
     {
         $review = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
-        $card   = $this->onCard($ids + ['permissions' => ['can_review' => $review, 'can_review_caution' => null]]);
+        $card   = $this->onCard($ids + ['permissions' => ['can_open_dispute' => ['allowed' => false], 'can_review' => $review, 'can_review_caution' => null]]);
 
         self::assertSame([[self::VIEWER, $page]], $this->asked);
         self::assertSame('points_required', $card['permissions']['can_review_caution']['reason_code']);
@@ -68,7 +68,7 @@ final class CautionPermissionOnCardsTest extends TestCase
     public function testWhoMayNotReviewReadsThatReasonAndNoPoints(): void
     {
         $review = ['allowed' => false, 'unlock_hint' => 'Sign in to interact', 'reason_code' => 'signin_required'];
-        $card   = $this->onCard(['id' => 88, 'permissions' => ['can_review' => $review, 'can_review_caution' => null]]);
+        $card   = $this->onCard(['id' => 88, 'permissions' => ['can_open_dispute' => ['allowed' => false], 'can_review' => $review, 'can_review_caution' => null]]);
 
         self::assertSame([], $this->asked);
         self::assertSame($review + ['points' => null, 'minimum' => null], $card['permissions']['can_review_caution']);

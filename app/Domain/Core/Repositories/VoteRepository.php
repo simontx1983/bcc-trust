@@ -1491,7 +1491,7 @@ class VoteRepository {
      * A downvote that counts now: active, and not hidden by staff. AND it
      * into a WHERE clause; `$alias` is the votes table's alias there.
      */
-    private function countingDownvote(string $alias): string
+    public function countingDownvote(string $alias): string
     {
         return "{$alias}.status = 1 AND {$alias}.vote_type < 0 AND " . $this->hiddenReviewExclusion($alias);
     }
@@ -2862,29 +2862,6 @@ class VoteRepository {
             }
         }
         return array_values($out);
-    }
-
-    /**
-     * Whether disputableForPage() has anything for this page. Feeds the §4.4
-     * `can_open_dispute` gate on the owner's own card: the dispute entry
-     * point only makes sense when there is a downvote to dispute. Display
-     * only, so a read that did not run is "no". Bounded by the existing
-     * (page_id, status) index and LIMIT 1.
-     */
-    public function hasActiveDownvoteForPage(int $pageId): bool
-    {
-        if ($pageId <= 0) {
-            return false;
-        }
-
-        global $wpdb;
-
-        return self::runReadVar((string) $wpdb->prepare(
-            "SELECT v.id FROM {$this->table} v
-              WHERE v.page_id = %d AND " . $this->countingDownvote('v') . '
-              LIMIT 1',
-            $pageId
-        ), __FUNCTION__, false) !== null;
     }
 
     /**
