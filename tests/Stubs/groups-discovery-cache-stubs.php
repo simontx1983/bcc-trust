@@ -60,7 +60,7 @@ namespace BCC\Core\Repositories {
                 return $rows === false ? false : ($rows[$slug] ?? null);
             }
 
-            public static function findHallBySlugOrUnknown(string $slug): object|null|false
+            public static function findHallBySlugOrUnknown(string $slug, ?int $visibleTo = null): object|null|false
             {
                 return self::findGroupBySlugOrUnknown($slug);
             }

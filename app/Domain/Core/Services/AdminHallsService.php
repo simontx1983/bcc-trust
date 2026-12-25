@@ -73,7 +73,8 @@ final class AdminHallsService
      * GET /halls is (kind, chain, name, the page clamp) through
      * HallsService::hallRows(), so the page and its total agree. Only the
      * rows are shared: the public cards, chain content counts and
-     * membership fields are never built here. `archived`: every archived
+     * membership fields are never built here. Secret Halls are in it, which
+     * GET /halls leaves out. `archived`: every archived
      * Hall, by name, with the same three filters.
      *
      * @param 'chain'|'topic'|null $kind
@@ -87,7 +88,7 @@ final class AdminHallsService
         }
 
         $unreadable = self::unavailable("The Halls couldn't be read just now.");
-        $found      = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        $found      = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind, true);
         if ($found === null) {
             return $unreadable;
         }

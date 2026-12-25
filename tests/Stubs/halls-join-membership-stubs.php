@@ -1,16 +1,18 @@
 <?php
 /**
- * Membership doubles for the HallsJoinGateTest cases that get PAST the type
- * and privacy gate (an open Hall), so joinHall() reaches the membership
- * reads and the writer.
+ * Doubles of bcc-core's Hall look-up, membership reads and writer for
+ * HallsJoinGateTest.
  *
- * ⚠ Required from inside ONE test method (its own subprocess), after
- * tests/Stubs/halls-gate-stubs.php — never from setUp() or file level. The
- * suite's other cases are refused before any membership read, and
- * ValidatorGroupResolverTest shares halls-gate-stubs, so neither must see a
- * fake bcc-core repository.
+ * ⚠ Required from that test's setUp() only (its own subprocess), after
+ * tests/Stubs/halls-gate-stubs.php. ValidatorGroupResolverTest shares
+ * halls-gate-stubs and must not see a fake bcc-core repository.
+ *
+ * The look-up answers from the groups the test registered. That a secret Hall
+ * is found for its members only is bcc-core's rule; HallAnswersForOutsiders-
+ * IntegrationTest runs the real one.
  *
  * Fixture ($GLOBALS['__bcc_halls_join']):
+ *   lookup_fails bool    findHallByIdOrUnknown() did not run
  *   status  string|null  what getMembershipStatus() answers ('banned', …)
  *   writes  list<array{int,int}>  [userId, groupId] per writer call
  */
@@ -21,6 +23,18 @@ namespace BCC\Core\Repositories {
     if (!class_exists(PeepSoGroupRepository::class, false)) {
         final class PeepSoGroupRepository
         {
+            public static function findHallByIdOrUnknown(int $groupId, ?int $visibleTo = null): object|null|false
+            {
+                if (!empty($GLOBALS['__bcc_halls_join']['lookup_fails'])) {
+                    return false;
+                }
+                $meta   = $GLOBALS['__bcc_halls_gate_fixture'][$groupId]['meta'] ?? [];
+                $status = (string) ($GLOBALS['__bcc_halls_join']['status'] ?? '');
+                $hidden = ($meta['peepso_group_privacy'] ?? '0') === '2' && $visibleTo !== null && !str_starts_with($status, 'member');
+
+                return ($meta['_bcc_group_kind'] ?? '') === 'hall' && !$hidden ? (object) ['id' => (string) $groupId] : null;
+            }
+
             /**
              * @param list<int> $groupIds
              * @return array<int, object>
@@ -50,6 +64,15 @@ namespace BCC\Core\PeepSo {
                 $GLOBALS['__bcc_halls_join']['writes'][] = [$userId, $groupId];
                 return false;
             }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Services {
+    if (!function_exists(__NAMESPACE__ . '\\_prime_post_caches')) {
+        /** @param list<int> $ids */
+        function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void
+        {
         }
     }
 }
