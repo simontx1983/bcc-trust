@@ -92,7 +92,13 @@ class StewardshipSweepService
      */
     private const CURSOR_OPTION = 'bcc_rank_stewardship_cursor';
 
-    public function run(): void
+    /**
+     * One weekly run.
+     *
+     * @return bool False when no community could be judged (the activity could
+     *              not be read; logged where it happened).
+     */
+    public function run(): bool
     {
         $deadline = $this->now() + self::TIME_BUDGET_SECONDS;
 
@@ -111,7 +117,7 @@ class StewardshipSweepService
                 $this->writeCursor(0);
                 $this->onCursorAdvance($afterGroupId, 0, true);
             }
-            return;
+            return true;
         }
 
         $groupIds = [];
@@ -126,7 +132,7 @@ class StewardshipSweepService
             // run covers these communities again. BOTH causes log before
             // returning; see activityHeat(), which is where the second one
             // has to, because nothing underneath it does.
-            return;
+            return false;
         }
 
         $period     = $this->isoPeriod();
@@ -177,6 +183,8 @@ class StewardshipSweepService
         $newCursor  = $reachedEnd ? 0 : $maxGroupId;
         $this->writeCursor($newCursor);
         $this->onCursorAdvance($afterGroupId, $newCursor, $reachedEnd);
+
+        return true;
     }
 
     /**

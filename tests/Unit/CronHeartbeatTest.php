@@ -63,7 +63,7 @@ final class CronHeartbeatTest extends TestCase
             'confirmation'  => [RankScheduler::EVENT_CONFIRMATION_SWEEP, 0],
             'evaluate'      => [RankScheduler::EVENT_DAILY_EVALUATE, null],
             'poll close'    => [RankScheduler::EVENT_POLL_CLOSE_SWEEP, ['closed' => 0, 'inconclusive' => 0]],
-            'stewardship'   => [RankScheduler::EVENT_STEWARDSHIP_SWEEP, null],
+            'stewardship'   => [RankScheduler::EVENT_STEWARDSHIP_SWEEP, true],
         ];
     }
 
@@ -143,6 +143,61 @@ final class CronHeartbeatTest extends TestCase
         \HeartbeatWorld::$ending = null;
         do_action(RankScheduler::EVENT_DAILY_EVALUATE);
         self::assertStamped(RankScheduler::EVENT_DAILY_EVALUATE);
+    }
+
+    /** A job fires hooks of its own; an error in one of their listeners is this job's failure. */
+    #[DataProvider('rankJobs')]
+    public function testAnErrorInsideAnotherHookStillKeepsTheJobsOldStamp(string $hook, mixed $answer): void
+    {
+        self::stampBefore($hook);
+        self::stampBefore('bcc_trust_daily_cleanup');
+        add_action('bcc_trust_poll_closed', static function (): void {
+            throw new \RuntimeException('failed');
+        });
+        \HeartbeatWorld::$ending = static function (): void {
+            do_action('bcc_trust_poll_closed');
+        };
+
+        do_action($hook);
+        self::assertKept($hook);
+
+        // The next job in the same request, and this job's next good run.
+        do_action('bcc_trust_daily_cleanup');
+        self::assertStamped('bcc_trust_daily_cleanup');
+        \HeartbeatWorld::$ending = $answer;
+        do_action($hook);
+        self::assertStamped($hook);
+    }
+
+    public function testAnUnfinishedRunAfterAnErrorItGotOverKeepsTheOldStamp(): void
+    {
+        $hook = RankScheduler::EVENT_DAILY_TIER_SNAPSHOT;
+        self::stampBefore($hook);
+        add_action('bcc_trust_poll_closed', static function (): void {
+            throw new \RuntimeException('failed');
+        });
+        \HeartbeatWorld::$ending = static function (): bool {
+            try {
+                do_action('bcc_trust_poll_closed');
+            } catch (\RuntimeException) {
+            }
+            return false;
+        };
+
+        do_action($hook);
+
+        self::assertKept($hook);
+    }
+
+    public function testAStewardshipRunThatCouldNotJudgeAnyCommunityKeepsTheOldStamp(): void
+    {
+        self::stampBefore(RankScheduler::EVENT_STEWARDSHIP_SWEEP);
+        \HeartbeatWorld::$ending = false;
+
+        do_action(RankScheduler::EVENT_STEWARDSHIP_SWEEP);
+
+        self::assertKept(RankScheduler::EVENT_STEWARDSHIP_SWEEP);
+        self::assertSame([], \HeartbeatWorld::$logs, 'the sweep logs its own reason');
     }
 
     public function testAnotherJobInTheSameRequestIsStampedAsUsual(): void

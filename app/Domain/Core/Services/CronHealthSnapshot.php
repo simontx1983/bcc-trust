@@ -69,17 +69,22 @@ final class CronHealthSnapshot
     }
 
     /**
-     * The run of the hook that is firing now does not count as a success.
+     * This run of the hook $run does not count as a success.
      *
      * For a handler that returns normally although the work was not done: it
      * caught its own error, another run holds its lock, or the rest of the
      * work follows under another hook. NOT for "nothing to do" or "switched
      * off": those are healthy runs. Writes nothing and logs nothing; the
-     * caller logs its own failure. Outside a hook it does nothing.
+     * caller logs its own failure.
+     *
+     * @param string $run The hook that runs the handler, read with
+     *                    current_action() BEFORE the work: when a listener of
+     *                    another hook throws, WordPress leaves that hook on
+     *                    its stack, so in a catch it can name the wrong one.
      */
-    public static function withhold(): void
+    public static function withhold(string $run): void
     {
-        self::$withheld[(string) current_action()] = true;
+        self::$withheld[$run] = true;
     }
 
     /**

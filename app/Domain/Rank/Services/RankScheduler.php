@@ -89,12 +89,13 @@ final class RankScheduler
 
     public static function runConfirmationSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_confirmation_sweep_last_run', time(), false);
 
         try {
             \BCC\Trust\Core\Plugin::instance()->apprenticeReadinessService()->runConfirmationSweep();
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold();
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank confirmation sweep failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -104,6 +105,7 @@ final class RankScheduler
 
     public static function runDailyEvaluate(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_daily_evaluate_last_run', time(), false);
 
         try {
@@ -111,7 +113,7 @@ final class RankScheduler
             // A continuation runs under its own hook: it stamps the daily job.
             CronHealthSnapshot::record(self::EVENT_DAILY_EVALUATE);
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold();
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank daily evaluate failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -121,12 +123,13 @@ final class RankScheduler
 
     public static function runPollCloseSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_poll_close_sweep_last_run', time(), false);
 
         try {
             \BCC\Trust\Core\Plugin::instance()->pollService()->closeDuePolls();
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold();
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'poll_close_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank poll close sweep failed', [
                 'error' => $e->getMessage(),
@@ -137,12 +140,15 @@ final class RankScheduler
 
     public static function runStewardshipSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_stewardship_sweep_last_run', time(), false);
 
         try {
-            \BCC\Trust\Core\Plugin::instance()->stewardshipSweepService()->run();
+            if (!\BCC\Trust\Core\Plugin::instance()->stewardshipSweepService()->run()) {
+                CronHealthSnapshot::withhold($run); // logged there
+            }
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold();
+            CronHealthSnapshot::withhold($run);
             // Reuse the existing rank_scoring evidence-ingest metric — the
             // sweep's whole job is minting evidence, and reusing it avoids a
             // cross-repo bcc-core map + docs bump for a new event name.
@@ -156,6 +162,7 @@ final class RankScheduler
 
     public static function runDailyTierSnapshot(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_tier_snapshot_last_run', time(), false);
 
         try {
@@ -164,10 +171,10 @@ final class RankScheduler
                 // hook: it stamps the daily job.
                 CronHealthSnapshot::record(self::EVENT_DAILY_TIER_SNAPSHOT);
             } else {
-                CronHealthSnapshot::withhold();
+                CronHealthSnapshot::withhold($run);
             }
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold();
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'tier_snapshot_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank tier snapshot failed', [
                 'error' => $e->getMessage(),
