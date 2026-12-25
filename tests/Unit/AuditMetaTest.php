@@ -161,6 +161,127 @@ final class AuditMetaTest extends TestCase
         self::assertStringNotContainsString('198.51.100.9', $result['json']);
     }
 
+    /**
+     * Every written form of an address, under a key the policy doesn't know.
+     * The expected value is the whole result: the kept network part, and the
+     * text around the address unchanged.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function writtenFormsOfAnAddress(): array
+    {
+        return [
+            'IPv6, eight groups'              => ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::***'],
+            'IPv6, short form'                => ['2001:db8::dead:beef', '2001:db8:0:0::***'],
+            'IPv6, short form at the end'     => ['2001:db8:1:2::', '2001:db8:1:2::***'],
+            'IPv6, short form, one last part' => ['2001:db8:1:2::9', '2001:db8:1:2::***'],
+            'IPv6, capital letters'           => ['2001:DB8::DEAD:BEEF', '2001:db8:0:0::***'],
+            'IPv6, link-local'                => ['fe80::1', 'fe80:0:0:0::***'],
+            'IPv6, link-local with zone'      => ['fe80::1%eth0', 'fe80:0:0:0::***%eth0'],
+            'IPv6, loopback'                  => ['::1', '0:0:0:0::***'],
+            'IPv4 inside IPv6'                => ['::ffff:203.0.113.77', '0:0:0:0::***'],
+            'IPv4 inside IPv6, long form'     => ['0:0:0:0:0:ffff:203.0.113.77', '0:0:0:0::***'],
+            'IPv4 inside IPv6, hex'           => ['::ffff:cb00:714d', '0:0:0:0::***'],
+            'IPv4 inside IPv6, NAT64'         => ['64:ff9b::203.0.113.77', '64:ff9b:0:0::***'],
+            'IPv6 in brackets'                => ['[2001:db8::7]', '[2001:db8:0:0::***]'],
+            'IPv6 in brackets with port'      => ['[2001:db8::7]:443', '[2001:db8:0:0::***]:443'],
+            'IPv6 in a web address'           => ['https://[2001:db8::7]:8443/x', 'https://[2001:db8:0:0::***]:8443/x'],
+            'eight groups and a port'         => ['2001:db8:1:2:3:4:5:6:443', '2001:db8:1:2::***:443'],
+            'IPv6 with a prefix length'       => ['2001:db8::7/128', '2001:db8:0:0::***/128'],
+            'IPv6 at the end of a sentence'   => ['refused by 2001:db8::7.', 'refused by 2001:db8:0:0::***.'],
+            'IPv6 before a colon'             => ['from 2001:db8::7: refused', 'from 2001:db8:0:0::***: refused'],
+            'IPv6 after a label'              => ['ip:2001:db8::7', 'ip:2001:db8:0:0::***'],
+            'IPv6 after a label ending in d'  => ['id:2001:db8::7', 'id:2001:db8:0:0::***'],
+            'IPv6 joined with underscores'    => ['limit_2001:db8::7_60', 'limit_2001:db8:0:0::***_60'],
+            'two IPv6 addresses'              => ['2001:db8::7,2001:db8:9::8', '2001:db8:0:0::***,2001:db8:9:0::***'],
+            'IPv6 followed by letters'        => ['2001:db8::7ms', '2001:db8:0:0::***ms'],
+            'IPv6 after dots'                 => ['...2001:db8::7', '...2001:db8:0:0::***'],
+            'the longest written form'        => ['2001:0db8:1111:2222:3333:4444:255.255.255.255', '2001:db8:1111:2222::***'],
+            'IPv4 with a port'                => ['203.0.113.77:443', '203.0.113.***:443'],
+            'IPv4 in brackets with port'      => ['[203.0.113.77]:443', '[203.0.113.***]:443'],
+            'IPv4 joined with underscores'    => ['limit_203.0.113.77_60', 'limit_203.0.113.***_60'],
+            'both kinds in one text'          => ['203.0.113.77 and 2001:db8::7', '203.0.113.*** and 2001:db8:0:0::***'],
+        ];
+    }
+
+    #[DataProvider('writtenFormsOfAnAddress')]
+    public function testEveryWrittenFormOfAnAddressIsMasked(string $input, string $expected): void
+    {
+        self::assertSame($expected, AuditMeta::redact(['value' => $input])['value']);
+
+        // The same inside a list.
+        self::assertSame(['list' => [$expected]], AuditMeta::redact(['list' => [$input]]));
+    }
+
+    /**
+     * Text that only looks like an address, or like a device print.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function textThatStays(): array
+    {
+        return [
+            'a time'                   => ['12:30:45'],
+            'a date with time'         => ['2026-12-25T12:30:45+00:00'],
+            'a time in a sentence'     => ['next run at 12:30:45, then 13:00:00.'],
+            'a hardware address'       => ['00:1a:2b:3c:4d:5e'],
+            'a PHP method'             => ['AuditLogger::add'],
+            'a PHP method, hex name'   => ['Feed::add'],
+            'a short PHP class'        => ['DB::prepare'],
+            'a class name with digits' => ['Web3::call'],
+            'a selector'               => ['p::before'],
+            'a ratio'                  => ['3:2:1'],
+            'numbers with colons'      => ['155:1:0'],
+            'only colons'              => ['a :: b ::: c'],
+            'a version'                => ['v1.2.3.4'],
+            'a version with 256'       => ['8.3.30.256'],
+            'a Cosmos address'         => ['cosmosvaloper1c4k24jzduc365kywrsvf5ujz4ya6mwympnc4en'],
+            'an Ethereum address'      => ['0x06012c8cf97BEaD5deAe237070F9587f8E7A266d'],
+            'an Ethereum transaction'  => ['0x' . str_repeat('ab12', 16)],
+            'a Cosmos transaction'     => [str_repeat('AB12', 16)],
+            'a Solana address'         => ['8Db41NmU1i3gSPq6AZWK1tsndJPPTLRP22LDGAz8CHxD'],
+            'an asset id'              => ['eip155:1/erc721:0x06012c8cf97BEaD5deAe237070F9587f8E7A266d'],
+            'a shorter hash'           => ['ab12ab12ab12ab12'],
+            'a longer hash'            => [str_repeat('ab12', 32)],
+            'a run id'                 => ['pr5b-0123456789abcdef0123456789abcdef'],
+        ];
+    }
+
+    #[DataProvider('textThatStays')]
+    public function testTextThatOnlyLooksLikeAnAddressStays(string $text): void
+    {
+        self::assertSame($text, AuditMeta::redact(['value' => $text])['value']);
+    }
+
+    public function testADevicePrintIsShortenedUnderAnyKey(): void
+    {
+        $print = hash('sha256', 'a device');
+        $short = substr($print, 0, 20) . AuditMeta::TRUNCATION_MARKER;
+
+        self::assertSame(
+            ['type' => 'fingerprint', 'value' => $short, 'list' => [$short], 'text' => "print {$short} added", 'fp' => "fp_{$short}"],
+            AuditMeta::redact(['type' => 'fingerprint', 'value' => $print, 'list' => [$print], 'text' => "print {$print} added", 'fp' => "fp_{$print}"])
+        );
+        // The same length as under its own key.
+        self::assertSame($short, AuditMeta::redact(['fingerprint' => $print])['fingerprint']);
+    }
+
+    /**
+     * On some chains an account is written as 64 hex characters too. Under a
+     * key that names something on a chain it stays whole.
+     */
+    public function testAnIdentifierOnAChainStaysWholeUnderItsKey(): void
+    {
+        $account = str_repeat('ab12', 16);
+
+        foreach (['contract', 'contract_address', 'canonical_identifier', 'collection', 'mint', 'identifier', 'before', 'after', 'Contract'] as $key) {
+            self::assertSame($account, AuditMeta::redact([$key => $account])[$key], $key);
+        }
+
+        // Only the hash rule is off there; an address of a computer is not.
+        self::assertSame('2001:db8:0:0::***', AuditMeta::redact(['after' => '2001:db8::7'])['after']);
+    }
+
     public function testEmailLiteralIsMaskedAnywhere(): void
     {
         $result = AuditMeta::encode(['context' => 'reported by victim@example.org today']);
