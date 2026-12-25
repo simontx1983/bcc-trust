@@ -118,6 +118,10 @@ namespace BCC\Trust\Core\Services {
         }
     }
 
+    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
+        function do_action(string $hook, mixed ...$args): void {}
+    }
+
     if (!function_exists(__NAMESPACE__ . '\\wp_cache_set')) {
         function wp_cache_set(string $key, mixed $value, string $group = '', int $ttl = 0): bool
         {
