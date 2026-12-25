@@ -38,7 +38,7 @@ final class NftCollectionListPanel
      * Picture services we already use for the lookup itself, by exact host.
      *
      * `i.seadn.io` serves the copy that Alchemy's collection data points to.
-     * The maker of a collection can neither choose nor read that host.
+     * A collection's maker can pick a picture there, but can't see who loads it.
      */
     private const PICTURE_HOSTS = ['i.seadn.io'];
 

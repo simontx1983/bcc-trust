@@ -308,6 +308,7 @@ final class NftCollectionListIntake
                 }
                 $run->missed(
                     $line['chain'],
+                    $line['family'],
                     array_intersect($evidence, [
                         ContractValidationVerdict::EV_BREAKER_OPEN,
                         ContractValidationVerdict::EV_CREDENTIALS_MISSING,

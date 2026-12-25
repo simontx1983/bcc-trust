@@ -32,8 +32,14 @@ final class CollectionListRun
     /** About five minutes with the page open, and what a person can still compare honestly. */
     public const MAX_LINES = 50;
 
-    /** Unanswered lines in a row before the rest of that chain is left alone. */
-    public const STOP_AFTER = 2;
+    /**
+     * Unanswered lines in a row before the rest of that chain is left alone.
+     *
+     * One on Cosmos, where a line that gets no answer is three separate
+     * requests; two elsewhere, where it is one. The requests of an unanswered
+     * line times this number stay below OnchainCircuitBreaker::FAILURE_THRESHOLD.
+     */
+    public const STOP_AFTER = ['cosmos' => 1, 'evm' => 2, 'solana' => 2];
 
     public const TTL = 86400;
 
@@ -315,7 +321,7 @@ final class CollectionListRun
         foreach ($this->lines as $index => $line) {
             if ($line['state'] === self::ASKING) {
                 $this->update($index, ['state' => self::NO_ANSWER]);
-                $this->missed($line['chain']);
+                $this->missed($line['chain'], $line['family']);
             } elseif ($line['state'] === self::CREATING) {
                 $this->update($index, ['state' => self::CREATE_FAILED]);
             }
@@ -330,14 +336,17 @@ final class CollectionListRun
     }
 
     /**
-     * No answer. Two in a row, or a chain that can't be asked at all, and the
-     * rest of that chain is left alone. Five failures would close the chain for
-     * every reader, members included; a list must not come near that.
+     * No answer. After {@see self::STOP_AFTER} in a row, or at once on a chain
+     * that can't be asked at all, the rest of that chain is left alone. The
+     * breaker closes a chain for every reader, members included; a list must
+     * stop before that. A family without a number stops at the first line.
      */
-    public function missed(int $chainId, bool $closed = false): void
+    public function missed(int $chainId, string $family, bool $closed = false): void
     {
-        $this->misses[$chainId] = $closed ? self::STOP_AFTER : ($this->misses[$chainId] ?? 0) + 1;
-        if ($this->misses[$chainId] >= self::STOP_AFTER) {
+        $limit = self::STOP_AFTER[$family] ?? 1;
+
+        $this->misses[$chainId] = $closed ? $limit : ($this->misses[$chainId] ?? 0) + 1;
+        if ($this->misses[$chainId] >= $limit) {
             $this->move($chainId, self::WAITING, self::NOT_CHECKED);
         }
     }

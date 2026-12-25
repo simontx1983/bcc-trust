@@ -29,6 +29,7 @@ final class NftCollectionListFlowTest extends TestCase
     private const POLYGON = 9;
 
     private const COSMOS_ADDRESS = 'cosmos1qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs79d55s';
+    private const OTHER_COSMOS_ADDRESS = 'cosmos1pyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysrhqpcg';
     private const OSMO_ADDRESS   = 'osmo1qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurstc4vrk';
 
     protected function setUp(): void
@@ -382,6 +383,17 @@ final class NftCollectionListFlowTest extends TestCase
         self::assertSame(['ready', 'no_answer', 'no_answer', 'waiting', 'ready'], $this->states());
         $this->finish();
         self::assertSame('ready', $this->states()[3]);
+    }
+
+    public function testOneUnansweredLineStopsACosmosChain(): void
+    {
+        self::known(self::evm(1), 41, 'One');
+        $this->paste(implode("\n", [
+            'Cosmos Hub ' . self::COSMOS_ADDRESS, 'Cosmos Hub ' . self::OTHER_COSMOS_ADDRESS, 'Ethereum ' . self::evm(1),
+        ]));
+        $this->finish();
+        self::assertSame(['no_answer', 'not_checked', 'ready'], $this->states());
+        self::assertCount(2, $this->calls('add'));
     }
 
     public function testAnAnswerInBetweenStartsTheCountAgain(): void
