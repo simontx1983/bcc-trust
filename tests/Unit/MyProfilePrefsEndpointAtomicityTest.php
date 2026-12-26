@@ -37,7 +37,10 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/profile-prefs-stubs.php';
+        // Permissions::suspensionState double.
+        require_once dirname(__DIR__) . '/Stubs/auth-session-stubs.php';
 
+        $GLOBALS['__bcc_susp']         = [self::USER_ID => false];
         $GLOBALS['__bcc_prefs_user']   = self::USER_ID;
         $GLOBALS['__bcc_prefs_writes']      = [];
         $GLOBALS['__bcc_prefs_meta']        = [];
@@ -345,6 +348,31 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
      * database. Phase 2 must stop there, answer 500, and say exactly which
      * fields persisted, never report the request as saved.
      */
+    /** @return iterable<string, array{?bool, int, string}> */
+    public static function mentorRefusals(): iterable
+    {
+        yield 'suspended'      => [true, 403, 'bcc_forbidden'];
+        yield 'not readable'   => [null, 503, 'bcc_unavailable'];
+    }
+
+    /** Who sees the member stays their choice while suspended; the mentor switch waits, and nothing beside it is saved. */
+    #[DataProvider('mentorRefusals')]
+    public function testTheMentorSwitchWaitsWhileSuspended(?bool $state, int $status, string $code): void
+    {
+        $GLOBALS['__bcc_susp'] = [self::USER_ID => $state];
+
+        foreach ([true, false] as $optIn) {
+            $response = (new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request(['hide_online' => true, 'mentor_opt_in' => $optIn]));
+            self::assertSame($status, $response->get_status());
+            self::assertSame($code, $response->get_data()['error']['code']);
+            self::assertSame([], $GLOBALS['__bcc_prefs_writes']);
+        }
+
+        $response = (new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request(['hide_online' => true]));
+        self::assertSame(200, $response->get_status());
+        self::assertCount(1, $GLOBALS['__bcc_prefs_writes']);
+    }
+
     public function testASecondWriteFailureStopsAndReportsWhatWasSaved(): void
     {
         require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';
