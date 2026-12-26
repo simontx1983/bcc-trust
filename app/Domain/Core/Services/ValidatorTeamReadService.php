@@ -83,6 +83,22 @@ final class ValidatorTeamReadService
         self::place($viewerId, $pageId);
     }
 
+    /**
+     * Leaving needs only the viewer's own active membership. It gives no
+     * power, so it does not ask who owns the page: also on a page nobody
+     * owns, where no team row holds a place, a member can go.
+     */
+    public static function authorizeLeaving(int $viewerId, int $pageId): void
+    {
+        if (ClaimRepository::activeTeamMembershipStrict($viewerId, $pageId) === null) {
+            self::place($viewerId, $pageId);
+            return;
+        }
+        if (!ValidatorLinkTargetCheck::eligible($viewerId)) {
+            throw new RelationshipRefusal('forbidden', 403);
+        }
+    }
+
     /** @return TeamView */
     public static function team(int $viewerId, int $pageId): array
     {

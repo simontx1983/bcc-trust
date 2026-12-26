@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\REST\ValidatorTeamEndpoint;
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Services\ValidatorTeamReadService;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
@@ -1062,6 +1064,69 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         }
     }
 
+    /** The same when staff end the link: another owner is still there. */
+    public function testAStaffEndKeepsTheTeamWhileSomebodyElseOwnsThePage(): void
+    {
+        foreach (['revoke_owner', 'cancel_link'] as $action) {
+            $this->seedOwner(self::OWNER, 'staff');
+            $this->seedSecondValidator(self::OTHER);
+            self::seedTeam();
+            $link   = $this->ownerClaimId(self::OWNER);
+            $stepUp = self::ownerStepUp($action, self::OWNER);
+
+            self::assertSame(['ok' => true], $action === 'cancel_link'
+                ? ValidatorRelationshipService::cancelLinkByStaff(self::STAFF, self::PAGE, $link, '', $stepUp, '424242')
+                : ValidatorRelationshipService::revokeOwnerByStaff(self::STAFF, self::PAGE, $link, 'owner_requested', '', $stepUp, '424242'), $action);
+
+            self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OTHER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+            self::assertSame(['active', 'invited', 'invited'], self::teamStatuses(), $action);
+            $this->tearDown();
+            $this->setUp();
+        }
+    }
+
+    /** Owners who disagree are still owners. Nobody joins meanwhile, and a member can go. */
+    public function testATeamStaysWhileTheOwnersWhoAreLeftDisagree(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        $this->seedSecondValidator(self::OTHER);
+        $this->seedSecondValidator(self::CAP_BASE + 1);
+        self::seedTeam();
+
+        self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+        self::assertSame('AMBIGUOUS', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE), 'the repair job has nothing to end');
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+
+        $target = self::CAP_BASE + 2;
+        self::assertSame(self::refusal('ownership_unresolved', 409), Team::addByStaff(self::STAFF, self::PAGE, $target, 'representative', self::password(self::STAFF, Team::ACTION_ADD, $target, 'representative'), ''));
+        self::assertNull(self::row($target));
+
+        ValidatorTeamReadService::authorizeLeaving(self::ADMIN, self::PAGE);
+        self::assertTrue(Team::leave(self::ADMIN, self::PAGE)['ok']);
+    }
+
+    /** No claim names an owner, but somebody's owner row on the page is verified: not a page nobody owns. */
+    public function testAVerifiedOwnerRowOnThePageKeepsTheTeam(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+        self::assertSame('UNCLAIMED', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+    }
+
     /** A new owner linked by staff starts with no team, as after a wallet proof; their own team row became the owner row. */
     public function testAStaffLinkClearsATeamStillOnThePage(): void
     {
@@ -1076,6 +1141,38 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame([self::ADMIN, 'owner_changed', self::REP], [$log[0]['subject'], $log[0]['payload']['reason'] ?? null, $log[0]['payload']['new_owner_user_id'] ?? null]);
         self::assertSame([self::REP, 'became_owner'], [$log[2]['subject'], $log[2]['payload']['reason'] ?? null]);
         self::assertSame([[self::PAGE, self::ADMIN]], array_map(static fn (array $h): array => [$h[2], $h[3]], self::teamHooks()));
+    }
+
+    /** A left-over team row holds no place, but its member can always go, through the route the website uses. */
+    public function testAMemberLeavesAPageNobodyOwnsThroughTheRoute(): void
+    {
+        global $wpdb;
+        require_once dirname(__DIR__) . '/Stubs/team-leave-route-stubs.php';
+        $GLOBALS['__bcc_viewer'] = self::REP;
+        $request                 = new \WP_REST_Request(['pageId' => (string) self::PAGE], ['show_publicly' => false]);
+        $endpoint                = new ValidatorTeamEndpoint();
+        $wpdb->insert($wpdb->posts, ['ID' => self::PAGE, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => 0, 'post_title' => 'Team Fixture', 'post_name' => 'team-fixture']);
+        try {
+            self::seedMember(self::REP, 'representative');
+            self::assertSame(403, $endpoint->visibility($request)->get_status(), 'control: the row holds no place');
+
+            $GLOBALS['__bcc_ineligible_targets'] = [self::REP];
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'a suspended member changes nothing');
+            self::assertSame('active', self::row(self::REP)['status'] ?? null);
+            $GLOBALS['__bcc_ineligible_targets'] = [];
+
+            $left = $endpoint->leave($request);
+            self::assertSame([200, ['left' => true]], [$left->get_status(), $left->get_data()['data']]);
+            self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+            self::assertSame('left', self::log()[0]['payload']['reason'] ?? null);
+
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'nobody of the team any more');
+            self::seedMember(self::OTHER, 'representative', 'invited');
+            $GLOBALS['__bcc_viewer'] = self::OTHER;
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'an invitation is declined, not left');
+        } finally {
+            $wpdb->delete($wpdb->posts, ['ID' => self::PAGE]);
+        }
     }
 
     /** Nobody owns the page: a team row left there gives no power, and nobody joins. Going is always possible. */
