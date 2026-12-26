@@ -12,8 +12,10 @@ use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Core\REST\PostsEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\PostsService;
+use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -23,7 +25,8 @@ require_once __DIR__ . '/PeepSoActivitiesTable.php';
 
 /**
  * Posts an operator writes for a validator page: who may write one, and where
- * it shows up afterwards.
+ * it shows up afterwards. Also who may change the page's picture, which the
+ * same operator decision answers.
  *
  * Every case calls the real endpoint and reads real tables. PeepSo is the only
  * thing doubled (see page-posts-stubs.php), so the marker, the page feed's JOIN
@@ -73,6 +76,7 @@ final class PagePostsIntegrationTest extends TestCase
         $GLOBALS['__bcc_throttle_calls']  = [];
         $GLOBALS['__bcc_marker_at_event'] = [];
         $GLOBALS['__bcc_current_user']    = self::OPERATOR;
+        $GLOBALS['__bcc_thumbnail_removed'] = [];
         Logger::reset();
 
         $this->buildFeedTables();
@@ -104,7 +108,7 @@ final class PagePostsIntegrationTest extends TestCase
     {
         global $wpdb;
 
-        foreach (['bcc_onchain_claims', 'bcc_onchain_validators', 'bcc_hidden_activities', 'bcc_trust_page_scores'] as $table) {
+        foreach (['bcc_onchain_claims', 'bcc_onchain_validators', 'bcc_onchain_collections', 'bcc_wallet_links', 'bcc_hidden_activities', 'bcc_trust_page_scores'] as $table) {
             $wpdb->query("DELETE FROM {$wpdb->prefix}{$table}");
         }
         // Shared with other suites (created IF NOT EXISTS), so only this
@@ -1456,6 +1460,322 @@ final class PagePostsIntegrationTest extends TestCase
         self::assertArrayNotHasKey('page_stream', $card);
     }
 
+    // ── the page picture ────────────────────────────────────────────────
+
+    /**
+     * Who may change a validator page's picture is the page's verified
+     * operator, and the card's `can_edit_image` gives the route's answer.
+     */
+    public function testOnlyTheOperatorMayChangeAValidatorPagesPicture(): void
+    {
+        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', true);
+        $this->assertPicture(self::OPERATOR_B, self::PAGE_A, 'page-a', false);
+        $this->assertPicture(self::STRANGER, self::PAGE_A, 'page-a', false);
+        self::assertSame([self::PAGE_A], $GLOBALS['__bcc_thumbnail_removed'], 'only the operator\'s request reached the picture');
+    }
+
+    public function testASignedOutViewerIsAskedToSignInForThePicture(): void
+    {
+        self::assertSame(401, $this->deletePicture(0, self::PAGE_A)->get_status());
+
+        $card = Plugin::instance()->cardViewService()->getCard('validator', 'page-a', 0);
+        self::assertIsArray($card);
+        self::assertFalse($card['permissions']['can_edit_image']['allowed']);
+        self::assertSame('signin_required', $card['permissions']['can_edit_image']['reason_code']);
+    }
+
+    /** A page tied to its validator through the operator's wallet row. */
+    public function testTheOperatorOfAWalletTiedPageMayChangeThePicture(): void
+    {
+        $this->walletTiedPage();
+
+        $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', true);
+        $this->assertPicture(self::STRANGER, 3105, 'wallet-tied', false);
+    }
+
+    /** Page 3105, tied through OPERATOR's wallet row only. @return int the validator */
+    private function walletTiedPage(): int
+    {
+        global $wpdb;
+        $this->insertPage(3105, 'Wallet Tied', 'wallet-tied');
+        $validatorId = $this->bindValidator(3105, 'cosmosvaloper1ddd', 'Wallet Tied Moniker');
+        $wpdb->delete($wpdb->postmeta, ['post_id' => 3105, 'meta_key' => '_bcc_onchain_validator_id']);
+        $wpdb->update(
+            $wpdb->prefix . 'bcc_onchain_validators',
+            ['wallet_link_id' => $this->insertWalletLink(self::OPERATOR, 3105)],
+            ['id' => $validatorId]
+        );
+        $this->insertOperatorClaim(self::OPERATOR, $validatorId);
+
+        return $validatorId;
+    }
+
+    /** A validator page of a removed network has no operator, however it is tied. */
+    public function testThePictureOfAPageWhoseChainRecordIsGoneIsClosed(): void
+    {
+        $tied = $this->walletTiedPage();
+        $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', true);
+
+        $this->removeChainRecordOf($tied);
+        $this->removeChainRecordOf($this->validatorA);
+
+        $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', false);
+        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', false);
+    }
+
+    /** The page mirror row follows a claim; it never stands in for one. */
+    public function testAPageMirrorRowAloneDoesNotOpenThePicture(): void
+    {
+        $this->insertMirrorRow(self::STRANGER, self::PAGE_A);
+
+        $this->assertPicture(self::STRANGER, self::PAGE_A, 'page-a', false);
+    }
+
+    public function testAContestedPagesPictureIsClosedToBothClaimants(): void
+    {
+        $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $this->insertOperatorClaim(self::STRANGER, $this->walletTiedPage());
+
+        foreach ([self::PAGE_A => 'page-a', 3105 => 'wallet-tied'] as $pageId => $slug) {
+            $this->assertPicture(self::OPERATOR, $pageId, $slug, false);
+            $this->assertPicture(self::STRANGER, $pageId, $slug, false);
+        }
+    }
+
+    public function testThePictureClosesWhenTheClaimEnds(): void
+    {
+        global $wpdb;
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', true);
+
+        $wpdb->delete($wpdb->prefix . 'bcc_onchain_claims', ['entity_type' => 'validator', 'entity_id' => $this->validatorA]);
+
+        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', false);
+    }
+
+    /** A list card decides from its bundle: same answer, for the viewer it was built for. */
+    public function testAListCardGivesTheSamePictureAnswer(): void
+    {
+        $cards = Plugin::instance()->cardViewService();
+        foreach ([[self::OPERATOR, true], [self::STRANGER, false]] as [$viewerId, $allowed]) {
+            $bundle = PageCardPrefetcher::primeFor([self::PAGE_A], $viewerId);
+            self::assertArrayHasKey(self::PAGE_A, $bundle['page_operators'], 'control: the bundle resolved the page');
+
+            $card = $cards->getPageCardForList('validator', self::PAGE_A, $viewerId, $bundle);
+
+            self::assertIsArray($card);
+            self::assertSame($allowed, $card['permissions']['can_edit_image']['allowed']);
+        }
+    }
+
+    // ── the page of a suspended operator ───────────────────────────────
+
+    /**
+     * While the operator is suspended the page stays claimed, names nobody,
+     * shows no verification badge and takes no messages: the single card, the
+     * list card and the send path give one answer. The operator and site admins keep the ordinary one, as on
+     * the profile, and it is back for everybody when the suspension ends.
+     */
+    public function testThePageOfASuspendedOperatorNamesNobodyUntilItEnds(): void
+    {
+        update_option('bcc_validator_messaging_enabled', 1);
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $others = [0, self::STRANGER, self::OPERATOR_B];
+        $before = [];
+        try {
+            // "Claimed" is read together with the claimer's account.
+            self::assertNotFalse($GLOBALS['wpdb']->insert($GLOBALS['wpdb']->users, ['ID' => self::OPERATOR, 'user_login' => 'user140', 'display_name' => 'User 140']));
+            foreach ($others as $viewerId) {
+                $before[$viewerId] = $this->operatorAnswers($viewerId);
+                self::assertSame('operator', $before[$viewerId]['messaging']['destination'], "control, viewer {$viewerId}");
+                self::assertSame($viewerId > 0, $before[$viewerId]['messaging']['operator'] !== null, "control, viewer {$viewerId}");
+                self::assertTrue($before[$viewerId]['is_claimed']);
+                self::assertSame('wallet', $before[$viewerId]['owner_verification']['kind'] ?? null, "control, viewer {$viewerId}");
+            }
+            $own = $this->operatorAnswers(self::OPERATOR);
+            self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'control: the send path is open');
+
+            $this->setSuspended(self::OPERATOR, 1);
+            foreach ($others as $viewerId) {
+                self::assertSame([
+                    'messaging'          => ['destination' => 'unavailable', 'operator' => null],
+                    'can_message'        => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
+                    'is_claimed'         => true,
+                    'owner_verification' => null,
+                ], $this->operatorAnswers($viewerId), "viewer {$viewerId}");
+            }
+            self::assertSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER));
+
+            self::assertSame($own, $this->operatorAnswers(self::OPERATOR), 'the operator');
+            $GLOBALS['__bcc_admins'] = [self::STRANGER];
+            self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'a site admin');
+            self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'a site admin sends');
+            $GLOBALS['__bcc_admins'] = [];
+
+            $this->setSuspended(self::OPERATOR, 0);
+            foreach ($others as $viewerId) {
+                self::assertSame($before[$viewerId], $this->operatorAnswers($viewerId), "after, viewer {$viewerId}");
+            }
+
+            $this->setSuspended(self::OPERATOR, 1);
+            $GLOBALS['wpdb']->failQueriesMatching = '/is_suspended = 1/';
+            self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'unreadable: as on the profile');
+        } finally {
+            $GLOBALS['wpdb']->failQueriesMatching = null;
+            $GLOBALS['__bcc_admins'] = [];
+            $GLOBALS['wpdb']->delete($GLOBALS['wpdb']->users, ['ID' => self::OPERATOR]);
+            $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    /**
+     * To everybody else the card of a suspended operator is, field for field,
+     * the card the same page has while two people claim it; with messaging on
+     * and off, on the page and in a list. When the suspension ends the badge
+     * and the branding are back.
+     */
+    #[DataProvider('messagingSwitch')]
+    public function testTheCardOfASuspendedOperatorIsTheCardOfAContestedPage(int $messaging): void
+    {
+        global $wpdb;
+        update_option('bcc_validator_messaging_enabled', $messaging);
+        update_option('bcc_announcements_enabled', 1);
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $profiles = TableRegistry::operatorProfiles();
+        try {
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => self::OPERATOR, 'user_login' => 'user140', 'display_name' => 'User 140']));
+            self::assertNotFalse($wpdb->insert($profiles, ['user_id' => self::OPERATOR, 'brand_name' => 'Brand of the operator', 'bio' => 'Bio']), (string) $wpdb->last_error);
+
+            $before = $this->cardsOfPageA();
+            foreach ($before as $which => $card) {
+                self::assertSame('wallet', $card['owner_verification']['kind'] ?? null, "control, {$which}");
+                self::assertSame('Brand of the operator', $card['operator_profile']['brand_name'] ?? null, "control, {$which}");
+            }
+
+            $this->setSuspended(self::OPERATOR, 1);
+            $suspended = $this->cardsOfPageA();
+            $this->setSuspended(self::OPERATOR, 0);
+            self::assertSame($before, $this->cardsOfPageA(), 'back when the suspension ends');
+
+            $this->insertOperatorClaim(143, $this->validatorA);
+            self::assertSame($this->cardsOfPageA(), $suspended);
+            foreach ($suspended as $which => $card) {
+                self::assertTrue($card['is_claimed'], $which);
+                self::assertNull($card['owner_verification'], $which);
+            }
+        } finally {
+            update_option('bcc_announcements_enabled', 0);
+            $wpdb->delete($profiles, ['user_id' => self::OPERATOR]);
+            $wpdb->delete($wpdb->users, ['ID' => self::OPERATOR]);
+            $wpdb->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    /** @return array<string, array{int}> */
+    public static function messagingSwitch(): array
+    {
+        return ['messaging on' => [1], 'messaging off' => [0]];
+    }
+
+    /** PAGE_A's whole card, single and in a list, for readers who are not its operator. @return array<string, array<string, mixed>> */
+    private function cardsOfPageA(): array
+    {
+        $cards = Plugin::instance()->cardViewService();
+        $out   = [];
+        foreach ([0, self::STRANGER, self::OPERATOR_B] as $viewerId) {
+            $GLOBALS['__bcc_current_user'] = $viewerId;
+            $single = $cards->getCard('validator', 'page-a', $viewerId);
+            $list   = $cards->getPageCardForList('validator', self::PAGE_A, $viewerId, PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], $viewerId));
+            self::assertIsArray($single);
+            self::assertIsArray($list);
+            $out["single, viewer {$viewerId}"] = $single;
+            $out["list, viewer {$viewerId}"]   = $list;
+        }
+
+        return $out;
+    }
+
+    /**
+     * One read for the whole list, however many operators, whatever messaging
+     * does; none for pages without an operator. (The branding batch has its
+     * own.)
+     */
+    public function testAListAsksOnceWhichOperatorsAreSuspended(): void
+    {
+        global $wpdb;
+        $wpdb->failQueriesMatching = '/is_suspended = 1/'; // counts them
+        $asked = static function () use ($wpdb): int {
+            $before = $wpdb->injectedFailures;
+            PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], self::STRANGER);
+
+            return $wpdb->injectedFailures - $before;
+        };
+
+        foreach ([0, 1] as $messaging) {
+            update_option('bcc_validator_messaging_enabled', $messaging);
+            self::assertSame(1 + 1, $asked(), "messaging {$messaging}");
+        }
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims`");
+        self::assertSame(0, $asked(), 'no operator');
+        $wpdb->failQueriesMatching = null;
+    }
+
+    /**
+     * What PAGE_A's card says about its operator, checked to be the same on
+     * the single card and on a list.
+     *
+     * @return array{messaging: mixed, can_message?: mixed, is_claimed: mixed, owner_verification: mixed}
+     */
+    private function operatorAnswers(int $viewerId): array
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+        $cards  = Plugin::instance()->cardViewService();
+        $single = $cards->getCard('validator', 'page-a', $viewerId);
+        $list   = $cards->getPageCardForList('validator', self::PAGE_A, $viewerId, PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], $viewerId));
+        self::assertIsArray($single);
+        self::assertIsArray($list);
+        $answers = static fn (array $card): array => [
+            'messaging'          => $card['messaging'],
+            'can_message'        => $card['permissions']['can_message'],
+            'is_claimed'         => $card['is_claimed'],
+            'owner_verification' => $card['owner_verification'],
+        ];
+        [$one, $listed] = [$answers($single), $answers($list)];
+        if ($viewerId === self::OPERATOR) {
+            // On their own page the two word the refusal differently.
+            unset($one['can_message'], $listed['can_message']);
+        }
+        self::assertSame($one, $listed, "single card and list card, viewer {$viewerId}");
+
+        return $one;
+    }
+
+    private function sendToPageA(int $viewerId): ?string
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+
+        return Plugin::instance()->messagesService()->sendMessageToPage($viewerId, self::PAGE_A, '')['error'] ?? null;
+    }
+
+    /** A page that is no validator page keeps its own rule: the verified creator of its collection. */
+    public function testTheCreatorOfACollectionPageMayStillChangeThePicture(): void
+    {
+        global $wpdb;
+        $ok = $wpdb->insert($wpdb->prefix . 'bcc_onchain_collections', [
+            'wallet_link_id'   => $this->insertWalletLink(self::OPERATOR, self::PAGE_NOT_VAL),
+            'contract_address' => '0xpagepicture',
+            'chain_id'         => $this->chainId,
+            'collection_name'  => 'Fixture Collection',
+            'expires_at'       => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+        self::assertNotFalse($ok, 'collection fixture: ' . $wpdb->last_error);
+        $this->insertOperatorClaim(self::OPERATOR, (int) $wpdb->insert_id, 'collection', 'creator');
+
+        self::assertSame(200, $this->deletePicture(self::OPERATOR, self::PAGE_NOT_VAL)->get_status());
+        self::assertSame(403, $this->deletePicture(self::STRANGER, self::PAGE_NOT_VAL)->get_status());
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     /**
@@ -1726,16 +2046,92 @@ final class PagePostsIntegrationTest extends TestCase
         return $validatorId;
     }
 
-    private function insertOperatorClaim(int $userId, int $validatorId): void
+    /** Both picture routes and the card's flag, one answer for one viewer. */
+    private function assertPicture(int $userId, int $pageId, string $slug, bool $allowed): void
     {
+        $removed = $this->deletePicture($userId, $pageId);
+        $upload  = (new PagesEndpoint())->uploadAvatar($this->pictureRequest($pageId));
+        $card    = Plugin::instance()->cardViewService()->getCard('validator', $slug, $userId);
+        self::assertIsArray($card);
+        $flag = $card['permissions']['can_edit_image'];
+
+        if ($allowed) {
+            self::assertSame(200, $removed->get_status(), (string) json_encode($removed->get_data()));
+            // Past the gate: what is missing now is the file.
+            self::assertSame('bcc_invalid_request', $upload->get_data()['error']['code']);
+            self::assertTrue($flag['allowed'], 'can_edit_image');
+
+            return;
+        }
+
+        foreach ([$removed, $upload] as $response) {
+            self::assertSame(403, $response->get_status());
+            self::assertSame('bcc_forbidden', $response->get_data()['error']['code']);
+            self::assertSame(
+                'Only the verified operator of this page can change its image.',
+                $response->get_data()['error']['message']
+            );
+        }
+        self::assertFalse($flag['allowed'], 'can_edit_image');
+        self::assertSame('not_claimer', $flag['reason_code']);
+    }
+
+    private function deletePicture(int $userId, int $pageId): \WP_REST_Response
+    {
+        $GLOBALS['__bcc_current_user'] = $userId;
+
+        return (new PagesEndpoint())->deleteAvatar($this->pictureRequest($pageId));
+    }
+
+    /** A request with no file. The endpoint's namespace has its own get_post() double; it gets the real row. */
+    private function pictureRequest(int $pageId): \WP_REST_Request
+    {
+        $GLOBALS['__bcc_posts'][$pageId] = get_post($pageId);
+
+        return new class (['id' => $pageId]) extends \WP_REST_Request {
+            /** @return array<string, mixed> */
+            public function get_file_params(): array
+            {
+                return [];
+            }
+        };
+    }
+
+    private function insertMirrorRow(int $userId, int $pageId): void
+    {
+        $this->insertOperatorClaim($userId, $pageId, 'page');
+    }
+
+    private function insertWalletLink(int $userId, int $pageId): int
+    {
+        global $wpdb;
+        $ok = $wpdb->insert($wpdb->prefix . 'bcc_wallet_links', [
+            'user_id'        => $userId,
+            'post_id'        => $pageId,
+            'wallet_address' => 'cosmos1fixture' . $userId . 'p' . $pageId,
+            'chain_id'       => $this->chainId,
+            'wallet_type'    => 'validator',
+            'verified_at'    => gmdate('Y-m-d H:i:s'),
+        ]);
+        self::assertNotFalse($ok, 'wallet fixture: ' . $wpdb->last_error);
+
+        return (int) $wpdb->insert_id;
+    }
+
+    private function insertOperatorClaim(
+        int $userId,
+        int $entityId,
+        string $entityType = 'validator',
+        string $role = 'operator'
+    ): void {
         global $wpdb;
         $ok = $wpdb->insert($wpdb->prefix . 'bcc_onchain_claims', [
             'user_id'        => $userId,
-            'entity_type'    => 'validator',
-            'entity_id'      => $validatorId,
+            'entity_type'    => $entityType,
+            'entity_id'      => $entityId,
             'wallet_address' => 'cosmos1fixture' . $userId,
             'chain_id'       => $this->chainId,
-            'claim_role'     => 'operator',
+            'claim_role'     => $role,
             'status'         => 'verified',
             'verified_at'    => gmdate('Y-m-d H:i:s'),
         ]);
