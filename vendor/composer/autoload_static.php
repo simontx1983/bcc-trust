@@ -623,6 +623,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Support\\RestrictedGroups' => __DIR__ . '/../..' . '/app/Domain/Core/Support/RestrictedGroups.php',
         'BCC\\Trust\\Core\\Support\\RingIdentity' => __DIR__ . '/../..' . '/app/Domain/Core/Support/RingIdentity.php',
         'BCC\\Trust\\Core\\Support\\ScoreState' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ScoreState.php',
+        'BCC\\Trust\\Core\\Support\\SendOnce' => __DIR__ . '/../..' . '/app/Domain/Core/Support/SendOnce.php',
         'BCC\\Trust\\Core\\Support\\SiteClock' => __DIR__ . '/../..' . '/app/Domain/Core/Support/SiteClock.php',
         'BCC\\Trust\\Core\\Support\\SiteRequestSignature' => __DIR__ . '/../..' . '/app/Domain/Core/Support/SiteRequestSignature.php',
         'BCC\\Trust\\Core\\Support\\StrictBoolParam' => __DIR__ . '/../..' . '/app/Domain/Core/Support/StrictBoolParam.php',

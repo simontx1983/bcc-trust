@@ -1798,6 +1798,9 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // password or email around every BCC step-up; see RestRouteAllowlist.
 \BCC\Trust\Core\Security\RestRouteAllowlist::register();
 
+// One press of "send" stores one text, also when the request arrives twice; see SendOnce.
+\BCC\Trust\Core\Support\SendOnce::register();
+
 // Validator announcements, unit A1 (api-contract-v1.md §4.32): the private
 // `bcc_announcement` post type plus the four guards that stop WordPress's
 // own comment surfaces serving announcement comments.
