@@ -18,7 +18,6 @@ jobs:
   # is green only when both halves are.
   php-unit:
     name: PHP unit tests
-    if: false
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
