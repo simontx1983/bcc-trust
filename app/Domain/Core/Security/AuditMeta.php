@@ -407,8 +407,11 @@ final class AuditMeta {
      * false positive corrupts legitimate context. It matches an explicit
      * `key = value` shape for known credential words, a `Bearer` token, and a
      * URL with inline userinfo — all three of which are unambiguous.
+     *
+     * Public because {@see \BCC\Trust\Onchain\Support\LogText} applies the
+     * same rules to log lines.
      */
-    private static function scrubCredentials(string $value): string {
+    public static function scrubCredentials(string $value): string {
         // ORDER MATTERS. The scheme rules run FIRST, because the generic
         // `keyword = value` rule below would otherwise treat the SCHEME word
         // as the value: on `Authorization: Bearer eyJhbGci…` it matches

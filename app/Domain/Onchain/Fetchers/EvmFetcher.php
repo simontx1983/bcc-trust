@@ -17,6 +17,7 @@ use BCC\Trust\Onchain\Services\V1FetchFailureTracker;
 use BCC\Trust\Onchain\Support\AlchemyCredential;
 use BCC\Trust\Onchain\Support\AlchemyEndpoint;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Workers\NftEthIndexerWorker;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
@@ -473,7 +474,7 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
             $msg = is_array($json['error']) && isset($json['error']['message']) && is_string($json['error']['message'])
                 ? $json['error']['message']
                 : '(no error.message)';
-            \BCC\Core\Log\Logger::error('[EVM Fetcher] alchemy_getAssetTransfers RPC error: ' . $msg, [
+            \BCC\Core\Log\Logger::error('[EVM Fetcher] alchemy_getAssetTransfers RPC error: ' . LogText::clean($msg), [
                 'chain_id' => $chainId,
             ]);
             return null;
@@ -1513,12 +1514,13 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
         $decoded = json_decode($rawBody, true);
         if (!is_array($decoded)) {
             // Most commonly: Alchemy returning a plain-text body like
-            // "MATIC_MAINNET is not enabled for this app." Preserve it
-            // verbatim (truncated) so the log row tells the operator
-            // exactly what to fix.
+            // "MATIC_MAINNET is not enabled for this app." Keep the words
+            // (truncated) so the log row tells the operator exactly what to
+            // fix. Cleaned BEFORE the cut: half an address is not recognised.
+            $bodyExcerpt = (string) preg_replace('/\s+/', ' ', trim(LogText::clean($rawBody)));
             $bodyExcerpt = function_exists('mb_substr')
-                ? mb_substr((string) preg_replace('/\s+/', ' ', trim($rawBody)), 0, 200)
-                : substr((string) preg_replace('/\s+/', ' ', trim($rawBody)), 0, 200);
+                ? mb_substr($bodyExcerpt, 0, 200)
+                : substr($bodyExcerpt, 0, 200);
             \BCC\Core\Log\Logger::error('[EvmFetcher.alchemyNftGet] non-JSON response', [
                 'chain_id'     => $chainId,
                 'http_status'  => (int) wp_remote_retrieve_response_code($response),
@@ -1534,14 +1536,15 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
         // JSON-RPC-style error object on the v3 NFT API uses { error: ... }
         // shape; surface it cleanly.
         if (isset($decoded['error'])) {
-            $errMsg = is_string($decoded['error']) ? $decoded['error'] : json_encode($decoded['error']);
+            $errMsg = is_string($decoded['error']) ? $decoded['error'] : json_encode($decoded['error'], JSON_UNESCAPED_SLASHES);
+            $errMsg = is_string($errMsg) ? LogText::clean($errMsg) : '(unencodable)';
             \BCC\Core\Log\Logger::error('[EvmFetcher.alchemyNftGet] API error', [
                 'chain_id' => $chainId,
-                'error'    => is_string($errMsg) ? $errMsg : '(unencodable)',
+                'error'    => $errMsg,
             ]);
             V1FetchFailureTracker::recordFailure(
                 $chainId,
-                'API error: ' . (is_string($errMsg) ? $errMsg : '(unencodable)')
+                'API error: ' . $errMsg
             );
             return null;
         }

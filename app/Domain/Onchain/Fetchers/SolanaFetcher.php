@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\Base58;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Support\StakeAmount;
 use BCC\Trust\Onchain\Support\EndpointDescriptor;
@@ -1818,7 +1819,9 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // collections silently resolve to [] forever against default config.
         if (is_array($json) && isset($json['error'])) {
             $code    = (int) ($json['error']['code'] ?? 0);
-            $message = (string) ($json['error']['message'] ?? 'unknown RPC error');
+            // The provider's own words, which may repeat the request. Also kept
+            // in an option by markDasUnsupported() below.
+            $message = LogText::clean((string) ($json['error']['message'] ?? 'unknown RPC error'));
             // ⚠ The endpoint reaches a LOG here, so it gets the deny-by-default
             // description — scheme + host and nothing else. The previous
             // query-only redaction wrote path-embedded credentials into logs.
