@@ -336,15 +336,14 @@ class ScoreRepository {
     }
 
     /**
-     * The owner's BONUS page: their oldest owned entity page, else their
+     * The owner's FIRST page: their oldest owned entity page, else their
      * member self-page; 0 when they have no score row at all.
      *
      * The person-level on-chain bonus (signals + claims, contract §J.12) is
-     * written to this page, and the self-page carries it only while there is
-     * no entity page (BonusService::carriesOnchainBonus). It used to be
+     * on every entity page they own, and on the self-page only while there is
+     * none (BonusService::carriesOnchainBonus). This read used to be
      * `LIMIT 1` with no ORDER, which in practice returned the owner's
-     * LOWEST-SCORING row (idx_owner_scores), so a bonus write could flip the
-     * target and leave the full bonus on two pages.
+     * LOWEST-SCORING row (idx_owner_scores), so the page it named could flip.
      */
     public function getPageIdForOwner(int $userId): int {
         return $this->getOwnedPageIds($userId, 1)[0] ?? 0;
@@ -357,16 +356,7 @@ class ScoreRepository {
      * @throws RepositoryReadFailure
      */
     public function getPageIdForOwnerOrThrow(int $userId): int {
-        global $wpdb;
-
-        return (int) self::runReadVar(
-            (string) $wpdb->prepare(
-                "SELECT page_id FROM {$this->table} WHERE page_owner_id = %d ORDER BY page_id ASC LIMIT 1",
-                $userId
-            ),
-            __FUNCTION__,
-            true
-        );
+        return $this->getOwnedPageIdsOrThrow($userId, 1)[0] ?? 0;
     }
 
     /**
@@ -377,6 +367,21 @@ class ScoreRepository {
      * @return list<int>
      */
     public function getOwnedPageIds(int $ownerId, int $limit): array {
+        try {
+            return $this->getOwnedPageIdsOrThrow($ownerId, $limit);
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+    }
+
+    /**
+     * {@see getOwnedPageIds()} for a caller that must know the difference
+     * between "no pages" and "could not read".
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public function getOwnedPageIdsOrThrow(int $ownerId, int $limit): array {
         if ($ownerId <= 0) {
             return [];
         }
@@ -387,17 +392,18 @@ class ScoreRepository {
         // is MemberSelfPageService::ID_BASE + user id, above every real post
         // id, so entity pages (oldest first) always come before it. DISTINCT:
         // a legacy page can hold several category rows.
-        $ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT page_id
-               FROM {$this->table}
-              WHERE page_owner_id = %d
-           ORDER BY page_id ASC
-              LIMIT %d",
-            $ownerId,
-            $limit
-        ));
-
-        return array_values(array_map('intval', $ids));
+        return array_map(
+            static fn (object $row): int => (int) ($row->page_id ?? 0),
+            self::runRead((string) $wpdb->prepare(
+                "SELECT DISTINCT page_id
+                   FROM {$this->table}
+                  WHERE page_owner_id = %d
+               ORDER BY page_id ASC
+                  LIMIT %d",
+                $ownerId,
+                $limit
+            ), __FUNCTION__, true)
+        );
     }
 
     /**

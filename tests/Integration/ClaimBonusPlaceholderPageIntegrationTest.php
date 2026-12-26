@@ -89,6 +89,12 @@ final class ClaimBonusPlaceholderPageIntegrationTest extends TestCase
 
         global $wpdb;
 
+        // The bonus reads the member's points too; the installer leaves this table to its repository.
+        $signals = \BCC\Trust\Onchain\Repositories\SignalRepository::table();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $signals)) !== $signals) {
+            \BCC\Trust\Onchain\Repositories\SignalRepository::install_own_table();
+        }
+
         $this->chainId = (int) $wpdb->get_var(
             "SELECT id FROM `{$wpdb->prefix}bcc_chains` WHERE chain_type = 'cosmos' ORDER BY id ASC LIMIT 1"
         );

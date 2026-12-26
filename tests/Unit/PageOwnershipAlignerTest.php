@@ -37,7 +37,7 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['claimed:501:5'], \AlignWorld::$calls);
+        self::assertSame(['claimed:501:5', 'bonus:501:5'], \AlignWorld::$calls, 'the page takes its new owner\'s bonus');
         self::assertSame(5, \AlignWorld::$author[self::PAGE]);
         self::assertSame([self::PAGE], \AlignWorld::$ownerRows);
         self::assertSame('owner_aligned', \AlignWorld::$logRows[0]['action']);
@@ -99,7 +99,7 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$hadRevoked        = true;
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['swap:501:9:5'], \AlignWorld::$calls);
+        self::assertSame(['swap:501:9:5', 'bonus:501:5'], \AlignWorld::$calls);
         self::assertSame(5, \AlignWorld::$author[self::PAGE]);
         self::assertSame('owner_aligned', \AlignWorld::$logRows[0]['action']);
         self::assertSame([], A::pending());
@@ -112,7 +112,7 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$deletedUsers      = [9];
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['swap:501:9:5'], \AlignWorld::$calls);
+        self::assertSame(['swap:501:9:5', 'bonus:501:5'], \AlignWorld::$calls);
     }
 
     public function testAnAuthorWhoStillHoldsThePageIsNeverSwapped(): void

@@ -37,6 +37,9 @@ final class BonusService
         'holder'   => 1.0,
     ];
 
+    /** Pages of one owner that one recompute brings up to date, at most. */
+    public const OWNER_PAGES_MAX = 50;
+
     /**
      * Apply an on-chain bonus to a page's trust score.
      *
@@ -151,7 +154,7 @@ final class BonusService
         }
     }
 
-    /** Recompute the bonus on this member's page; nothing to do without one. */
+    /** Recompute the bonus on this member's pages; nothing to do without one. */
     public static function recomputeForMember(int $userId): void
     {
         $pageId = \BCC\Core\ServiceLocator::resolvePageOwnerResolver()->getPageForOwner($userId);
@@ -177,15 +180,93 @@ final class BonusService
     }
 
     /**
-     * Recompute and apply the full on-chain bonus for a page.
+     * Recompute and apply the full on-chain bonus for a page, then for the
+     * owner's other pages: the bonus is the person's, so what changes it on
+     * one page changes it on all of them.
+     *
+     * @return self::WRITTEN|self::QUEUED|self::FAILED the worst of these pages
+     */
+    public static function recomputeAndApply(int $pageId, int $userId): string
+    {
+        return self::worst([
+            self::recomputePage($pageId, $userId),
+            self::recomputeOtherPages($userId, $pageId),
+        ]);
+    }
+
+    /**
+     * Every page of $userId that has a score row, except $donePageId, which
+     * was just written. Only existing rows: a page without one gets its bonus
+     * from the next refresh after the row is made.
+     *
+     * Each page is recomputed under its own lock, one after the other. A list
+     * that could not be read is not "no other pages": $donePageId is queued,
+     * and its retry comes back here.
+     *
+     * @return self::WRITTEN|self::QUEUED|self::FAILED
+     */
+    public static function recomputeOtherPages(int $userId, int $donePageId): string
+    {
+        if ($userId <= 0) {
+            return self::WRITTEN;
+        }
+
+        try {
+            $pages = \BCC\Trust\Core\Plugin::instance()->scoreRepository()
+                ->getOwnedPageIdsOrThrow($userId, self::OWNER_PAGES_MAX + 1);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            return self::queue($donePageId, 0.0);
+        }
+
+        $selfPageId = \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($userId);
+        $entities   = array_values(array_diff($pages, [$selfPageId]));
+        if (count($entities) > self::OWNER_PAGES_MAX && class_exists('BCC\\Core\\Log\\Logger')) {
+            \BCC\Core\Log\Logger::warning('[bcc-onchain] an owner has more pages than one recompute covers', [
+                'user_id' => $userId,
+                'limit'   => self::OWNER_PAGES_MAX,
+            ]);
+        }
+
+        $outcomes = [];
+        foreach (array_diff(array_slice($entities, 0, self::OWNER_PAGES_MAX), [$donePageId]) as $pageId) {
+            $outcomes[] = self::recomputePage($pageId, $userId, listed: true);
+        }
+        if ($donePageId !== $selfPageId) {
+            $outcomes[] = self::settleSelfPageBonus($userId);
+        }
+
+        return self::worst($outcomes);
+    }
+
+    /**
+     * @param list<self::WRITTEN|self::QUEUED|self::FAILED> $outcomes
+     * @return self::WRITTEN|self::QUEUED|self::FAILED
+     */
+    private static function worst(array $outcomes): string
+    {
+        foreach ([self::FAILED, self::QUEUED] as $worse) {
+            if (in_array($worse, $outcomes, true)) {
+                return $worse;
+            }
+        }
+
+        return self::WRITTEN;
+    }
+
+    /**
+     * One page's recompute.
      *
      * Serialized via MySQL named lock to prevent concurrent recomputations
      * from overwriting each other with stale snapshots.
      *
-     * @return self::WRITTEN|self::QUEUED|self::FAILED the worst of this page
-     *         and, for an entity page, the owner's self-page
+     * @param bool $listed one of the pages the walk over an owner's pages
+     *                     found. It is left alone when it has this bonus
+     *                     already (most do), and when it stopped being
+     *                     theirs since the list was read: whoever releases a
+     *                     page clears its bonus under this same lock.
+     * @return self::WRITTEN|self::QUEUED|self::FAILED
      */
-    public static function recomputeAndApply(int $pageId, int $userId): string
+    private static function recomputePage(int $pageId, int $userId, bool $listed = false): string
     {
         $locked = self::acquireBonusLock($pageId);
         if (!$locked) {
@@ -196,31 +277,54 @@ final class BonusService
             // F-101: a failed read must not be written as "no signals" or
             // "no claims"; retry later, as on lock contention.
             try {
+                $scores = \BCC\Trust\Core\Plugin::instance()->scoreRepository();
+                // The table, not the cached score. A failed read answers 0:
+                // the page then waits for the next refresh.
+                if ($listed && $scores->getPageOwnerId($pageId) !== $userId) {
+                    return self::WRITTEN;
+                }
                 $totalBonus = self::computeBonus($pageId, $userId);
-            } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-                return self::queue($pageId, 0.0);
+                $stored     = $listed ? $scores->getByPageIdOrFail($pageId) : null;
+            } catch (\Throwable $e) {
+                return self::queueUnreadable($pageId, $e);
             }
-            $outcome = self::applyBonus($pageId, $totalBonus);
+
+            if ($stored !== null && abs($stored->getOnchainBonus() - $totalBonus) < 0.005) {
+                BonusRetryService::clear($pageId);
+
+                return self::WRITTEN;
+            }
+
+            return self::applyBonus($pageId, $totalBonus);
         } finally {
             self::releaseBonusLock($pageId);
         }
+    }
 
-        // Written to an entity page: the owner's self-page must not carry
-        // the same bonus a second time.
-        if (!\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageId)) {
-            $selfPage = self::settleSelfPageBonus($userId);
-            foreach ([self::FAILED, self::QUEUED] as $worse) {
-                if ($outcome === $worse || $selfPage === $worse) {
-                    return $worse;
-                }
-            }
+    /**
+     * A page whose bonus could not be worked out, or whose stored score does
+     * not add up (PageScore refuses to load it), is tried again later. It
+     * never stops the owner's other pages.
+     *
+     * @return self::QUEUED|self::FAILED
+     */
+    private static function queueUnreadable(int $pageId, \Throwable $e): string
+    {
+        if (!$e instanceof \BCC\Trust\Onchain\Repositories\RepositoryReadFailure && class_exists('BCC\\Core\\Log\\Logger')) {
+            \BCC\Core\Log\Logger::error('[bcc-onchain] bonus recompute: page could not be read', [
+                'page_id' => $pageId,
+                'error'   => $e->getMessage(),
+            ]);
         }
 
-        return $outcome;
+        return self::queue($pageId, 0.0);
     }
 
     /**
      * The on-chain bonus this page should have now. Reads only.
+     *
+     * $userId is the page's owner, and both parts are theirs, so all their
+     * entity pages come out the same.
      *
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
      *         signals or claims could not be read: that is never 0
@@ -228,24 +332,22 @@ final class BonusService
     public static function computeBonus(int $pageId, int $userId): float
     {
         if (!self::carriesOnchainBonus($pageId, $userId)) {
-            // A self-page whose owner runs an entity page: the bonus lives
-            // there, so this page's share is 0 (no signal read).
+            // A self-page whose owner runs an entity page carries nothing
+            // (no signal read).
             return 0.0;
         }
 
-        $signalBonus = array_sum(array_column(SignalRepository::get_for_page($pageId), 'score_contribution'));
+        $signalBonus = array_sum(array_column(SignalRepository::get_for_user($userId), 'score_contribution'));
 
         return (float) min($signalBonus + ClaimRepository::computePageClaimBonus($userId), BCC_ONCHAIN_MAX_TOTAL_BONUS);
     }
 
     /**
-     * May $pageId carry its owner's on-chain bonus? User decision
-     * 2026-11-18 (option a): the bonus is the PERSON's (contract §J.12) and
-     * counts once. It lives on the owner's bonus page
-     * (ScoreRepository::getPageIdForOwner: oldest owned entity page, else
-     * the self-page), so a member self-page carries it only while its owner
-     * has no entity page. Entity pages always may (the claim-time write
-     * targets the claimed page before it is owned).
+     * May $pageId carry its owner's on-chain bonus? The bonus is the
+     * PERSON's (contract §J.12). Owner decision 2026-12-25: every entity page
+     * they own carries it in full. Owner decision 2026-11-18 (option a),
+     * still in force for the self-page: it carries the bonus only while its
+     * owner has no entity page.
      *
      * Both bonus computations apply it — this recompute and
      * BonusRetryService::processAll — so a retry can never write the bonus
@@ -265,7 +367,7 @@ final class BonusService
     }
 
     /**
-     * After a bonus write to one of $userId's entity pages: recompute their
+     * After a bonus write to one of $userId's pages: recompute their
      * self-page under its own lock, which carriesOnchainBonus() turns into
      * 0 while they own an entity page. Skipped when the self-page has no
      * row or no bonus to clear (no row is ever created here).
@@ -278,21 +380,24 @@ final class BonusService
             return self::WRITTEN;
         }
         $selfPageId = \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($userId);
-        $row        = \BCC\Trust\Core\Plugin::instance()->scoreRepository()->getByPageId($selfPageId);
+        try {
+            $row = \BCC\Trust\Core\Plugin::instance()->scoreRepository()->getByPageId($selfPageId);
+        } catch (\Throwable $e) {
+            return self::queueUnreadable($selfPageId, $e);
+        }
         if ($row === null || $row->getOnchainBonus() <= 0.0) {
             return self::WRITTEN;
         }
 
-        return self::recomputeAndApply($selfPageId, $userId);
+        return self::recomputePage($selfPageId, $userId);
     }
 
     /**
      * F-334 owner-0: a released page nobody owns carries no on-chain bonus.
-     * An EXPLICIT 0, never a recompute through an owner lookup: two
-     * process-static caches (PageOwnerResolver::$ownerCache and bcc-core's
-     * PeepSo::$cache behind SignalRepository::get_for_page) can still name
-     * the revoked owner for the rest of this request, and a recompute would
-     * write their signals back. A busy lock queues a retry, which recomputes
+     * An EXPLICIT 0, never a recompute through an owner lookup:
+     * PageOwnerResolver::$ownerCache can still name the revoked owner for
+     * the rest of this request, and a recompute would write their signals
+     * back. A busy lock queues a retry, which recomputes
      * from the page's owner in a later request: 0, so it also lands on 0.
      */
     public static function clearForUnownedPage(int $pageId): void
