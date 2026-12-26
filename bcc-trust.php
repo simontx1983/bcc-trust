@@ -1286,14 +1286,19 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::RECHECK_HOOK, stat
     \BCC\Trust\Onchain\Services\NftHoldingLostListener::runRecheck((int) $userId, (int) $groupId, (int) $attempt);
 }, 10, 3);
 
+// Communities that check has stopped, because unusually many members have no
+// wallet: where staff see them.
+add_filter('bcc_system_health', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addHealth']);
+add_filter('bcc_admin_notifications', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addNotification']);
+
 add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, function () {
     try {
         $stats = \BCC\Trust\Onchain\OnchainPlugin::instance()
             ->nftGroupRevokeService()
             ->sweep();
-        if ($stats['revoked'] > 0 || $stats['skipped_unknown'] > 0 || $stats['awaiting_second_zero'] > 0) {
-            \BCC\Core\Log\Logger::info('[bcc-trust] Holder-group revoke sweep', $stats);
-        }
+        // Always, also with nothing to report: without a line per run nobody
+        // can tell a quiet run from one that never happened. Counts only.
+        \BCC\Core\Log\Logger::info('[bcc-trust] Holder-group revoke sweep', $stats);
     } catch (\Throwable $e) {
         \BCC\Core\Log\Logger::warning('[bcc-trust] Holder-group revoke sweep failed', [
             'error' => $e->getMessage(),
@@ -1310,9 +1315,9 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, functio
         $validatorStats = \BCC\Trust\Onchain\OnchainPlugin::instance()
             ->validatorGroupRevokeService()
             ->sweep();
-        if ($validatorStats['revoked'] > 0 || $validatorStats['skipped_unknown'] > 0) {
-            \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
-        }
+        // Always, also with nothing to report: without a line per run nobody
+        // can tell a quiet run from one that never happened. Counts only.
+        \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
     } catch (\Throwable $e) {
         \BCC\Core\Log\Logger::warning('[bcc-trust] Delegator-community revoke sweep failed', [
             'error' => $e->getMessage(),
@@ -2410,6 +2415,10 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust claims-revoke-user',
         \BCC\Trust\Onchain\CLI\ClaimRevokeUserCommand::class
+    );
+    \WP_CLI::add_command(
+        'bcc-trust community-wallet-stop',
+        \BCC\Trust\Onchain\CLI\CommunityWalletStopCommand::class
     );
     // ── `bcc-trust cosmwasm` IS GONE ────────────────────────────────────
     //

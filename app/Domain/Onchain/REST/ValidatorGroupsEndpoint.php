@@ -50,6 +50,15 @@ final class ValidatorGroupsEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
 
+    /**
+     * Total time the list may spend asking the chain, in seconds, over all of
+     * the viewer's wallets. The same as the holder-group list
+     * (HoldingsService::SURFACE_LISTING). A wallet with no answer by then is
+     * UNKNOWN, and its communities are left out of `eligible_to_join` for this
+     * request, exactly as in an outage.
+     */
+    private const LIST_DEADLINE = 8;
+
     public static function register(): void
     {
         $instance = new self();
@@ -156,7 +165,11 @@ final class ValidatorGroupsEndpoint
             $verdictCandidates[] = $cfg;
         }
         $verdicts = $verdictCandidates !== []
-            ? OnchainPlugin::instance()->delegationEligibilityService()->verdictsForUser($userId, $verdictCandidates)
+            ? OnchainPlugin::instance()->delegationEligibilityService()->verdictsForUser(
+                $userId,
+                $verdictCandidates,
+                time() + self::LIST_DEADLINE
+            )
             : [];
 
         $joined   = [];

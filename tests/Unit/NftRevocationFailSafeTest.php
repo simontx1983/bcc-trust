@@ -238,6 +238,31 @@ final class NftRevocationFailSafeTest extends TestCase
         self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT, 2)->isEligible());
     }
 
+    /** This chain has no account in another chain's form: the member's other wallets decide. */
+    public function testAWalletInAnotherChainsFormIsLeftOut(): void
+    {
+        $foreign = 'osmo1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz';
+        $this->linkCosmos(self::LINK, $foreign);
+        $this->answer($foreign, self::COSMOS_CONTRACT, 'unknown');
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isIneligible(), 'no wallet this chain knows');
+
+        $this->linkCosmos(self::LINK + 1, self::COSMOS_WALLET);
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 0);
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isIneligible(), 'the other wallet decides');
+
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 1);
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isEligible());
+    }
+
+    public function testNoWalletIsLeftOutWhileTheChainsPrefixIsNotKnown(): void
+    {
+        \BccRevokeWorld::$chains[self::COSMOS_CHAIN]->bech32_prefix = '';
+        $this->linkCosmos();
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'unknown');
+
+        $this->assertUnknownBecause('provider_unavailable', $this->verdict('cosmos', self::COSMOS_CONTRACT));
+    }
+
     public function testOneUnknownWalletBlocksIneligibleButOnePositiveWins(): void
     {
         $this->linkCosmos(self::LINK, self::COSMOS_WALLET);
@@ -1414,6 +1439,173 @@ final class NftRevocationFailSafeTest extends TestCase
 
         self::assertSame([], \BccRevokeWorld::$leaves);
         self::assertSame(0, \BccRevokeWorld::providerCalls());
+    }
+
+    // ── No verified wallet on the chain is proof by itself ──────────────
+
+    /**
+     * A gate whose collection cannot be resolved, linked to collection 55.
+     *
+     * @param list<int> $members
+     */
+    private function unresolvedGate(array $members, int $chainId = self::COSMOS_CHAIN): void
+    {
+        \BccRevokeWorld::$gateConfigs[self::GROUP] = new GatedGroupConfig(self::GROUP, $chainId, 'SYMBOL', 1, 55);
+        \BccRevokeWorld::$members[self::GROUP]     = array_merge(
+            [$this->member(self::OWNER, 'member_owner')],
+            array_map(fn (int $user): object => $this->member($user), $members)
+        );
+    }
+
+    /** @return list<int> */
+    private function stillIn(): array
+    {
+        return array_map(static fn (object $m): int => (int) $m->user_id, \BccRevokeWorld::$members[self::GROUP]);
+    }
+
+    public function testAMemberWithoutAWalletGoesWhileTheCollectionCannotBeResolved(): void
+    {
+        $this->unresolvedGate([601, self::USER, 602]);
+        $this->linkCosmos();
+        // A wallet on another chain is not a wallet on this one.
+        \BccRevokeWorld::linkWallet(602, 1, self::EVM_CHAIN, self::EVM_WALLET);
+
+        $stats = (new NftGroupRevokeService())->sweep();
+
+        self::assertSame([self::OWNER, self::USER], $this->stillIn(), 'who has a wallet stays: nobody could ask what it holds');
+        self::assertSame(2, $stats['revoked']);
+        self::assertSame(2, $stats['checked']);
+        self::assertSame(1, $stats['groups_touched']);
+        self::assertSame(0, \BccRevokeWorld::providerCalls());
+        self::assertSame(['holder_group_revoked', 'holder_group_revoked'], array_column(\BccRevokeWorld::$audit, 'action'));
+    }
+
+    public function testAMemberWithoutAWalletGoesWhileTheChainIsSwitchedOff(): void
+    {
+        $this->gate('cosmos', self::COSMOS_CHAIN, self::COSMOS_CONTRACT);
+        $this->linkCosmos();
+        \BccRevokeWorld::$members[self::GROUP] = [$this->member(601), $this->member(self::USER)];
+        \BccRevokeWorld::$chains[self::COSMOS_CHAIN]->is_active = 0;
+
+        $stats = (new NftGroupRevokeService())->sweep();
+
+        self::assertSame([self::USER], $this->stillIn());
+        self::assertSame(1, $stats['revoked']);
+        self::assertSame(1, $stats['skipped_unknown']);
+    }
+
+    /**
+     * ⚠ Any doubt about WHICH chain the gate stands on would find no wallet
+     * for anyone and empty the community.
+     */
+    public function testNobodyGoesWhenTheChainItselfIsInDoubt(): void
+    {
+        $doubts = [
+            'the collection is on another chain' => static fn () => \BccRevokeWorld::$collectionChains = [55 => self::EVM_CHAIN],
+            'the collection could not be read'   => static fn () => \BccRevokeWorld::$failCollectionRead = true,
+            'the chain could not be read'        => static fn () => \BccRevokeWorld::$failChainRead = true,
+            'the wallets could not be read'      => static fn () => \BccRevokeWorld::$failWalletRead = true,
+        ];
+        foreach ($doubts as $why => $arrange) {
+            \BccRevokeWorld::$collectionChains = [];
+            \BccRevokeWorld::$failCollectionRead = \BccRevokeWorld::$failChainRead = \BccRevokeWorld::$failWalletRead = false;
+            $this->unresolvedGate([601, 602]);
+            $arrange();
+
+            self::assertSame(0, (new NftGroupRevokeService())->sweep()['revoked'], $why);
+            self::assertSame('unresolved', (new NftGroupRevokeService())->recheckMember(601, self::GROUP), $why);
+            self::assertSame([self::OWNER, 601, 602], $this->stillIn(), $why);
+        }
+
+        \BccRevokeWorld::$failWalletRead = false;
+        foreach (['a chain nobody knows' => 999, 'no chain id' => 0] as $why => $chainId) {
+            $this->unresolvedGate([601, 602], $chainId);
+            self::assertSame(0, (new NftGroupRevokeService())->sweep()['revoked'], $why);
+            self::assertSame([self::OWNER, 601, 602], $this->stillIn(), $why);
+        }
+
+        // Control: the same community, the collection on the gate's own chain.
+        \BccRevokeWorld::$collectionChains = [55 => self::COSMOS_CHAIN];
+        $this->unresolvedGate([601, 602]);
+        self::assertSame(2, (new NftGroupRevokeService())->sweep()['revoked']);
+    }
+
+    public function testAWalletLinkedWhileThePageIsWorkedOnKeepsItsMember(): void
+    {
+        $this->unresolvedGate([601, 602]);
+        $reads = 0;
+        \BccRevokeWorld::$onWalletPageRead = static function (array $userIds) use (&$reads): void {
+            if (++$reads === 2) { // the page was read; now 601 is looked at once more
+                \BccRevokeWorld::linkWallet(601, 1, self::COSMOS_CHAIN, self::COSMOS_WALLET);
+            }
+        };
+
+        (new NftGroupRevokeService())->sweep();
+
+        self::assertSame([self::OWNER, 601], $this->stillIn());
+    }
+
+    /**
+     * No provider budget is needed to see that there is no wallet, so those
+     * members don't wait behind the ones who cost a lot. And taking them out
+     * further down the list must not move the place the round goes on from.
+     */
+    public function testMembersWithoutAWalletBehindTheBudgetGoAndThePlaceStaysRight(): void
+    {
+        \BccRevokeWorld::$maxRequestsPerRead = 100; // three checks per round
+        $this->gate('cosmos', self::COSMOS_CHAIN, self::COSMOS_CONTRACT);
+        $this->seedMembersWithCompleteZeros(6);
+        foreach (\BccRevokeWorld::$members[self::GROUP] as $row) {
+            $this->answer('cosmos1' . str_pad((string) $row->user_id, 38, 'q', STR_PAD_LEFT), self::COSMOS_CONTRACT, 'exact', 1);
+        }
+        [$owner, $a, $b, $c, $d, $e, $f] = \BccRevokeWorld::$members[self::GROUP];
+        $x = $this->member(601);
+        $y = $this->member(602, 'member_moderator');
+        $z = $this->member(603);
+        \BccRevokeWorld::$members[self::GROUP] = [$owner, $x, $a, $b, $y, $c, $d, $e, $z, $f];
+
+        $first = (new NftGroupRevokeService())->sweep();
+        self::assertSame(3, $first['revoked'], 'all three without a wallet, wherever they stand');
+        self::assertTrue($first['stopped_on_budget']);
+        self::assertSame([$owner, $a, $b, $c, $d, $e, $f], \BccRevokeWorld::$members[self::GROUP]);
+
+        (new NftGroupRevokeService())->sweep();
+        $asked = array_values(array_filter(\BccRevokeWorld::$fetcherCalls, static fn (string $call): bool => str_starts_with($call, 'count_holdings_evidence:')));
+        self::assertCount(6, $asked);
+        self::assertCount(6, array_unique($asked), 'nobody asked about twice, nobody left out');
+    }
+
+    public function testAnUnresolvedCommunityIsWalkedInPortionsAndLosesNobodyWithAWallet(): void
+    {
+        \BccRevokeWorld::$filters['bcc_gated_group_revoke_batch_size'] = 25;
+        $members = range(1001, 1250);
+        foreach ($members as $user) {
+            if ($user % 6 !== 0) {
+                \BccRevokeWorld::linkWallet($user, $user, self::COSMOS_CHAIN, 'cosmos1' . $user);
+            }
+        }
+        $this->unresolvedGate($members);
+
+        $service = new NftGroupRevokeService();
+        for ($i = 0; $i < 6; $i++) {
+            $stats = $service->sweep();
+            self::assertLessThanOrEqual(25, $stats['checked']);
+            self::assertSame($i < 2, $stats['stopped_early'], "round {$i}: a page costs one, a removal one");
+        }
+
+        self::assertSame(array_merge([self::OWNER], array_values(array_filter($members, static fn (int $u): bool => $u % 6 !== 0))), $this->stillIn());
+        self::assertCount(42, array_unique(\BccRevokeWorld::$leaves));
+    }
+
+    public function testTheOneMemberCheckKnowsTheRuleToo(): void
+    {
+        $this->unresolvedGate([601, self::USER]);
+        $this->linkCosmos();
+
+        self::assertSame('revoked', (new NftGroupRevokeService())->recheckMember(601, self::GROUP));
+        self::assertSame('unresolved', (new NftGroupRevokeService())->recheckMember(self::USER, self::GROUP));
+        self::assertSame('owner', (new NftGroupRevokeService())->recheckMember(self::OWNER, self::GROUP));
+        self::assertSame([self::OWNER, self::USER], $this->stillIn());
     }
 
     public function testOneSweepProcessesEveryMemberExactlyOnceAcrossPages(): void

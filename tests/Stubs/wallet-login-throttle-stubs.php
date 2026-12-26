@@ -14,7 +14,8 @@
  *     records 'consumed' => "<address>#<chainId>" and removes the challenge
  *     (consume_fails makes it lose the race: returns null);
  *   - ServiceLocator::resolveChainRead()->getById — chains 4 (cosmos),
- *     7 (ethereum, evm) and 8 (base, evm);
+ *     5 (thorchain), 6 (injective), 7 (ethereum, evm), 8 (base, evm) and
+ *     9 (jackal; no address prefix stored);
  *   - WalletVerifier::verify — true only for a "<chainType>|<message>|<sig>"
  *     listed in 'valid'; every call is recorded in 'verified'.
  */
@@ -72,9 +73,12 @@ namespace BCC\Core {
                     public function getById(int $id): ?object
                     {
                         return [
-                            4 => (object) ['id' => 4, 'slug' => 'cosmos', 'chain_type' => 'cosmos'],
+                            4 => (object) ['id' => 4, 'slug' => 'cosmos', 'chain_type' => 'cosmos', 'bech32_prefix' => 'cosmos'],
+                            5 => (object) ['id' => 5, 'slug' => 'thorchain', 'chain_type' => 'thorchain', 'bech32_prefix' => 'thor'],
+                            6 => (object) ['id' => 6, 'slug' => 'injective', 'chain_type' => 'cosmos', 'bech32_prefix' => 'inj'],
                             7 => (object) ['id' => 7, 'slug' => 'ethereum', 'chain_type' => 'evm'],
                             8 => (object) ['id' => 8, 'slug' => 'base', 'chain_type' => 'evm'],
+                            9 => (object) ['id' => 9, 'slug' => 'jackal', 'chain_type' => 'cosmos', 'bech32_prefix' => null],
                         ][$id] ?? null;
                     }
                 };
