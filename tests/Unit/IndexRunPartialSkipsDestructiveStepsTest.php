@@ -100,7 +100,7 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
 
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('fetch_all_validators'), 'the run did reach the fetch');
         self::assertSame([], \IndexRunRecorder::callsOf('validators.bulkUpsert'));
-        self::assertSame([], \IndexRunRecorder::callsOf('update_option'));
+        self::assertSame(['bcc_onchain_validator_list_asked'], \IndexRunRecorder::callsOf('update_option'), 'only that the chain was asked');
         self::assertSame([], \IndexRunRecorder::callsOf('markDeadValidators'));
         self::assertSame([], \IndexRunRecorder::callsOf('validators.idsForOperatorAddresses'));
         self::assertSame([], \IndexRunRecorder::callsOf('mintMissing'));
@@ -123,7 +123,7 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         ChainRefreshService::index_validators();
 
         self::assertSame([40], \IndexRunRecorder::callsOf('validators.bulkUpsert'));
-        self::assertSame(['bcc_onchain_indexer_stats', 'bcc_onchain_validator_clean_runs'], \IndexRunRecorder::callsOf('update_option'));
+        self::assertSame(['bcc_onchain_validator_list_asked', 'bcc_onchain_indexer_stats', 'bcc_onchain_validator_clean_runs'], \IndexRunRecorder::callsOf('update_option'));
         self::assertSame([[self::CHAIN_A]], \IndexRunRecorder::callsOf('markDeadValidators'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('mintMissing'));
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('breaker.recordSuccess'));

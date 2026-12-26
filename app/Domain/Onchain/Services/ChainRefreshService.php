@@ -7,12 +7,14 @@ if (!defined('ABSPATH')) {
 }
 
 use BCC\Trust\Onchain\Factories\FetcherFactory;
+use BCC\Trust\Onchain\Fetchers\IndexTimeBudgetSpent;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\CollectionService;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
+use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
@@ -35,6 +37,8 @@ use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
  * class is validator indexing and refresh, plus the WALLET-LINKED half of
  * the collection refresh — a wallet whose owner verified it is not a
  * chain-wide scan.
+ *
+ * @phpstan-import-type ChainRow from ChainRepository
  */
 class ChainRefreshService
 {
@@ -130,6 +134,15 @@ class ChainRefreshService
      * pages in one run. This is the run-wide ceiling.
      */
     private const MINT_SCAN_BUDGET = 500;
+
+    /**
+     * Seconds one chain has for its whole validator list, retries included, so
+     * that a server that does not answer cannot take the other chains' turn.
+     */
+    public const LIST_TIME_LIMIT = 60;
+
+    /** Option: chain id => unix time its list was last asked for. */
+    private const LIST_ASKED_OPTION = 'bcc_onchain_validator_list_asked';
 
     /**
      * Dead-validator marking is OFF unless this option is explicitly on.
@@ -575,6 +588,56 @@ class ChainRefreshService
     }
 
     /**
+     * The chains in the order this run asks them: the longest not asked first,
+     * the given order among equals. A run the host stops halfway leaves the
+     * chains it did not reach at the front of the next one.
+     *
+     * @param list<ChainRow> $chains
+     * @return list<ChainRow>
+     */
+    private static function longestNotAskedFirst(array $chains): array
+    {
+        $asked = self::listAskedAt();
+        usort($chains, static fn (object $a, object $b): int => (int) ($asked[(int) $a->id] ?? 0) <=> (int) ($asked[(int) $b->id] ?? 0));
+
+        return $chains;
+    }
+
+    /** @return array<mixed> chain id => unix time */
+    private static function listAskedAt(): array
+    {
+        $asked = get_option(self::LIST_ASKED_OPTION, []);
+
+        return is_array($asked) ? $asked : [];
+    }
+
+    /**
+     * A chain's whole validator list, within LIST_TIME_LIMIT.
+     *
+     * An empty answer when the time is up says nothing about the chain's
+     * validators or its server, so it is reported as time spent, not as an
+     * empty list. A request that failed on the way was charged by ApiRetry.
+     *
+     * @param callable(): array<int, array<string, mixed>> $fetch
+     * @return array<int, array<string, mixed>>
+     * @throws IndexTimeBudgetSpent
+     */
+    private static function listInTime(int $chainId, callable $fetch): array
+    {
+        // Noted before asking: a run that is stopped here must not start here.
+        update_option(self::LIST_ASKED_OPTION, [$chainId => time()] + self::listAskedAt(), false);
+
+        $endsAt     = time() + self::LIST_TIME_LIMIT;
+        $validators = ApiRetry::within(self::LIST_TIME_LIMIT, $fetch);
+
+        if ($validators === [] && $endsAt - time() < ApiRetry::MIN_ATTEMPT_BUDGET) {
+            throw new IndexTimeBudgetSpent('no complete list in ' . self::LIST_TIME_LIMIT . ' s');
+        }
+
+        return $validators;
+    }
+
+    /**
      * Fetch and store ALL active validators for every Cosmos chain.
      *
      * This is the discovery/seeding path — populates the validators table
@@ -599,6 +662,8 @@ class ChainRefreshService
                 ChainRepository::getActive('polkadot'),
                 ChainRepository::getActive('near')
             );
+
+            $chains = self::longestNotAskedFirst($chains);
 
             $hasPartialFetch = false;
             $partialChains   = []; // "name: why", for the run's one line
@@ -662,7 +727,7 @@ class ChainRefreshService
                         continue;
                     }
 
-                    $validators = $fetcher->fetch_all_validators($indexOutcome);
+                    $validators = self::listInTime($chainId, static fn (): array => $fetcher->fetch_all_validators($indexOutcome));
 
                     if (!empty($validators)) {
                         $returnedCount = count($validators);
@@ -987,7 +1052,7 @@ class ChainRefreshService
                     // the loop with it, so every chain after it went unindexed.
                     // It is now this chain's partial fetch, like any other.
                     $hasPartialFetch = true;
-                    $partialChains[] = $chain->name . ': ' . ($e instanceof \BCC\Trust\Onchain\Fetchers\IndexTimeBudgetSpent
+                    $partialChains[] = $chain->name . ': ' . ($e instanceof IndexTimeBudgetSpent
                         ? 'stopped at its time budget'
                         : 'index failed');
 
@@ -999,7 +1064,7 @@ class ChainRefreshService
                     // clean-index success), and the breaker is NOT charged:
                     // a slow but healthy provider must not be walked into an
                     // open breaker. The next run starts the walk again.
-                    if ($e instanceof \BCC\Trust\Onchain\Fetchers\IndexTimeBudgetSpent) {
+                    if ($e instanceof IndexTimeBudgetSpent) {
                         \BCC\Core\Log\Logger::warning('[Onchain] Validator index for ' . $chain->name . ' stopped at its time budget; nothing written for it this run: ' . $e->getMessage());
                         continue;
                     }
