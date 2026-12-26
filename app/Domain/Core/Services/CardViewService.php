@@ -663,6 +663,14 @@ final class CardViewService
         if ($kind === 'validator') {
             $operatorDecision = self::operatorDecision($pageId, $viewerId, $prefetched);
 
+            // The picture routes ask this same decision. A signed-out viewer
+            // keeps the sign-in answer resolvePagePermissions() gave.
+            if ($viewerId > 0) {
+                $card['permissions']['can_edit_image'] = $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR
+                    ? self::allow()
+                    : self::deny(null, 'not_claimer');
+            }
+
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
                 AnnouncementFeature::isEnabled()
@@ -2364,6 +2372,64 @@ final class CardViewService
     }
 
     /**
+     * The picture each page shows on its own card, for a list that names
+     * pages without building their cards: the page's upload, its operator
+     * branding, its imported logo ({@see resolvePageAvatarUrl()}), and ''
+     * when it has none. Never the owner's profile picture: a page and the
+     * member who runs it are two separate things.
+     *
+     * Read in batches, so the number of queries doesn't grow with the list.
+     *
+     * @param list<int> $pageIds bounded by the caller (100 at most, the
+     *        operator resolver's own bound)
+     * @return array<int, string> page id => URL or ''
+     */
+    public static function pageAvatarUrls(array $pageIds): array
+    {
+        if ($pageIds === []) {
+            return [];
+        }
+
+        _prime_post_caches($pageIds, false, true);
+        $attachmentIds    = [];
+        $validatorPageIds = [];
+        foreach ($pageIds as $pageId) {
+            $attachmentIds[] = (int) get_post_meta($pageId, '_thumbnail_id', true);
+            if (PageTypeMap::kindForStoredPageType((string) get_post_meta($pageId, '_bcc_page_type', true)) === 'validator') {
+                $validatorPageIds[] = $pageId;
+            }
+        }
+
+        $logos    = [];
+        $profiles = [];
+        if ($validatorPageIds !== []) {
+            $logos    = ValidatorRepository::findLogosByPageIds($validatorPageIds);
+            $profiles = (new OperatorProfileRepository())->findPublicForResolvedPages(
+                ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)['operators']
+            );
+            foreach ($profiles as $profile) {
+                $attachmentIds[] = (int) $profile['logo_attachment_id'];
+            }
+        }
+        $attachmentIds = array_values(array_unique(array_filter($attachmentIds, static fn (int $id): bool => $id > 0)));
+        if ($attachmentIds !== []) {
+            _prime_post_caches($attachmentIds, false, true);
+        }
+
+        $urls = [];
+        foreach ($pageIds as $pageId) {
+            $urls[$pageId] = self::resolvePageAvatarUrl(
+                $pageId,
+                [],
+                $logos[$pageId] ?? null,
+                self::operatorProfileLogoUrl($profiles[$pageId] ?? null)
+            );
+        }
+
+        return $urls;
+    }
+
+    /**
      * Resolve a WP user's avatar URL via core's get_avatar_url. Honors
      * Gravatar / Buddyboss / PeepSo overrides because they all hook
      * the `get_avatar_url` filter. Empty string when no avatar resolves.
@@ -2518,6 +2584,14 @@ final class CardViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
+     * Card kinds that take no review before somebody claimed the page.
+     * Reviews that exist stay readable and removable. One line per kind.
+     */
+    private const REVIEWED_ONCE_CLAIMED = [
+        'validator_card',
+    ];
+
+    /**
      * @param array<string, mixed> $endorseEligibility
      * @param array{allowed: bool, unlock_hint: string|null, reason_code: string|null} $canMessage
      * @return array<string, mixed>
@@ -2562,6 +2636,14 @@ final class CardViewService
                 'can_stand_behind' => $unclaimed,
                 'can_report'       => $unclaimed,
             ];
+            // Same answer, same condition: a review waits for the claim too.
+            if (in_array($targetKind, self::REVIEWED_ONCE_CLAIMED, true)) {
+                $attestationFields['can_review'] = $unclaimed;
+            }
+        } elseif ($viewerId === $pageOwnerUserId) {
+            // Before the member's own state: nothing they reach unlocks it.
+            // POST /posts refuses it as well (VoteEligibilityChecker).
+            $attestationFields['can_review'] = self::deny("You can't review your own page.", 'self_action_blocked');
         }
 
         if ($viewerId <= 0) {
@@ -2580,6 +2662,7 @@ final class CardViewService
         return array_merge(
             [
                 'can_watch'          => self::allow(),
+                // An unclaimed validator and the page's owner: $attestationFields has the answer.
                 'can_review'         => $this->writeReviewPermission($viewerId),
                 // §4.4 can_open_dispute — the OWNER vote-dispute entry
                 // (DisputeCallout → OpenDisputeModal → POST /disputes).
