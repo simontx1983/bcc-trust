@@ -466,6 +466,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\RestrictedGroups' => $baseDir . '/app/Domain/Core/Support/RestrictedGroups.php',
     'BCC\\Trust\\Core\\Support\\RingIdentity' => $baseDir . '/app/Domain/Core/Support/RingIdentity.php',
     'BCC\\Trust\\Core\\Support\\ScoreState' => $baseDir . '/app/Domain/Core/Support/ScoreState.php',
+    'BCC\\Trust\\Core\\Support\\SendOnce' => $baseDir . '/app/Domain/Core/Support/SendOnce.php',
     'BCC\\Trust\\Core\\Support\\SiteClock' => $baseDir . '/app/Domain/Core/Support/SiteClock.php',
     'BCC\\Trust\\Core\\Support\\SiteRequestSignature' => $baseDir . '/app/Domain/Core/Support/SiteRequestSignature.php',
     'BCC\\Trust\\Core\\Support\\StrictBoolParam' => $baseDir . '/app/Domain/Core/Support/StrictBoolParam.php',
