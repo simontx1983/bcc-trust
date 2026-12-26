@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -100,6 +101,17 @@ final class ValidatorProfileMonikerTest extends TestCase
         self::assertSame('0', ValidatorDisplayName::stored('0', self::ADDRESS));
         self::assertSame('', ValidatorDisplayName::stored('7Np41o...T4K2', self::ADDRESS));
         self::assertSame('', ValidatorDisplayName::stored(null, self::ADDRESS));
+    }
+
+    /** The answer to an operator whose wallet doesn't match names the validator the same way. */
+    public function testTheAnswerToANonMatchingWalletNamesTheValidator(): void
+    {
+        $answer = new \ReflectionMethod(ClaimService::class, 'noMatchMessage');
+        $to     = static fn (?string $moniker): string => $answer->invoke(null, 'validator', (object) ['moniker' => $moniker, 'operator_address' => self::ADDRESS]);
+
+        self::assertStringContainsString('the operator address for Chorus One. Connect', $to('Chorus One'));
+        self::assertStringContainsString('the operator address for Unnamed validator 7Np41o...T4K2. Connect', $to(''));
+        self::assertStringContainsString('the operator address for Unnamed validator 7Np41o...T4K2. Connect', $to(null));
     }
 
     /**

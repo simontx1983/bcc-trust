@@ -262,10 +262,7 @@ final class ValidatorPageFacts
         $below = array_slice($ranked, $at + 1, self::CANDIDATES_PER_SIDE);
         $above = array_reverse($above);
 
-        $candidates = array_values(array_filter(
-            array_merge($above, $below),
-            static fn (array $row): bool => $row['name'] !== ''
-        ));
+        $candidates = array_merge($above, $below);
         try {
             $pages = ValidatorPeerRepository::pagesForValidators(array_map(static fn (array $r): int => $r['id'], $candidates));
         } catch (RepositoryReadFailure) {

@@ -131,6 +131,9 @@ final class ValidatorFleetReadServiceTest extends TestCase
         self::teamPage(41, 'administrator');
         $GLOBALS['fleet']['pages'][41]['title'] = 'osmovaloper1team';
         $GLOBALS['fleet']['cards'][41]          = [self::cardRow(50, ['moniker' => ''])];
+        self::teamPage(42, 'administrator');
+        $GLOBALS['fleet']['pages'][42]['title'] = 'Team Page';
+        $GLOBALS['fleet']['cards'][42]          = [self::cardRow(51, ['moniker' => ''])];
 
         $names = [];
         foreach (Fleet::forViewer(self::VIEWER) as $row) {
@@ -143,6 +146,7 @@ final class ValidatorFleetReadServiceTest extends TestCase
             22 => 'Unnamed validator cosmos...wned',
             23 => 'Unnamed validator cosmos...wned',
             50 => 'Unnamed validator osmova...team',
+            51 => 'Team Page',
         ], $names);
     }
 
