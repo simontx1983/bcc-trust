@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -136,6 +137,71 @@ final class CollectionLookupContractIntegrationTest extends TestCase
 
         self::assertSame([], CollectionRepository::findManyByIds([]));
         self::assertSame('', (string) $GLOBALS['wpdb']->last_error);
+    }
+
+    /** @return array<string, array{int, int}> collections asked for, queries */
+    public static function lengths(): array
+    {
+        return [
+            'today'                 => [37, 1],
+            'one full portion'      => [200, 1],
+            'one more than that'    => [201, 2],
+            'a long list'           => [250, 2],
+        ];
+    }
+
+    #[DataProvider('lengths')]
+    public function testEveryCollectionOfALongListIsAnswered(int $count, int $queries): void
+    {
+        $ids = $this->insertMany($count);
+
+        $GLOBALS['wpdb']->resetQueryCount();
+        $rows = CollectionRepository::findManyByIds($ids);
+
+        self::assertSame($queries, $GLOBALS['wpdb']->queryCount, 'one query per 200 collections');
+        self::assertEqualsCanonicalizing($ids, array_keys($rows));
+        self::assertSame('Collection ' . ($count - 1), (string) $rows[$ids[$count - 1]]->collection_name);
+    }
+
+    /** @return array<string, array{int, string}> the place of a collection in the portion that fails, how it fails */
+    public static function failures(): array
+    {
+        return [
+            'the first portion, with an error'    => [0, 'failQueriesMatching'],
+            'the last portion, with an error'     => [249, 'failQueriesMatching'],
+            // No error, and the rows of the portion before are still there.
+            'the last portion, without an error'  => [249, 'failSilentlyMatching'],
+        ];
+    }
+
+    #[DataProvider('failures')]
+    public function testOnePortionThatCannotBeReadIsNeverAShorterMap(int $place, string $how): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $ids  = $this->insertMany(250);
+        $wpdb->{$how} = '/\b' . $ids[$place] . '\b/';
+
+        try {
+            self::assertSame([], CollectionRepository::findManyByIds($ids));
+            self::assertSame(1, $wpdb->injectedFailures + $wpdb->silentFailures, 'the portion did fail');
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+    }
+
+    /** @return list<int> */
+    private function insertMany(int $count): array
+    {
+        $first  = 700_001;
+        $values = [];
+        for ($i = 0; $i < $count; $i++) {
+            $values[] = '(' . ($first + $i) . ", 'contract{$i}', {$this->chainId}, 'Collection {$i}', '2099-01-01 00:00:00')";
+        }
+        self::assertSame($count, $GLOBALS['wpdb']->query(
+            'INSERT INTO `' . CollectionRepository::table() . '` (id, contract_address, chain_id, collection_name, expires_at) VALUES ' . implode(',', $values)
+        ), $GLOBALS['wpdb']->last_error);
+
+        return range($first, $first + $count - 1);
     }
 
     /** The note "same name as another collection" looks at verified collections only, on every chain. */

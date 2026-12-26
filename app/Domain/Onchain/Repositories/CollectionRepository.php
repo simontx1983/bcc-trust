@@ -197,6 +197,9 @@ final class CollectionRepository
      */
     private const METADATA_STATES = ['complete', 'partial', 'unavailable'];
 
+    /** Collections per query in {@see findManyByIds()}. */
+    private const LOOKUP_PER_QUERY = 200;
+
     /** @var string Explicit column list — must match schema-collections.php. */
     private const COLUMNS = 'id, wallet_link_id, contract_address, canonical_identifier, chain_id, collection_name,
                  token_standard, total_supply, floor_price, floor_currency, unique_holders,
@@ -1733,6 +1736,10 @@ final class CollectionRepository
      * MUST key by id too; the one that returned a convenient
      * zero-indexed list is what let the defect ship green.
      *
+     * A list of any length, {@see LOOKUP_PER_QUERY} ids per query. One
+     * portion that can't be read makes the whole answer [], as every
+     * failed read here does (logged): never a shorter map.
+     *
      * @param list<int> $ids
      * @return array<int, object{
      *     id: string,
@@ -1760,52 +1767,60 @@ final class CollectionRepository
         }
 
         global $wpdb;
-        $table        = self::table();
-        $chains       = ChainRepository::table();
-        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+        $table  = self::table();
+        $chains = ChainRepository::table();
+        $map    = [];
 
-        /** @var list<object{
-         *     id: string,
-         *     chain_id: string,
-         *     contract_address: string,
-         *     canonical_identifier: string|null,
-         *     collection_name: string|null,
-         *     image_url: string|null,
-         *     token_standard: string|null,
-         *     total_supply: string|null,
-         *     unique_holders: string|null,
-         *     floor_price: string|null,
-         *     floor_currency: string|null,
-         *     total_volume: string|null,
-         *     listed_percentage: string|null,
-         *     royalty_percentage: string|null,
-         *     chain_slug: string,
-         *     chain_type: string
-         * }>|null $rows */
-        // PR 5b: `canonical_identifier` joins the projection because the
-        // holder gate resolves identity from THIS row, not from the gate's
-        // own `_bcc_gate_contract_address` post meta. Selected explicitly
-        // (§2 — never `SELECT *`); `chain_type` was already here, so the
-        // gate resolver gets the row and its chain family in one read.
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT c.id, c.chain_id, c.contract_address, c.canonical_identifier,
-                    c.collection_name, c.image_url,
-                    c.token_standard, c.total_supply, c.unique_holders,
-                    c.floor_price, c.floor_currency, c.total_volume,
-                    c.listed_percentage, c.royalty_percentage,
-                    ch.slug AS chain_slug, ch.chain_type
-               FROM {$table} c
-               JOIN {$chains} ch ON ch.id = c.chain_id
-              WHERE c.id IN ({$placeholders})
-              LIMIT 200",
-            ...$ids
-        ));
+        foreach (array_chunk($ids, self::LOOKUP_PER_QUERY) as $portion) {
+            $placeholders = implode(',', array_fill(0, count($portion), '%d'));
 
-        // Keyed by the ROW's own id (not the requested one) so the key and
-        // the row can never disagree — see the contract note above.
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $map[(int) $row->id] = $row;
+            // PR 5b: `canonical_identifier` joins the projection because the
+            // holder gate resolves identity from THIS row, not from the gate's
+            // own `_bcc_gate_contract_address` post meta. Selected explicitly
+            // (§2 — never `SELECT *`); `chain_type` was already here, so the
+            // gate resolver gets the row and its chain family in one read.
+            $sql = (string) $wpdb->prepare(
+                "SELECT c.id, c.chain_id, c.contract_address, c.canonical_identifier,
+                        c.collection_name, c.image_url,
+                        c.token_standard, c.total_supply, c.unique_holders,
+                        c.floor_price, c.floor_currency, c.total_volume,
+                        c.listed_percentage, c.royalty_percentage,
+                        ch.slug AS chain_slug, ch.chain_type
+                   FROM {$table} c
+                   JOIN {$chains} ch ON ch.id = c.chain_id
+                  WHERE c.id IN ({$placeholders})
+                  LIMIT %d",
+                ...[...$portion, self::LOOKUP_PER_QUERY]
+            );
+            try {
+                /** @var list<object{
+                 *     id: string,
+                 *     chain_id: string,
+                 *     contract_address: string,
+                 *     canonical_identifier: string|null,
+                 *     collection_name: string|null,
+                 *     image_url: string|null,
+                 *     token_standard: string|null,
+                 *     total_supply: string|null,
+                 *     unique_holders: string|null,
+                 *     floor_price: string|null,
+                 *     floor_currency: string|null,
+                 *     total_volume: string|null,
+                 *     listed_percentage: string|null,
+                 *     royalty_percentage: string|null,
+                 *     chain_slug: string,
+                 *     chain_type: string
+                 * }> $rows */
+                $rows = self::runRead($sql, __FUNCTION__, true);
+            } catch (RepositoryReadFailure) {
+                return [];
+            }
+
+            // Keyed by the ROW's own id (not the requested one) so the key and
+            // the row can never disagree — see the contract note above.
+            foreach ($rows as $row) {
+                $map[(int) $row->id] = $row;
+            }
         }
         return $map;
     }
