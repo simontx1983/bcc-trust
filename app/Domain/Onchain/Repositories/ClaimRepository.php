@@ -1255,7 +1255,7 @@ class ClaimRepository {
      *
      * One row stays: the member's ended owner row on a page they are still the
      * author of. It is what lets PageOwnershipAligner free that page, so it
-     * goes only once the page is free ({@see deleteRowsOfFormerAuthors()}).
+     * goes as soon as they are not ({@see deleteRowsOfFormerAuthors()}).
      * Its wallet address and chain are blanked here.
      *
      * @return int Number of rows deleted.
@@ -1310,28 +1310,36 @@ class ClaimRepository {
     }
 
     /**
-     * Delete the ended owner rows deleteByUserAndWallet() kept for $pageId
-     * whose member is no longer the page's author. The author is compared in
-     * the statement itself, so a page that can't be read deletes nothing. A
-     * failed delete is logged; the next run on the page repeats it.
+     * Delete the ended owner rows deleteByUserAndWallet() kept whose member
+     * is not the page's author (any more), or whose page is gone: on $pageId,
+     * or on every page. Such a row must not outlive the author it is about:
+     * should the page be given back to them later, it is theirs. Both
+     * statements compare the author themselves, so asking is always safe. A
+     * failure is logged; the next sweep asks again.
      */
-    public static function deleteRowsOfFormerAuthors(int $pageId): void
+    public static function deleteRowsOfFormerAuthors(?int $pageId = null): void
     {
-        if ($pageId <= 0) {
-            return;
-        }
         global $wpdb;
         $table = self::table();
+        $kept  = "entity_type = 'page' AND status = 'revoked' AND claim_role IN ('operator', 'creator')
+                  AND verification_method = 'wallet' AND wallet_address = ''
+                  AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} p
+                                   WHERE p.ID = {$table}.entity_id AND p.post_author = {$table}.user_id)";
+        $sql = "SELECT id FROM {$table} WHERE {$kept}";
 
-        $deleted = $wpdb->query($wpdb->prepare(
-            "DELETE c FROM {$table} c JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author <> c.user_id
-              WHERE c.entity_type = 'page' AND c.entity_id = %d
-                AND c.status = 'revoked' AND c.claim_role IN ('operator', 'creator')
-                AND c.verification_method = 'wallet' AND c.wallet_address = ''",
-            $pageId
-        ));
-        if ($deleted === false) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] ended owner rows of a freed page not deleted', ['page_id' => $pageId]);
+        // Read first: there is nearly never one, and a DELETE would lock what it looks at.
+        /** @var list<object{id: numeric-string}> $rows */
+        $rows = self::runRead(
+            $pageId === null ? $sql . ' LIMIT 200' : $wpdb->prepare($sql . ' AND entity_id = %d LIMIT 200', $pageId),
+            __FUNCTION__,
+            false
+        );
+        if ($rows === []) {
+            return;
+        }
+        $ids = implode(', ', array_map(static fn (object $row): int => (int) $row->id, $rows));
+        if ($wpdb->query("DELETE FROM {$table} WHERE id IN ({$ids}) AND {$kept}") === false) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] ended owner rows of former page authors not deleted', ['page_id' => $pageId, 'rows' => count($rows)]);
         }
     }
 

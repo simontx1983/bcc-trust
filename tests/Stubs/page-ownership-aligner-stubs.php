@@ -198,9 +198,9 @@ namespace BCC\Trust\Onchain\Repositories {
             return array_slice($after, 0, $limit);
         }
 
-        public static function deleteRowsOfFormerAuthors(int $pageId): void
+        public static function deleteRowsOfFormerAuthors(?int $pageId = null): void
         {
-            \AlignWorld::$rowsSettled[] = $pageId;
+            \AlignWorld::$rowsSettled[] = $pageId ?? 0;
         }
 
         public static function accountExistsStrict(int $userId): bool

@@ -197,24 +197,25 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame(0, \AlignWorld::$author[self::PAGE]);
     }
 
-    /** The former owner's kept row goes when the page is settled, and never before. */
-    public function testTheKeptRowGoesOnlyOnceThePageIsSettled(): void
+    /**
+     * Rows of former authors are looked for after every look at a page,
+     * whatever came of it, and for all pages with every sweep.
+     */
+    public function testRowsOfFormerAuthorsAreClearedWhateverTheOutcome(): void
     {
-        \AlignWorld::$author[self::PAGE] = 5;
-        \AlignWorld::$hadRevoked         = true;
-        \AlignWorld::$releaseSkips       = true;
-
+        \AlignWorld::$author[self::PAGE] = 9; // given to somebody by hand
+        \AlignWorld::$hadRevoked         = false;
         self::assertSame('misaligned', A::align(self::PAGE));
-        self::assertSame([], \AlignWorld::$rowsSettled, 'still the author: the row is what frees the page later');
-
-        \AlignWorld::$releaseSkips = false;
-        self::assertSame('aligned', A::align(self::PAGE));
         self::assertSame([self::PAGE], \AlignWorld::$rowsSettled);
 
-        \AlignWorld::$hadRevoked        = null; // can't be read
-        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked = null; // can't be read
         self::assertSame('unknown', A::align(self::PAGE));
-        self::assertSame([self::PAGE], \AlignWorld::$rowsSettled);
+        \AlignWorld::$hadRevoked = true;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE], \AlignWorld::$rowsSettled);
+
+        A::sweep();
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE, 0], \AlignWorld::$rowsSettled, 'and once for every page');
     }
 
     public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void

@@ -200,20 +200,54 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
         $this->removeWallet();
 
         ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE);
+        ClaimRepository::deleteRowsOfFormerAuthors();
         self::assertCount(2, $this->rows(), 'still the author: it stays');
 
         $this->author(self::PAGE, 0);
-        $this->db->failQueriesMatching = '/^\s*DELETE c FROM/';
-        ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE);
-        $this->db->clearFaultInjection();
-        self::assertCount(2, $this->rows(), 'a failed delete throws nothing');
-
-        ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE);
-        self::assertSame([self::kept(self::PAGE_2)], $this->rows());
-
         $this->author(self::PAGE_2, self::NEXT);
-        ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE_2);
+        foreach (['/^\s*SELECT id FROM ' . ClaimRepository::table() . '/', '/^\s*DELETE FROM ' . ClaimRepository::table() . '/'] as $fails) {
+            $this->db->failQueriesMatching = $fails;
+            ClaimRepository::deleteRowsOfFormerAuthors();
+            self::assertSame(1, $this->db->injectedFailures, $fails);
+            $this->db->clearFaultInjection();
+            self::assertCount(2, $this->rows(), 'a failure throws nothing and deletes nothing');
+        }
+
+        ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE);
+        self::assertSame([self::kept(self::PAGE_2)], $this->rows(), 'only the page asked for');
+        ClaimRepository::deleteRowsOfFormerAuthors();
         self::assertSame([], $this->rows());
+    }
+
+    /**
+     * Staff give the page to somebody else and later back to the first
+     * member. Then it is theirs, given on purpose, and nothing frees it.
+     */
+    public function testAPageGivenAwayAndBackByHandIsTheirs(): void
+    {
+        foreach ([self::PAGE, null] as $asked) { // the page's own look, and the sweep's
+            $this->removeWallet();
+            self::assertSame([self::PAGE, self::PAGE_2], self::toFree(), 'control: until then it is freed');
+
+            $this->author(self::PAGE, self::NEXT);
+            ClaimRepository::deleteRowsOfFormerAuthors($asked);
+            $this->author(self::PAGE, self::MEMBER);
+
+            self::assertFalse(ClaimRepository::userHadRevokedOwnerRowOnPage(self::MEMBER, self::PAGE));
+            self::assertSame([self::PAGE_2], self::toFree());
+            $this->tearDown();
+            $this->setUp();
+        }
+    }
+
+    public function testTheRowOfADeletedPageGoes(): void
+    {
+        $this->removeWallet();
+        $this->db->query("DELETE FROM `{$this->db->posts}` WHERE ID = " . self::PAGE);
+
+        ClaimRepository::deleteRowsOfFormerAuthors();
+
+        self::assertSame([self::kept(self::PAGE_2)], $this->rows());
     }
 
     /** A staff link stores no address either, and an ended claim of a linked wallet is the member's history: neither is a kept row. */
@@ -225,6 +259,7 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
             $this->author($page, 0);
             ClaimRepository::deleteRowsOfFormerAuthors($page);
         }
+        ClaimRepository::deleteRowsOfFormerAuthors();
 
         self::assertSame($before, $this->rows());
     }

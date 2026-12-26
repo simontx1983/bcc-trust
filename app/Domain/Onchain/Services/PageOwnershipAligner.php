@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
  * after a relationship change committed.
  *
  * It runs ONLY from cron (a single event a minute after the change, and a
- * bounded 15-minute sweep that retries), never inline in a staff request: a
+ * bounded 5-minute sweep that retries), never inline in a staff request: a
  * page write from a logged-in editor would fire the page save handlers as
  * that editor. Some page-access checks still use PeepSo ownership or
  * post_author, so existing claim-revoke paths also release inline.
@@ -108,10 +108,10 @@ final class PageOwnershipAligner
 
         if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
             self::forget($pageId);
-            ClaimRepository::deleteRowsOfFormerAuthors($pageId);
         } else {
             self::recordNotAligned($outcome);
         }
+        ClaimRepository::deleteRowsOfFormerAuthors($pageId);
         if ($outcome === self::OUTCOME_ALIGNED) {
             RelationshipLogWriter::appendStandalone([
                 'action'          => 'owner_aligned',
@@ -135,6 +135,7 @@ final class PageOwnershipAligner
      */
     public static function sweep(): void
     {
+        ClaimRepository::deleteRowsOfFormerAuthors(); // before discovery: only a present author can depart
         self::discover();
         $notAligned = [];
         foreach (array_slice(self::pending(), 0, self::SWEEP_BATCH) as $pageId) {
