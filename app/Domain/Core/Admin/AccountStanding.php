@@ -44,12 +44,18 @@ final class AccountStanding
                 user_can($userId, 'manage_options'),
                 $banned,
                 $suspended,
-                (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) === '0',
+                self::isWaitingForEmail($userId),
                 $ban['end'] ?? null
             ),
             'ban'    => $ban,
             'handle' => (string) get_user_meta($userId, HandleService::META_HANDLE, true),
         ];
+    }
+
+    /** Our own mark. PeepSo's "register" and "verified" are not it. */
+    public static function isWaitingForEmail(int $userId): bool
+    {
+        return (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) === '0';
     }
 
     /**
