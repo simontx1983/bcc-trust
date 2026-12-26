@@ -63,7 +63,8 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
         if (!function_exists('get_current_user_id')) {
             eval('function get_current_user_id(): int { return (int) ($GLOBALS["__bcc_viewer"] ?? 0); }
                   function is_user_logged_in(): bool { return get_current_user_id() > 0; }
-                  function __return_true(): bool { return true; }');
+                  function __return_true(): bool { return true; }
+                  function rest_url(string $path = ""): string { return "https://cms.example.test/wp-json/" . $path; }');
         }
         // The real class first: the stand-ins below only fill what is missing.
         self::assertTrue(method_exists(Permissions::class, 'restCallback'), 'the real bcc-core Permissions');
