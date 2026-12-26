@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Support;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Core\Security\Throttle;
 use WP_Error;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -21,9 +22,12 @@ if (!defined('ABSPATH')) {
  * the route does not run a second time. The same text written twice on
  * purpose has two marks, so both are stored.
  *
- * Runs on `rest_dispatch_request`: after sign-in, SuspendedWriteGate and the
- * route's permission check, before the route's own code and limits. So a
- * member who may not write any more gets the refusal, not the kept answer.
+ * Runs on `rest_dispatch_request`: after sign-in and SuspendedWriteGate,
+ * before the route's own code. So a member who is signed out, suspended or
+ * banned gets the refusal, not the kept answer. What a route checks itself
+ * is checked once per text: a repeat stores nothing, and the member only
+ * gets their own answer again. A route's own limit doesn't count a repeat
+ * either, so there is one here.
  *
  * The lock comes first and the look in the cache after it, never the other
  * way round: a repeat waits for the first request, and the cache can remember
@@ -44,6 +48,7 @@ final class SendOnce
         '/bcc/v1/posts',
         '/bcc/v1/posts/photo',
         '/bcc/v1/posts/gif',
+        '/bcc/v1/feed/(?P<id>\d+)/quote',
         '/bcc/v1/posts/(?P<feed_id>[a-z0-9_]+)/comments',
         '/bcc/v1/me/conversations',
         '/bcc/v1/me/conversations/(?P<id>\d+)/messages',
@@ -56,6 +61,9 @@ final class SendOnce
 
     /** How long a repeat waits for the first request to finish. */
     public const WAIT_SECONDS = 5;
+
+    /** Marked requests per member and minute, repeats included. Far more than anybody writes. */
+    public const MAX_PER_MINUTE = 30;
 
     private const CACHE_GROUP = 'bcc_trust:send_once';
 
@@ -90,6 +98,11 @@ final class SendOnce
         // A mark of another form counts as no mark: the text is still sent.
         if ($userId <= 0 || !is_string($sendId) || preg_match('/\A[0-9a-f]{32}\z/', $sendId) !== 1) {
             return $result;
+        }
+
+        // Before the lock: a request that waits holds a database connection.
+        if (!Throttle::allow("send_once:{$userId}", self::MAX_PER_MINUTE, 60)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please try again in a moment.', 429);
         }
 
         $key  = self::key($userId, $sendId, $request);

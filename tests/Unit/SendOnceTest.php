@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\SendOnce;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -113,6 +114,32 @@ final class SendOnceTest extends TestCase
         self::assertLessThanOrEqual(64, strlen(AdvisoryLock::$asked[0][0]));
     }
 
+    /** The limit is for a flood: after a normal send its repeats get the first answer. */
+    public function testRepeatsAfterANormalSendAreNotRefusedByTheLimit(): void
+    {
+        for ($request = 1; $request <= 30; $request++) {
+            self::assertAnswer(1, $this->send());
+        }
+        self::assertSame(['Hello'], $this->stored);
+        self::assertSame(429, $this->send()->get_status(), 'the 31st in one minute');
+    }
+
+    public function testTooManyMarkedRequestsAreRefusedBeforeTheyWait(): void
+    {
+        self::assertAnswer(1, $this->send());
+        Throttle::$allows = false;
+
+        $refused = $this->send();
+        self::assertInstanceOf(\WP_REST_Response::class, $refused);
+        self::assertSame([429, 'bcc_rate_limited'], [$refused->get_status(), $refused->get_data()['error']['code']]);
+        self::assertSame(['Hello'], $this->stored);
+        self::assertCount(1, AdvisoryLock::$asked, 'no lock was asked for');
+        self::assertSame(['send_once:7', 30, 60, 0], Throttle::$asked[0], 'per member, 30 in a minute, before the lock');
+
+        Throttle::$allows = true;
+        self::assertAnswer(1, $this->send());
+    }
+
     /** @return iterable<string, array{int}> */
     public static function refusals(): iterable
     {
@@ -165,6 +192,7 @@ final class SendOnceTest extends TestCase
     {
         self::assertAnswer(1, $this->send());
         self::assertAnswer(2, $this->send(['send_id' => self::PRESS_2]));
+        self::assertCount(2, array_unique(array_column(AdvisoryLock::$asked, 0)), 'two locks, so neither waits for the other');
     }
 
     public function testNobodyGetsAnotherMembersAnswer(): void
@@ -246,6 +274,7 @@ final class SendOnceTest extends TestCase
         self::assertAnswer(1, $this->send(['send_id' => $mark]));
         self::assertAnswer(2, $this->send(['send_id' => $mark]));
         self::assertSame([], AdvisoryLock::$asked);
+        self::assertSame([], Throttle::$asked);
     }
 
     public function testEverythingElseIsLeftAlone(): void
@@ -275,7 +304,7 @@ final class SendOnceTest extends TestCase
         self::assertAnswer(2, $this->send());
     }
 
-    /** After the permission check, so a kept answer never passes a refusal. */
+    /** After sign-in and the gate for suspended members, before the route's own code. */
     public function testItRunsWhereWordPressDispatches(): void
     {
         SendOnce::register();
@@ -291,6 +320,7 @@ final class SendOnceTest extends TestCase
         \BCC\Trust\Core\REST\PostsEndpoint::register();
         \BCC\Trust\Core\REST\CommentsEndpoint::register();
         \BCC\Trust\Core\REST\MessagesEndpoint::register();
+        \BCC\Trust\Core\REST\RepostEndpoint::register();
         \BCC\Trust\Core\REST\AnnouncementWriteEndpoint::register();
         \BCC\Trust\Core\REST\AnnouncementCommentsEndpoint::register();
 
@@ -303,7 +333,7 @@ final class SendOnceTest extends TestCase
                 }
             }
         }
-        self::assertCount(8, SendOnce::ROUTES);
+        self::assertCount(9, SendOnce::ROUTES);
         self::assertSame([], array_values(array_diff(SendOnce::ROUTES, $post)));
     }
 }

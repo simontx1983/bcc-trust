@@ -5,7 +5,8 @@
  *
  * The cache is deliberately the weakest one the guard has to work with: add()
  * always says yes, and a request that once missed a key goes on missing it,
- * also with $force. A guard that relies on either fails here.
+ * also with $force. Without $force only this request's own memory answers,
+ * and it knows nothing. A guard that relies on any of these fails here.
  */
 
 declare(strict_types=1);
@@ -41,6 +42,21 @@ namespace BCC\Core\DB {
     }
 }
 
+namespace BCC\Core\Security {
+    final class Throttle
+    {
+        public static bool $allows = true;
+        /** @var list<array{string, int, int, int}> the last number: locks asked for by then */
+        public static array $asked = [];
+
+        public static function allow(string $action, int $limit = 10, int $window = 60): bool
+        {
+            self::$asked[] = [$action, $limit, $window, count(\BCC\Core\DB\AdvisoryLock::$asked)];
+            return self::$allows && count(self::$asked) <= $limit; // one minute, one member
+        }
+    }
+}
+
 namespace {
     final class SendOnceWorld
     {
@@ -61,7 +77,7 @@ namespace {
     function wp_cache_get(string $key, string $group = '', bool $force = false): mixed
     {
         $entry = SendOnceWorld::$store["{$group}.{$key}"] ?? null;
-        if (isset(SendOnceWorld::$missed["{$group}.{$key}"]) || $entry === null || $entry[1] <= SendOnceWorld::$now) {
+        if (!$force || isset(SendOnceWorld::$missed["{$group}.{$key}"]) || $entry === null || $entry[1] <= SendOnceWorld::$now) {
             SendOnceWorld::$missed["{$group}.{$key}"] = true;
             return false;
         }
