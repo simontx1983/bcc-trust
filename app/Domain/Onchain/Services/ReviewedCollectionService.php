@@ -22,7 +22,11 @@ if (!defined('ABSPATH')) {
  * copy is kept is the caller's business; permission, method and nonce are
  * checked by the caller too.
  *
- * @phpstan-type ReviewedCollection array{id: int, family: string, chain: int, identifier: string, name: string, image: string}
+ * `pieces` is only shown, never compared: current() asks for the same
+ * identity, and a collection may grow meanwhile. Null: not known. A copy
+ * stored before it existed has no such key.
+ *
+ * @phpstan-type ReviewedCollection array{id: int, family: string, chain: int, identifier: string, name: string, image: string, pieces?: int|null}
  */
 final class ReviewedCollectionService
 {
@@ -55,6 +59,7 @@ final class ReviewedCollectionService
             'identifier' => (string) ($row->canonical_identifier ?? ''),
             'name'       => (string) ($row->collection_name ?? ''),
             'image'      => (string) ($row->image_url ?? ''),
+            'pieces'     => isset($row->total_supply) ? (int) $row->total_supply : null,
         ];
     }
 

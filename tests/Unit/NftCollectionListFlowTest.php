@@ -715,6 +715,45 @@ final class NftCollectionListFlowTest extends TestCase
         self::assertSame('next', $this->confirm([0]), 'a person may still choose it');
     }
 
+    /** The number that was stored with the lookup. An unknown one is said so, never 0. */
+    public function testTheTableShowsHowManyPiecesEachCollectionHas(): void
+    {
+        self::known(self::evm(1), 41, 'Big', self::ETH, ['total_supply' => '10000']);
+        self::known(self::evm(2), 42, 'Empty', self::ETH, ['total_supply' => '0']);
+        self::known(self::evm(3), 43, 'Silent', self::ETH, ['total_supply' => null]);
+        $this->paste(implode("\n", array_map(static fn (int $n): string => 'Ethereum ' . self::evm($n), range(1, 4))));
+        self::assertSame(['-', '-', '-', '-'], $this->pieces(), 'nothing looked up yet');
+        $this->finish();
+        self::assertSame(['10,000', '0', 'Not known', '-'], $this->pieces());
+
+        // A list stored before the number was kept with it.
+        foreach (\NftListSpy::$meta[\BccAdminTestState::$userId] as &$stored) {
+            unset($stored['lines'][0]['seen']['pieces']);
+        }
+        unset($stored);
+        self::assertSame(['Not known', '0', 'Not known', '-'], $this->pieces());
+    }
+
+    /** A collection can grow between the lookup and the confirmation. */
+    public function testAnotherNumberOfPiecesIsStillTheSameCollection(): void
+    {
+        self::known(self::evm(1), 41, 'Growing', self::ETH, ['total_supply' => '10']);
+        $this->paste('Ethereum ' . self::evm(1));
+        $this->finish();
+        \NftListSpy::$rows[41]->total_supply = '11';
+        $this->confirm([0]);
+        $this->finish();
+        self::assertSame(['created'], $this->states());
+    }
+
+    /** @return list<string> the "Pieces" cell of every line */
+    private function pieces(): array
+    {
+        preg_match_all('~<td data-label="Pieces"[^>]*>\s*(.*?)\s*</td>~s', $this->html(), $cells);
+
+        return $cells[1];
+    }
+
     public function testNoPictureLoadsByItselfAndOnlyKnownHostsNeedNoPress(): void
     {
         define('BCC_IPFS_GATEWAY', 'gateway.example');

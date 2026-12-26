@@ -202,6 +202,10 @@ body.bcc-admin #wpbody-content .bcc-admin-wrap .bcc-intake-form > .button {
     vertical-align: middle;
     overflow-wrap: anywhere;
 }
+/* The shared admin style breaks a word anywhere: right for an address, not for these. */
+body.bcc-admin #wpbody-content #bcc-nftd-list td:is([data-label="Chain"], [data-label="Pieces"]) {
+    overflow-wrap: normal;
+}
 .bcc-admin-wrap .bcc-nftd-list__tick {
     width: 32px;
 }
