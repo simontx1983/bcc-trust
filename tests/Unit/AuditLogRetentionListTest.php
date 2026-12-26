@@ -24,7 +24,7 @@ final class AuditLogRetentionListTest extends TestCase
         'account_password_changed', 'announcement_comment_removed_by_author', 'attestation_reaffirmed',
         'automation_detected', 'content_auto_hidden', 'contribution_recovery_adjustment', 'cron_schedule_self_healed',
         'daily_fraud_high_risk', 'device_sharing_detected', 'downvote_velocity_alert', 'email_verified',
-        'fan_in_coordination_detected', 'flag_created', 'fraud_analysis_vote', 'github_disconnected', 'github_verified',
+        'flag_created', 'fraud_analysis_vote', 'github_disconnected', 'github_verified',
         'group_create', 'group_invite_accepted', 'group_invite_revoked', 'group_invite_sent', 'group_join',
         'group_join_approved', 'group_join_denied', 'group_join_requested', 'group_leave', 'group_rejoin_block_failed',
         'group_rejoin_block_recorded', 'group_rejoin_block_recorded_rejoined', 'group_rejoin_block_recorded_unverified',
@@ -38,7 +38,7 @@ final class AuditLogRetentionListTest extends TestCase
         'validator_group_revoked', 'validator_step_up_started', 'vmq_delivery_failed', 'vmq_suppressed',
         'voter_diversity_alert', 'wallet_linked', 'wallet_unlinked', 'x_disconnected', 'x_verified',
         // The owner and team changes of a validator page also have a history of their own, bcc_validator_relationship_log.
-        'validator_team_escalation_refused', 'validator_team_invited', 'validator_team_left',
+        'validator_team_accepted', 'validator_team_declined', 'validator_team_escalation_refused', 'validator_team_invited', 'validator_team_left',
         'validator_team_permissions_changed', 'validator_team_reconfirmed', 'validator_team_removed',
     ];
 
@@ -54,7 +54,9 @@ final class AuditLogRetentionListTest extends TestCase
     private const HANDED_ON = ['AdminActionSupport.php $action', 'ModerationService.php $action', 'VoteRemovalService.php $action'];
 
     /**
-     * Calls whose action isn't a plain string, and what it can be.
+     * Calls whose action isn't a plain string, and what it can be. Names that
+     * found() sees in the source have to be in the list here; it can't see
+     * every way to build one.
      *
      * @var array<string, list<string>>
      */
@@ -76,7 +78,7 @@ final class AuditLogRetentionListTest extends TestCase
         'NftCapabilityEditor.php $auditUnconfirmed'                         => ['admin_nft_product_support_enable_unconfirmed', 'admin_nft_product_support_disable_unconfirmed', 'admin_nft_manual_discovery_disable_unconfirmed'],
         'NftCapabilityEditor.php $auditChanged'                             => ['admin_nft_product_support_enabled', 'admin_nft_product_support_disabled', 'admin_nft_product_disabled_manual_cleared', 'admin_nft_manual_discovery_disabled', 'admin_nft_driver_override_enabled', 'admin_nft_driver_override_disabled', 'admin_nft_driver_override_inherited', 'admin_nft_stale_override_removed'],
         "ValidatorRelationshipService.php 'validator_' . \$logAction"       => ['validator_owner_revoked', 'validator_owner_link_cancelled'],
-        "ValidatorTeamService.php 'validator_team_' . \$event"              => ['validator_team_invited', 'validator_team_left', 'validator_team_permissions_changed', 'validator_team_reconfirmed', 'validator_team_removed'],
+        "ValidatorTeamService.php 'validator_team_' . \$event"              => ['validator_team_accepted', 'validator_team_declined', 'validator_team_invited', 'validator_team_left', 'validator_team_permissions_changed', 'validator_team_reconfirmed', 'validator_team_removed'],
     ];
 
     public function testEveryActionIsOnOneOfTheTwoLists(): void
@@ -86,12 +88,15 @@ final class AuditLogRetentionListTest extends TestCase
         self::assertGreaterThan(120, count($calls), 'precondition: the scan found the calls');
 
         foreach ($calls as [$file, $line, $argument]) {
-            foreach ($this->names($file, $argument) as $name) {
+            foreach ([...$this->names($file, $argument), ...$this->found($file, $argument)] as $name) {
                 if ($name === null) {
                     $open[] = "{$file}:{$line} writes {$argument}: add what it can be to PUT_TOGETHER.";
                 } elseif (!$this->stays($name) && !in_array($name, [...self::DELETED, ...AuditLogRepository::DELETED_DESPITE_PREFIX], true)) {
                     $open[] = "{$file}:{$line} writes '{$name}'.";
                 }
+            }
+            foreach (array_diff($this->found($file, $argument), self::PUT_TOGETHER["{$file} {$argument}"] ?? []) as $name) {
+                $open[] = "{$file}:{$line} can write '{$name}': add it to PUT_TOGETHER.";
             }
         }
 
@@ -104,6 +109,14 @@ final class AuditLogRetentionListTest extends TestCase
         self::assertSame([], array_values(array_intersect(AuditLogRepository::KEPT_ACTIONS, AuditLogRepository::DELETED_DESPITE_PREFIX)));
         self::assertFalse($this->stays('admin_whitelist_add'));
         self::assertTrue($this->stays('admin_suspend'));
+    }
+
+    /** No code writes these any more, so the scan above can't miss them. */
+    public function testOldRecordsOfVotesVouchesAndDisputesStay(): void
+    {
+        $old = ['vote_cast', 'vote_pending_review', 'vouch_added', 'vouch_removed', 'endorse_general', 'endorse_revoked_general', 'dispute_panel_vote_cast'];
+
+        self::assertSame($old, array_values(array_filter($old, $this->stays(...))));
     }
 
     private function stays(string $name): bool
@@ -130,23 +143,110 @@ final class AuditLogRetentionListTest extends TestCase
     }
 
     /**
-     * True when every name in the argument has the staff prefix: written into
-     * it, or in the constants it names. A part such as '_failed' is an ending.
+     * The names an action in a variable, or from a method, can have as far as
+     * the source of its file shows it. Staff names are left out: they stay.
+     *
+     * @return list<string>
+     */
+    private function found(string $file, string $argument): array
+    {
+        if (!isset(self::PUT_TOGETHER["{$file} {$argument}"])) {
+            return [];
+        }
+        if (preg_match('/(\w+)::(\w+)(\(?)/', $argument, $m) === 1) {
+            $class = $m[1] === 'self' ? $file : ($m[1] === 'Policy' ? 'AnnouncementCommentPolicy.php' : $m[1] . '.php');
+            $found = $m[3] === '(' ? $this->returned($class, $m[2]) : $this->inExpression($class, 'self::' . $m[2]);
+        } elseif (preg_match('/\$\w+/', $argument, $m) === 1) {
+            $around = array_pad(explode($m[0], str_replace(["'", ' . '], '', $argument), 2), 2, '');
+            $found  = array_map(static fn (string $n): string => $around[0] . $n . $around[1], $this->values($file, $m[0]));
+        } else {
+            return [];
+        }
+
+        return array_values(array_filter(array_unique($found), static fn (string $n): bool => !str_starts_with($n, AuditLogRepository::KEPT_PREFIX)));
+    }
+
+    /**
+     * What $variable is set to in $file, and what is passed for it when it is
+     * a parameter.
+     *
+     * @return list<string>
+     */
+    private function values(string $file, string $variable): array
+    {
+        $source = $this->sources()[$file];
+        preg_match_all('/' . preg_quote($variable, '/') . '\s*=\s*([^=>][^;]*);/', $source, $set);
+        $expressions = $set[1];
+
+        preg_match_all('/function (\w+)\(([^)]*' . preg_quote($variable, '/') . '\b[^)]*)\)/', $source, $functions, PREG_SET_ORDER);
+        $tokens = token_get_all($source);
+        foreach ($functions as [, $name, $parameters]) {
+            $position = substr_count((string) strstr($parameters, $variable, true), ',');
+            foreach ($tokens as $i => $token) {
+                if (is_array($token) && $token[1] === $name && ($tokens[$i + 1] ?? null) === '(' && ($tokens[$i - 2][0] ?? null) !== T_FUNCTION) {
+                    $expressions[] = $this->argument($tokens, $i + 2, $position);
+                }
+            }
+        }
+
+        $names = [];
+        foreach ($expressions as $expression) {
+            $names = [...$names, ...$this->inExpression($file, $expression)];
+            if (preg_match('/^(?:\(string\) )?(\$\w+\[\'\w+\'\])$/', $expression, $m) === 1) {
+                $names = [...$names, ...$this->values($file, $m[1])];
+            }
+        }
+
+        return $names;
+    }
+
+    /** @return list<string> the names in the body of $method */
+    private function returned(string $file, string $method): array
+    {
+        $names = [];
+        foreach (preg_match("/function {$method}\(.*?\n    \}/s", $this->source($file), $m) === 1 ? [$m[0]] : [] as $body) {
+            preg_match_all('/return\s([^;]+);/', $body, $returns);
+            foreach ($returns[1] as $expression) {
+                $names = [...$names, ...$this->inExpression($file, $expression)];
+            }
+        }
+
+        return $names;
+    }
+
+    /** @return list<string> the strings and constants an expression can give, without the ones it compares with */
+    private function inExpression(string $file, string $expression): array
+    {
+        $expression = (string) preg_replace(["/[!=]==?\s*'\w*'/", "/\['\w+'\]/", "/(?:'\w*'|self::\w+)\s*=>/", '/\w+\([^()]*\)/'], ' ', $expression);
+        preg_match_all("/'([a-z0-9][a-z0-9_]*)'/", $expression, $names);
+        preg_match_all('/self::(\w+)/', $expression, $constants);
+        foreach ($constants[1] as $constant) {
+            if (preg_match("/const (?:string )?{$constant}\s*=\s*'(\w+)'/", $this->source($file), $m) === 1) {
+                $names[1][] = $m[1];
+            }
+        }
+
+        return $names[1];
+    }
+
+    /**
+     * True when the argument, or each branch of its choice, starts with a name
+     * or a constant that has the staff prefix. What follows is an ending.
      */
     private function isStaffOnly(string $file, string $argument): bool
     {
-        preg_match_all("/'([a-z0-9][a-z0-9_]*)'/", $argument, $inPlace);
-        $names = $inPlace[1];
-        preg_match_all('/(\w+)::(AUDIT_[A-Z_]+)/', $argument, $constants, PREG_SET_ORDER);
-        foreach ($constants as [, $class, $constant]) {
-            $source = $this->sources()[$class === 'self' ? $file : $class . '.php'] ?? '';
-            if (preg_match("/const {$constant}\\s*=\\s*'([a-z0-9_]+)'/", $source, $m) !== 1) {
+        $branches = preg_split('/\s[?:]\s/', $argument) ?: [];
+        foreach (count($branches) > 1 ? array_slice($branches, 1) : $branches as $branch) {
+            if (preg_match("/^(?:'(\w+)'|(\w+)::(\w+)(?!\w|\())/", $branch, $m) !== 1) {
                 return false;
             }
-            $names[] = $m[1];
+            $names = ($m[2] ?? '') === '' ? [$m[1]] : $this->inExpression($m[2] === 'self' ? $file : $m[2] . '.php', 'self::' . $m[3]);
+            if (!str_starts_with($names[0] ?? '', AuditLogRepository::KEPT_PREFIX)) {
+                return false;
+            }
         }
 
-        return $names !== [] && array_filter($names, static fn (string $n): bool => !str_starts_with($n, AuditLogRepository::KEPT_PREFIX)) === [];
+        return $branches !== [];
     }
 
     /** @return list<array{string, int, string}> file name, line, action */
@@ -216,7 +316,12 @@ final class AuditLogRetentionListTest extends TestCase
         return trim((string) preg_replace('/\s+/', ' ', $argument));
     }
 
-    /** @return array<string, string> file name => source */
+    private function source(string $file): string
+    {
+        return $this->sources()[$file] ?? (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Announcements/' . $file);
+    }
+
+    /** @return array<string, string> name => source of the files that can write to the log */
     private function sources(): array
     {
         static $sources = [];

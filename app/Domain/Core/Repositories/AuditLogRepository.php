@@ -57,7 +57,12 @@ class AuditLogRepository {
      */
     public const KEPT_PREFIX = 'admin_';
 
-    /** @var list<string> */
+    /**
+     * Settings of the fraud checks. Their details hold what was put on the
+     * list, which can be a network or a device, so they go like other rows.
+     *
+     * @var list<string>
+     */
     public const DELETED_DESPITE_PREFIX = [ 'admin_whitelist_add', 'admin_whitelist_remove' ];
 
     /** @var list<string> */
@@ -92,6 +97,7 @@ class AuditLogRepository {
         'new_account_ip_block',
         'fan_in_pre_gate_blocked',
         'coordination_block',
+        'fan_in_coordination_detected',
         // Disputes.
         'dispute_submitted',
         'dispute_vote_cast',
@@ -107,11 +113,18 @@ class AuditLogRepository {
         'sessions_cut_off_all',
         'attestation_orphans_pruned',
         'block_follows_backfill',
-        // Names the code no longer writes; older rows can have them.
+        'community_wallet_stop_allowed',
+        // Names the code no longer writes; older rows can have them. An
+        // endorsement is a vouch under its old name. Not kept: vote_attempt
+        // (logged before each vote), vote_error (a try that failed), and the
+        // alerts and batch reports about endorsements.
         'dispute_panel_vote_cast',
+        'vote_cast',
         'vote_pending_review',
         'vouch_added',
         'vouch_removed',
+        'endorse_general',
+        'endorse_revoked_general',
     ];
 
     private string $table;
