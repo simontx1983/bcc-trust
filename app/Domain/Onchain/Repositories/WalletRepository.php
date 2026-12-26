@@ -146,6 +146,60 @@ final class WalletRepository
     }
 
     /**
+     * Is this link still there, verified or not?
+     *
+     * FAIL-CLOSED: the clean-up after a removal deletes what hangs on the
+     * link, so "could not read" must never look like "it is gone".
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function linkExistsOrThrow(int $walletLinkId): bool
+    {
+        global $wpdb;
+        $table = self::table();
+
+        return self::runReadRow(
+            (string) $wpdb->prepare("SELECT id FROM {$table} WHERE id = %d LIMIT 1", $walletLinkId),
+            __FUNCTION__,
+            true
+        ) !== null;
+    }
+
+    /**
+     * Is anything still stored under this link id: NFT holdings, chosen
+     * NFTs, delegations, or a collection or validator pointing at it?
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function linkDataLeftOrThrow(int $walletLinkId): bool
+    {
+        global $wpdb;
+        $holdings    = NftHoldingsRepository::table();
+        $selections  = NftSelectionRepository::table();
+        $delegations = DelegationRepository::table();
+        $collections = CollectionRepository::table();
+        $validators  = ValidatorRepository::table();
+
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "(SELECT id FROM {$holdings} WHERE wallet_link_id = %d LIMIT 1)
+                 UNION ALL (SELECT id FROM {$selections} WHERE wallet_link_id = %d LIMIT 1)
+                 UNION ALL (SELECT id FROM {$delegations} WHERE wallet_link_id = %d LIMIT 1)
+                 UNION ALL (SELECT id FROM {$collections} WHERE wallet_link_id = %d LIMIT 1)
+                 UNION ALL (SELECT id FROM {$validators} WHERE wallet_link_id = %d LIMIT 1)
+                 LIMIT 1",
+                $walletLinkId,
+                $walletLinkId,
+                $walletLinkId,
+                $walletLinkId,
+                $walletLinkId
+            ),
+            __FUNCTION__,
+            true
+        ) !== null;
+    }
+
+    /**
      * Delete all wallet links owned by a user (full account cleanup).
      */
     public static function deleteForUser(int $userId): void
@@ -368,6 +422,37 @@ final class WalletRepository
     }
 
     /**
+     * How many OTHER wallets could sign this member in right now: verified,
+     * and on an active chain (wallet sign-in resolves its chain through
+     * ChainRepository::resolveId(), which knows active chains only).
+     *
+     * Not getVerifiedCountsForUsers(): that is the number a profile shows,
+     * and it counts a wallet on a switched-off chain too.
+     *
+     * Returns null when the read failed, so the caller can tell "none" from
+     * "unknown".
+     */
+    public static function countOtherSignInWallets(int $userId, int $exceptWalletLinkId): ?int
+    {
+        global $wpdb;
+        $table  = self::table();
+        $chains = ChainRepository::table();
+
+        $count = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*)
+               FROM {$table} w
+               JOIN {$chains} c ON c.id = w.chain_id AND c.is_active = 1
+              WHERE w.user_id = %d
+                AND w.id <> %d
+                AND w.verified_at IS NOT NULL",
+            $userId,
+            $exceptWalletLinkId
+        ));
+
+        return $count === null || $wpdb->last_error !== '' ? null : (int) $count;
+    }
+
+    /**
      * Earliest verified-wallet timestamp across all of the user's wallets.
      *
      * Returns the MySQL datetime string (UTC) of the user's oldest verified
@@ -458,6 +543,36 @@ final class WalletRepository
              WHERE w.id = %d",
             $walletLinkId
         ));
+    }
+
+    /**
+     * getById() for a caller that must tell "no such wallet" (null) from "could
+     * not read".
+     *
+     * @return WalletWithChain|null
+     * @throws RepositoryReadFailure
+     */
+    public static function getByIdOrThrow(int $walletLinkId): ?object
+    {
+        global $wpdb;
+        $table  = self::table();
+        $chains = ChainRepository::table();
+
+        /** @var WalletWithChain|null */
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT w.id, w.user_id, w.post_id, w.wallet_address, w.chain_id, w.wallet_type,
+                        w.label, w.verified_at, w.is_primary, w.created_at,
+                        c.slug AS chain_slug, c.name AS chain_name, c.chain_type, c.explorer_url
+                 FROM {$table} w
+                 JOIN {$chains} c ON c.id = w.chain_id
+                 WHERE w.id = %d
+                 LIMIT 1",
+                $walletLinkId
+            ),
+            __FUNCTION__,
+            true
+        );
     }
 
     /**

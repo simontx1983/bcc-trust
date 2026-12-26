@@ -31,6 +31,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\REST\Auth\AuthSupport;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -84,27 +87,39 @@ final class AccountRecoveryService
      * that is not pending verification — a channel /auth/forgot-password
      * can actually reach, owned by the member. This is the account's
      * email-based way back in if every linked wallet is lost.
+     *
+     * For display. A failed read of the "proven" mark looks like an older
+     * account without one, so it answers true. Whatever is decided on it asks
+     * {@see hasRecoveryEmailOrUnknown()}.
      */
     public static function hasRecoveryEmail(int $userId): bool
     {
-        if ($userId <= 0) {
-            return false;
-        }
-
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User) {
-            return false;
-        }
-
-        $email = (string) $user->user_email;
-
-        if ($email === '' || is_email($email) === false || self::isPlaceholderEmail($email)) {
-            return false;
-        }
-
         // F-332: an address still awaiting its verification code ('0') is
         // not a recovery channel yet. '1' (proven) and '' (legacy) are.
-        return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) !== '0';
+        return self::accountEmailIsUsable($userId)
+            && (string) get_user_meta($userId, AuthSupport::META_EMAIL_VERIFIED, true) !== '0';
+    }
+
+    /**
+     * hasRecoveryEmail() for decisions: null when the "proven" mark could not
+     * be read. Asks the database, not the meta cache.
+     */
+    public static function hasRecoveryEmailOrUnknown(int $userId): ?bool
+    {
+        if (!self::accountEmailIsUsable($userId)) {
+            return false;
+        }
+
+        $read = UserMetaRepository::firstValuesOrUnknown([$userId], [AuthSupport::META_EMAIL_VERIFIED], true);
+
+        return $read === null ? null : ($read[$userId][AuthSupport::META_EMAIL_VERIFIED] ?? '') !== '0';
+    }
+
+    private static function accountEmailIsUsable(int $userId): bool
+    {
+        $user = $userId > 0 ? get_userdata($userId) : false;
+
+        return $user instanceof \WP_User && self::isUsableEmail((string) $user->user_email);
     }
 
     /**
