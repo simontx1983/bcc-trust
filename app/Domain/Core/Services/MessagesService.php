@@ -637,9 +637,10 @@ final class MessagesService
      *     page and delivered to its FIRST verified operator when the
      *     page is claimed. No fake conversation, no fabricated
      *     recipient, no conversation id.
-     *   - previously claimed but currently unclaimed, or AMBIGUOUS
-     *     (more than one verified operator) → fail closed with a
-     *     generic unavailable state. The first-claim queue is never
+     *   - previously claimed but currently unclaimed, AMBIGUOUS (more
+     *     than one verified operator), or claimed by an operator who is
+     *     suspended → fail closed with a generic unavailable state, the
+     *     one the page's card shows. The first-claim queue is never
      *     reopened, and competing claimants are never revealed.
      *
      * @return array{conversation_id: int, message_id: int, is_new_conversation: bool}
@@ -674,6 +675,10 @@ final class MessagesService
 
         if ($resolution['state'] === \BCC\Trust\Onchain\Repositories\ClaimRepository::OPERATOR_RESOLVED
             && $resolution['user_id'] !== null) {
+            // The card's rule (CardViewService::resolvePageMessagingState()).
+            if (\BCC\Trust\Core\Support\ProfileAccess::suspendedAuthorsHiddenFrom([$resolution['user_id']], $viewerId) !== []) {
+                return self::messagingUnavailable();
+            }
             // Live send under ordinary DM rules.
             return $this->sendMessage($viewerId, $resolution['user_id'], null, $body);
         }
@@ -778,9 +783,9 @@ final class MessagesService
     /**
      * The single generic "can't message this page right now" response.
      * Deliberately identical for the previously-claimed-now-unclaimed
-     * state, the AMBIGUOUS state, and the kill-switch — the wire must
-     * not distinguish them (no claimant identities, no hint that
-     * competing claims exist).
+     * state, the AMBIGUOUS state, a suspended operator, and the
+     * kill-switch — the wire must not distinguish them (no claimant
+     * identities, no hint that competing claims exist).
      *
      * @return array{error: string, message: string}
      */
