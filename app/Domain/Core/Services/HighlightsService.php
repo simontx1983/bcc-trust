@@ -46,7 +46,9 @@ use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\ScoreEventRepository;
+use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\PageTypeMap;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -613,10 +615,9 @@ final class HighlightsService
      *   - dismissing one page's event doesn't suppress identical events
      *     on other pages the viewer also watches
      *
-     * The CTA links to the page-owner's `/u/{handle}` profile — that's
-     * where the user can go to see the broader context of the event.
-     * Falls back to `/` when the handle is missing (defensive — same
-     * graceful-degrade pattern as positiveHighlight).
+     * The CTA links to the page the highlight is about, never to its
+     * owner's profile. Falls back to `/` when the page has no route
+     * (defensive — same graceful-degrade pattern as positiveHighlight).
      *
      * Returns null if the event row is too malformed to produce a
      * meaningful headline (missing page_id, etc.) — the resolver caller
@@ -695,9 +696,6 @@ final class HighlightsService
 
         $id = sprintf('h-%s-%s-%d-%d', self::SLOT_EXTERNAL, $category, $pageId, $viewerId);
 
-        $ownerHandle = self::resolvePageOwnerHandle($pageId);
-        $href        = $ownerHandle !== '' ? '/u/' . $ownerHandle : '/';
-
         return [
             'id'       => $id,
             'slot'     => self::SLOT_EXTERNAL,
@@ -706,7 +704,7 @@ final class HighlightsService
             'body'     => $body,
             'cta'      => [
                 'label' => 'See',
-                'href'  => $href,
+                'href'  => self::pageHref($pageId),
             ],
             'actions'  => [
                 'dismiss' => [
@@ -720,27 +718,19 @@ final class HighlightsService
     }
 
     /**
-     * Resolve a page's owner handle for EXTERNAL-slot CTA construction.
-     * Reuses ScoreRepository::getPageOwnerId (the canonical lookup;
-     * same one FirstActionListener uses for endorsement-recipient
-     * resolution) so the EXTERNAL slot doesn't introduce a parallel
-     * page-owner path.
-     *
-     * Empty return is the documented fallback — the caller routes the
-     * CTA to `/` instead of `/u/`, mirroring positiveHighlight's
-     * handle-missing behaviour.
+     * The frontend route of a page: its kind's prefix and its slug, as its
+     * own card links to it. '/' when it has none (no post, no slug, or a
+     * stored kind without a card).
      */
-    private static function resolvePageOwnerHandle(int $pageId): string
+    private static function pageHref(int $pageId): string
     {
-        if ($pageId <= 0) {
-            return '';
+        $post = get_post($pageId);
+        $kind = PageTypeMap::kindForStoredPageType((string) get_post_meta($pageId, '_bcc_page_type', true));
+        if (!$post instanceof \WP_Post || $post->post_name === '' || $kind === null) {
+            return '/';
         }
-        $ownerId = (int) Plugin::instance()->scoreRepository()->getPageOwnerId($pageId);
-        if ($ownerId <= 0) {
-            return '';
-        }
-        $handle = get_user_meta($ownerId, 'bcc_handle', true);
-        return is_string($handle) ? $handle : '';
+
+        return CardUrlMap::frontendUrl($kind, $post->post_name);
     }
 
     // ──────────────────────────────────────────────────────────────────
