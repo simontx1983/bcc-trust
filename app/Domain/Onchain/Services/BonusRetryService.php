@@ -188,7 +188,7 @@ final class BonusRetryService
                         $failed[$pageId] = ($entry['attempts'] ?? 0) + 1;
                         continue;
                     }
-                    $signalBonus = array_sum(array_column($signalRows, 'score_contribution'));
+                    $signalBonus = BonusService::walletBonus($signalRows);
 
                     $claimBonus = 0.0;
                     if ($ownerId > 0) {
