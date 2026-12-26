@@ -430,9 +430,9 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertGreaterThanOrEqual($before, $fresh['auth_time']);
         self::assertLessThanOrEqual(time(), $fresh['auth_time']);
 
-        $cont = $jwt::decode($jwt::encodeContinuation(self::USER, 'h', 1234))['payload'];
-        self::assertSame(1234, $jwt::sessionStartedAt($cont));
-        self::assertGreaterThan(1234, $cont['iat'], 'iat is the mint time; only auth_time is kept');
+        $cont = $jwt::decode($jwt::encodeContinuation(self::USER, 'h', ['started_at' => time() - 1234, 'ends_at' => 0])['token'])['payload'];
+        self::assertEqualsWithDelta(time() - 1234, $jwt::sessionStartedAt($cont), 2);
+        self::assertGreaterThan($cont['auth_time'], $cont['iat'], 'iat is the mint time; only auth_time is kept');
 
         self::signIn(['auth_time' => 4321]);
         self::assertSame(4321, $jwt::presentedSessionStartedAt(self::USER));
@@ -445,8 +445,8 @@ final class AccountWalletConfirmTest extends TestCase
     {
         // The re-mint after a credential change (here: a wallet-only member
         // setting a password with their wallet) continues the SAME session.
-        self::verifiedAgo(1, 5 * 86400);
-        $authTime = time() - 4 * 86400;
+        self::verifiedAgo(1, 89 * 86400);
+        $authTime = time() - 88 * 86400;
         self::signIn(['auth_time' => $authTime]);
         $sig = self::sign(WalletChallenge::PURPOSE_CONFIRM_PASSWORD_CHANGE);
 
@@ -455,6 +455,7 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame(200, $status);
         $payload = \BCC\Trust\Core\Support\JwtToken::decode($data['token'])['payload'];
         self::assertSame($authTime, $payload['auth_time'], 'the continuation keeps the sign-in start');
+        self::assertEqualsWithDelta(2 * 86400, $data['expires_in'], 5, 'two days are left of the ninety');
     }
 
     public function testAWalletLinkedMidSessionStillCannotConfirmAfterAReMint(): void
@@ -464,7 +465,7 @@ final class AccountWalletConfirmTest extends TestCase
         // re-mint keeps auth_time, so W is still "after the sign-in".
         self::verifiedAgo(1, 49 * 3600);
         $start = time() - 60 * 3600;
-        $reMinted = \BCC\Trust\Core\Support\JwtToken::encodeContinuation(self::USER, 'handle' . self::USER, $start);
+        $reMinted = \BCC\Trust\Core\Support\JwtToken::encodeContinuation(self::USER, 'handle' . self::USER, ['started_at' => $start, 'ends_at' => 0])['token'];
         $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $reMinted;
         $sig = self::sign(WalletChallenge::PURPOSE_CONFIRM_ACCOUNT_DELETE);
 
@@ -1063,7 +1064,7 @@ final class AccountWalletConfirmTest extends TestCase
         $jwt = \BCC\Trust\Core\Support\JwtToken::class;
         $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = self::PLACEHOLDER;
         $otherDevice = $jwt::encodeNewSession(self::USER, 'handle' . self::USER);
-        $start = time() - 3 * 3600;
+        $start = time() - 88 * 86400;
         self::signIn(['auth_time' => $start]);
         $otp = PendingEmailService::stage(self::USER, 'first@example.com', PendingEmailService::PURPOSE_RECOVERY);
 
@@ -1072,7 +1073,7 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame(200, $status);
         self::assertSame('first@example.com', $data['email']);
         self::assertSame('Bearer', $data['token_type']);
-        self::assertSame($jwt::TTL_SECONDS, $data['expires_in']);
+        self::assertEqualsWithDelta(2 * 86400, $data['expires_in'], 5, 'two days are left of the ninety');
 
         $fresh = $jwt::decode($data['token']);
         self::assertTrue($fresh['ok'], 'the fresh token works');

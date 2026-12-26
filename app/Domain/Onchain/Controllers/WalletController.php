@@ -260,7 +260,7 @@ class WalletController
         }
 
         $removed    = $own && WalletRepository::delete($walletLinkId, $userId);
-        $freshToken = null;
+        $fresh = null;
 
         // Audit only on a true state transition (own-wallet deletion) — a
         // double-tap unlink against an already-gone row yields removed=false
@@ -314,14 +314,14 @@ class WalletController
             // not a sign-in, so it must not move auth_time forward (else a
             // wallet linked mid-session would count as linked before it).
             // Read before the revoke invalidates the presented token.
-            $sessionStart = JwtToken::presentedSessionStartedAt($userId);
+            $session = JwtToken::presentedSession($userId);
             if ((bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false)) {
                 JwtToken::revokeAllForUser($userId);
             }
-            $freshToken = JwtToken::encodeContinuation(
+            $fresh = JwtToken::encodeContinuation(
                 $userId,
                 (string) get_user_meta($userId, HandleService::META_HANDLE, true),
-                $sessionStart
+                $session
             );
         }
 
@@ -333,9 +333,9 @@ class WalletController
             'id'      => $walletLinkId,
             'removed' => $removed,
         ];
-        if ($freshToken !== null) {
-            $payload['token']      = $freshToken;
-            $payload['expires_in'] = JwtToken::TTL_SECONDS;
+        if ($fresh !== null) {
+            $payload['token']      = $fresh['token'];
+            $payload['expires_in'] = $fresh['expires_in'];
             $payload['token_type'] = 'Bearer';
         }
         $resp = ApiResponse::ok($payload);

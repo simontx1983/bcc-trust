@@ -415,6 +415,10 @@ final class SessionController
      *   - Per-user Throttle limits replay attempts on the grace window.
      *   - Grace window is bounded (REFRESH_GRACE_SECONDS = 86400). After
      *     that the path 401s and the user re-authenticates fully.
+     *   - One sign-in lasts at most JwtToken::MAX_SESSION_SECONDS (90 days),
+     *     counted from the real sign-in: past it nothing is renewed, and a
+     *     renewed token never ends after it. A token that doesn't say when
+     *     its sign-in began is not renewed; it runs to its own end.
      *
      * Every refusal goes through refusedRefresh(), which counts and logs it.
      * One never gets here: when the state of a token that still counts can't
@@ -486,6 +490,13 @@ final class SessionController
             return self::refusedRefresh('invalid', ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401));
         }
 
+        // The longest one sign-in may last. Refused like any ended sign-in,
+        // and before anything is written.
+        $session = JwtToken::sessionOf($payload);
+        if ($session['started_at'] <= 0 || JwtToken::continuationLifetime($session) === 0) {
+            return self::refusedRefresh('ended', ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401));
+        }
+
         // F-305 (user decision 2026-11-12): a suspended member stays signed
         // in READ-ONLY, so a suspension no longer refuses the refresh. The
         // response carries `suspended` for the notice; every write gate
@@ -515,15 +526,15 @@ final class SessionController
 
         // A refresh continues the same sign-in: keep when it began (F-253's
         // "wallet linked before this sign-in" rule must not reset here).
-        $fresh = JwtToken::encodeContinuation($userId, $handle, JwtToken::sessionStartedAt($payload));
+        $fresh = JwtToken::encodeContinuation($userId, $handle, $session);
 
         Logger::audit('token_refreshed', [
             'user_id' => $userId,
         ]);
 
         $response = ApiResponse::ok([
-            'token'      => $fresh,
-            'expires_in' => AuthSupport::JWT_TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
             'suspended'  => AuthSupport::resolveSuspended($userId),
             'can_moderate' => AuthSupport::resolveCanModerate($userId),

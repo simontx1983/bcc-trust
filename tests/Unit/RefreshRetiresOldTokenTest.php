@@ -94,7 +94,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
 
     public function testTheOldTokenWorksThroughTheOverlapThenNeverAgain(): void
     {
-        $old  = JwtToken::encode(self::USER, 'handle81');
+        $old  = JwtToken::encodeNewSession(self::USER, 'handle81');
         $hash = self::hashOf($old);
 
         [$status, $data] = self::refresh($old);
@@ -117,7 +117,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
 
     public function testRefreshingTheSameTokenAgainNeverExtendsItsLife(): void
     {
-        $old  = JwtToken::encode(self::USER, 'handle81');
+        $old  = JwtToken::encodeNewSession(self::USER, 'handle81');
         $hash = self::hashOf($old);
 
         self::refresh($old);
@@ -142,7 +142,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
 
     public function testTheEntryLastsAsLongAsTheTokenCouldBeUsed(): void
     {
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         $exp = (int) JwtToken::decode($old)['payload']['exp'];
 
         self::refresh($old);
@@ -155,7 +155,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
 
     public function testALogoutDuringTheOverlapStillEndsItAtOnce(): void
     {
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         self::refresh($old);
 
         JwtToken::logOut((array) JwtToken::decodeForRefresh($old)['payload']);
@@ -170,7 +170,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
             'live'  => ['from' => time() - 100, 'until' => time() + 600],
         ];
 
-        self::refresh(JwtToken::encode(self::USER, 'handle81'));
+        self::refresh(JwtToken::encodeNewSession(self::USER, 'handle81'));
 
         self::assertArrayNotHasKey('stale', self::retired());
         self::assertArrayHasKey('live', self::retired());
@@ -182,7 +182,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
     {
         // Refused: the token was revoked (sign out everywhere, a password
         // change). Nothing new is minted, so nothing is retired.
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         JwtToken::revokeAllForUser(self::USER);
 
         [$status] = self::refresh($old);
@@ -194,7 +194,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
     /** F-462: the token's state can't be read: 503, nothing minted, nothing retired. */
     public function testAnUnreadableTokenStateRefreshesNothing(): void
     {
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         $GLOBALS['__bcc_token_state'] = ['reads' => [], 'fail' => true];
 
         [$status, $data] = self::refresh($old);
@@ -213,7 +213,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
      */
     public function testAnUnreadableRetiredListMintsNothing(): void
     {
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         $GLOBALS['__bcc_token_state'] = ['reads' => [], 'fail_from' => 2];
 
         [$status, $data] = self::refresh($old);
@@ -228,7 +228,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
     {
         // F-305: a suspended member keeps a read-only session and may refresh.
         $GLOBALS['__bcc_susp'] = [self::USER => true];
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
 
         [$status, $data] = self::refresh($old);
 
@@ -239,7 +239,7 @@ final class RefreshRetiresOldTokenTest extends TestCase
 
     public function testAMalformedEntryIsIgnored(): void
     {
-        $old = JwtToken::encode(self::USER, 'handle81');
+        $old = JwtToken::encodeNewSession(self::USER, 'handle81');
         $GLOBALS['__bcc_ph']['meta'][self::USER][JwtToken::RETIRED_META_KEY] = [self::hashOf($old) => 'garbage'];
 
         self::assertTrue(JwtToken::decode($old)['ok']);

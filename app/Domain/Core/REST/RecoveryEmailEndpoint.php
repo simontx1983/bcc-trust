@@ -219,10 +219,10 @@ final class RecoveryEmailEndpoint
         // here (parity): revoke FIRST, then mint, so the fresh token carries
         // the bumped version. It CONTINUES this session (F-253): read when it
         // began before the revoke invalidates the presented token.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         \BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId);
         $handle     = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         AuditLogger::log('recovery_email_confirmed', $userId, [], 'user', $userId);
 
@@ -238,8 +238,8 @@ final class RecoveryEmailEndpoint
         $resp = ApiResponse::ok([
             'ok'         => true,
             'email'      => $pendingEmail,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
