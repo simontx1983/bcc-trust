@@ -1568,6 +1568,124 @@ final class PagePostsIntegrationTest extends TestCase
         }
     }
 
+    // ── the page of a suspended operator ───────────────────────────────
+
+    /**
+     * While the operator is suspended the page stays claimed, names nobody and
+     * takes no messages: the single card, the list card and the send path give
+     * one answer. The operator and site admins keep the ordinary one, as on
+     * the profile, and it is back for everybody when the suspension ends.
+     */
+    public function testThePageOfASuspendedOperatorNamesNobodyUntilItEnds(): void
+    {
+        update_option('bcc_validator_messaging_enabled', 1);
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $others = [0, self::STRANGER, self::OPERATOR_B];
+        $before = [];
+        try {
+            // "Claimed" is read together with the claimer's account.
+            self::assertNotFalse($GLOBALS['wpdb']->insert($GLOBALS['wpdb']->users, ['ID' => self::OPERATOR, 'user_login' => 'user140', 'display_name' => 'User 140']));
+            foreach ($others as $viewerId) {
+                $before[$viewerId] = $this->operatorAnswers($viewerId);
+                self::assertSame('operator', $before[$viewerId]['messaging']['destination'], "control, viewer {$viewerId}");
+                self::assertSame($viewerId > 0, $before[$viewerId]['messaging']['operator'] !== null, "control, viewer {$viewerId}");
+                self::assertTrue($before[$viewerId]['is_claimed']);
+            }
+            $own = $this->operatorAnswers(self::OPERATOR);
+            self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'control: the send path is open');
+
+            $this->setSuspended(self::OPERATOR, 1);
+            foreach ($others as $viewerId) {
+                self::assertSame([
+                    'messaging'          => ['destination' => 'unavailable', 'operator' => null],
+                    'can_message'        => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
+                    'is_claimed'         => true,
+                    'owner_verification' => $before[$viewerId]['owner_verification'],
+                ], $this->operatorAnswers($viewerId), "viewer {$viewerId}");
+            }
+            self::assertSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER));
+
+            self::assertSame($own, $this->operatorAnswers(self::OPERATOR), 'the operator');
+            $GLOBALS['__bcc_admins'] = [self::STRANGER];
+            self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'a site admin');
+            self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'a site admin sends');
+            $GLOBALS['__bcc_admins'] = [];
+
+            $this->setSuspended(self::OPERATOR, 0);
+            foreach ($others as $viewerId) {
+                self::assertSame($before[$viewerId], $this->operatorAnswers($viewerId), "after, viewer {$viewerId}");
+            }
+
+            $this->setSuspended(self::OPERATOR, 1);
+            $GLOBALS['wpdb']->failQueriesMatching = '/is_suspended = 1/';
+            self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'unreadable: as on the profile');
+        } finally {
+            $GLOBALS['wpdb']->failQueriesMatching = null;
+            $GLOBALS['__bcc_admins'] = [];
+            $GLOBALS['wpdb']->delete($GLOBALS['wpdb']->users, ['ID' => self::OPERATOR]);
+            $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    /**
+     * One more read for the whole list, however many operators; none while
+     * messaging is off. (The branding batch has its own.)
+     */
+    public function testAListAsksOnceWhichOperatorsAreSuspended(): void
+    {
+        global $wpdb;
+        $wpdb->failQueriesMatching = '/is_suspended = 1/'; // counts them
+        $asked = static function () use ($wpdb): int {
+            $before = $wpdb->injectedFailures;
+            PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], self::STRANGER);
+
+            return $wpdb->injectedFailures - $before;
+        };
+
+        update_option('bcc_validator_messaging_enabled', 0);
+        $off = $asked();
+        update_option('bcc_validator_messaging_enabled', 1);
+        self::assertSame($off + 1, $asked());
+        $wpdb->failQueriesMatching = null;
+    }
+
+    /**
+     * What PAGE_A's card says about its operator, checked to be the same on
+     * the single card and on a list.
+     *
+     * @return array{messaging: mixed, can_message?: mixed, is_claimed: mixed, owner_verification: mixed}
+     */
+    private function operatorAnswers(int $viewerId): array
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+        $cards  = Plugin::instance()->cardViewService();
+        $single = $cards->getCard('validator', 'page-a', $viewerId);
+        $list   = $cards->getPageCardForList('validator', self::PAGE_A, $viewerId, PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], $viewerId));
+        self::assertIsArray($single);
+        self::assertIsArray($list);
+        $answers = static fn (array $card): array => [
+            'messaging'          => $card['messaging'],
+            'can_message'        => $card['permissions']['can_message'],
+            'is_claimed'         => $card['is_claimed'],
+            'owner_verification' => $card['owner_verification'],
+        ];
+        [$one, $listed] = [$answers($single), $answers($list)];
+        if ($viewerId === self::OPERATOR) {
+            // On their own page the two word the refusal differently.
+            unset($one['can_message'], $listed['can_message']);
+        }
+        self::assertSame($one, $listed, "single card and list card, viewer {$viewerId}");
+
+        return $one;
+    }
+
+    private function sendToPageA(int $viewerId): ?string
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+
+        return Plugin::instance()->messagesService()->sendMessageToPage($viewerId, self::PAGE_A, '')['error'] ?? null;
+    }
+
     /** A page that is no validator page keeps its own rule: the verified creator of its collection. */
     public function testTheCreatorOfACollectionPageMayStillChangeThePicture(): void
     {

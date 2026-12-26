@@ -126,13 +126,39 @@ final class CardOperatorForMembersTest extends TestCase
     }
 
     /**
+     * An operator the list withholds from this viewer: one answer for members
+     * and signed-out readers, the one a page with competing claims gives, and
+     * only for that operator.
+     */
+    public function testAWithheldOperatorIsNotNamedAndTakesNoMessages(): void
+    {
+        foreach ([[self::VIEWER_ID, self::ALLOWED], [0, null]] as [$viewerId, $eligibility]) {
+            $card = $this->card($viewerId, $eligibility, [self::OPERATOR_ID => true]);
+
+            self::assertSame(['destination' => 'unavailable', 'operator' => null], $card['messaging']);
+            self::assertSame(
+                ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
+                $card['permissions']['can_message']
+            );
+        }
+
+        self::assertSame(
+            $this->card(self::VIEWER_ID, self::ALLOWED),
+            $this->card(self::VIEWER_ID, self::ALLOWED, [self::OPERATOR_ID + 1 => true]),
+            'somebody else on the list'
+        );
+    }
+
+    /**
      * @param array{allowed: bool, unlock_hint: string|null, reason_code: string|null}|null $eligibility
+     * @param array<int, true> $withheld
      * @return array<string, mixed>
      */
-    private function card(int $viewerId, ?array $eligibility): array
+    private function card(int $viewerId, ?array $eligibility, array $withheld = []): array
     {
         return $this->pageListCard(self::PAGE_ID, [], $viewerId, [
             'page_operators'      => [self::PAGE_ID => ['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::OPERATOR_ID]],
+            'withheld_operators'  => $withheld,
             'message_eligibility' => $eligibility === null ? [] : [self::PAGE_ID => $eligibility],
         ]);
     }

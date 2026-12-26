@@ -61,6 +61,8 @@ if (!defined('ABSPATH')) {
  * page_operators holds an entry for EVERY validator page, UNCLAIMED filled
  * in, whether or not validator messaging is armed (see
  * resolveValidatorOperators()).
+ * withheld_operators holds the operators (by USER id) no card names to this
+ * viewer; empty while validator messaging is off, when no card names any.
  *
  * @phpstan-type PageCardPrefetchBundle array{
  *   read_models: array<int, PageReadModelRow>,
@@ -79,6 +81,7 @@ if (!defined('ABSPATH')) {
  *   operator_profiles: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities: array<int, array{entity_type: string, entity_id: int}>,
  *   page_operators: array<int, array{state: string, user_id: int|null}>,
+ *   withheld_operators: array<int, true>,
  *   owner_methods: array<int, list<string>>,
  *   viewer_team_roles: array<int, string>,
  *   page_activations: array<int, true>,
@@ -161,6 +164,7 @@ final class PageCardPrefetcher
             'operator_profiles'          => [],
             'page_entities'              => [],
             'page_operators'             => [],
+            'withheld_operators'         => [],
             'owner_methods'              => [],
             'viewer_team_roles'          => [],
             'page_activations'           => [],
@@ -356,6 +360,9 @@ final class PageCardPrefetcher
                 ->getEndorseEligibilityForPages($viewerId, $pageIds);
         }
 
+        // Which of the resolved operators no card names to this viewer
+        // (signed-out readers included): one read for the whole grid.
+        //
         // Viewer-keyed messaging eligibility, keyed BACK to page ids.
         // One canMessageMany call over the distinct resolved operators
         // (sender gates resolve once, one blocked-set query, friends
@@ -369,8 +376,9 @@ final class PageCardPrefetcher
         // operator decision reads it), so without $messagingArmed a
         // signed-in grid would run the sender gates, the blocked set and
         // the friends read for a surface that is switched off.
+        $withheldOperators  = [];
         $messageEligibility = [];
-        if ($viewerId > 0 && $messagingArmed && $pageOperators !== []) {
+        if ($messagingArmed) {
             $operatorIds = [];
             foreach ($pageOperators as $resolution) {
                 if ($resolution['user_id'] !== null) {
@@ -378,6 +386,12 @@ final class PageCardPrefetcher
                 }
             }
             if ($operatorIds !== []) {
+                $withheldOperators = array_fill_keys(
+                    ProfileAccess::suspendedAuthorsHiddenFrom(array_keys($operatorIds), $viewerId),
+                    true
+                );
+            }
+            if ($operatorIds !== [] && $viewerId > 0) {
                 $byUser = MessagesService::canMessageMany($viewerId, array_keys($operatorIds));
                 foreach ($pageOperators as $opPageId => $resolution) {
                     $operatorId = $resolution['user_id'];
@@ -412,6 +426,7 @@ final class PageCardPrefetcher
             'operator_profiles'          => $operatorProfiles,
             'page_entities'              => $pageEntities,
             'page_operators'             => $pageOperators,
+            'withheld_operators'         => $withheldOperators,
             'owner_methods'              => $ownerMethods,
             'viewer_team_roles'          => $viewerTeamRoles,
             'page_activations'           => $pageActivations,
