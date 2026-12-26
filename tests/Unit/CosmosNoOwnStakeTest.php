@@ -26,6 +26,7 @@ final class CosmosNoOwnStakeTest extends TestCase
 {
     private const CHAIN     = 93;
     private const VALIDATOR = 'crocncl1qvhu7slzcdf3rer07y3au2xwxkwugr77xsylxv';
+    private const OTHER_VALIDATOR = 'crocncl1anothervalidator';
     private const ACCOUNT   = 'cro1qvhu7slzcdf3rer07y3au2xwxkwugr779a8kys';
     private const OTHER     = 'cro1anotheraccount';
 
@@ -37,9 +38,9 @@ final class CosmosNoOwnStakeTest extends TestCase
         \BccBreakerStore::reset();
     }
 
-    private static function sentence(string $account = self::ACCOUNT): string
+    private static function sentence(string $account = self::ACCOUNT, string $validator = self::VALIDATOR): string
     {
-        return "delegation with delegator {$account} not found for validator " . self::VALIDATOR;
+        return "delegation with delegator {$account} not found for validator {$validator}";
     }
 
     /** @return array{code: int, body: string} */
@@ -49,7 +50,7 @@ final class CosmosNoOwnStakeTest extends TestCase
     }
 
     /** @return array{code: int, body: string} */
-    private static function amount(string $amount): array
+    private static function amount(mixed $amount): array
     {
         return ['code' => 200, 'body' => (string) json_encode(['delegation_response' => ['balance' => ['amount' => $amount]]])];
     }
@@ -124,6 +125,7 @@ final class CosmosNoOwnStakeTest extends TestCase
     public static function notRead(): iterable
     {
         yield 'about another account' => [self::says(404, self::sentence(self::OTHER))];
+        yield 'about another validator' => [self::says(404, self::sentence(validator: self::OTHER_VALIDATOR))];
         yield 'an unknown route' => [self::says(404, 'Not Found')];
         yield 'a page instead of an answer' => [['code' => 404, 'body' => '<html>404</html>']];
         yield 'the sentence with another code' => [self::says(500, self::sentence())];
@@ -133,6 +135,13 @@ final class CosmosNoOwnStakeTest extends TestCase
         yield 'refused' => [['code' => 403, 'body' => 'no']];
         yield 'a gateway' => [['code' => 502, 'body' => 'error code: 502']];
         yield 'an empty answer' => [['code' => 200, 'body' => '{}']];
+        yield 'an empty amount' => [self::amount('')];
+        yield 'an amount that is no number' => [self::amount('n/a')];
+        yield 'a negative amount' => [self::amount('-1')];
+        yield 'an amount with a decimal point' => [self::amount('1.5')];
+        yield 'an amount of false' => [self::amount(false)];
+        yield 'a number without quotes' => [self::amount(7000000)];
+        yield 'a list instead of an amount' => [self::amount(['7000000'])];
         yield 'no connection' => [null];
     }
 

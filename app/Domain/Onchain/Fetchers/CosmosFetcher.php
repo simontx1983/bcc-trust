@@ -3009,12 +3009,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return 0.0;
         }
 
-        $delegation = $result['data'];
-        if ($delegation && isset($delegation['delegation_response']['balance']['amount'])) {
-            return $this->tokensToDisplay($delegation['delegation_response']['balance']['amount']);
-        }
+        // The chain writes an amount as a string of digits. Anything else can't be read.
+        $amount = $result['data']['delegation_response']['balance']['amount'] ?? null;
 
-        return null;
+        return is_string($amount) && ctype_digit($amount) ? $this->tokensToDisplay($amount) : null;
     }
 
     /**
