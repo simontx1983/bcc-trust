@@ -93,14 +93,6 @@ final class WalletSignalRepository
         return $svc ? $svc->getAllTrustSignalsForUser($userId) : [];
     }
 
-    public static function disconnect(int $userId, string $chain): void
-    {
-        $svc = self::service();
-        if ($svc) {
-            $svc->disconnectTrustSignal($userId, $chain);
-        }
-    }
-
     public static function deleteForUser(int $userId): void
     {
         $svc = self::service();

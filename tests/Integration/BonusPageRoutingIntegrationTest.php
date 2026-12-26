@@ -9,6 +9,9 @@ use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\PageOwnerResolver;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\BonusRetryService;
 use BCC\Trust\Onchain\Services\BonusService;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -34,9 +37,9 @@ use PHPUnit\Framework\TestCase;
  *   - a released page draws no vouch edge.
  *
  * Real ScoreRepository, ScoreContributorService, BonusService,
- * BonusRetryService, AdvisoryLock and claims read. The owner's signals are
- * seeded into SignalRepository's cache (4.0); the claims table holds none of
- * this owner's rows, so the person bonus is exactly 4.0.
+ * BonusRetryService, AdvisoryLock, signal and claims reads. The owner has one
+ * linked wallet worth 4.0; the claims table holds none of this owner's rows,
+ * so the person bonus is exactly 4.0.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -81,15 +84,16 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
         $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
 
-        // The owner's wallet signals, as SignalRepository::getByUser() caches them.
-        wp_cache_set('signals_user_' . self::OWNER, [['score_contribution' => self::SIGNALS]], 'bcc_onchain_signals');
-
         $this->purge();
+        $this->ownerSignals();
         delete_option(self::OPTION);
     }
 
     protected function tearDown(): void
     {
+        global $wpdb;
+        $wpdb->delete(SignalRepository::table(), ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
         $this->purge();
         delete_option(self::OPTION);
     }
@@ -105,6 +109,29 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $att)) === $att) {
             $wpdb->delete($att, ['attestor_user_id' => self::ATTESTOR]);
         }
+    }
+
+    /** One verified wallet of the owner and its points. */
+    private function ownerSignals(): void
+    {
+        global $wpdb;
+        $signals = SignalRepository::table();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $signals)) !== $signals) {
+            SignalRepository::install_own_table();
+        }
+        $wpdb->delete($signals, ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
+
+        $chain = $wpdb->get_row('SELECT id, slug FROM `' . ChainRepository::table() . '` ORDER BY id LIMIT 1');
+        self::assertNotNull($chain, 'precondition: the installer seeded chains');
+        self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+            'user_id' => self::OWNER, 'post_id' => 0, 'wallet_address' => 'bonus-routing-wallet',
+            'chain_id' => (int) $chain->id, 'wallet_type' => 'user', 'verified_at' => '2026-11-01 00:00:00',
+        ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert($signals, [
+            'user_id' => self::OWNER, 'wallet_address' => 'bonus-routing-wallet', 'chain' => $chain->slug,
+            'score_contribution' => self::SIGNALS,
+        ]), $wpdb->last_error);
     }
 
     private function row(int $pageId, int $owner, float $total, float $bonus = 0.0): void
@@ -191,7 +218,6 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         global $wpdb;
         $wpdb->update($wpdb->prefix . 'bcc_trust_page_scores', ['onchain_bonus' => 7.0, 'total_score' => 57.0], ['page_id' => $this->self]);
         $GLOBALS['__bcc_test_object_cache'] = []; // a raw write: drop the cached row, as a repository write would
-        wp_cache_set('signals_user_' . self::OWNER, [['score_contribution' => self::SIGNALS]], 'bcc_onchain_signals');
         // A later day: the first clear spent the page's daily velocity budget.
         $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores_velocity', ['page_id' => $this->self]);
         BonusRetryService::queue(self::OLDER, 0.0);
