@@ -54,6 +54,16 @@ namespace BCC\Core\Crypto {
 }
 
 namespace BCC\Core\Wallet {
+    if (!class_exists(__NAMESPACE__ . '\\WalletVerificationRequest', false)) {
+        final class WalletVerificationRequest
+        {
+            /** @param array<string, mixed> $data */
+            public static function fromArray(array $data): object
+            {
+                return (object) $data;
+            }
+        }
+    }
     if (!class_exists(__NAMESPACE__ . '\\WalletIdentityService', false)) {
         final class WalletIdentityService
         {
@@ -67,6 +77,24 @@ namespace BCC\Core\Wallet {
                     'purpose' => $purpose, 'nonce' => 'n', 'message' => $message, 'chain_slug' => $chainSlug,
                     'chain_id' => $chainId, 'wallet_address' => strtolower($walletAddress), 'expires_at' => time() + 300,
                 ];
+            }
+
+            /** @return array<string, mixed>|null */
+            public static function peekChallenge(int $userId, string $walletAddress): ?array
+            {
+                $c = $GLOBALS['__bcc_wc']['challenges'][$userId . ':' . strtolower($walletAddress)] ?? null;
+                if ($c === null) {
+                    return null;
+                }
+                $chain = \BCC\Core\ServiceLocator::resolveChainRead()->getBySlug($c['chain_slug']);
+                return $c + ['chain_id' => $chain === null ? 0 : (int) $chain->id];
+            }
+
+            /** @return array{success: bool, message: string, wallet_link_id: int} */
+            public static function verifyAndLink(object $request): array
+            {
+                $GLOBALS['__bcc_wc']['linked'][] = $request;
+                return ['success' => false, 'message' => 'stub', 'wallet_link_id' => 0];
             }
 
             /** @return array<string, mixed>|null */
@@ -92,24 +120,38 @@ namespace BCC\Core {
             public static function resolveChainRead(): object
             {
                 return new class {
+                    /** @return array<string, object> */
+                    private static function chains(): array
+                    {
+                        return [
+                            'ethereum'  => (object) ['id' => 1, 'slug' => 'ethereum', 'name' => 'Ethereum', 'chain_type' => 'evm'],
+                            // Another EVM chain: the same address is valid on both.
+                            'base'      => (object) ['id' => 2, 'slug' => 'base', 'name' => 'Base', 'chain_type' => 'evm'],
+                            'cosmos'    => (object) ['id' => 4, 'slug' => 'cosmos', 'name' => 'Cosmos Hub', 'chain_type' => 'cosmos', 'bech32_prefix' => 'cosmos'],
+                            'thorchain' => (object) ['id' => 5, 'slug' => 'thorchain', 'name' => 'THORChain', 'chain_type' => 'thorchain', 'bech32_prefix' => 'thor'],
+                            'jackal'    => (object) ['id' => 9, 'slug' => 'jackal', 'name' => 'Jackal', 'chain_type' => 'cosmos', 'bech32_prefix' => ''],
+                        ];
+                    }
+
                     public function getBySlug(string $slug): ?object
                     {
-                        return match ($slug) {
-                            'ethereum' => (object) ['id' => 1, 'slug' => 'ethereum', 'chain_type' => 'evm'],
-                            // Another EVM chain: the same address is valid on both.
-                            'base'     => (object) ['id' => 2, 'slug' => 'base', 'chain_type' => 'evm'],
-                            default    => null,
-                        };
+                        return self::chains()[$slug] ?? null;
                     }
 
                     public function resolveId(string $slug): ?int
                     {
-                        return $slug === 'ethereum' ? 1 : null;
+                        $chain = self::chains()[$slug] ?? null;
+                        return $chain === null ? null : (int) $chain->id;
                     }
 
                     public function getById(int $id): ?object
                     {
-                        return $id === 1 ? (object) ['id' => 1, 'slug' => 'ethereum', 'chain_type' => 'evm'] : null;
+                        foreach (self::chains() as $chain) {
+                            if ($chain->id === $id) {
+                                return $chain;
+                            }
+                        }
+                        return null;
                     }
                 };
             }
@@ -177,6 +219,16 @@ namespace BCC\Trust\Onchain\Repositories {
                     }
                 }
                 return 0;
+            }
+
+            public static function exists(int $userId, int $chainId, string $walletAddress): bool
+            {
+                return self::findIdByUserChainAddress($userId, $chainId, $walletAddress) > 0;
+            }
+
+            public static function existsForOtherUser(int $userId, int $chainId, string $walletAddress): bool
+            {
+                return false;
             }
 
             /** @return list<object> verified-only when $verifiedOnly (all the tests ask for) */

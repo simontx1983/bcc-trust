@@ -28,6 +28,7 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Support\WalletAddressValidator;
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
@@ -85,8 +86,8 @@ final class DelegationEligibilityService
      * ⚠ null = no deadline, and that is the default on purpose. The revoke
      * sweep calls this from cron, where an unfinished walk returns UNKNOWN
      * and is SKIPPED — so a deadline there would silently stop revoking on a
-     * slow LCD rather than merely slowing it down. Only a caller with a user
-     * waiting should pass one.
+     * slow LCD rather than merely slowing it down. A caller with a user
+     * waiting passes one: the join gate and the communities list.
      *
      * @param list<ValidatorGatedGroupConfig> $configs
      * @return array<int, DelegationVerdict> keyed by group_id
@@ -136,9 +137,17 @@ final class DelegationEligibilityService
                 continue;
             }
 
+            // A wallet stored in another chain's form is left out: this chain
+            // has no such account, so it proves nothing here and is not a
+            // failed read either. The member's other wallets decide. Left out
+            // only when the chain's own prefix is known.
+            $chain        = ChainRepository::getById($chainId);
             $chainWallets = [];
             foreach ($wallets as $w) {
-                if ((int) $w->chain_id === $chainId) {
+                if ((int) $w->chain_id === $chainId
+                    && ($chain === null
+                        || WalletAddressValidator::chainForm((string) $w->wallet_address, $chain) !== WalletAddressValidator::FORM_FOREIGN)
+                ) {
                     $chainWallets[] = $w;
                 }
             }
@@ -147,7 +156,7 @@ final class DelegationEligibilityService
                 // No verified wallet on this chain — definite non-delegator,
                 // not an outage.
                 foreach ($chainConfigs as $cfg) {
-                    $out[$cfg->groupId] = DelegationVerdict::ineligible($cfg->minStake, 0.0);
+                    $out[$cfg->groupId] = DelegationVerdict::noWallet($cfg->minStake);
                 }
                 continue;
             }

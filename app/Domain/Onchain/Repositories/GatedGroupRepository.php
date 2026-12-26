@@ -604,6 +604,41 @@ final class GatedGroupRepository {
     }
 
     /**
+     * The holder groups whose members the revoke sweep may remove for having
+     * no wallet, with the chain it asks about: published, a complete gate, a
+     * chain that exists, and a linked collection, if there is one, on that
+     * same chain. The SQL form of NftGroupRevokeService::chainForWalletRule(),
+     * for a count over all of them at once.
+     *
+     * @return string a SELECT of (group_id, chain_id), for a derived table
+     */
+    public static function communitiesWithWalletRuleSql(): string {
+        global $wpdb;
+        $chains      = ChainRepository::table();
+        $collections = CollectionRepository::table();
+
+        return (string) $wpdb->prepare(
+            "SELECT DISTINCT p.ID AS group_id, ch.id AS chain_id
+               FROM {$wpdb->postmeta} pk
+         INNER JOIN {$wpdb->posts} p ON p.ID = pk.post_id AND p.post_type = %s AND p.post_status = %s
+         INNER JOIN {$wpdb->postmeta} pc ON pc.post_id = p.ID AND pc.meta_key = %s
+         INNER JOIN {$wpdb->postmeta} pa ON pa.post_id = p.ID AND pa.meta_key = %s AND pa.meta_value <> ''
+         INNER JOIN {$chains} ch ON ch.id = CAST(pc.meta_value AS UNSIGNED)
+          LEFT JOIN {$wpdb->postmeta} pl ON pl.post_id = p.ID AND pl.meta_key = %s
+          LEFT JOIN {$collections} c ON c.id = CAST(pl.meta_value AS UNSIGNED)
+              WHERE pk.meta_key = %s AND pk.meta_value = %s
+                AND (c.id IS NULL OR c.chain_id = ch.id)",
+            'peepso-group',
+            'publish',
+            self::META_CHAIN_ID,
+            self::META_CONTRACT,
+            self::META_COLLECTION,
+            self::META_KIND,
+            self::KIND_HOLDERS
+        );
+    }
+
+    /**
      * Holder groups with an id above $afterId, ascending. The revoke sweep's
      * walk (F-278): keyset, so it reaches every group however many there
      * are, and a group deleted between two calls can't make it skip or

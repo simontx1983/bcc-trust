@@ -375,6 +375,23 @@ control 33 "The ERC-1155 provider zero is not marked as lagging" "$HOLDINGS" \
   "testAnErc1155SellerTheProviderShowsHoldingNoneIsIneligible|testAFirstProviderZeroKeepsTheMemberAndBooksTheSecondLook" \
   -
 
+# ── No verified wallet on the chain is proof by itself ──────────────────
+
+control 34 "A failed wallet read counts as nobody having one" "$REVOKE" \
+  "s = s.replace('            return []; // Logged where it failed.', '            return \$userIds;')" \
+  "testNobodyGoesWhenTheChainItselfIsInDoubt|testTheSweepNeverRemovesAMemberOnAWalletReadFailure" \
+  -
+
+control 35 "The gate's chain id is trusted against its collection's" "$REVOKE" \
+  "s = s.replace('        return \$collection === null || (int) (\$collection->chain_id ?? 0) === \$config->chainId', '        return true')" \
+  "testNobodyGoesWhenTheChainItselfIsInDoubt" \
+  -
+
+control 36 "No second look right before the removal" "$REVOKE" \
+  "s = s.replace('            if (self::membersWithoutWallet([\$userId], \$chainId) === []) {', '            if (false) {')" \
+  "testAWalletLinkedWhileThePageIsWorkedOnKeepsItsMember" \
+  -
+
 echo "──────────────────────────────────────────────────────────────"
 for line in "${REPORT[@]}"; do echo "$line"; done
 echo "──────────────────────────────────────────────────────────────"
