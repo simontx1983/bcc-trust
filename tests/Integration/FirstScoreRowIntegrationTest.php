@@ -11,10 +11,12 @@ use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Services\AttestationScoreSynthesis;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
+use BCC\Trust\Core\ValueObjects\PageScore;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -157,10 +159,29 @@ final class FirstScoreRowIntegrationTest extends TestCase
     public function testTwoFirstReviewsAreBothStoredInOneRow(): void
     {
         $wpdb = $GLOBALS['wpdb'];
-        // The second request took its view of the table before the first one
-        // committed the row.
         $wpdb->query('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-        $wpdb->query('START TRANSACTION WITH CONSISTENT SNAPSHOT');
+        $attempts = 0;
+        // The second request took its view of the table before the first one
+        // committed the row. MySQL then ignores the insert; MariaDB 11.8 asks
+        // for the transaction to be started again.
+        $score = TransactionManager::run(static function () use (&$attempts): PageScore {
+            if (++$attempts === 1) {
+                self::assertNull(self::row(self::PAGE), 'precondition: the view is taken');
+                self::anotherRequestStoresItsFirstReview();
+                self::assertNull(self::row(self::PAGE), 'precondition: not in this view');
+            }
+
+            return (new ScoreRepository())->createIfNotExists(self::PAGE, self::OWNER);
+        });
+        self::assertSame(self::PAGE, $score->getPageId());
+        self::assertLessThanOrEqual(2, $attempts);
+
+        self::review(self::SECOND);
+        self::assertSame(2, (int) (self::row(self::PAGE)->vote_count ?? 0));
+    }
+
+    private static function anotherRequestStoresItsFirstReview(): void
+    {
         $other = new \mysqli(
             getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
             getenv('BCC_TEST_DB_USER') ?: 'root',
@@ -171,14 +192,6 @@ final class FirstScoreRowIntegrationTest extends TestCase
         $other->query('INSERT INTO `' . TableRegistry::scores() . '` (page_id, category_id, page_owner_id, total_score, vote_count, unique_voters)
             VALUES (' . self::PAGE . ', 0, ' . self::OWNER . ', 50, 1, 1)');
         $other->close();
-        self::assertNull(self::row(self::PAGE), 'precondition: not in this view');
-
-        $score = (new ScoreRepository())->createIfNotExists(self::PAGE, self::OWNER);
-        self::assertSame(self::PAGE, $score->getPageId());
-        $wpdb->query('COMMIT');
-
-        self::review(self::SECOND);
-        self::assertSame(2, (int) (self::row(self::PAGE)->vote_count ?? 0));
     }
 
     public function testAReviewThatLosesADeadlockIsTriedAgain(): void

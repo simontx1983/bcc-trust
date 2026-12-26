@@ -998,7 +998,9 @@ class ScoreRepository {
         ));
         if ($created === false) {
             // Carries the database's own words: TransactionManager runs the
-            // whole transaction again after a deadlock or a lock timeout.
+            // whole transaction again after a deadlock, a lock timeout, or,
+            // on MariaDB, when another request stored the row after this
+            // transaction took its view of the table.
             throw new Exception('Failed to create score for page ' . $pageId . ': ' . $wpdb->last_error);
         }
 
