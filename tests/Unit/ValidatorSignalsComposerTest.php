@@ -110,7 +110,7 @@ final class ValidatorSignalsComposerTest extends TestCase
         }
     }
 
-    /** ⭐ A stale chain reads `unknown` and its rank, stake and delegators are withheld. */
+    /** ⭐ A stale chain reads `unknown` and its commission, rank, stake and delegators are withheld. */
     public function testAStaleChainHidesTheStoredRow(): void
     {
         update_option('bcc_onchain_last_success_' . self::CHAIN, time() - ValidatorStatusProjection::STALE_AFTER - 1, false);
@@ -124,8 +124,12 @@ final class ValidatorSignalsComposerTest extends TestCase
         self::assertNull($s['self_stake']);
         self::assertNull($s['delegator_count']);
         self::assertNull($s['uptime_30d'], 'a hidden row shows no signing figure on any chain');
-        self::assertSame(0.05, $s['commission_rate'], 'a commission is a setting, not a measurement');
+        self::assertNull($s['commission_rate'], 'the last commission read may have changed since');
         self::assertSame(0, $s['jailed_count']);
+
+        update_option('bcc_onchain_last_success_' . self::CHAIN, time() - 60, false);
+        ValidatorStatusProjection::reset();
+        self::assertSame(0.05, ValidatorSignalsComposer::compose(self::row())['commission_rate'], 'back once the chain answers');
     }
 
     /** ⭐ A stored `active` that the last two clean runs did not return is shown as `unknown`. */
@@ -134,18 +138,23 @@ final class ValidatorSignalsComposerTest extends TestCase
         $s = ValidatorSignalsComposer::compose(self::row(['last_indexed_at' => self::R2]));
 
         self::assertSame('unknown', $s['status']);
+        self::assertNull($s['commission_rate']);
         self::assertNull($s['voting_power_rank']);
         self::assertNull($s['total_stake']);
         self::assertNull($s['delegator_count']);
+
+        $again = ValidatorSignalsComposer::compose(self::row(['last_indexed_at' => self::R1]));
+        self::assertSame(['active', 0.05], [$again['status'], $again['commission_rate']], 'back once a run returns it');
     }
 
-    public function testAStoredJailedOrInactiveRowKeepsItsStakeAndHasNoRank(): void
+    public function testAStoredJailedOrInactiveRowKeepsItsStakeAndCommissionAndHasNoRank(): void
     {
         foreach (['jailed', 'inactive'] as $status) {
             $s = ValidatorSignalsComposer::compose(self::row(['status' => $status, 'last_indexed_at' => self::R2]));
             self::assertSame($status, $s['status']);
             self::assertNull($s['voting_power_rank'], 'only the active set is ranked');
             self::assertNotNull($s['total_stake']);
+            self::assertSame(0.05, $s['commission_rate']);
         }
     }
 
@@ -155,6 +164,7 @@ final class ValidatorSignalsComposerTest extends TestCase
 
         self::assertSame('unknown', $s['status']);
         self::assertSame(3, $s['voting_power_rank'], 'not hidden: the figures stay');
+        self::assertSame(0.05, $s['commission_rate']);
     }
 
     public function testNullFiguresStayNullAndABlankDateIsNull(): void

@@ -65,6 +65,12 @@ final class ActivityTabSectionVisibilityTest extends TestCase
     /** The §K2 HIDE flag for Reviews, read INVERTED (absent = SHOWN). */
     private const REVIEWS_KEY = 'bcc_privacy_reviews_hidden';
 
+    /** PeepSo module id for an automatic "Started watching N cards" post. */
+    private const MODULE_WATCH = 200;
+
+    /** The §K2 HIDE flag for the watchlist (absent = SHOWN). */
+    private const WATCHING_KEY = 'bcc_privacy_watching_hidden';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -175,6 +181,7 @@ final class ActivityTabSectionVisibilityTest extends TestCase
     {
         $this->hideForAuthor(self::BLOGS_KEY, '0');
         $this->hideForAuthor(self::REVIEWS_KEY, '1');
+        $this->hideForAuthor(self::WATCHING_KEY, '1');
 
         self::assertNull(
             $this->allowlistSeenBy(self::AUTHOR),
@@ -196,6 +203,7 @@ final class ActivityTabSectionVisibilityTest extends TestCase
         $GLOBALS['__bcc_f02feed']['admin_ids'] = [self::VIEWER];
         $this->hideForAuthor(self::BLOGS_KEY, '0');
         $this->hideForAuthor(self::REVIEWS_KEY, '1');
+        $this->hideForAuthor(self::WATCHING_KEY, '1');
 
         self::assertNull(
             $this->allowlistSeenBy(self::VIEWER),
@@ -234,6 +242,19 @@ final class ActivityTabSectionVisibilityTest extends TestCase
         self::assertIsArray($allowed);
         self::assertNotContains(self::MODULE_REVIEW, $allowed, 'reviews they wrote must not be candidates');
         self::assertContains(self::MODULE_BLOG, $allowed, 'only Reviews was switched off');
+        self::assertContains(self::MODULE_STATUS, $allowed);
+    }
+
+    public function testAHiddenWatchlistDropsTheWatchPostsOnly(): void
+    {
+        $this->hideForAuthor(self::WATCHING_KEY, '1');
+
+        $allowed = $this->allowlistSeenBy(self::VIEWER);
+
+        self::assertIsArray($allowed);
+        self::assertNotContains(self::MODULE_WATCH, $allowed, 'watch posts must not be candidates');
+        self::assertContains(self::MODULE_BLOG, $allowed, 'only the watchlist was hidden');
+        self::assertContains(self::MODULE_REVIEW, $allowed);
         self::assertContains(self::MODULE_STATUS, $allowed);
     }
 

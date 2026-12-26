@@ -2,8 +2,7 @@
 
 namespace BCC\Trust\Core\Services;
 
-use BCC\Core\Repositories\PeepSoActivityRepository;
-use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Support\ViewerFingerprint;
@@ -29,7 +28,11 @@ if (!defined('ABSPATH')) {
  *
  * ── WHAT IS NOT COUNTED ──────────────────────────────────────────────
  *   - the author's own views of their own post;
- *   - views of a post that does not resolve;
+ *   - views of a post this viewer may not see
+ *     ({@see FeedItemReportVisibility::visibleRow()}): it does not resolve,
+ *     is not published, is hidden by moderation, belongs to a community or a
+ *     page that does not show it to them, or its audience leaves them out. A
+ *     check that could not run counts nothing;
  *   - an unrecognised `source` (the whitelist lives on the repository);
  *   - a second view by the same reader of the same post on the same UTC day
  *     is counted as a VIEW but not as a unique viewer.
@@ -90,19 +93,8 @@ final class PostViewRecorder
                 return 'ignored_bad_source';
             }
 
-            $activity = PeepSoActivityRepository::getById($actId);
-            // ⚠ A COMMENT act id passes the module check (PeepSo stores
-            // act_module_id = 1 on a comment, as on a status post). Reach is
-            // a POST metric: counting views against a comment act would
-            // attribute them to a row no reach report reads.
-            if ($activity === null
-                || !FeedItemGate::isFeedModule($activity->act_module_id ?? null)
-                || FeedItemGate::isCommentAct($actId)
-                // A SECRET page's announcement, for a viewer the page does
-                // not admit, is not reach: nothing is counted, and the
-                // beacon still answers its silent 204, so this is no oracle.
-                || !AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)
-            ) {
+            $activity = self::postSeenBy($viewerId, $actId);
+            if ($activity === null) {
                 return 'ignored_unknown_post';
             }
 
@@ -199,19 +191,8 @@ final class PostViewRecorder
                 return 'ignored_bad_source';
             }
 
-            $activity = PeepSoActivityRepository::getById($actId);
-            // ⚠ A COMMENT act id passes the module check (PeepSo stores
-            // act_module_id = 1 on a comment, as on a status post). Reach is
-            // a POST metric: counting views against a comment act would
-            // attribute them to a row no reach report reads.
-            if ($activity === null
-                || !FeedItemGate::isFeedModule($activity->act_module_id ?? null)
-                || FeedItemGate::isCommentAct($actId)
-                // A SECRET page's announcement, for a viewer the page does
-                // not admit, is not reach: nothing is counted, and the
-                // beacon still answers its silent 204, so this is no oracle.
-                || !AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)
-            ) {
+            $activity = self::postSeenBy($viewerId, $actId);
+            if ($activity === null) {
                 return 'ignored_unknown_post';
             }
 
@@ -265,6 +246,23 @@ final class PostViewRecorder
 
             return 'ignored_write_failed';
         }
+    }
+
+    /**
+     * The post's row when this viewer may see the post, else null: only then
+     * is there anything to count. The rule is
+     * {@see FeedItemReportVisibility::visibleRow()}, not a second one here.
+     *
+     * The module check stays beside it: that rule also admits a review
+     * reply, which can be reported but is on no feed and has no reach.
+     */
+    private static function postSeenBy(int $viewerId, int $actId): ?object
+    {
+        $plugin     = Plugin::instance();
+        $visibility = new FeedItemReportVisibility($plugin->groupsService(), $plugin->hiddenActivityRepository());
+        $activity   = $visibility->visibleRow($viewerId, $actId);
+
+        return $activity !== null && FeedItemGate::isFeedModule($activity->act_module_id ?? null) ? $activity : null;
     }
 
     /**

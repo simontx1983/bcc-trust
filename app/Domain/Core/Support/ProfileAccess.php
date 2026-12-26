@@ -264,9 +264,15 @@ final class ProfileAccess
         }
 
         $ids  = array_keys($unique);
+        // ⚠ ALWAYS A FRESH READ. WordPress keeps a user search's result until a
+        // user, user meta or a role changes; the profile level and blocks are
+        // in PeepSo's own tables, whose writes don't clear it. The total is not
+        // used here, so it is not counted: one query per call.
         $args = [
-            'include' => $ids,
-            'number'  => count($ids),
+            'include'       => $ids,
+            'number'        => count($ids),
+            'cache_results' => false,
+            'count_total'   => false,
         ];
         if (!$applySearchOptOut) {
             $args[PrivacySettings::ARG_IGNORE_SEARCH_OPTOUT] = true;
@@ -714,12 +720,35 @@ final class ProfileAccess
      */
     public static function showFlagOrUnknown(int $ownerId, string $metaKey): ?bool
     {
-        $values = UserMetaRepository::valuesOrUnknown([$ownerId], [$metaKey]);
-        if ($values === null) {
-            return null;
+        return self::showFlagsOrUnknown([$ownerId], $metaKey)[$ownerId] ?? null;
+    }
+
+    /**
+     * {@see showFlagOrUnknown()} for a list: member id => shown. NULL when
+     * any part of the read can't be trusted.
+     *
+     * Decided from the values each batch returns, never by asking the reader
+     * again per member: its memo is bounded, so a long list would be read a
+     * second time, one member per statement. bcc-core reads
+     * `UserMetaRepository::CHUNK_USERS` members per statement.
+     *
+     * @param list<int> $ownerIds bounded by the caller
+     * @return array<int, bool>|null
+     */
+    public static function showFlagsOrUnknown(array $ownerIds, string $metaKey): ?array
+    {
+        $shown = [];
+        foreach (array_chunk($ownerIds, UserMetaRepository::BATCH_MAX) as $chunk) {
+            $values = UserMetaRepository::valuesOrUnknown($chunk, [$metaKey]);
+            if ($values === null) {
+                return null;
+            }
+            foreach ($chunk as $id) {
+                $shown[$id] = self::strictestShow($values[$id][$metaKey] ?? []);
+            }
         }
 
-        return self::strictestShow($values[$ownerId][$metaKey] ?? []);
+        return $shown;
     }
 
     /**

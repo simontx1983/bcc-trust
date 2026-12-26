@@ -269,9 +269,9 @@ final class AttestorReliabilityCacheRepository
     }
 
     /**
-     * Atomically bump the cache generation for an attestor. Persistent
-     * object cache: wp_cache_incr. Otherwise: INSERT … ON DUPLICATE KEY
-     * UPDATE in wp_options. Both atomic under concurrency.
+     * Bump the cache generation for an attestor. Persistent object cache:
+     * CacheGeneration::bump(). Otherwise: INSERT … ON DUPLICATE KEY UPDATE
+     * in wp_options.
      */
     private function bumpCacheGeneration(int $userId): void
     {

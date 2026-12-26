@@ -24,6 +24,7 @@ namespace BCC\Trust\Core\REST\Auth;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\HandleService;
@@ -1069,6 +1070,48 @@ final class AuthSupport
     {
         update_user_meta($userId, self::META_EMAIL_VERIFIED, '0');
         update_user_meta($userId, self::META_WELCOME_DUE, '1');
+    }
+
+    /**
+     * Did this account never finish signing up? It still carries the sign-up
+     * marker (META_WELCOME_DUE: only the creation of an account writes it,
+     * and it goes for good when the address is confirmed or changed), its
+     * address was never confirmed, and it has no other way in.
+     *
+     * An account created with a wallet finished its sign-up when that wallet
+     * was linked (META_SIGNUP_WALLET_LINK), whatever became of the wallet.
+     */
+    public static function isUnfinishedSignup(int $userId): bool
+    {
+        return $userId > 0
+            && (string) get_user_meta($userId, self::META_WELCOME_DUE, true) === '1'
+            && (string) get_user_meta($userId, self::META_EMAIL_VERIFIED, true) === '0'
+            && (string) get_user_meta($userId, AccountRecoveryService::META_SIGNUP_WALLET_LINK, true) === ''
+            && self::hasNoOtherWayIn($userId);
+    }
+
+    /**
+     * No sign-in link, no connection bound as a way to sign in, and no linked
+     * wallet: nothing but a password, if that.
+     *
+     * Fails closed: an unreadable wallet list counts as "has a wallet".
+     */
+    public static function hasNoOtherWayIn(int $userId): bool
+    {
+        foreach (array_keys((array) get_user_meta($userId)) as $metaKey) {
+            // A sign-in link, or a connection bound as a way to sign in
+            // (its marker is outside the sign-in link prefix on purpose).
+            if (str_starts_with((string) $metaKey, self::META_OAUTH_PREFIX)
+                || str_starts_with((string) $metaKey, OAuthIdentityRepository::BOUND_PREFIX)
+            ) {
+                return false;
+            }
+        }
+        try {
+            return WalletRepository::getForUserOrThrow($userId) === [];
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**

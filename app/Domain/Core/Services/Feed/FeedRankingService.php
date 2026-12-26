@@ -52,6 +52,7 @@ use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 
 if (!defined('ABSPATH')) {
@@ -488,8 +489,10 @@ final class FeedRankingService
      * changed, a privacy write that touched `real_name_hidden`, a profile
      * visibility that changed (MyProfilePrefsEndpoint), and a suspension or
      * unsuspension (UserInfoRepository::notifySuspensionChanged, after the
-     * commit). Here, not inline in Plugin, so a test can register them and
-     * fire them.
+     * commit), an account kept off public surfaces, and a community that
+     * enters or leaves `publish` or is deleted while published ($userId is
+     * 0: no one member's change).
+     * Here, not inline in Plugin, so a test can register them and fire them.
      *
      * @param callable(string $why, int $userId): void $forget
      */
@@ -520,6 +523,22 @@ final class FeedRankingService
         add_action('bcc_public_exclusion_changed', static function ($userId) use ($forget): void {
             $forget('public_exclusion_changed', (int) $userId);
         }, 30, 1);
+        // After bcc-core's own listener (priority 10) has dropped the list
+        // of communities a rebuild asks. An edit that keeps the status does
+        // not drop the page.
+        add_action('transition_post_status', static function ($new, $old, $post) use ($forget): void {
+            if ($post instanceof \WP_Post && $post->post_type === 'peepso-group' && ($new === 'publish') !== ($old === 'publish')) {
+                $forget('community_status_changed', 0);
+            }
+        }, 30, 3);
+        // A published community deleted outright has no status change. On
+        // `after_delete_post` the row and its meta are gone, so a rebuild
+        // finds the community missing, which counts as not published.
+        add_action('after_delete_post', static function ($postId, $post) use ($forget): void {
+            if ($post instanceof \WP_Post && $post->post_type === 'peepso-group' && $post->post_status === 'publish') {
+                $forget('community_deleted', 0);
+            }
+        }, 30, 2);
     }
 
     /**
@@ -1729,6 +1748,9 @@ final class FeedRankingService
      * already says so, and a member who never touched a switch is
      * unaffected because absent meta means SHOWN.
      *
+     * The automatic watch posts leave the same way while the member hides
+     * their watchlist ({@see WatchPostVisibility}).
+     *
      * ⚠ Only these two sections have a module of their own. About,
      * Verifications, Halls and Operator are profile CONTENT, not activity
      * kinds, so no wall row corresponds to them; Disputes posts
@@ -1746,6 +1768,9 @@ final class FeedRankingService
         }
         if (ProfileSectionVisibility::hides(ProfileSectionVisibility::SECTION_REVIEWS, $authorId, $viewerId)) {
             $hiddenKinds[] = 'review';
+        }
+        if (WatchPostVisibility::hides($authorId, $viewerId)) {
+            $hiddenKinds[] = WatchPostVisibility::KIND;
         }
         if ($hiddenKinds === []) {
             return null;
@@ -2071,7 +2096,21 @@ final class FeedRankingService
             // The root loader already applies it for a real viewer; this is
             // for the shared hot payload, built for nobody.
             self::keepRepostRootsVisibleOrNull(...),
+            // An automatic watch post, and a repost of one, follows its
+            // author's "Hide my watchlist" switch.
+            self::keepVisibleWatchPosts(...),
         ];
+    }
+
+    /**
+     * {@see WatchPostVisibility::keepVisible()}, which never fails a page.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function keepVisibleWatchPosts(array $items, int $viewerId): array
+    {
+        return WatchPostVisibility::keepVisible($items, $viewerId, self::withoutRepostRoot(...));
     }
 
     /**

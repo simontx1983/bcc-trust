@@ -98,6 +98,21 @@ final class ReviewReplyServiceTest extends TestCase
         \ReplyWorld::$validatorOperators[self::VALIDATOR_PAGE] = $operator;
     }
 
+    /** The same viewer reads the tab again after the reply's author closed or opened their profile. */
+    public function testAnAuthorWhoChangesTheirVisibilityIsShownSoAtTheNextRead(): void
+    {
+        $shown = static fn (): array => ReviewReplyService::shownAuthors([self::MEMBER, self::OPERATOR], false);
+        $both  = [self::MEMBER => ReviewReplyService::SHOWN_AS_AUTHOR, self::OPERATOR => ReviewReplyService::SHOWN_AS_AUTHOR];
+
+        self::assertSame($both, $shown());
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::MEMBER]);
+        self::assertSame([self::OPERATOR => ReviewReplyService::SHOWN_AS_AUTHOR], $shown());
+
+        $GLOBALS['__bcc_fv']['visible'][self::MEMBER] = true;
+        self::assertSame($both, $shown());
+    }
+
     // ── who may reply ───────────────────────────────────────────────────
 
     public function testTheReviewedMemberRepliesAndTheReviewerIsBelled(): void
@@ -296,6 +311,17 @@ final class ReviewReplyServiceTest extends TestCase
         self::assertNull(self::code($out));
         self::assertSame('second draft', $out['reply']['body']);
         self::assertNotNull($out['reply']['edited_at'], 'edited_at is shown after an edit');
+    }
+
+    public function testAnEditedReplyKeepsItsBackslashes(): void
+    {
+        self::service()->create(self::MEMBER, self::VOTE, 'first draft');
+
+        foreach (['C:\\node\\config', 'a \\\\ b', 'ends with \\', 'it\'s "fine"'] as $typed) {
+            $out = self::service()->update(self::MEMBER, self::VOTE, $typed);
+            self::assertNull(self::code($out));
+            self::assertSame($typed, $out['reply']['body']);
+        }
     }
 
     public function testOnlyTheAuthorDeletesAndTheReviewerCannotRemoveIt(): void

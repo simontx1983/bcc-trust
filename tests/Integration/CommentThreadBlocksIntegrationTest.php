@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Tests\Integration;
+
+use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Services\CommentService;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/PeepSoActivitiesTable.php';
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+
+/**
+ * The whole read of a comment thread for a member with blocks: the real
+ * service, repositories and rows. The list, its reply counts and the post's
+ * comment count leave out the same comments, and the number of statements does
+ * not grow with the page. No reader's count enters the shared hot page.
+ */
+#[Group('integration')]
+#[Group('mariadb')]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+#[CoversClass(CommentService::class)]
+final class CommentThreadBlocksIntegrationTest extends TestCase
+{
+    use PeepSoBlocksTableFixture;
+
+    private const POSTER  = 979501;
+    private const VIEWER  = 979502;
+    private const BLOCKED = 979503;
+    private const OTHER   = 979504;
+
+    private const POST  = 979600;
+    private const FIRST = 979610; // comments: act and post id
+
+    protected function setUp(): void
+    {
+        global $wpdb;
+        require_once dirname(__DIR__) . '/Stubs/blog-activity-row-stubs.php';
+
+        $this->buildTables();
+        $this->clean();
+        foreach ([self::POSTER, self::VIEWER, self::BLOCKED, self::OTHER] as $user) {
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $user, 'user_login' => 'u' . $user, 'display_name' => 'U' . $user]), $wpdb->last_error);
+        }
+        $this->row(self::POST, self::POSTER, 'peepso-post', 0);
+        $this->seedBlock(self::VIEWER, self::BLOCKED);
+    }
+
+    protected function tearDown(): void
+    {
+        $GLOBALS['wpdb']->clearFaultInjection();
+        $this->clean();
+        $this->removePeepSoBlocksTable();
+        unset($GLOBALS['__bcc_current_user']);
+    }
+
+    public function testAReplyCountCountsTheRepliesTheReaderIsShown(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::OTHER, 0);
+        $this->comment(2, self::BLOCKED, 0);
+
+        self::assertSame(['comment_979610' => 2, 'comment_979611' => 0, 'comment_979612' => 0], $this->replyCounts(self::OTHER), 'control: without a block');
+        self::assertSame(['comment_979610' => 1, 'comment_979611' => 0], $this->replyCounts(self::VIEWER));
+    }
+
+    public function testThePostsCountIsTheNumberOfCommentsItsReaderGets(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::BLOCKED);
+        $this->comment(2, self::VIEWER);
+
+        foreach ([self::VIEWER => 2, self::OTHER => 3, 0 => 3] as $viewer => $expected) {
+            self::assertCount($expected, $this->replyCounts($viewer), "the thread, viewer {$viewer}");
+            $post = Plugin::instance()->feedRankingService()->getActivityById(self::POST, $viewer);
+            self::assertSame($expected, $post['comment_count'] ?? null, "the post, viewer {$viewer}");
+        }
+    }
+
+    /** It is built signed out, whoever asks first. */
+    public function testTheSharedHotPageHoldsTheSignedOutCount(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::BLOCKED);
+
+        foreach ([self::VIEWER, 0] as $viewer) {
+            $GLOBALS['__bcc_test_object_cache'] = [];
+            $GLOBALS['__bcc_current_user']      = $viewer;
+            Plugin::instance()->feedRankingService()->getFeed($viewer, 'for_you', null, 20);
+            Plugin::instance()->feedRankingService()->getHotFeed(null, 20, $viewer);
+
+            $stored = [];
+            array_walk_recursive($GLOBALS['__bcc_test_object_cache'], static function ($value, $key) use (&$stored): void {
+                if ($key === 'comment_count') {
+                    $stored[] = $value;
+                }
+            });
+            self::assertContains(2, $stored, "control: the page is stored with its count, first asked by {$viewer}");
+            self::assertNotContains(1, $stored, "and never with the reader's");
+        }
+    }
+
+    public function testALongerThreadCostsNoMoreStatements(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::BLOCKED);
+
+        $cost = function () use ($wpdb): int {
+            $GLOBALS['__bcc_test_object_cache'] = [];
+            $wpdb->resetQueryCount();
+            $this->replyCounts(self::VIEWER);
+
+            return $wpdb->queryCount;
+        };
+
+        $cost(); // whatever is only read once per process
+        $short = $cost();
+        for ($n = 2; $n < 60; $n++) {
+            $this->comment($n, $n % 2 === 0 ? self::OTHER : self::BLOCKED);
+        }
+        self::assertSame($short, $cost());
+        self::assertCount(30, $this->replyCounts(self::VIEWER));
+    }
+
+    // ── fixture ──────────────────────────────────────────────────────
+
+    /** @return array<string, int> comment id => reply count, by id */
+    private function replyCounts(int $viewer): array
+    {
+        $GLOBALS['__bcc_current_user'] = $viewer;
+        $result = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, $viewer, 'new', null, 50);
+        self::assertArrayNotHasKey('error', $result, (string) ($result['message'] ?? ''));
+
+        $counts = array_column($result['items'], 'reply_count', 'id');
+        ksort($counts);
+
+        return $counts;
+    }
+
+    private function comment(int $n, int $author, ?int $replyTo = null): void
+    {
+        $this->row(self::FIRST + $n, $author, 'peepso-comment', self::POST);
+        if ($replyTo !== null) {
+            update_post_meta(self::FIRST + $n, CommentRepository::PARENT_META_KEY, (string) (self::FIRST + $replyTo));
+        }
+    }
+
+    private function row(int $id, int $author, string $type, int $commentOn): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->posts, [
+            'ID' => $id, 'post_type' => $type, 'post_status' => 'publish', 'post_author' => $author,
+            'post_excerpt' => 'text', 'post_content' => 'text', 'post_date_gmt' => '2026-01-01 10:00:00',
+        ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert(PeepSoActivitiesTable::name(), [
+            'act_id' => $id, 'act_external_id' => $id, 'act_module_id' => '1', 'act_owner_id' => $author,
+            'act_comment_object_id' => $commentOn, 'act_comment_module_id' => $commentOn === 0 ? 0 : 1,
+        ]), $wpdb->last_error);
+    }
+
+    private function buildTables(): void
+    {
+        global $wpdb;
+        $existing = $wpdb->get_col($wpdb->prepare(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+            $wpdb->posts
+        ));
+        foreach (['post_excerpt' => 'TEXT NULL', 'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'"] as $column => $definition) {
+            if (!in_array($column, $existing, true)) {
+                self::assertNotFalse($wpdb->query("ALTER TABLE {$wpdb->posts} ADD COLUMN {$column} {$definition}"), $wpdb->last_error);
+            }
+        }
+        PeepSoActivitiesTable::ensure();
+        $this->ensurePeepSoBlocksTable();
+        self::assertNotFalse($wpdb->query("CREATE TABLE IF NOT EXISTS {$wpdb->prefix}peepso_users (
+            usr_id BIGINT UNSIGNED NOT NULL,
+            usr_role VARCHAR(32) NOT NULL DEFAULT 'member',
+            usr_profile_acc TINYINT NOT NULL DEFAULT 10,
+            PRIMARY KEY (usr_id)
+        ) DEFAULT CHARSET=utf8mb4"), $wpdb->last_error);
+        require_once dirname(__DIR__, 2) . '/includes/database/schema-hidden-activities.php';
+        bcc_trust_create_hidden_activities_table();
+        \BCC\Trust\Core\Database\TableRegistry::flushExistenceCache();
+    }
+
+    /** Only this suite's own rows. */
+    private function clean(): void
+    {
+        global $wpdb;
+        $acts = PeepSoActivitiesTable::name();
+        foreach ([
+            "{$wpdb->users} WHERE ID BETWEEN 979501 AND 979599",
+            "{$wpdb->posts} WHERE ID BETWEEN 979600 AND 979699",
+            "{$wpdb->postmeta} WHERE post_id BETWEEN 979600 AND 979699",
+            "{$acts} WHERE act_id BETWEEN 979600 AND 979699",
+        ] as $rows) {
+            self::assertNotFalse($wpdb->query("DELETE FROM {$rows}"), $wpdb->last_error);
+        }
+    }
+}

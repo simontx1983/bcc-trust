@@ -280,13 +280,8 @@
   "is_self": false,
   "joined_at": "2026-06-08T13:08:08Z",
   "links": {
-    "activity": "/u/phillipcosmos/activity",
-    "blog": "/u/phillipcosmos/blog",
-    "disputes": "/u/phillipcosmos/disputes",
-    "network": "/u/phillipcosmos/network",
     "reviews": "/u/phillipcosmos/reviews",
-    "self": "/u/phillipcosmos",
-    "watching": "/u/phillipcosmos/watching"
+    "self": "/u/phillipcosmos"
   },
   "live_shift": [],
   "member_state": "new_member",
@@ -321,15 +316,6 @@
     }
   },
   "primary_hall": null,
-  "privacy": {
-    "delegations_hidden": false,
-    "disputes_hidden": false,
-    "email_hidden": false,
-    "follower_count_hidden": false,
-    "real_name_hidden": false,
-    "reviews_hidden": false,
-    "watching_hidden": false
-  },
   "rank": null,
   "rank_label": null,
   "reputation_tier": "neutral",

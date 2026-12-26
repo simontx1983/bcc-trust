@@ -719,6 +719,8 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// Ends PeepSo bans whose end date is reached.
+add_action(\BCC\Trust\Core\Integration\PeepSoBanExpiry::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoBanExpiry::class, 'runScheduled']);
 // F-618: the background run the admin "Run now" button queues. A one-shot
 // hook of its own, because DigestScheduler::apply()/realign() both call
 // wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending
@@ -1785,6 +1787,7 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // (auth, appeal, prefs, push unsubscribe, blocks, password change); see
 // SuspendedWriteGate.
 \BCC\Trust\Core\Security\SuspendedWriteGate::register();
+\BCC\Trust\Core\Integration\PeepSoBanListener::register(); // a ban in PeepSo counts as a suspension
 
 // Security review 2026-11-18: non-admins may call BCC's own REST namespaces
 // only, reads included (signed out: also RestRouteAllowlist::EXEMPT_ROUTES,

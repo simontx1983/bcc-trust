@@ -84,11 +84,12 @@ final class GenerationCounterCacheStringTest extends TestCase
 
         // The bust must survive a subsequent cross-process read — this
         // is the exact sequence that failed live (hide → feed request).
-        self::assertSame(self::CLOCK_GEN + 1, HiddenActivityRepository::getGeneration());
+        $bumped = HiddenActivityRepository::getGeneration();
+        self::assertGreaterThan(self::CLOCK_GEN, $bumped);
 
         $keyFn = new ReflectionMethod(HiddenActivityRepository::class, 'cacheGenerationKey');
         $keyFn->setAccessible(true);
-        self::assertSame('all_hidden_ids:' . (self::CLOCK_GEN + 1), $keyFn->invoke(null));
+        self::assertSame('all_hidden_ids:' . $bumped, $keyFn->invoke(null));
     }
 
     /** A cold (or evicted) counter seeds from the clock, never 0. */
@@ -103,8 +104,7 @@ final class GenerationCounterCacheStringTest extends TestCase
 
     /**
      * F-87 class: an eviction must not rewind the counter to a value an
-     * earlier generation already used. The stub's incr creates a missing
-     * key at 0+1, like Redis INCRBY in the production drop-in.
+     * earlier generation already used.
      */
     public function testHiddenBustAfterEvictionDoesNotRewind(): void
     {
@@ -114,7 +114,7 @@ final class GenerationCounterCacheStringTest extends TestCase
         $first = HiddenActivityRepository::getGeneration();
         $bust->invoke(null);
         $bumped = HiddenActivityRepository::getGeneration();
-        self::assertSame($first + 1, $bumped);
+        self::assertGreaterThan($first, $bumped);
 
         wp_cache_delete('gen', self::HIDDEN_GROUP); // LRU eviction
         $bust->invoke(null);
@@ -147,11 +147,12 @@ final class GenerationCounterCacheStringTest extends TestCase
         self::assertGreaterThanOrEqual($before, $cold);
 
         DisputeRepositorySupport::bumpGeneration($key);
-        self::assertSame($cold + 1, DisputeRepositorySupport::getGeneration($key));
+        $bumped = DisputeRepositorySupport::getGeneration($key);
+        self::assertGreaterThan($cold, $bumped);
 
         wp_cache_delete($key, DisputeRepositorySupport::CACHE_GROUP); // eviction
         $reread = DisputeRepositorySupport::getGeneration($key);
-        self::assertGreaterThan($cold + 1, $reread);
+        self::assertGreaterThan($bumped, $reread);
         self::assertSame($reread, DisputeRepositorySupport::getGeneration($key));
     }
 
@@ -169,7 +170,9 @@ final class GenerationCounterCacheStringTest extends TestCase
         $bust->setAccessible(true);
         $bust->invoke(null);
 
-        self::assertSame('post:9:' . (self::CLOCK_GEN + 1), $keyFn->invoke(null, 'post:9'));
+        $key = (string) $keyFn->invoke(null, 'post:9');
+        self::assertGreaterThan(self::CLOCK_GEN, (int) substr($key, strlen('post:9:')));
+        self::assertSame($key, $keyFn->invoke(null, 'post:9'));
     }
 
     public function testBlogChainTagColdCacheKeySeedsFromClock(): void

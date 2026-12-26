@@ -71,6 +71,42 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+/**
+ * @phpstan-type MemberSummary array{
+ *   id: int,
+ *   handle: string,
+ *   display_name: string,
+ *   avatar_url: string,
+ *   cover_photo_url: string|null,
+ *   joined_at: string,
+ *   reputation_tier: string,
+ *   reputation_tier_label: string,
+ *   member_state: string,
+ *   rank_label: string|null,
+ *   current_rank_label: string|null,
+ *   is_in_good_standing: bool,
+ *   flags: list<string>,
+ *   trust_score: int,
+ *   followers_count: int,
+ *   following_count: int,
+ *   primary_hall: array{id: int, slug: string, name: string}|null,
+ *   owned_pages_count: int,
+ *   owned_pages_by_type: array{validator: int, project: int, nft: int, dao: int},
+ *   verifications: array{
+ *     x_verified: bool,
+ *     x_username: string|null,
+ *     github_verified: bool,
+ *     github_username: string|null,
+ *     wallets_verified: int
+ *   },
+ *   engagement: array{
+ *     endorsements_received: int,
+ *     solids_received: int,
+ *     reviews_written: int,
+ *     disputes_signed: int
+ *   }
+ * }
+ */
 final class UserViewService
 {
     /**
@@ -205,7 +241,6 @@ final class UserViewService
             'halls'               => $halls,
             'wallets'             => self::resolveWallets($userId, $isSelf),
             'counts'              => $this->resolveCounts($userId, $followCounts, $isSelf, $privacy, $prefetched, $viewerId),
-            'privacy'             => $privacy,
             'permissions'         => $this->resolvePermissions($userId, $viewerId, $isSelf),
             // §K1 Phase A — true when the viewer is currently blocking
             // this profile's owner. Drives the "Block"/"Unblock" copy
@@ -216,6 +251,9 @@ final class UserViewService
         ];
 
         if ($isSelf) {
+            // The member's own switches, for their own eyes. Everyone else
+            // gets the RESULT of them (the fields above), never the settings.
+            $payload['privacy']      = $privacy;
             // §O3 living header — composed by LivingService:
             //   - streak_days (peepso_activities walker)
             //   - today (reviews + disputes_signed; solids stub)
@@ -370,40 +408,7 @@ final class UserViewService
      *   viewer_attestations?: array<int, array{vouch: object|null, stand_behind: object|null}>
      * }|null $prefetched
      *
-     * @return array{
-     *   id: int,
-     *   handle: string,
-     *   display_name: string,
-     *   avatar_url: string,
-     *   cover_photo_url: string|null,
-     *   joined_at: string,
-     *   reputation_tier: string,
-     *   reputation_tier_label: string,
-     *   member_state: string,
-     *   rank_label: string|null,
-     *   current_rank_label: string|null,
-     *   is_in_good_standing: bool,
-     *   flags: list<string>,
-     *   trust_score: int,
-     *   followers_count: int,
-     *   following_count: int,
-     *   primary_hall: array{id: int, slug: string, name: string}|null,
-     *   owned_pages_count: int,
-     *   owned_pages_by_type: array{validator: int, project: int, nft: int, dao: int},
-     *   verifications: array{
-     *     x_verified: bool,
-     *     x_username: string|null,
-     *     github_verified: bool,
-     *     github_username: string|null,
-     *     wallets_verified: int
-     *   },
-     *   engagement: array{
-     *     endorsements_received: int,
-     *     solids_received: int,
-     *     reviews_written: int,
-     *     disputes_signed: int
-     *   }
-     * }|null
+     * @return MemberSummary|null
      */
     public function getSummary(int $userId, int $viewerId, ?array $prefetched = null): ?array
     {
@@ -674,6 +679,61 @@ final class UserViewService
                 'disputes_signed'       => CountPrivacy::hides($privacy, CountPrivacy::FLAG_DISPUTES, $isSelf)
                     ? 0
                     : $disputesSigned,
+            ],
+        ];
+    }
+
+    /**
+     * The summary of a member who stands in a list although this viewer may
+     * not open their profile: who they are (id, handle, name, picture) and
+     * their standing (tier, rank, score), as a comment shows its author.
+     * Every other field is empty, under the same keys and types, so a client
+     * reads one shape.
+     *
+     * The caller decides whose profile the viewer may open, with one
+     * ProfileAccess::filterVisible() for the whole page.
+     *
+     * ⚠ The fields are written out on purpose: a field added to
+     * getSummary() does not pass type checks here until someone decides
+     * whether it belongs to the basics.
+     *
+     * @param MemberSummary $summary
+     * @return MemberSummary
+     */
+    public static function basicSummary(array $summary): array
+    {
+        return [
+            'id'                    => $summary['id'],
+            'handle'                => $summary['handle'],
+            'display_name'          => $summary['display_name'],
+            'avatar_url'            => $summary['avatar_url'],
+            'cover_photo_url'       => null,
+            'joined_at'             => '',
+            'reputation_tier'       => $summary['reputation_tier'],
+            'reputation_tier_label' => $summary['reputation_tier_label'],
+            'member_state'          => $summary['member_state'],
+            'rank_label'            => $summary['rank_label'],
+            'current_rank_label'    => $summary['current_rank_label'],
+            'is_in_good_standing'   => $summary['is_in_good_standing'],
+            'flags'                 => [],
+            'trust_score'           => $summary['trust_score'],
+            'followers_count'       => 0,
+            'following_count'       => 0,
+            'primary_hall'          => null,
+            'owned_pages_count'     => 0,
+            'owned_pages_by_type'   => ['validator' => 0, 'project' => 0, 'nft' => 0, 'dao' => 0],
+            'verifications'         => [
+                'x_verified'       => false,
+                'x_username'       => null,
+                'github_verified'  => false,
+                'github_username'  => null,
+                'wallets_verified' => 0,
+            ],
+            'engagement'            => [
+                'endorsements_received' => 0,
+                'solids_received'       => 0,
+                'reviews_written'       => 0,
+                'disputes_signed'       => 0,
             ],
         ];
     }
@@ -1527,19 +1587,18 @@ final class UserViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * @return array<string, string>
+     * The member's own pages on the website. List only an address that is a
+     * real page there: signed-out profile pages carry this block as plain
+     * text, so a crawler can follow whatever stands in it.
+     *
+     * @return array{self: string, reviews: string}
      */
     private static function buildLinks(string $handle): array
     {
         $base = '/u/' . $handle;
         return [
-            'self'     => $base,
-            'watching' => $base . '/watching',
-            'reviews'  => $base . '/reviews',
-            'activity' => $base . '/activity',
-            'disputes' => $base . '/disputes',
-            'network'  => $base . '/network',
-            'blog'     => $base . '/blog',
+            'self'    => $base,
+            'reviews' => $base . '/reviews',
         ];
     }
 

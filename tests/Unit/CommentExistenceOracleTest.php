@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Services\CommentService;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Tests\Stubs\CommentDeleteFakes;
 use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -48,6 +50,8 @@ final class CommentExistenceOracleTest extends TestCase
     private const MISSING_ACT  = 999;
     private const NOTICE_ACT   = 205205;
     private const NOTICE_POST  = 5001;
+    private const WATCH_ACT    = 1250;
+    private const WATCH_POST   = 5570;
 
     private const NOT_FOUND_POST    = ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
     private const NOT_FOUND_COMMENT = ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
@@ -245,6 +249,63 @@ final class CommentExistenceOracleTest extends TestCase
         ];
     }
 
+    // ── an automatic watch post's thread, while its author hides their watchlist ──
+
+    public function testAHiddenWatchPostsThreadListsExactlyLikeAMissingPost(): void
+    {
+        $this->seedHiddenWatchPost();
+        $service = self::service([self::WATCH_ACT]);
+
+        foreach ([self::VIEWER, 0] as $viewer) {
+            $missing = $service->listByFeedId('feed_' . self::MISSING_ACT, $viewer, 'oldest', null, 20);
+            $hidden  = $service->listByFeedId('feed_' . self::WATCH_ACT, $viewer, 'oldest', null, 20);
+
+            self::assertSame(self::NOT_FOUND_POST, $hidden, 'viewer ' . $viewer);
+            self::assertSame($missing, $hidden, 'viewer ' . $viewer);
+        }
+    }
+
+    /** Its author keeps it, and everyone has it back once the watchlist is shown again. */
+    public function testAWatchPostsThreadIsThereForItsAuthorAndOnceTheWatchlistIsShown(): void
+    {
+        $this->seedHiddenWatchPost();
+        $list = static fn (int $viewer): array => self::service([self::WATCH_ACT])
+            ->listByFeedId('feed_' . self::WATCH_ACT, $viewer, 'oldest', null, 20);
+
+        self::assertNotSame(self::NOT_FOUND_POST, $list(self::AUTHOR));
+
+        UserMetaRepository::$rows = [];
+        self::assertNotSame(self::NOT_FOUND_POST, $list(self::VIEWER));
+    }
+
+    public function testCommentingOnAHiddenWatchPostIsTheMissingPosts404(): void
+    {
+        $this->seedHiddenWatchPost();
+        // Past the check the audience refuses with the 403 a VISIBLE post
+        // keeps, so a create path that skipped the check would say 403.
+        CommentDeleteFakes::$f02Hidden = [self::WATCH_ACT];
+        $comment = static fn (int $member): array => self::service([self::WATCH_ACT])
+            ->createComment('feed_' . self::WATCH_ACT, $member, 'hello');
+
+        self::assertSame(self::NOT_FOUND_POST, $comment(self::VIEWER));
+        self::assertSame('bcc_forbidden', $comment(self::AUTHOR)['error'], 'asked for the one who comments');
+
+        UserMetaRepository::$rows = [];
+        self::assertSame('bcc_forbidden', $comment(self::VIEWER)['error'], 'shown again');
+    }
+
+    private function seedHiddenWatchPost(): void
+    {
+        CommentDeleteFakes::$activities[self::WATCH_ACT] = (object) [
+            'act_id'          => self::WATCH_ACT,
+            'act_external_id' => self::WATCH_POST,
+            'act_module_id'   => (int) WatchPostVisibility::MODULE_ID,
+            'act_user_id'     => self::AUTHOR,
+            'act_status'      => 'publish',
+        ];
+        UserMetaRepository::$rows = [self::AUTHOR => ['bcc_privacy_watching_hidden' => ['1']]];
+    }
+
     // ── GET /posts/:feed_id/comments ─────────────────────────────────
 
     public function testAPostTheViewerCannotSeeListsExactlyLikeAMissingOne(): void
@@ -373,6 +434,7 @@ final class CommentExistenceOracleTest extends TestCase
     {
         $this->putThePostInTheGroupInTheDatabase();
         CommentDeleteFakes::$memberships[self::VIEWER][self::GROUP_ID] = 'member';
+        CommentDeleteFakes::$publishedGroups = [self::GROUP_ID];
 
         $result = self::service([self::PARENT_ACT])
             ->listByFeedId('feed_' . self::PARENT_ACT, self::VIEWER, 'oldest', null, 20);

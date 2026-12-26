@@ -37,6 +37,7 @@ namespace {
 
     $GLOBALS['wpdb'] = new class {
         public string $prefix = 'wp_';
+        public string $usermeta = 'wp_usermeta';
         public string $last_error = '';
         /** @var list<array<string, mixed>> */
         public array $script = [];

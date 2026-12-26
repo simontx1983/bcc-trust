@@ -28,6 +28,12 @@
  *
  * Fixture ($GLOBALS['__bcc_aud']):
  *   hidden => list<int>   act ids the predicate refuses when enforcing
+ *   comments => list<int> act ids a top-level-only read leaves out
+ *   missing => list<int>  act ids with no row at all
+ *   post   => int         the backing post id of every row (default: the act id)
+ *   module => string      the module of every row (default '1', a status post)
+ *   author => int         the author of every row (default: none)
+ *   admins => list<int>   the site admins, for user_can() (default: none)
  *   calls  => list<array> every read, in order, with its arguments
  *
  * @package BCC\Trust\Tests
@@ -45,6 +51,22 @@ namespace {
             'hidden' => is_array($f['hidden'] ?? null) ? $f['hidden'] : [],
             'calls'  => is_array($f['calls'] ?? null) ? $f['calls'] : [],
         ];
+    }
+
+    if (!function_exists('get_current_user_id')) {
+        /** Nobody: the rules ask about the member they are given, never the request's user. */
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
+
+    if (!function_exists('user_can')) {
+        function user_can(int $userId, string $capability): bool
+        {
+            return $capability === 'manage_options'
+                && in_array($userId, $GLOBALS['__bcc_aud']['admins'] ?? [], true);
+        }
     }
 }
 
@@ -68,7 +90,9 @@ namespace BCC\Core\Repositories {
                 ?array $allowedModuleIds = null,
                 ?array $viewerFriendIds = null,
                 bool $enforcePostVisibility = false,
-                int $viewerId = 0
+                int $viewerId = 0,
+                bool $throwOnReadFailure = false,
+                ?bool $topLevelOnly = null
             ): ?object {
                 $GLOBALS['__bcc_aud']['calls'][] = [
                     'act_id'  => $actId,
@@ -78,6 +102,13 @@ namespace BCC\Core\Repositories {
                     'modules' => $allowedModuleIds,
                 ];
 
+                $fixture = $GLOBALS['__bcc_aud'];
+                if (in_array($actId, $fixture['missing'] ?? [], true)
+                    || ($topLevelOnly === true && in_array($actId, $fixture['comments'] ?? [], true))
+                ) {
+                    return null;
+                }
+
                 if ($enforcePostVisibility
                     && in_array($actId, \bcc_aud_fixture()['hidden'], true)
                 ) {
@@ -86,9 +117,10 @@ namespace BCC\Core\Repositories {
 
                 return (object) [
                     'act_id'          => $actId,
-                    'act_module_id'   => '1',
+                    'act_module_id'   => $fixture['module'] ?? '1',
                     'act_status'      => 'publish',
-                    'act_external_id' => $actId,
+                    'act_external_id' => $fixture['post'] ?? $actId,
+                    'act_user_id'     => $fixture['author'] ?? 0,
                 ];
             }
         }
