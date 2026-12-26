@@ -58,7 +58,7 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->clean();
         $this->removePeepSoBlocksTable();
-        unset($GLOBALS['__bcc_current_user']);
+        unset($GLOBALS['__bcc_current_user'], $GLOBALS['__bcc_site_admins']);
     }
 
     public function testAReplyCountCountsTheRepliesTheReaderIsShown(): void
@@ -130,19 +130,46 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         self::assertCount(30, $this->replyCounts(self::VIEWER));
     }
 
+    /** The rule of CommentService::deleteComment(): one's own, and every one for a site administrator. */
+    public function testDeleteIsOfferedToTheWriterAndToAnAdministrator(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::POSTER);
+        $GLOBALS['__bcc_site_admins'] = [self::VIEWER];
+
+        $offered = function (int $viewer): array {
+            $allowed = array_column($this->thread($viewer), 'permissions', 'id');
+            ksort($allowed);
+
+            return array_map(static fn (array $permissions): bool => $permissions['can_delete']['allowed'], array_values($allowed));
+        };
+
+        self::assertSame([true, true], $offered(self::VIEWER), 'an administrator');
+        self::assertSame([true, false], $offered(self::OTHER), 'their own only');
+        self::assertSame([false, true], $offered(self::POSTER), 'not everything under their own post');
+        self::assertSame([false, false], $offered(self::BLOCKED), 'a member who wrote neither');
+        self::assertSame([false, false], $offered(0), 'signed out');
+    }
+
     // ── fixture ──────────────────────────────────────────────────────
 
     /** @return array<string, int> comment id => reply count, by id */
     private function replyCounts(int $viewer): array
     {
+        $counts = array_column($this->thread($viewer), 'reply_count', 'id');
+        ksort($counts);
+
+        return $counts;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function thread(int $viewer): array
+    {
         $GLOBALS['__bcc_current_user'] = $viewer;
         $result = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, $viewer, 'new', null, 50);
         self::assertArrayNotHasKey('error', $result, (string) ($result['message'] ?? ''));
 
-        $counts = array_column($result['items'], 'reply_count', 'id');
-        ksort($counts);
-
-        return $counts;
+        return $result['items'];
     }
 
     private function comment(int $n, int $author, ?int $replyTo = null): void

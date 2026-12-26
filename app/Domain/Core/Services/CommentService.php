@@ -45,6 +45,7 @@ use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Repositories\UserMiniRepository;
+use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\AuthorBadgeResolver;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
@@ -58,6 +59,7 @@ if (!defined('ABSPATH')) {
 /**
  * @phpstan-import-type CommentRow     from CommentRepository
  * @phpstan-import-type CommentMetaRow from CommentRepository
+ * @phpstan-import-type ActivityRow    from PeepSoActivityRepository
  */
 final class CommentService
 {
@@ -188,38 +190,16 @@ final class CommentService
     }
 
     /**
-     * List comments on the given feed item with cursor pagination.
+     * The post whose comment thread this viewer may read, or the refusal.
      *
-     * Auth posture: anonymous viewers can list comments on
-     * non-gated posts. Gated posts require the viewer to be a
-     * member of the parent post's group; non-members get
-     * `bcc_forbidden` so the drawer can surface a "Join group to
-     * read comments" hint.
+     * One rule for listing a thread and for a site administrator deleting a
+     * comment in it: what they can delete is what they can read.
      *
-     * Blocks count in both directions: the thread of a post by a member
-     * blocked either way answers as an unknown post, and under any other post
-     * the comments of blocked members are left out, for everyone but a site
-     * admin. A reply to a comment that is left out stays, at the top level.
-     *
-     * @return array{
-     *   ok: true,
-     *   items: list<array<string, mixed>>,
-     *   next_cursor: string|null
-     * }|array{error: string, message: string}
+     * @return object|array{error: string, message: string} the post's activity row, or the refusal
+     * @phpstan-return ActivityRow|array{error: string, message: string}
      */
-    public function listByFeedId(
-        string $feedId,
-        int $viewerId,
-        string $sort,
-        ?string $cursor,
-        int $limit
-    ): array {
-        $sort  = self::normalizeSort($sort);
-        $actId = self::parseFeedId($feedId);
-        if ($actId === null) {
-            return ['error' => 'bcc_invalid_request', 'message' => 'Invalid feed_id.'];
-        }
-
+    private function openThread(int $actId, int $viewerId): object|array
+    {
         $parent = PeepSoActivityRepository::getById($actId);
         // F-265: a deleted (trashed) or moderation-hidden post is gone from
         // every feed and its permalink; its thread is too. Same answer as an
@@ -272,6 +252,48 @@ final class CommentService
         if ($blocked === null) {
             return self::THREAD_UNAVAILABLE;
         }
+
+        return $parent;
+    }
+
+    /**
+     * List comments on the given feed item with cursor pagination.
+     *
+     * Auth posture: anonymous viewers can list comments on
+     * non-gated posts. Gated posts require the viewer to be a
+     * member of the parent post's group; non-members get
+     * `bcc_forbidden` so the drawer can surface a "Join group to
+     * read comments" hint.
+     *
+     * Blocks count in both directions: the thread of a post by a member
+     * blocked either way answers as an unknown post, and under any other post
+     * the comments of blocked members are left out, for everyone but a site
+     * admin. A reply to a comment that is left out stays, at the top level.
+     *
+     * @return array{
+     *   ok: true,
+     *   items: list<array<string, mixed>>,
+     *   next_cursor: string|null
+     * }|array{error: string, message: string}
+     */
+    public function listByFeedId(
+        string $feedId,
+        int $viewerId,
+        string $sort,
+        ?string $cursor,
+        int $limit
+    ): array {
+        $sort  = self::normalizeSort($sort);
+        $actId = self::parseFeedId($feedId);
+        if ($actId === null) {
+            return ['error' => 'bcc_invalid_request', 'message' => 'Invalid feed_id.'];
+        }
+
+        $parent = $this->openThread($actId, $viewerId);
+        if (is_array($parent)) {
+            return $parent;
+        }
+        $parentPostId   = (int) $parent->act_external_id;
         $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
 
         [$cursorKey, $cursorActId] = self::decodeCursor($cursor ?? '', $sort);
@@ -374,6 +396,8 @@ final class CommentService
         }
         $textMap = $textMap === [] ? [] : $this->mentionOverlay->forTexts($textMap);
 
+        $deletesAny = self::isSiteAdmin($viewerId);
+
         $items   = [];
         $lastRow = null;
         foreach ($rows as $row) {
@@ -386,7 +410,7 @@ final class CommentService
                 'viewer_has_stoked' => $viewerStoked[$cid] ?? false,
             ];
             $media = $mediaMap[(int) $row->comment_post_id] ?? null;
-            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null);
+            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null, $deletesAny);
             $lastRow = $row;
         }
 
@@ -684,12 +708,13 @@ final class CommentService
     }
 
     /**
-     * Delete the viewer's own comment.
+     * Delete a comment: the viewer's own, or, for a site administrator, any
+     * comment in a thread they can read themselves ({@see openThread()}).
      *
-     * Authorization: viewer MUST be the comment's author. Cross-author
-     * deletes (post owner removing a heckler, admin moderation) flow
-     * through PeepSo's existing UI in V1; a future BCC moderation
-     * endpoint can extend this service with a separate method.
+     * Nobody else: not the post's author and not a community's owner. A
+     * comment outside the administrator's reach answers as a missing one.
+     *
+     * Removing somebody else's comment leaves an audit row, without the text.
      *
      * @return array{ok: true, comment_id: string}|array{error: string, message: string}
      */
@@ -712,7 +737,16 @@ final class CommentService
             return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
         }
 
-        if ((int) $meta->author_id !== $viewerId) {
+        $isAuthor = (int) $meta->author_id === $viewerId;
+        if (!$isAuthor && self::isSiteAdmin($viewerId)) {
+            $thread = $this->openThread($parentActId, $viewerId);
+            if (is_array($thread) && $thread['error'] === 'bcc_unavailable') {
+                return $thread;
+            }
+            if (is_array($thread) || (int) $thread->act_external_id !== (int) $meta->parent_post_id) {
+                return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
+            }
+        } elseif (!$isAuthor) {
             // F-47: someone else's comment on a post this viewer cannot see
             // (or under a feed_id that is not its parent) reads as
             // NOT FOUND, so comment ids cannot be probed for existence. So
@@ -733,15 +767,33 @@ final class CommentService
             return ['error' => 'bcc_internal_error', 'message' => 'Could not delete comment.'];
         }
 
+        if (!$isAuthor) {
+            AuditLogger::log('admin_delete_comment', $commentActId, [
+                'comment_post_id' => (int) $meta->comment_post_id,
+                'parent_act_id'   => $parentActId,
+                'author_id'       => (int) $meta->author_id,
+            ], 'comment', $viewerId);
+        }
+
         // §A3 event — the comment's wp_post ID rides along (4th arg,
         // mirroring how bcc_post_deleted carries $postId) because it is
         // the Rank evidence ledger's sourceId for sourceType 'comment'
         // (the bcc_comment_created ingest subscriber in Plugin.php
         // ingests $newCommentPostId) — the evidence-reversal subscriber
-        // needs the same id to reverse it.
-        do_action('bcc_comment_deleted', $viewerId, $parentActId, $commentActId, (int) $meta->comment_post_id);
+        // needs the same id to reverse it. The 5th says who deleted it, as
+        // bcc_post_deleted's $mode does: the author ('owner') or an 'admin'.
+        do_action('bcc_comment_deleted', $viewerId, $parentActId, $commentActId, (int) $meta->comment_post_id, $isAuthor ? 'owner' : 'admin');
 
         return ['ok' => true, 'comment_id' => $commentId];
+    }
+
+    /**
+     * Who may delete other members' comments: the check that also shows them
+     * every comment in a thread ({@see GroupInteractionGate::blockedFrom()}).
+     */
+    private static function isSiteAdmin(int $viewerId): bool
+    {
+        return ProfileAccess::userIsExemptFromVisibility($viewerId);
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -880,9 +932,11 @@ final class CommentService
      *               The text with its mentions, batched by the list
      *               ({@see MentionOverlayService::forTexts()}). Null → looked
      *               up here, for the one comment of the echo.
+     * @param bool $deletesAny  The viewer is a site administrator, who may
+     *               delete every comment in a thread they can read.
      * @return array<string, mixed>
      */
-    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null): array
+    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null, bool $deletesAny = false): array
     {
         $authorId = (int) $row->author_id;
         // Never the login (#517); "Hide my real name" honoured (F-28).
@@ -933,10 +987,9 @@ final class CommentService
             'mentions'    => $shown['mentions'],
             'posted_at'   => self::toIso8601((string) $row->posted_at),
             'permissions' => [
-                // Author can always delete own; cross-author + admin
-                // moderation deletes are V2.
+                // The rule of deleteComment(): the author, or a site administrator.
                 'can_delete' => [
-                    'allowed'     => $viewerId > 0 && $viewerId === $authorId,
+                    'allowed'     => $viewerId > 0 && ($deletesAny || $viewerId === $authorId),
                     'unlock_hint' => null,
                 ],
             ],

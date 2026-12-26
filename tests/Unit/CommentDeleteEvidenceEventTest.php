@@ -78,7 +78,7 @@ final class CommentDeleteEvidenceEventTest extends TestCase
         self::assertSame(['ok' => true, 'comment_id' => 'comment_456'], $result);
         self::assertSame([777], CommentDeleteFakes::$writerCalls);
         self::assertSame(
-            [['bcc_comment_deleted', [9, 123, 456, 777]]],
+            [['bcc_comment_deleted', [9, 123, 456, 777, 'owner']]],
             CommentDeleteFakes::$actions,
             '4th arg MUST be the comment wp_post id (ledger sourceId), not the act_id'
         );
