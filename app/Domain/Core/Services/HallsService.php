@@ -79,7 +79,8 @@ final class HallsService
     }
 
     /**
-     * Render the /halls response payload.
+     * Render the /halls response payload, or null when the list could not
+     * be read (a 503, never an empty directory).
      *
      * @return array{
      *   items: list<array{
@@ -97,14 +98,17 @@ final class HallsService
      *     card: array<string, mixed>|null
      *   }>,
      *   pagination: array{page: int, page_size: int, total: int, total_pages: int}
-     * }
+     * }|null
      *
      * @param PeepSoGroupRepository::HALL_KIND_*|null $hallKind
      */
-    public function getHalls(int $viewerId, int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): array
+    public function getHalls(int $viewerId, int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): ?array
     {
         $found = $this->hallRows($page, $pageSize, $chain, $query, $hallKind);
-        $rows  = $found['rows'];
+        if ($found === null) {
+            return null;
+        }
+        $rows = $found['rows'];
         if ($rows === []) {
             return ['items' => [], 'pagination' => $found['pagination']];
         }
@@ -154,30 +158,48 @@ final class HallsService
      *
      * A chain slug that names no chain is an empty page, never every Hall.
      * The name and kind filters go to both reads, so a page and its total
-     * always agree.
+     * always agree. If a read did not run, the chain lookup included, the
+     * answer is null: a caller says so, and never shows a failure as "no
+     * Halls" or a wrong total.
      *
      * @param PeepSoGroupRepository::HALL_KIND_*|null $hallKind
      * @return array{
      *   rows: list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>,
      *   pagination: array{page: int, page_size: int, total: int, total_pages: int}
-     * }
+     * }|null
      */
-    public function hallRows(int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): array
+    public function hallRows(int $page, int $pageSize, ?string $chain, string $query = '', ?string $hallKind = null): ?array
     {
         $page     = max(1, $page);
         $pageSize = max(1, min(self::MAX_PAGE_SIZE, $pageSize));
 
         $chainId = null;
         if ($chain !== null) {
+            // Null here is "no such chain" or a read that failed; only the
+            // strict read can tell which, so it runs for an unknown slug only.
             $chainId = ChainRepository::resolveIdAnyState($chain);
             if ($chainId === null) {
-                return ['rows' => [], 'pagination' => self::pagination($page, $pageSize, 0)];
+                try {
+                    $known = ChainRepository::findBySlugAnyStateStrict($chain);
+                } catch (RepositoryReadFailure) {
+                    return null;
+                }
+                if ($known === null) {
+                    return ['rows' => [], 'pagination' => self::pagination($page, $pageSize, 0)];
+                }
+                $chainId = (int) $known->id;
             }
         }
 
         $offset = ($page - 1) * $pageSize;
-        $rows   = PeepSoGroupRepository::listHalls($chainId, $offset, $pageSize, $query, $hallKind);
-        $total  = PeepSoGroupRepository::countHalls($chainId, $query, $hallKind);
+        $rows   = PeepSoGroupRepository::listHallsOrUnknown($chainId, $offset, $pageSize, $query, $hallKind);
+        if ($rows === null) {
+            return null;
+        }
+        $total = PeepSoGroupRepository::countHallsOrUnknown($chainId, $query, $hallKind);
+        if ($total === null) {
+            return null;
+        }
 
         return ['rows' => $rows, 'pagination' => self::pagination($page, $pageSize, $total)];
     }

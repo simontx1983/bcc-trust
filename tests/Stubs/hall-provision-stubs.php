@@ -336,10 +336,12 @@ namespace BCC\Core\Repositories {
         {
             /** Admin Halls: groupId => object{id, post_name, post_title, post_content, member_count} */
             public static array $groups = [];
+            /** The read of $groups does not run. */
+            public static bool $groupsFail = false;
 
-            public static function findManyByIds(array $groupIds): array
+            public static function findManyByIdsOrUnknown(array $groupIds): ?array
             {
-                return array_intersect_key(self::$groups, array_flip($groupIds));
+                return self::$groupsFail ? null : array_intersect_key(self::$groups, array_flip($groupIds));
             }
 
             public const OWNERS_BATCH_MAX = 100;
