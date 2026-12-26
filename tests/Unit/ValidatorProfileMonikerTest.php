@@ -107,6 +107,21 @@ final class ValidatorProfileMonikerTest extends TestCase
         self::assertSame('Unnamed validator thorn1...near', ValidatorDisplayName::shown(null, 'thorn1.pool.near'), 'another network');
     }
 
+    /** Without a logo, a card shows letters: from the address, or all unnamed ones would show the same. */
+    public function testTheCrestOfAnUnnamedValidatorComesFromItsAddress(): void
+    {
+        $build = new \ReflectionMethod(CardViewService::class, 'buildCrest');
+        $crest = static fn (string $name): array => $build->invoke(null, $name, 'tier', 'neutral');
+
+        $unnamed = $crest(ValidatorDisplayName::shown(null, self::ADDRESS));
+        self::assertSame($crest('7Np41o...T4K2'), $unnamed, 'letters and colour as from the short address');
+        self::assertSame('7', $unnamed['initials']);
+        self::assertSame('M', $crest(ValidatorDisplayName::shown(null, 'mLoWNNabcdefghijkNRfW'))['initials']);
+        self::assertSame('CO', $crest('Chorus One')['initials'], 'a name is used as it is');
+        self::assertSame('UV', $crest('Unnamed validator of Texas')['initials'], 'also one that begins with the same words');
+        self::assertSame('Unnamed validator', ValidatorDisplayName::forCrest('Unnamed validator'));
+    }
+
     public function testStoredIsOnlyARealName(): void
     {
         self::assertSame('Chorus One', ValidatorDisplayName::stored(' Chorus One ', self::ADDRESS));

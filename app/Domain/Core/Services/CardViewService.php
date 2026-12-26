@@ -2399,7 +2399,7 @@ final class CardViewService
     private static function buildCrest(string $name, string $backgroundKind, string $backgroundValue, string $imageUrl = ''): array
     {
         $initials = '';
-        $name = trim($name);
+        $name = ValidatorDisplayName::forCrest(trim($name));
         if ($name !== '') {
             $tokens = preg_split('/\s+/u', $name) ?: [];
             $tokens = array_slice($tokens, 0, 2);

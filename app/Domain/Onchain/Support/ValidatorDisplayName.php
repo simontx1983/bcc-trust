@@ -61,6 +61,16 @@ final class ValidatorDisplayName
             : self::UNNAMED . ' ' . self::shortAddress($operatorAddress, 6);
     }
 
+    /**
+     * What a picture made from the name is made from: the address, not the
+     * words in front of it, which would give every unnamed validator the same
+     * letters and colour. Any other name comes back as it is.
+     */
+    public static function forCrest(string $shown): string
+    {
+        return preg_match('/^' . self::UNNAMED . ' (\S+)$/D', $shown, $m) === 1 ? $m[1] : $shown;
+    }
+
     /** The first characters and the last 4: 6 and 4, on THORChain 8 and 4, as the fetchers shorten them. */
     private static function shortAddress(string $address, int $first): string
     {
