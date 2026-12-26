@@ -362,7 +362,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // ── Self-delegation: skip if total_stake unchanged ──────────────
         $previousStake = $existingRow ? (float) ($existingRow->total_stake ?? 0) : 0.0;
         $previousSelf  = $existingRow ? ($existingRow->self_stake ?? null) : null;
-        // Treat 0 as "never fetched" — no bonded validator has 0 self-delegation.
+        // A stored 0 is asked again every time: the total can't show that own stake came back.
         $stakeChanged  = $previousSelf === null
             || (float) $previousSelf === 0.0
             || $total_stake === null
@@ -2283,6 +2283,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * breaker charge, whatever the question was. See
      * {@see \BCC\Trust\Onchain\Services\CosmwasmClassifier::isNoContractAt()}.
      *
+     * `$absentText` holds the chain's words for "there is none". A 404 that
+     * carries them is an answer: `ok` with no data and `http_code` 404. Any
+     * other 404 (an unknown route, a proxy's page) stays a failure.
+     *
      * @param array<string, string|int> $params
      * @return array{ok: bool, data: array<string, mixed>|null, http_code: int, error_kind: string, message_excerpt: string}
      */
@@ -2294,7 +2298,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         bool $contractRefusalIsAnswer = false,
         ?int $deadlineAt = null,
         ?int $maxRetries = null,
-        string $contract = ''
+        string $contract = '',
+        ?string $absentText = null
     ): array {
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
@@ -2388,9 +2393,19 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $body = wp_remote_retrieve_body($response);
 
         if ($code !== 200) {
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
-
             $message = self::extractLcdErrorMessage($body);
+
+            if ($code === 404 && $absentText !== null && str_contains($message, $absentText)) {
+                return [
+                    'ok'              => true,
+                    'data'            => null,
+                    'http_code'       => 404,
+                    'error_kind'      => $classifier::KIND_NONE,
+                    'message_excerpt' => '',
+                ];
+            }
+
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
 
             return [
                 'ok'              => false,
@@ -2971,6 +2986,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         return Bech32::encode($hrp, $data);
     }
 
+    /**
+     * How much of its own stake the validator holds. 0.0 only when the chain
+     * says so: an amount of 0, or "delegation not found" about exactly these two
+     * addresses. Null when it could not be read; the stored amount then stays.
+     */
     private function fetchSelfDelegation(string $valoper): ?float
     {
         // Derive the account address by decoding the valoper bech32 to raw bytes
@@ -2981,8 +3001,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return null;
         }
 
-        $delegation = $this->lcdGet("/cosmos/staking/v1beta1/validators/{$valoper}/delegations/{$self_addr}");
+        $result = $this->lcdGetResult(
+            "/cosmos/staking/v1beta1/validators/{$valoper}/delegations/{$self_addr}",
+            absentText: "delegation with delegator {$self_addr} not found for validator {$valoper}"
+        );
+        if ($result['ok'] && $result['http_code'] === 404) {
+            return 0.0;
+        }
 
+        $delegation = $result['data'];
         if ($delegation && isset($delegation['delegation_response']['balance']['amount'])) {
             return $this->tokensToDisplay($delegation['delegation_response']['balance']['amount']);
         }
