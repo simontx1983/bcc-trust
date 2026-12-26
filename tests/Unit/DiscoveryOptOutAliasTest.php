@@ -78,7 +78,7 @@ final class DiscoveryOptOutAliasTest extends TestCase
         $GLOBALS['__bcc_um'][self::USER][PrivacySettings::HIDE_FROM_LISTING_META] = '1';
 
         self::assertTrue(PrivacySettings::flag(self::USER, 'discovery_optout'));
-        self::assertTrue(PrivacySettings::readAll(self::USER)['discovery_optout']);
+        self::assertTrue(PrivacySettings::readAllOrUnknown(self::USER)['discovery_optout']);
     }
 
     /**
@@ -97,12 +97,12 @@ final class DiscoveryOptOutAliasTest extends TestCase
         $GLOBALS['__bcc_um'][self::USER][PrivacySettings::HIDE_FROM_LISTING_META]       = '0';
 
         self::assertTrue(PrivacySettings::flag(self::USER, 'discovery_optout'), 'before the fold');
-        self::assertTrue(PrivacySettings::readAll(self::USER)['discovery_optout'], 'before the fold, /me/privacy');
+        self::assertTrue(PrivacySettings::readAllOrUnknown(self::USER)['discovery_optout'], 'before the fold, /me/privacy');
 
         $GLOBALS['__bcc_opts'][PrivacySettings::FOLD_DONE_OPTION] = 1_700_000_000;
 
         self::assertFalse(PrivacySettings::flag(self::USER, 'discovery_optout'), 'after the fold: the one flag wins');
-        self::assertFalse(PrivacySettings::readAll(self::USER)['discovery_optout'], 'after the fold, /me/privacy');
+        self::assertFalse(PrivacySettings::readAllOrUnknown(self::USER)['discovery_optout'], 'after the fold, /me/privacy');
     }
 
     public function testTheOtherPrivacyKeysKeepTheirOwnMeta(): void
@@ -116,7 +116,7 @@ final class DiscoveryOptOutAliasTest extends TestCase
     public function testTheFieldStaysOnPrivacyForCompatibility(): void
     {
         self::assertContains('discovery_optout', PrivacySettings::ALL_KEYS);
-        self::assertArrayHasKey('discovery_optout', PrivacySettings::readAll(self::USER));
+        self::assertArrayHasKey('discovery_optout', PrivacySettings::readAllOrUnknown(self::USER));
     }
 
     /** F-294 item 13: a write announces the keys it actually wrote, so caches can react. */

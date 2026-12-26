@@ -393,6 +393,28 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
         self::assertCount(1, $GLOBALS['__bcc_prefs_logs'], 'the failure is logged');
     }
 
+    /** ⭐ The writer behind these two logs a refused write itself. */
+    #[DataProvider('privacySwitches')]
+    public function testARefusedPrivacySwitchIsNeverASave(string $field): void
+    {
+        $GLOBALS['__bcc_prefs_fail_on'] = 2;
+
+        $response = (new MyProfilePrefsEndpoint())->patch(
+            new \WP_REST_Request(['hide_online' => true, $field => false, 'mentor_opt_in' => true])
+        );
+
+        self::assertSame(500, $response->get_status());
+        self::assertSame(['saved' => ['hide_online'], 'failed' => $field], $response->get_data()['error']['data']);
+        self::assertCount(1, $GLOBALS['__bcc_prefs_writes'], 'nothing after the refused one');
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function privacySwitches(): iterable
+    {
+        yield 'reviews'  => ['show_reviews_on_profile'];
+        yield 'disputes' => ['show_disputes_on_profile'];
+    }
+
     public function testAFailureOnTheFirstWriteReportsNothingSaved(): void
     {
         require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';

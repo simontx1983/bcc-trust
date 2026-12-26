@@ -43,6 +43,7 @@
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
 
@@ -178,18 +179,20 @@ final class PrivacySettings
     }
 
     /**
-     * Read all flags for the /me/privacy endpoint response.
+     * All flags as stored, for the member's own settings page (/me/privacy),
+     * or null when they could not be read. That page says so: every toggle
+     * ON, the answer everyone else gets ({@see flag()}), would tell the
+     * member something is hidden that may be public.
      *
-     * An unreadable set shows every toggle ON for that response (see
-     * {@see flag()}). Nothing is persisted from it: PATCH /me/privacy is
-     * a partial write of only the keys the member sends.
-     *
-     * @return array<string, bool>
+     * @return array<string, bool>|null
      */
-    public static function readAll(int $userId): array
+    public static function readAllOrUnknown(int $userId): ?array
     {
         // `discovery_optout` answers as search applies it (searchOptOut()).
-        $flags = self::flagsOrClosed($userId, true);
+        $flags = self::flagsOrUnknown($userId, true);
+        if ($flags === null) {
+            return null;
+        }
 
         $out = [];
         foreach (self::ALL_KEYS as $key) {
@@ -225,7 +228,7 @@ final class PrivacySettings
      * ⚠⚠ WHY THIS EXISTS AND `prime()` IS NOT ENOUGH. `prime()` batches
      * `metaKeys()`. A read of `discovery_optout` asks for `metaKeys()` PLUS
      * {@see LEGACY_DISCOVERY_OPTOUT_META} — see {@see flagOrUnknown()} and
-     * {@see flagsOrClosed()} — and the memo is per (member, key), so a set
+     * {@see flagsOrUnknown()} — and the memo is per (member, key), so a set
      * primed WITHOUT the legacy key leaves every later call short of one
      * key and it reads again. A list that primes with `prime()` and then
      * asks each member for the search opt-out is therefore still N+1, and
@@ -265,12 +268,18 @@ final class PrivacySettings
      * unknown keys are silently dropped (validation is the endpoint's
      * job — by the time we get here the input is already filtered).
      *
+     * Each write is checked on its own ({@see DbWriteCheck}). The first one
+     * the database refuses stops the rest; earlier ones stay.
+     *
      * @param array<string, bool> $partial
+     * @return array{saved: list<string>, failed: string|null}
      */
-    public static function writePartial(int $userId, array $partial): void
+    public static function writePartial(int $userId, array $partial): array
     {
+        $saved  = [];
+        $failed = null;
         if ($userId <= 0) {
-            return;
+            return ['saved' => $saved, 'failed' => $failed];
         }
 
         // ⚠ BEFORE anything is written: the action below fires only for
@@ -284,13 +293,22 @@ final class PrivacySettings
             if (!in_array($key, self::ALL_KEYS, true)) {
                 continue;
             }
-            if ($key === 'discovery_optout') {
-                self::writeSearchOptOut($userId, $value);
-                continue;
-            }
             // Store as "1" / "0" strings (matches WP's boolean meta convention
             // and round-trips through FILTER_VALIDATE_BOOLEAN cleanly).
-            update_user_meta($userId, self::metaKey($key), $value ? '1' : '0');
+            $written = $key === 'discovery_optout'
+                ? self::writeSearchOptOut($userId, $value)
+                : DbWriteCheck::run(static fn () => update_user_meta($userId, self::metaKey($key), $value ? '1' : '0'));
+            if (!$written) {
+                $failed = $key;
+                Logger::error('[bcc-trust] a privacy setting could not be saved; stopped', [
+                    'user_id' => $userId,
+                    'setting' => $key,
+                    'saved'   => $saved,
+                    'error'   => DbWriteCheck::lastError(),
+                ]);
+                break;
+            }
+            $saved[] = $key;
         }
         // The repository also forgets on the user-meta write hooks; this
         // covers a runtime where those hooks are not wired.
@@ -310,10 +328,18 @@ final class PrivacySettings
         // previous wording ("only the keys this call actually wrote") was
         // a guarantee the code did not give, and the next listener would
         // have been written against it.
-        $changed = self::changedAmong($partial, $before, $beforeKnown);
+        // A key whose write failed did not move, but the first of the two
+        // writes behind `discovery_optout` may have landed: it counts.
+        $written = array_intersect_key($partial, array_flip($saved));
+        if ($failed === 'discovery_optout') {
+            $written[$failed] = $partial[$failed];
+        }
+        $changed = self::changedAmong($written, $before, $beforeKnown);
         if ($changed !== []) {
             do_action('bcc_privacy_settings_changed', $userId, $changed);
         }
+
+        return ['saved' => $saved, 'failed' => $failed];
     }
 
     /**
@@ -403,8 +429,9 @@ final class PrivacySettings
      * Each write is checked on its own ({@see DbWriteCheck}), because wpdb
      * clears last_error on every statement: one check around both would read
      * a failed first write as saved once the second succeeded. It stops at
-     * the first failure and answers whether every write landed. If one
-     * fails the member stays hidden (one on row is enough).
+     * the first failure and answers whether every write landed. If the first
+     * fails nothing changed. If the second does, the member stays hidden
+     * only while a legacy on row still counts.
      */
     public static function writeSearchOptOut(int $userId, bool $hidden): bool
     {
@@ -493,8 +520,26 @@ final class PrivacySettings
     }
 
     /**
-     * Every public flag for one member, read once. An unreadable set reads
-     * as ALL HIDDEN, as {@see flag()} does.
+     * {@see flagsOrUnknown()} for what other people see: an unreadable set
+     * reads as ALL HIDDEN, as {@see flag()} does.
+     *
+     * @return array<string, bool> public key => hidden
+     */
+    private static function flagsOrClosed(int $userId): array
+    {
+        $flags = self::flagsOrUnknown($userId);
+        if ($flags === null) {
+            self::$unreadReads++;
+
+            return array_fill_keys(self::ALL_KEYS, true);
+        }
+
+        return $flags;
+    }
+
+    /**
+     * Every public flag for one member, read once, or null when the read
+     * cannot be trusted.
      *
      * `$withSearchOptOut` also reads the legacy opt-out, so that
      * `discovery_optout` answers as search applies it
@@ -502,9 +547,9 @@ final class PrivacySettings
      * which never returns that key, the read stays the ALL_KEYS one that
      * {@see prime()} batches.
      *
-     * @return array<string, bool> public key => hidden
+     * @return array<string, bool>|null public key => hidden
      */
-    private static function flagsOrClosed(int $userId, bool $withSearchOptOut = false): array
+    private static function flagsOrUnknown(int $userId, bool $withSearchOptOut = false): ?array
     {
         if ($userId <= 0) {
             return array_fill_keys(self::ALL_KEYS, false);
@@ -516,9 +561,7 @@ final class PrivacySettings
         }
         $values = UserMetaRepository::valuesOrUnknown([$userId], $keys);
         if ($values === null) {
-            self::$unreadReads++;
-
-            return array_fill_keys(self::ALL_KEYS, true);
+            return null;
         }
 
         $byKey = $values[$userId] ?? [];
