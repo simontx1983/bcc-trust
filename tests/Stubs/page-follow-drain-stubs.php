@@ -308,6 +308,11 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(__NAMESPACE__ . '\\ClaimRepository', false)) {
         final class ClaimRepository
         {
+            public static function deleteRowsOfFormerAuthors(?int $pageId = null): void
+            {
+                $GLOBALS['__bcc_drain']['rows_settled'][] = $pageId;
+            }
+
             public static function anyPrimaryClaimBoundToPage(int $pageId): bool
             {
                 if (!empty($GLOBALS['__bcc_drain']['held_read_fails'])) {

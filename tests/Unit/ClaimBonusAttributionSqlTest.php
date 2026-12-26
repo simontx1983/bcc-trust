@@ -59,10 +59,16 @@ namespace BCC\Trust\Onchain\Repositories\Tests {
                     return $sql;
                 }
 
-                /** @return mixed */
-                public function get_var(string $sql)
+                public string $last_error = '';
+
+                /** @var list<object> */
+                public array $last_result = [];
+
+                public function query(string $sql): int
                 {
-                    return $this->var;
+                    $this->last_result = [(object) ['bonus' => $this->var]];
+
+                    return 1;
                 }
             };
         }

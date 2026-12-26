@@ -21,6 +21,13 @@ if (!defined('ABSPATH')) {
  */
 final class BonusService
 {
+    /** The page has its new bonus. */
+    public const WRITTEN = 'written';
+    /** Not now; BonusRetryService computes it again. */
+    public const QUEUED = 'queued';
+    /** Neither: nothing will repeat it by itself. */
+    public const FAILED = 'failed';
+
     /**
      * Claim bonus values by role.
      */
@@ -35,25 +42,33 @@ final class BonusService
      *
      * Delegates to bcc-trust's Core domain via ScoreContributorInterface.
      * If unavailable, queues for retry.
+     *
+     * @return self::WRITTEN|self::QUEUED|self::FAILED
      */
-    public static function applyBonus(int $pageId, float $bonus): void
+    public static function applyBonus(int $pageId, float $bonus): string
     {
         if (!class_exists('\\BCC\\Core\\ServiceLocator')
             || !\BCC\Core\ServiceLocator::hasRealService(\BCC\Core\Contracts\ScoreContributorInterface::class)
         ) {
-            BonusRetryService::queue($pageId, $bonus);
-            return;
+            return self::queue($pageId, $bonus);
         }
 
         $contributor = \BCC\Core\ServiceLocator::resolveScoreContributor();
         $applied     = $contributor->applyBonus($pageId, 'onchain', $bonus);
 
         if (!$applied) {
-            BonusRetryService::queue($pageId, $bonus);
-            return;
+            return self::queue($pageId, $bonus);
         }
 
         BonusRetryService::clear($pageId);
+
+        return self::WRITTEN;
+    }
+
+    /** @return self::QUEUED|self::FAILED */
+    private static function queue(int $pageId, float $bonus): string
+    {
+        return BonusRetryService::queue($pageId, $bonus) ? self::QUEUED : self::FAILED;
     }
 
     /**
@@ -127,15 +142,21 @@ final class BonusService
         // Must include BOTH signal scores AND remaining claim bonuses
         // (from other wallets the user still has connected).
         // Idempotent: if anything below fails, the next refresh recomputes.
-        $pageId = \BCC\Core\ServiceLocator::resolvePageOwnerResolver()->getPageForOwner($userId);
-        if ($pageId) {
-            self::recomputeAndApply($pageId, $userId);
-        }
+        self::recomputeForMember($userId);
 
         if ($deleted && class_exists('BCC\\Core\\Log\\Logger')) {
             \BCC\Core\Log\Logger::info('[bcc-onchain] claims revoked on wallet disconnect', [
                 'user_id' => $userId, 'wallet' => $walletAddress, 'claims_deleted' => $deleted,
             ]);
+        }
+    }
+
+    /** Recompute the bonus on this member's page; nothing to do without one. */
+    public static function recomputeForMember(int $userId): void
+    {
+        $pageId = \BCC\Core\ServiceLocator::resolvePageOwnerResolver()->getPageForOwner($userId);
+        if ($pageId) {
+            self::recomputeAndApply($pageId, $userId);
         }
     }
 
@@ -160,36 +181,26 @@ final class BonusService
      *
      * Serialized via MySQL named lock to prevent concurrent recomputations
      * from overwriting each other with stale snapshots.
+     *
+     * @return self::WRITTEN|self::QUEUED|self::FAILED the worst of this page
+     *         and, for an entity page, the owner's self-page
      */
-    public static function recomputeAndApply(int $pageId, int $userId): void
+    public static function recomputeAndApply(int $pageId, int $userId): string
     {
         $locked = self::acquireBonusLock($pageId);
         if (!$locked) {
-            BonusRetryService::queue($pageId, 0.0);
-            return;
+            return self::queue($pageId, 0.0);
         }
 
         try {
-            if (!self::carriesOnchainBonus($pageId, $userId)) {
-                // A self-page whose owner runs an entity page: the bonus
-                // lives there, so this page's share is 0 (no signal read).
-                self::applyBonus($pageId, 0.0);
-            } else {
-                // F-101: a failed signal read must not be written as a
-                // claims-only bonus; retry later, as on lock contention.
-                try {
-                    $signalRows = SignalRepository::get_for_page($pageId);
-                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-                    BonusRetryService::queue($pageId, 0.0);
-                    return;
-                }
-                $signalBonus = array_sum(array_column($signalRows, 'score_contribution'));
-
-                $claimBonus = ClaimRepository::computePageClaimBonus($userId);
-
-                $totalBonus = min($signalBonus + $claimBonus, BCC_ONCHAIN_MAX_TOTAL_BONUS);
-                self::applyBonus($pageId, $totalBonus);
+            // F-101: a failed read must not be written as "no signals" or
+            // "no claims"; retry later, as on lock contention.
+            try {
+                $totalBonus = self::computeBonus($pageId, $userId);
+            } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+                return self::queue($pageId, 0.0);
             }
+            $outcome = self::applyBonus($pageId, $totalBonus);
         } finally {
             self::releaseBonusLock($pageId);
         }
@@ -197,8 +208,34 @@ final class BonusService
         // Written to an entity page: the owner's self-page must not carry
         // the same bonus a second time.
         if (!\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageId)) {
-            self::settleSelfPageBonus($userId);
+            $selfPage = self::settleSelfPageBonus($userId);
+            foreach ([self::FAILED, self::QUEUED] as $worse) {
+                if ($outcome === $worse || $selfPage === $worse) {
+                    return $worse;
+                }
+            }
         }
+
+        return $outcome;
+    }
+
+    /**
+     * The on-chain bonus this page should have now. Reads only.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *         signals or claims could not be read: that is never 0
+     */
+    public static function computeBonus(int $pageId, int $userId): float
+    {
+        if (!self::carriesOnchainBonus($pageId, $userId)) {
+            // A self-page whose owner runs an entity page: the bonus lives
+            // there, so this page's share is 0 (no signal read).
+            return 0.0;
+        }
+
+        $signalBonus = array_sum(array_column(SignalRepository::get_for_page($pageId), 'score_contribution'));
+
+        return (float) min($signalBonus + ClaimRepository::computePageClaimBonus($userId), BCC_ONCHAIN_MAX_TOTAL_BONUS);
     }
 
     /**
@@ -232,19 +269,21 @@ final class BonusService
      * self-page under its own lock, which carriesOnchainBonus() turns into
      * 0 while they own an entity page. Skipped when the self-page has no
      * row or no bonus to clear (no row is ever created here).
+     *
+     * @return self::WRITTEN|self::QUEUED|self::FAILED
      */
-    public static function settleSelfPageBonus(int $userId): void
+    public static function settleSelfPageBonus(int $userId): string
     {
         if ($userId <= 0) {
-            return;
+            return self::WRITTEN;
         }
         $selfPageId = \BCC\Trust\Core\Services\MemberSelfPageService::selfPageId($userId);
         $row        = \BCC\Trust\Core\Plugin::instance()->scoreRepository()->getByPageId($selfPageId);
         if ($row === null || $row->getOnchainBonus() <= 0.0) {
-            return;
+            return self::WRITTEN;
         }
 
-        self::recomputeAndApply($selfPageId, $userId);
+        return self::recomputeAndApply($selfPageId, $userId);
     }
 
     /**
