@@ -20,12 +20,24 @@
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Trust\Onchain\ValueObjects\CosmosEndpointPolicy;
+
 if (!defined('ABSPATH')) {
     exit;
 }
 
 final class WalletAddressValidator
 {
+    /** chainForm(): the address is written the way this chain writes it. */
+    public const FORM_OWN = 'own';
+    /** chainForm(): the address is written the way another chain writes it. */
+    public const FORM_FOREIGN = 'foreign';
+    /** chainForm(): the chain's own prefix is not known, so nobody can say. */
+    public const FORM_UNKNOWN = 'unknown';
+
+    /** Chain types whose addresses start with a prefix of the chain. */
+    private const PREFIXED_CHAIN_TYPES = ['cosmos', 'thorchain'];
+
     /**
      * True when the address string syntactically matches the chain's
      * address format. Returns true for unknown chain_types provided
@@ -47,6 +59,40 @@ final class WalletAddressValidator
             'polkadot' => (bool) preg_match('/^[1-9A-HJ-NP-Za-km-z]{46,50}$/', $address),
             default  => strlen($address) >= 10 && strlen($address) <= 128,
         };
+    }
+
+    /**
+     * Is $address written in this chain's own form?
+     *
+     * On Cosmos-type chains one key has a different address on every chain:
+     * the same bytes behind the chain's own prefix (`cosmos1…`, `osmo1…`).
+     * A wallet belongs on a chain only in that chain's form: the chain's
+     * servers know no other. The signature check proves the key, not this.
+     *
+     * The prefix is the one stored with the chain. FORM_UNKNOWN when it is
+     * missing or malformed, or differs from the one pinned for the chain
+     * (CosmosEndpointPolicy). Every other chain type answers FORM_OWN: their
+     * addresses carry no such prefix (Polkadot is stored in one canonical
+     * form by the verifier).
+     *
+     * This says nothing about length or checksum: see validate(), and the
+     * signature check.
+     *
+     * @param object $chain a chains row
+     */
+    public static function chainForm(string $address, object $chain): string
+    {
+        if (!in_array((string) ($chain->chain_type ?? ''), self::PREFIXED_CHAIN_TYPES, true)) {
+            return self::FORM_OWN;
+        }
+
+        $prefix = (string) ($chain->bech32_prefix ?? '');
+        $pinned = CosmosEndpointPolicy::pinnedAccountPrefix((string) ($chain->slug ?? ''));
+        if (preg_match('/^[a-z]{1,20}$/D', $prefix) !== 1 || ($pinned !== null && $pinned !== $prefix)) {
+            return self::FORM_UNKNOWN;
+        }
+
+        return str_starts_with($address, $prefix . '1') ? self::FORM_OWN : self::FORM_FOREIGN;
     }
 
     /**

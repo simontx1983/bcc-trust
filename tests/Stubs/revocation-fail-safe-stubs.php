@@ -204,6 +204,7 @@ namespace {
                     'slug'       => $slug,
                     'chain_type' => $type,
                     'is_active'  => $active ? 1 : 0,
+                    'bech32_prefix' => $type === 'cosmos' ? 'cosmos' : null,
                     'rest_url'   => 'https://cosmos-api.polkachu.com',
                     'rpc_url'    => 'https://rpc.invalid',
                 ];

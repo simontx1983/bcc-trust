@@ -238,6 +238,31 @@ final class NftRevocationFailSafeTest extends TestCase
         self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT, 2)->isEligible());
     }
 
+    /** This chain has no account in another chain's form: the member's other wallets decide. */
+    public function testAWalletInAnotherChainsFormIsLeftOut(): void
+    {
+        $foreign = 'osmo1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz';
+        $this->linkCosmos(self::LINK, $foreign);
+        $this->answer($foreign, self::COSMOS_CONTRACT, 'unknown');
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isIneligible(), 'no wallet this chain knows');
+
+        $this->linkCosmos(self::LINK + 1, self::COSMOS_WALLET);
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 0);
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isIneligible(), 'the other wallet decides');
+
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 1);
+        self::assertTrue($this->verdict('cosmos', self::COSMOS_CONTRACT)->isEligible());
+    }
+
+    public function testNoWalletIsLeftOutWhileTheChainsPrefixIsNotKnown(): void
+    {
+        \BccRevokeWorld::$chains[self::COSMOS_CHAIN]->bech32_prefix = '';
+        $this->linkCosmos();
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'unknown');
+
+        $this->assertUnknownBecause('provider_unavailable', $this->verdict('cosmos', self::COSMOS_CONTRACT));
+    }
+
     public function testOneUnknownWalletBlocksIneligibleButOnePositiveWins(): void
     {
         $this->linkCosmos(self::LINK, self::COSMOS_WALLET);
