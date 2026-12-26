@@ -1125,12 +1125,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * Parse a CW-721 `tokens` smart-query `data` envelope into a list of
      * token_id strings. Null-in → null (preserve the failed-query signal);
-     * a successful envelope with an empty `tokens` list → `[]` (owns none).
+     * a successful envelope with an empty list → `[]` (owns none).
      *
-     * PR 7.14: an envelope with no `tokens` field, or one that is not a list
-     * of token-id strings, is null. A CW-721 `TokensResponse` always carries
-     * `tokens`; without it the answer is unreadable, and it used to parse as
-     * "owns none" and be cached for a day.
+     * The list is named `tokens` in the CW-721 standard. Some contracts
+     * answer the same question with a list named `ids` (seen on Injective); both
+     * names are read under the same rules.
+     *
+     * PR 7.14: an envelope with neither name, or with one that is not a list
+     * of non-empty token-id strings, is null: the answer is unreadable, never
+     * "owns none". The same goes for an envelope with both names whose lists
+     * differ, because nothing says which of the two is right. (An empty JSON
+     * object can't be told from an empty list once decoded; it reads as empty.)
      *
      * @param array<string, mixed>|null $data unwrapped `data` from the smart query
      * @return list<string>|null
@@ -1140,16 +1145,26 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         if ($data === null) {
             return null;
         }
-        if (!array_key_exists('tokens', $data) || !is_array($data['tokens']) || !array_is_list($data['tokens'])) {
-            return null;
-        }
-        $out = [];
-        foreach ($data['tokens'] as $t) {
-            if (!is_string($t) || $t === '') {
-                // Dropping it would undercount the owner.
+        $out = null;
+        foreach (['tokens', 'ids'] as $name) {
+            if (!array_key_exists($name, $data)) {
+                continue;
+            }
+            if (!is_array($data[$name]) || !array_is_list($data[$name])) {
                 return null;
             }
-            $out[] = $t;
+            $list = [];
+            foreach ($data[$name] as $t) {
+                if (!is_string($t) || $t === '') {
+                    // Dropping it would undercount the owner.
+                    return null;
+                }
+                $list[] = $t;
+            }
+            if ($out !== null && $out !== $list) {
+                return null;
+            }
+            $out = $list;
         }
         return $out;
     }

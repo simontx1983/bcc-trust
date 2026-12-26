@@ -220,8 +220,10 @@ control 4 "Incomplete changed to complete (atLeast is exact)" "$COUNT" \
   "testACappedCountBelowTheThresholdIsUnknown|testACappedCountBetweenOneAndTheThresholdIsUnknown|testAnIntegerFromADriverThatNeverVouchedForCompletenessCannotProveZero|testAnAbsentIndexRowIsNotProofOfNonOwnership" \
   -
 
+# Two places since the list may also be named `ids`: a list that cannot be read,
+# and an envelope with neither name.
 control 5 "Missing tokens changed to an empty valid list" "$COSMOS" \
-  "s = s.replace(\"        if (!array_key_exists('tokens', \$data) || !is_array(\$data['tokens']) || !array_is_list(\$data['tokens'])) {\n            return null;\", \"        if (!array_key_exists('tokens', \$data) || !is_array(\$data['tokens']) || !array_is_list(\$data['tokens'])) {\n            return [];\")" \
+  "s = s.replace(\"            if (!is_array(\$data[\$name]) || !array_is_list(\$data[\$name])) {\n                return null;\", \"            if (!is_array(\$data[\$name]) || !array_is_list(\$data[\$name])) {\n                return [];\").replace(\"            \$out = \$list;\n        }\n        return \$out;\", \"            \$out = \$list;\n        }\n        return \$out ?? [];\")" \
   "testACosmosEnvelopeWithoutTokensIsNotAnEmptyWallet|testACosmosTokensFieldThatIsNotAListIsUnknown" \
   -
 
