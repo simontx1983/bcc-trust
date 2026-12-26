@@ -100,14 +100,61 @@ final class MemberBanRepository
      */
     public function endIfRunOut(int $userId): bool
     {
+        return self::end($userId, ' AND ' . self::endIsReached());
+    }
+
+    /**
+     * End one ban because staff say so, whatever its end date.
+     *
+     * PeepSo does not hear of it from here: the caller sends PeepSo's own
+     * `peepso_action_user_role_change`, which also removes the end date
+     * ({@see \BCC\Trust\Core\Integration\PeepSoBanListener::onRoleChange()}).
+     *
+     * @return bool whether this call ended it; false when there was no ban
+     * @throws RepositoryException when it could not be written
+     */
+    public function lift(int $userId): bool
+    {
+        return self::end($userId, '');
+    }
+
+    /**
+     * The ban as it is stored, also when its end is reached and the hourly
+     * job has not cleared it yet: {@see isBanned()} says no by then, but
+     * PeepSo still refuses the WordPress sign-in.
+     *
+     * @return array{end: int|null, over: bool}|null null = no ban is stored;
+     *         `end` is null for a ban without an end, or with one nobody can read
+     * @throws RepositoryException when it could not be read
+     */
+    public function storedBan(int $userId): ?array
+    {
+        if (self::readIds("bcc_ban.usr_id = {$userId} AND bcc_ban.usr_role = 'ban'", 1) === []) {
+            return null;
+        }
+
+        $ends = array_filter(
+            array_map(static fn ($end): int => is_string($end) && ctype_digit($end) ? (int) $end : 0, (array) get_user_meta($userId, self::END_META)),
+            static fn (int $end): bool => $end > 0
+        );
+        $end = $ends === [] ? null : min($ends);
+
+        return ['end' => $end, 'over' => $end !== null && $end <= time()];
+    }
+
+    /**
+     * @param string $and a further condition from this class, never input
+     * @throws RepositoryException when it could not be written
+     */
+    private static function end(int $userId, string $and): bool
+    {
         global $wpdb;
 
         self::clearLastError();
         $changed = $wpdb->query(
             "UPDATE {$wpdb->prefix}peepso_users bcc_ban
                 SET bcc_ban.usr_role = 'member'
-              WHERE bcc_ban.usr_id = {$userId} AND bcc_ban.usr_role = 'ban'
-                AND " . self::endIsReached()
+              WHERE bcc_ban.usr_id = {$userId} AND bcc_ban.usr_role = 'ban'" . $and
         );
         if ($changed === false || self::lastReadFailed()) {
             $error = (string) $wpdb->last_error;

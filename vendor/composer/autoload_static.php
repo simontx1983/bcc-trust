@@ -164,6 +164,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
     public static $classMap = array (
         'AllowDynamicProperties' => __DIR__ . '/..' . '/symfony/polyfill-php82/Resources/stubs/AllowDynamicProperties.php',
         'Attribute' => __DIR__ . '/..' . '/symfony/polyfill-php80/Resources/stubs/Attribute.php',
+        'BCC\\Trust\\Core\\Admin\\AccountStanding' => __DIR__ . '/../..' . '/app/Domain/Core/Admin/AccountStanding.php',
         'BCC\\Trust\\Core\\Admin\\AdminMenus' => __DIR__ . '/../..' . '/app/Domain/Core/Admin/AdminMenus.php',
         'BCC\\Trust\\Core\\Admin\\AdminUiCompat' => __DIR__ . '/../..' . '/app/Domain/Core/Admin/AdminUiCompat.php',
         'BCC\\Trust\\Core\\Admin\\EmailDigestPage' => __DIR__ . '/../..' . '/app/Domain/Core/Admin/EmailDigestPage.php',

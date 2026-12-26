@@ -3,6 +3,7 @@
 namespace BCC\Trust\Core\Services\Admin;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Repositories\MemberBanRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\SuspensionRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
@@ -345,6 +346,43 @@ final class ModerationService
 
         echo '<div class="notice notice-success"><p>User unsuspended.</p></div>';
         return ['success' => true, 'message' => 'User unsuspended.'];
+    }
+
+    /**
+     * End a member's PeepSo ban. A BCC suspension is separate and stays.
+     *
+     * Only a ban that is still stored is ended, and only then is PeepSo's own
+     * change of role announced: {@see \BCC\Trust\Core\Integration\PeepSoBanListener}
+     * then removes the end date and what is remembered about the member.
+     *
+     * @return array{success: bool, message: string}
+     */
+    public function liftBan(int $userId): array
+    {
+        try {
+            $lifted = (new MemberBanRepository())->lift($userId);
+        } catch (\BCC\Trust\Core\Exceptions\RepositoryException) {
+            // logged there
+            $message = 'The ban could not be lifted. Please try again.';
+            echo '<div class="notice notice-error"><p>' . esc_html($message) . '</p></div>';
+            return ['success' => false, 'message' => $message];
+        }
+        if (!$lifted) {
+            $message = 'This account was no longer banned. Nothing was changed.';
+            echo '<div class="notice notice-info"><p>' . esc_html($message) . '</p></div>';
+            return ['success' => false, 'message' => $message];
+        }
+
+        $this->logAction('admin_lift_ban', $userId);
+        try {
+            do_action('peepso_action_user_role_change', $userId, 'member');
+        } catch (\Throwable $e) {
+            // The ban is over all the same, and staff are told so.
+            Logger::error('[bcc-trust] lift_ban_listener_failed', ['type' => get_class($e)]);
+        }
+
+        echo '<div class="notice notice-success"><p>Ban lifted.</p></div>';
+        return ['success' => true, 'message' => 'Ban lifted.'];
     }
 
     // ──────────────────────────────────────────────────────────────
