@@ -819,6 +819,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Services\\ValidatorTeamService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/ValidatorTeamService.php',
         'BCC\\Trust\\Onchain\\Services\\WalletLinkReadService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/WalletLinkReadService.php',
         'BCC\\Trust\\Onchain\\Services\\WalletLinkWriteService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/WalletLinkWriteService.php',
+        'BCC\\Trust\\Onchain\\Services\\WalletRemovalCleanup' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/WalletRemovalCleanup.php',
         'BCC\\Trust\\Onchain\\Services\\WalletSeedService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/WalletSeedService.php',
         'BCC\\Trust\\Onchain\\Services\\WalletSignalWriteService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/WalletSignalWriteService.php',
         'BCC\\Trust\\Onchain\\Support\\AlchemyCredential' => __DIR__ . '/../..' . '/app/Domain/Onchain/Support/AlchemyCredential.php',

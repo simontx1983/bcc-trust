@@ -42,8 +42,9 @@ final class WalletSeedService
             return;
         }
 
-        // If we already have a stored row for this wallet, skip the API call.
-        if (SignalRepository::get_permanent($address, $chain)) {
+        // If this member already has a stored row for this wallet, skip the
+        // API call. A row left by a previous holder doesn't count.
+        if (SignalRepository::get_permanent($userId, $address, $chain)) {
             return;
         }
 

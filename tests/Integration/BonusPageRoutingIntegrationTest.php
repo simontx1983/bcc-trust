@@ -9,6 +9,9 @@ use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\PageOwnerResolver;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\BonusRetryService;
 use BCC\Trust\Onchain\Services\BonusService;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -34,9 +37,9 @@ use PHPUnit\Framework\TestCase;
  *   - a released page draws no vouch edge.
  *
  * Real ScoreRepository, ScoreContributorService, BonusService,
- * BonusRetryService, AdvisoryLock and claims read. The owner's signals are
- * seeded into SignalRepository's cache (4.0); the claims table holds none of
- * this owner's rows, so the person bonus is exactly 4.0.
+ * BonusRetryService, AdvisoryLock, signal and claims reads. The owner has one
+ * linked wallet worth 4.0; the claims table holds none of this owner's rows,
+ * so the person bonus is exactly 4.0.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -81,15 +84,16 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
         $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
 
-        // The owner's wallet signals, as SignalRepository::getByUser() caches them.
-        wp_cache_set('signals_user_' . self::OWNER, [['score_contribution' => self::SIGNALS]], 'bcc_onchain_signals');
-
         $this->purge();
+        $this->ownerSignals();
         delete_option(self::OPTION);
     }
 
     protected function tearDown(): void
     {
+        global $wpdb;
+        $wpdb->delete(SignalRepository::table(), ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
         $this->purge();
         delete_option(self::OPTION);
     }
@@ -105,6 +109,29 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $att)) === $att) {
             $wpdb->delete($att, ['attestor_user_id' => self::ATTESTOR]);
         }
+    }
+
+    /** One verified wallet of the owner and its points. */
+    private function ownerSignals(): void
+    {
+        global $wpdb;
+        $signals = SignalRepository::table();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $signals)) !== $signals) {
+            SignalRepository::install_own_table();
+        }
+        $wpdb->delete($signals, ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
+
+        $chain = $wpdb->get_row('SELECT id, slug FROM `' . ChainRepository::table() . '` ORDER BY id LIMIT 1');
+        self::assertNotNull($chain, 'precondition: the installer seeded chains');
+        self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+            'user_id' => self::OWNER, 'post_id' => 0, 'wallet_address' => 'bonus-routing-wallet',
+            'chain_id' => (int) $chain->id, 'wallet_type' => 'user', 'verified_at' => '2026-11-01 00:00:00',
+        ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert($signals, [
+            'user_id' => self::OWNER, 'wallet_address' => 'bonus-routing-wallet', 'chain' => $chain->slug,
+            'score_contribution' => self::SIGNALS,
+        ]), $wpdb->last_error);
     }
 
     private function row(int $pageId, int $owner, float $total, float $bonus = 0.0): void
@@ -191,13 +218,51 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         global $wpdb;
         $wpdb->update($wpdb->prefix . 'bcc_trust_page_scores', ['onchain_bonus' => 7.0, 'total_score' => 57.0], ['page_id' => $this->self]);
         $GLOBALS['__bcc_test_object_cache'] = []; // a raw write: drop the cached row, as a repository write would
-        wp_cache_set('signals_user_' . self::OWNER, [['score_contribution' => self::SIGNALS]], 'bcc_onchain_signals');
         // A later day: the first clear spent the page's daily velocity budget.
         $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores_velocity', ['page_id' => $this->self]);
         BonusRetryService::queue(self::OLDER, 0.0);
         BonusRetryService::processAll();
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
         self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'an entity-page retry settles the self-page');
+    }
+
+    // ── the answer: written, queued, or neither ─────────────────────────
+
+    public function testTheAnswerSaysWhetherAnythingWillComeOfIt(): void
+    {
+        global $wpdb;
+        $this->row(self::OLDER, self::OWNER, 57.0, 7.0);
+        self::assertSame(self::OLDER, $this->scores->getPageIdForOwnerOrThrow(self::OWNER));
+        self::assertSame(0, $this->scores->getPageIdForOwnerOrThrow(self::OTHER), 'read, and there is none');
+
+        // The claims can't be read: the page keeps what it has and waits.
+        $wpdb->failQueriesMatching = '/combined_bonuses/';
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertSame(1, $wpdb->injectedFailures);
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER), 'queued twice in one second is still queued');
+        self::assertEqualsWithDelta(7.0, $this->bonus(self::OLDER), 0.0001);
+        self::assertArrayHasKey(self::OLDER, get_option(self::OPTION, []));
+
+        // The retry can't read them either: a failed attempt, not a smaller bonus.
+        BonusRetryService::processAll();
+        self::assertSame(1, get_option(self::OPTION, [])[self::OLDER]['attempts'] ?? null);
+        self::assertEqualsWithDelta(7.0, $this->bonus(self::OLDER), 0.0001);
+
+        // And the queue is busy: nothing will repeat it, and the answer says so.
+        $other = new \mysqli(
+            getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
+            getenv('BCC_TEST_DB_USER') ?: 'root',
+            getenv('BCC_TEST_DB_PASS') ?: 'root',
+            getenv('BCC_TEST_DB_NAME') ?: 'bcc_test',
+            (int) (getenv('BCC_TEST_DB_PORT') ?: 10005)
+        );
+        self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_bonus_retry', 0)")->fetch_row()[0]);
+        self::assertSame(BonusService::FAILED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        $other->close();
+
+        $wpdb->clearFaultInjection();
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
     }
 
     // ── owner-0: the whole release ──────────────────────────────────────
