@@ -108,6 +108,7 @@ final class PageOwnershipAligner
 
         if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
             self::forget($pageId);
+            ClaimRepository::deleteRowsOfFormerAuthors($pageId);
         } else {
             self::recordNotAligned($outcome);
         }

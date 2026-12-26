@@ -41,6 +41,8 @@ namespace {
         public static array $options = [];
         /** @var list<string> */
         public static array $calls = [];
+        /** @var list<int> pages whose former authors' kept rows were deleted */
+        public static array $rowsSettled = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
         /** @var list<string> */
@@ -65,6 +67,7 @@ namespace {
             self::$author       = [];
             self::$options      = [];
             self::$calls        = [];
+            self::$rowsSettled  = [];
             self::$logRows      = [];
             self::$metrics      = [];
             self::$scheduled    = [];
@@ -193,6 +196,11 @@ namespace BCC\Trust\Onchain\Repositories {
             \AlignWorld::$discoveryReads[] = [$afterPageId, $limit];
             $after = array_values(array_filter(\AlignWorld::$departedPages, static fn (int $p): bool => $p > $afterPageId));
             return array_slice($after, 0, $limit);
+        }
+
+        public static function deleteRowsOfFormerAuthors(int $pageId): void
+        {
+            \AlignWorld::$rowsSettled[] = $pageId;
         }
 
         public static function accountExistsStrict(int $userId): bool

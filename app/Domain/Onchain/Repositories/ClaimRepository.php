@@ -1253,6 +1253,11 @@ class ClaimRepository {
      * Scoped by chain_id to prevent collateral deletion of claims on other chains
      * that share the same address format (e.g., multiple EVM chains).
      *
+     * One row stays: the member's ended owner row on a page they are still the
+     * author of. It is what lets PageOwnershipAligner free that page, so it
+     * goes only once the page is free ({@see deleteRowsOfFormerAuthors()}).
+     * Its wallet address and chain are blanked here.
+     *
      * @return int Number of rows deleted.
      * @throws \RuntimeException when the delete did not run
      */
@@ -1265,6 +1270,19 @@ class ClaimRepository {
         }
         global $wpdb;
         $table = self::table();
+
+        // First: the DELETE below no longer matches a blanked row.
+        $keep = "UPDATE {$table} c JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author = c.user_id
+                    SET c.wallet_address = '', c.chain_id = 0
+                  WHERE c.user_id = %d AND c.wallet_address = %s
+                    AND c.entity_type = 'page' AND c.status = 'revoked' AND c.claim_role IN ('operator', 'creator')
+                    AND c.verification_method = 'wallet'";
+        $kept = $chainId !== null
+            ? $wpdb->query($wpdb->prepare($keep . ' AND c.chain_id = %d', $userId, $walletAddress, $chainId))
+            : $wpdb->query($wpdb->prepare($keep, $userId, $walletAddress));
+        if ($kept === false) {
+            throw new \RuntimeException('the ended owner row of a removed wallet was not kept: ' . $wpdb->last_error);
+        }
 
         // Without a chain (backward compat) the wallet is matched alone.
         $sql = $chainId !== null
@@ -1289,6 +1307,32 @@ class ClaimRepository {
         }
 
         return (int) $deleted;
+    }
+
+    /**
+     * Delete the ended owner rows deleteByUserAndWallet() kept for $pageId
+     * whose member is no longer the page's author. The author is compared in
+     * the statement itself, so a page that can't be read deletes nothing. A
+     * failed delete is logged; the next run on the page repeats it.
+     */
+    public static function deleteRowsOfFormerAuthors(int $pageId): void
+    {
+        if ($pageId <= 0) {
+            return;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        $deleted = $wpdb->query($wpdb->prepare(
+            "DELETE c FROM {$table} c JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author <> c.user_id
+              WHERE c.entity_type = 'page' AND c.entity_id = %d
+                AND c.status = 'revoked' AND c.claim_role IN ('operator', 'creator')
+                AND c.verification_method = 'wallet' AND c.wallet_address = ''",
+            $pageId
+        ));
+        if ($deleted === false) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] ended owner rows of a freed page not deleted', ['page_id' => $pageId]);
+        }
     }
 
     /**
