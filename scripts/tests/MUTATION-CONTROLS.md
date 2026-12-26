@@ -120,7 +120,7 @@ defect. Otherwise it costs CI time without buying much.
 
 ## Name the test files
 
-The scripts in the `php` job source `lib/named-tests.sh` and list their test
+The scripts in the `php-static` job source `lib/named-tests.sh` and list their test
 files with `use_test_files`. PHPUnit then loads those files only, not the whole
 unit suite for every control. A file that doesn't exist stops the script. A
 control counts as killed only when a test ran and failed. When a control names

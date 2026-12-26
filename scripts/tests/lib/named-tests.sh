@@ -1,5 +1,5 @@
 # Runs the tests that a mutation control names, and says what the run proved.
-# Sourced by the control scripts of CI's `php` job; it needs $PHP and $PHPUNIT.
+# Sourced by the control scripts of CI's `php-static` job; it needs $PHP and $PHPUNIT.
 #
 # The script lists its test files once, with use_test_files. Without a file
 # name PHPUnit loads every unit test file before it applies --filter, and that
