@@ -231,7 +231,7 @@ jobs:
           # Update this deliberately when the harness gains or loses
           # assertions: it is the only thing standing between "the suite
           # passed" and "some of the suite passed".
-          EXPECTED_ASSERTIONS=466
+          EXPECTED_ASSERTIONS=467
 
           JQ_BIN="$(type -P jq || true)"
           PHP_BIN="$(type -P php || true)"
