@@ -41,6 +41,7 @@ namespace {
     }
 
     function esc_url(string $url): string { return htmlspecialchars($url, ENT_QUOTES); }
+    function number_format_i18n(float $number, int $decimals = 0): string { return number_format($number, $decimals); }
     function esc_attr(string $value): string { return htmlspecialchars($value, ENT_QUOTES); }
     function wp_create_nonce(string $action): string { return 'nonce:' . $action; }
     function wp_nonce_field(string $action): void
