@@ -2584,6 +2584,14 @@ final class CardViewService
     // ──────────────────────────────────────────────────────────────────
 
     /**
+     * Card kinds that take no review before somebody claimed the page.
+     * Reviews that exist stay readable and removable. One line per kind.
+     */
+    private const REVIEWED_ONCE_CLAIMED = [
+        'validator_card',
+    ];
+
+    /**
      * @param array<string, mixed> $endorseEligibility
      * @param array{allowed: bool, unlock_hint: string|null, reason_code: string|null} $canMessage
      * @return array<string, mixed>
@@ -2628,6 +2636,14 @@ final class CardViewService
                 'can_stand_behind' => $unclaimed,
                 'can_report'       => $unclaimed,
             ];
+            // Same answer, same condition: a review waits for the claim too.
+            if (in_array($targetKind, self::REVIEWED_ONCE_CLAIMED, true)) {
+                $attestationFields['can_review'] = $unclaimed;
+            }
+        } elseif ($viewerId === $pageOwnerUserId) {
+            // Before the member's own state: nothing they reach unlocks it.
+            // POST /posts refuses it as well (VoteEligibilityChecker).
+            $attestationFields['can_review'] = self::deny("You can't review your own page.", 'self_action_blocked');
         }
 
         if ($viewerId <= 0) {
@@ -2646,6 +2662,7 @@ final class CardViewService
         return array_merge(
             [
                 'can_watch'          => self::allow(),
+                // An unclaimed validator and the page's owner: $attestationFields has the answer.
                 'can_review'         => $this->writeReviewPermission($viewerId),
                 // §4.4 can_open_dispute — the OWNER vote-dispute entry
                 // (DisputeCallout → OpenDisputeModal → POST /disputes).
