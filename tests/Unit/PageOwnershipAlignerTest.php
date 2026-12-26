@@ -197,6 +197,21 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame(0, \AlignWorld::$author[self::PAGE]);
     }
 
+    public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$holds               = true; // still holds the page through another claim
+
+        self::assertSame('noop', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$calls);
+
+        \AlignWorld::$holds = null; // the re-check cannot be read
+        A::schedule(self::PAGE);
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$calls, 'unknown never demotes');
+        self::assertSame([self::PAGE], A::pending());
+    }
+
     /** A page nobody owns has no team. While it can't be ended, the page stays queued as it is. */
     public function testThePagesTeamEndsWithItsLastOwner(): void
     {
@@ -228,21 +243,6 @@ final class PageOwnershipAlignerTest extends TestCase
         A::align(self::PAGE);
 
         self::assertSame([], \AlignWorld::$teamEnds);
-    }
-
-    public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void
-    {
-        \AlignWorld::$author[self::PAGE] = 5;
-        \AlignWorld::$holds               = true; // still holds the page through another claim
-
-        self::assertSame('noop', A::align(self::PAGE));
-        self::assertSame([], \AlignWorld::$calls);
-
-        \AlignWorld::$holds = null; // the re-check cannot be read
-        A::schedule(self::PAGE);
-        self::assertSame('unknown', A::align(self::PAGE));
-        self::assertSame([], \AlignWorld::$calls, 'unknown never demotes');
-        self::assertSame([self::PAGE], A::pending());
     }
 
     /** F-611: no owner left, but the author is a living user the claims never named: left alone and reported. */
