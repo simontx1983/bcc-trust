@@ -66,9 +66,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 PHP="${PHP:-php -d memory_limit=2G}"
 PHPUNIT="vendor/bin/phpunit"
 [ -f "$PHPUNIT" ] || { echo "FATAL: phpunit not installed (run the isolated runner, not the worktree)"; exit 2; }
-
-CONFIG="phpunit.xml.dist"
-[ -f "$CONFIG" ] || { echo "FATAL: $CONFIG missing"; exit 2; }
+source scripts/tests/lib/named-tests.sh || exit 2
+use_test_files \
+    tests/Unit/AnnouncementReportTargetTest.php \
+    tests/Unit/AnnouncementCapabilityResolverTest.php \
+    tests/Unit/AnnouncementViewServiceTest.php
 
 SVC="app/Domain/Core/Services/ContentReportService.php"
 CAP="app/Domain/Core/Announcements/AnnouncementCapabilityResolver.php"
@@ -102,7 +104,8 @@ ALL_FILTER='AnnouncementReportTargetTest|AnnouncementCapabilityResolverTest|Anno
 # A positive control FIRST: if the suites are not green unmutated, every
 # "killed" below is meaningless because the case was already failing.
 echo "── Baseline (unmutated) ──────────────────────────────────────────────────"
-if ! $PHP "$PHPUNIT" -c "$CONFIG" --no-coverage --filter "$ALL_FILTER" >/dev/null 2>&1; then
+run_named_tests "$ALL_FILTER"
+if ! named_tests_ran || [ "$NAMED_RC" -ne 0 ]; then
     echo "FATAL: the suites are NOT green before any mutation — fix that first."
     echo "       (A red baseline makes every kill below unattributable.)"
     exit 2
@@ -122,7 +125,7 @@ killed=0; survived=0; broken=0
 #   `survived`.
 mutate () {
     local file="$1" replacement="$2" filter="$3" label="$4"
-    local before after out rc
+    local before after
 
     before="$($PHP -r 'echo md5_file($argv[1]);' "$file")"
     if ! $PHP -r "$replacement" "$file"; then
@@ -136,33 +139,9 @@ mutate () {
         broken=$((broken + 1)); restore_all; return
     fi
 
-    out="$($PHP "$PHPUNIT" -c "$CONFIG" --no-coverage --filter "$filter" 2>&1)"
-    rc=$?
+    run_named_tests "$filter"
     restore_all
-
-    # ⚠⚠ "No tests executed" IS A BROKEN CONTROL, NOT A SURVIVOR.
-    #
-    # PHPUnit exits 0 when --filter matches nothing, so a control whose named
-    # case has been RENAMED reported `survived` — the loudest possible verdict
-    # for what is actually a stale string. That happened: endpoint M3 named a
-    # test renamed when `ownerStatuses()` began accepting `published`, and the
-    # script announced a surviving mutation on a guarantee that was never
-    # tested. The two failures need opposite responses (fix the needle vs fix
-    # the code), so conflating them is worse than either alone.
-    #
-    # ⚠ Checked BEFORE the exit code, because a filter that matches nothing
-    # always exits 0 and would otherwise be indistinguishable from a pass.
-    if printf '%s' "$out" | grep -q 'No tests executed'; then
-        echo "  broken       $label (filter matched NO tests — the control tested nothing)  [$filter]"
-        broken=$((broken + 1))
-    elif [ $rc -ne 0 ]; then
-        echo "  killed       $label  [$filter]"
-        killed=$((killed + 1))
-    else
-        echo "  survived     $label  [$filter]"
-        echo "$out" | tail -3 | sed 's/^/                 /'
-        survived=$((survived + 1))
-    fi
+    judge_named_tests "$filter" "$label"
 }
 
 echo "── the accepted kinds ────────────────────────────────────────────────────"
