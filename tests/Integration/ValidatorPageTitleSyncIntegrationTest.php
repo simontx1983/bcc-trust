@@ -2,37 +2,7 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Onchain\Services {
-    // Real WordPress strips one level of slashes on the way into post meta.
-    if (!function_exists(__NAMESPACE__ . '\wp_slash')) {
-        function wp_slash(string $value): string
-        {
-            return addslashes($value);
-        }
-    }
-    if (!function_exists(__NAMESPACE__ . '\update_post_meta')) {
-        function update_post_meta(int $postId, string $key, mixed $value): bool
-        {
-            return \update_post_meta($postId, $key, is_string($value) ? stripslashes($value) : $value);
-        }
-    }
-    if (!function_exists(__NAMESPACE__ . '\delete_post_meta')) {
-        function delete_post_meta(int $postId, string $key): bool
-        {
-            global $wpdb;
-
-            return (bool) $wpdb->delete($wpdb->postmeta, ['post_id' => $postId, 'meta_key' => $key]);
-        }
-    }
-    if (!function_exists(__NAMESPACE__ . '\clean_post_cache')) {
-        function clean_post_cache(int $postId): void
-        {
-            $GLOBALS['__title_sync_cleaned'][] = $postId;
-        }
-    }
-}
-
-namespace BCC\Trust\Onchain\Tests\Integration {
+namespace BCC\Trust\Onchain\Tests\Integration;
 
 use BCC\Core\DB\DB;
 use BCC\Trust\Onchain\Repositories\ValidatorPageTitleRepository;
@@ -41,6 +11,8 @@ use BCC\Trust\Onchain\Services\ValidatorPageTitleSync;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/onchain-service-post-meta-stubs.php';
 
 /**
  * Which stored titles follow the validator's name, on real tables: the owner
@@ -100,7 +72,7 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
         }
         $wpdb->query('DELETE FROM `' . DB::table('onchain_claims') . '`');
         delete_option(ValidatorPageTitleSync::STOP_OPTION);
-        $GLOBALS['__title_sync_cleaned'] = [];
+        $GLOBALS['__onchain_posts_cleaned'] = [];
     }
 
     /** @param array<string, mixed> $post */
@@ -178,7 +150,7 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
 
         self::assertSame(['post_title' => "Frank's \\o/ \"Node\" 🚀"] + $before, self::stored($short), 'web address and modified date stay');
         self::assertSame(['Full', 'Eight'], [self::title($full), self::title($thor)]);
-        self::assertSame([$short, $full, $thor], $GLOBALS['__title_sync_cleaned']);
+        self::assertSame([$short, $full, $thor], $GLOBALS['__onchain_posts_cleaned']);
         self::assertSame([], self::counts(), 'a second run has nothing to do');
     }
 
@@ -308,6 +280,4 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
         self::assertFalse(ValidatorPageTitleRepository::compareAndSetTitle($owned, 'name', 'X'));
         self::assertTrue(ValidatorPageTitleRepository::compareAndSetTitle($owned, 'name', 'X', true));
     }
-}
-
 }

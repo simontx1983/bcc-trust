@@ -136,6 +136,9 @@ namespace {
             public static int $metaDeletes = 0;
             public static int $lastGroupId = 0;
             public static int $lastOwnerId = 0;
+
+            /** @var array<string, mixed> what the last create was given */
+            public static array $lastData = [];
             public static bool $imageDirRemoved = false;
 
             /** Makes `new PeepSoGroup(null, …)` yield a 0-id group. */
@@ -180,6 +183,7 @@ namespace {
                 self::$metaDeletes = 0;
                 self::$lastGroupId = 0;
                 self::$lastOwnerId = 0;
+                self::$lastData = [];
                 self::$imageDirRemoved = false;
                 self::$createReturnsZero = false;
                 self::$throwOnCreate = false;

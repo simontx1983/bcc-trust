@@ -2470,6 +2470,15 @@ if (defined('WP_CLI') && WP_CLI) {
         'bcc-trust sessions',
         \BCC\Trust\Core\CLI\SessionsCommand::class
     );
+
+    // Takes the "Holders: " off the stored names of NFT communities, or puts
+    // it back (`rename`, `undo`). THIS IS ITS ONLY ENTRY POINT. Dry run by
+    // default, printing every old and new name; --apply needs the --confirm
+    // token and a --user-id holding manage_options (ApplyGuard).
+    \WP_CLI::add_command(
+        'bcc-trust nft-community-names',
+        \BCC\Trust\Onchain\CLI\NftCommunityNamesCommand::class
+    );
 }
 
 /*
