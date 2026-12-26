@@ -24,8 +24,9 @@ interface LogoResolver
 {
     /**
      * Resolve an `https://` image URL for the given identity hint, or null
-     * when the identity is malformed, has no logo, or the upstream lookup
-     * fails. Implementations must never throw — return null on any error.
+     * when the identity is malformed or has no logo.
+     *
+     * @throws \BCC\Trust\Onchain\Services\LogoServerDown When the lookup got no answer.
      */
     public function resolveImageUrl(string $identity): ?string;
 }

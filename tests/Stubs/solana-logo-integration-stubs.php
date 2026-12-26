@@ -31,6 +31,10 @@ namespace {
         {
             return is_array($response) ? (int) ($response['code'] ?? 0) : '';
         }
+        function wp_remote_retrieve_header($response, string $header): string
+        {
+            return '';
+        }
         function wp_remote_retrieve_body($response): string
         {
             return is_array($response) ? (string) ($response['body'] ?? '') : '';

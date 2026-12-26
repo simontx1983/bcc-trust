@@ -20,7 +20,8 @@
  *
  * Design rules:
  *   - Best-effort + non-fatal: a logo miss is cosmetic and must never fail
- *     enrichment. Every failure path swallows + logs + stamps the throttle.
+ *     enrichment. Every failure path swallows + stamps the throttle, except
+ *     that a logo server that does not answer does not cost the row a week.
  *   - Throttled: re-resolution at most every RECHECK_INTERVAL so we don't
  *     hammer Keybase. An identity change is picked up within that window.
  *   - Low-trust: validator-info on some chains is unauthenticated-writable;
@@ -82,6 +83,10 @@ final class ValidatorLogoService
     {
         try {
             self::run($validatorId);
+        } catch (LogoServerDown $e) {
+            // Not stamped: nothing was checked, so it is due at its next read.
+            // The picture's own server is Keybase's too.
+            KeybaseLogoResolver::stopAsking($e->getMessage());
         } catch (\Throwable $e) {
             // Defensive backstop — run() already swallows its own failures,
             // but enrichment must never die on a cosmetic logo error.
@@ -173,7 +178,13 @@ final class ValidatorLogoService
                 return false;
             }
 
-            $new = self::sideload($remoteUrl, $validatorId);
+            try {
+                $new = self::sideload($remoteUrl, $validatorId);
+            } catch (LogoServerDown) {
+                // The operator's own server: it waits a week like any failed
+                // download, or one that is gone would stay first in line.
+                $new = null;
+            }
             if ($new === null) {
                 // A failed download keeps whatever picture is there.
                 ValidatorRepository::markLogoTried($validatorId, $remoteUrl);
@@ -182,6 +193,17 @@ final class ValidatorLogoService
 
             self::commitLogo($validatorId, $new, $remoteUrl, $row->logo_url);
             return true;
+        } catch (LogoServerDown $e) {
+            // Keybase, asked for the name. The name that got no answer rests for
+            // a day, so that one Keybase never answers cannot hold up the rest.
+            // The names not asked are due again next run, behind the others.
+            $restsFor = $e->asked ? DAY_IN_SECONDS : 0;
+            ValidatorRepository::markLogoTried(
+                $validatorId,
+                $resolver->sourceKey($row->operator_address),
+                gmdate('Y-m-d H:i:s', time() - self::RECHECK_INTERVAL + $restsFor)
+            );
+            return false;
         } catch (\Throwable $e) {
             Logger::warning('[ValidatorLogoService] unexpected failure', [
                 'validator_id' => $validatorId,
@@ -410,6 +432,7 @@ final class ValidatorLogoService
      * anybody's server.
      *
      * @return array{id: int, url: string}|null
+     * @throws LogoServerDown When the download got no answer.
      */
     private static function sideload(string $remoteUrl, int $validatorId): ?array
     {
@@ -424,9 +447,7 @@ final class ValidatorLogoService
             ['label' => 'Validator logo download', 'max_retries' => 0]
         );
 
-        if (is_wp_error($resp)) {
-            return null;
-        }
+        $resp = LogoServerDown::unlessAnswered($resp);
         if ((int) wp_remote_retrieve_response_code($resp) !== 200) {
             return null;
         }
