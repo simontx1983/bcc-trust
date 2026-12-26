@@ -224,6 +224,8 @@ final class ValidatorUptimeWindowIntegrationTest extends TestCase
 
         self::assertIsObject($card);
         self::assertIsObject($owned);
+        // The operator's list names an unnamed validator by its page.
+        self::assertObjectHasProperty('page_title', $owned);
         // A Cosmos chain type, so that the measured-window rule is the one
         // applied, on a chain that is current (a stale one hides the figure).
         $card->chain_type = $owned->chain_type = 'cosmos';

@@ -179,14 +179,14 @@ final class HallsChainPreviewTest extends TestCase
         self::assertNull($v['voting_power_rank']);
     }
 
-    public function testMissingMonikerBecomesEmptyStringNotNull(): void
+    public function testAValidatorWithoutANameIsShownByItsAddress(): void
     {
         // moniker is typed string (not nullable) in the view-model, so an
         // un-enriched validator must not break the client's type contract.
         $row = self::validatorRow();
         unset($row->moniker);
 
-        self::assertSame('', HallsService::previewFromRows([$row], [], 'cosmos')['validators'][0]['moniker']);
+        self::assertSame('Unnamed validator cosmos...1abc', HallsService::previewFromRows([$row], [], 'cosmos')['validators'][0]['moniker']);
     }
 
     // ── Degradation ──────────────────────────────────────────────────────

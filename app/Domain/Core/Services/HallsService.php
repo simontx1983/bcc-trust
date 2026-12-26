@@ -40,6 +40,7 @@ use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
@@ -520,7 +521,7 @@ final class HallsService
 
             $validators[] = [
                 'id'                => (int) ($v->id ?? 0),
-                'moniker'           => (string) ($v->moniker ?? ''),
+                'moniker'           => ValidatorDisplayName::shown($v->moniker ?? null, (string) ($v->operator_address ?? '')),
                 // Stored absolute; a sibling-host upload is re-based (2026-11-12).
                 'logo_url'          => \BCC\Trust\Onchain\Support\LocalUploadUrl::rebase(self::nonEmptyString($v->logo_url ?? null)),
                 'total_stake'       => self::nonEmptyString($v->total_stake ?? null),

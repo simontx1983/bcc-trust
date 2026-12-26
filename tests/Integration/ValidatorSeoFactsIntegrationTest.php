@@ -181,6 +181,21 @@ final class ValidatorSeoFactsIntegrationTest extends TestCase
         );
     }
 
+    public function testANeighbourWithoutANameIsShownByItsAddress(): void
+    {
+        [, $subject] = $this->seedChainA();
+        $GLOBALS['wpdb']->update(
+            ValidatorRepository::table(),
+            ['moniker' => '', 'operator_address' => 'seovaloper1bravo'],
+            ['id' => $this->validators['a2']]
+        );
+
+        self::assertSame(
+            ['Alpha', 'Unnamed validator seoval...ravo', 'Delta', 'Echo'],
+            array_column(ValidatorPageFacts::forValidator($subject)['neighbours'], 'name')
+        );
+    }
+
     public function testANeighbourWithoutAPublicPageIsSkippedForTheNextOneAlong(): void
     {
         [, $subject] = $this->seedChainA();

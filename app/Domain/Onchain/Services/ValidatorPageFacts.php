@@ -9,6 +9,7 @@ use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorPeerRepository;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 
 if (!defined('ABSPATH')) {
@@ -151,7 +152,7 @@ final class ValidatorPageFacts
             }
             $rows[] = [
                 'id'         => (int) $row->id,
-                'name'       => trim((string) ($row->moniker ?? '')),
+                'name'       => ValidatorDisplayName::shown($row->moniker, $row->operator_address),
                 'rank'       => $row->voting_power_rank !== null && (int) $row->voting_power_rank > 0 ? (int) $row->voting_power_rank : null,
                 // DECIMAL(5,2) percent as stored; the same 0..1 scale as onchain_signals.commission_rate.
                 'commission' => $row->commission_rate !== null ? (float) $row->commission_rate / 100.0 : null,

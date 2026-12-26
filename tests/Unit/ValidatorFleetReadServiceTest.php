@@ -119,6 +119,33 @@ final class ValidatorFleetReadServiceTest extends TestCase
         ], $row['signals']);
     }
 
+    /** An operator's own list names a validator as its page does. */
+    public function testAValidatorWithoutANameIsNamedByItsPageOrItsAddress(): void
+    {
+        $address = 'cosmosvaloper1owned';
+        $GLOBALS['fleet']['owned'] = [
+            self::ownedRow(21, 31, ['moniker' => null, 'page_title' => 'Owned Page']),
+            self::ownedRow(22, 32, ['moniker' => '', 'page_title' => $address]),
+            self::ownedRow(23, null, ['moniker' => null, 'page_title' => null]),
+        ];
+        self::teamPage(41, 'administrator');
+        $GLOBALS['fleet']['pages'][41]['title'] = 'osmovaloper1team';
+        $GLOBALS['fleet']['cards'][41]          = [self::cardRow(50, ['moniker' => ''])];
+
+        $names = [];
+        foreach (Fleet::forViewer(self::VIEWER) as $row) {
+            $names[$row['validator']['id']] = $row['validator']['moniker'];
+        }
+        ksort($names);
+
+        self::assertSame([
+            21 => 'Owned Page',
+            22 => 'Unnamed validator cosmos...wned',
+            23 => 'Unnamed validator cosmos...wned',
+            50 => 'Unnamed validator osmova...team',
+        ], $names);
+    }
+
     /** A Cosmos figure never measured over the chain's window is not shown here either. */
     public function testAnUnmeasuredCosmosFigureIsNotShown(): void
     {

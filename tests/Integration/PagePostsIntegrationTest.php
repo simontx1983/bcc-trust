@@ -453,6 +453,19 @@ final class PagePostsIntegrationTest extends TestCase
 
         self::assertSame('Frozen Title A', $context['name']);
         self::assertSame('Operator of Frozen Title A', $context['label']);
+
+        // A page titled by the address has no name to fall back to.
+        $address = (string) $wpdb->get_var($wpdb->prepare(
+            "SELECT operator_address FROM {$wpdb->prefix}bcc_onchain_validators WHERE id = %d",
+            $this->validatorA
+        ));
+        $wpdb->update($wpdb->posts, ['post_title' => $address], ['ID' => self::PAGE_A]);
+        $short = strlen($address) <= 13 ? $address : substr($address, 0, 6) . '...' . substr($address, -4);
+
+        self::assertSame(
+            'Operator of Unnamed validator ' . $short,
+            $this->feed(self::PAGE_A)->get_data()['data']['items'][0]['page_context']['label']
+        );
     }
 
     public function testNotFoundUnlessThePageIsAPublishedValidatorPage(): void

@@ -1453,7 +1453,8 @@ class ClaimRepository {
      *     fetched_at: string|null,
      *     last_indexed_at: string|null,
      *     page_id: numeric-string|null,
-     *     page_slug: string|null
+     *     page_slug: string|null,
+     *     page_title: string|null
      * }>
      */
     public static function listVerifiedValidatorPagesForUser(int $userId, int $limit = 100): array {
@@ -1469,7 +1470,7 @@ class ClaimRepository {
         $validators = \BCC\Core\DB\DB::table('onchain_validators');
         $chains     = \BCC\Core\DB\DB::table('chains');
 
-        /** @var list<object{claim_id: numeric-string, claim_role: string, claim_status: string, validator_id: numeric-string, chain_id: numeric-string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, moniker: string|null, operator_address: string, validator_status: string, status: string, uptime_30d: string|null, uptime_at: string|null, uptime_window_blocks: string|null, uptime_missed_blocks: string|null, commission_rate: string|null, voting_power_rank: string|null, total_stake: string|null, self_stake: string|null, delegator_count: string|null, jailed_count: string|null, fetched_at: string|null, last_indexed_at: string|null, page_id: numeric-string|null, page_slug: string|null}>|null $rows */
+        /** @var list<object{claim_id: numeric-string, claim_role: string, claim_status: string, validator_id: numeric-string, chain_id: numeric-string, chain_slug: string|null, chain_name: string|null, chain_type: string|null, moniker: string|null, operator_address: string, validator_status: string, status: string, uptime_30d: string|null, uptime_at: string|null, uptime_window_blocks: string|null, uptime_missed_blocks: string|null, commission_rate: string|null, voting_power_rank: string|null, total_stake: string|null, self_stake: string|null, delegator_count: string|null, jailed_count: string|null, fetched_at: string|null, last_indexed_at: string|null, page_id: numeric-string|null, page_slug: string|null, page_title: string|null}>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT cl.id            AS claim_id,
                     cl.claim_role    AS claim_role,
@@ -1488,7 +1489,8 @@ class ClaimRepository {
                     v.total_stake, v.self_stake, v.delegator_count,
                     v.jailed_count, v.fetched_at, v.last_indexed_at,
                     p.ID             AS page_id,
-                    p.post_name      AS page_slug
+                    p.post_name      AS page_slug,
+                    p.post_title     AS page_title
                FROM {$table} cl
               INNER JOIN {$validators} v ON v.id = cl.entity_id
                LEFT JOIN {$chains} c ON c.id = v.chain_id
