@@ -38,6 +38,7 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\AttestationRepository;
+use BCC\Trust\Core\Repositories\MemberBanRepository;
 use BCC\Trust\Core\Repositories\GitHubRepository;
 use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
 use BCC\Trust\Core\Repositories\UserSyncRepository;
@@ -109,6 +110,8 @@ final class MemberSummaryPrefetcher
             // one read for the members not already cached, rather than one
             // per member on a cold cache. A failed read caches nothing.
             Plugin::instance()->userInfoRepository()->primeByUserIds($userIds);
+            // The other half of the same check: a ban in PeepSo.
+            (new MemberBanRepository())->primeFor($userIds);
         }
 
         $solidId = ReactionTypeRegistry::solidId();

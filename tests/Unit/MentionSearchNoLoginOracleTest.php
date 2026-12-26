@@ -113,6 +113,16 @@ final class MentionSearchNoLoginOracleTest extends TestCase
         }
     }
 
+    /** The picker follows each member's current settings, with one query. */
+    public function testTheSearchIsFreshAndCountsNoTotal(): void
+    {
+        self::ids('ali');
+
+        self::assertCount(1, $GLOBALS['__ms_ctor']);
+        self::assertFalse($GLOBALS['__ms_ctor'][0]['args']['cache_results'] ?? null);
+        self::assertFalse($GLOBALS['__ms_ctor'][0]['args']['count_total'] ?? null);
+    }
+
     public function testDisplayNameAndHandleMatch(): void
     {
         self::assertSame([7], self::ids('Alice'));

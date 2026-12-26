@@ -150,11 +150,36 @@ final class UserInfoReadFailureTest extends TestCase
     public function testSuspendedAmongIsNullOnASilentFailureWithAStaleBuffer(): void
     {
         global $wpdb;
-        $wpdb->script = [['rows' => [(object) ['user_id' => '99']]], ['silent' => true]];
+        $wpdb->script = [['rows' => [(object) ['user_id' => '99']]], ['rows' => [(object) ['usr_id' => '99']]], ['silent' => true]];
         $repo = new UserInfoRepository();
-        $repo->suspendedAmongOrUnknown([99]);
+        self::assertSame([99], $repo->suspendedAmongOrUnknown([99]));
 
         self::assertNull($repo->suspendedAmongOrUnknown([21]), 'a stale previous row must not be returned');
+    }
+
+    /** @return array<string, array{array<string, mixed>}> how the second read, the ban, can fail */
+    public static function banReadFailures(): array
+    {
+        return ['error' => [['error' => 'Lost connection']], 'silent' => [['silent' => true]]];
+    }
+
+    /** @param array<string, mixed> $failure */
+    #[\PHPUnit\Framework\Attributes\DataProvider('banReadFailures')]
+    public function testSuspendedAmongIsNullWhenTheBanCannotBeRead(array $failure): void
+    {
+        global $wpdb;
+        // The table is there, so the failure is not "no PeepSo".
+        $wpdb->script = [['rows' => [(object) ['user_id' => '22']]], $failure, ['rows' => [(object) ['Tables' => 'wp_peepso_users']]]];
+
+        self::assertNull((new UserInfoRepository())->suspendedAmongOrUnknown([21, 22]));
+    }
+
+    public function testSuspendedAmongAddsTheBannedOnce(): void
+    {
+        global $wpdb;
+        $wpdb->script = [['rows' => [(object) ['user_id' => '22']]], ['rows' => [(object) ['usr_id' => '22'], (object) ['usr_id' => '23']]]];
+
+        self::assertSame([22, 23], (new UserInfoRepository())->suspendedAmongOrUnknown([21, 22, 23]));
     }
 
     public function testSuspendedAmongSkipsTheQueryForNoIds(): void

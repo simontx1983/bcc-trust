@@ -260,10 +260,10 @@ if (!class_exists('PeepSoUser')) {
          * @return mixed
          */
         public static function is_accessible_static($acc, int $user_id) { return false; }
-        /** @return array<string, mixed> */
-        public function get_peepso_user(): array { return []; }
-        /** @param array<string, mixed> $data */
-        public function update_peepso_user(array $data): bool { return true; }
+        /** @var array<string, mixed>|null the row as read once per request */
+        public $peepso_user = null;
+        // No update_peepso_user() here on purpose: it writes every column as
+        // read. One setting = one column, in a repository.
         /** peepso_users.usr_role: user|member|moderator|admin|ban|register */
         public function get_user_role(): string { return 'member'; }
     }
