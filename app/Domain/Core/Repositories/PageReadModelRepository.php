@@ -317,44 +317,35 @@ class PageReadModelRepository
     }
 
     /**
-     * Which of these pages somebody holds a verified owner claim on, whichever
-     * way the page is tied to what was claimed: through a wallet link
-     * (validators and collections) or through its own validator id.
+     * The claim mark: does the page's owner hold the verified owner claim on
+     * what the page stands for, and nobody else?
      *
-     * At most three queries per 100 pages, never one per page.
+     * A validator page is answered by its verified operators, however the page
+     * is tied to its validator, as every operator decision is: a page two
+     * members hold is contested and carries no mark. Any other page follows
+     * the collection rule of the picture route, with the same exclusion.
      *
-     * @param list<int> $pageIds
-     * @param bool $strict true: a read that failed is thrown (a stored mark
-     *                     must not go because it could not be read);
-     *                     false: the pages it could not answer have no mark
-     * @return array<int, true> keyed by page id; a page without a claim is absent
-     * @throws RepositoryException|RepositoryReadFailure only when $strict
+     * @throws RepositoryException|RepositoryReadFailure when a read failed: a
+     *         stored mark must not go because it could not be read
      */
-    public static function pagesWithVerifiedClaim(array $pageIds, bool $strict): array
+    private static function ownerAloneHoldsTheClaim(int $ownerId, int $pageId): bool
     {
-        if ($strict) {
-            $GLOBALS['wpdb']->last_error = '';
+        $operators = array_column(ClaimRepository::ownerClaimsForPageStrict($pageId, false), 'user_id');
+        if ($operators !== []) {
+            return array_values(array_unique($operators)) === [$ownerId];
         }
-        $verified = ClaimRepository::getVerifiedPagesMap($pageIds);
-        if ($strict && strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
+
+        $GLOBALS['wpdb']->last_error = '';
+        $holds = ClaimRepository::userHasVerifiedClaimOnPage($ownerId, $pageId);
+        if (strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
             throw new RepositoryException(self::FAILURE_CLAIM_READ);
         }
-
-        $missing = array_values(array_filter($pageIds, static fn (int $id): bool => !isset($verified[$id])));
-        if ($missing === []) {
-            return $verified;
+        if (!$holds) {
+            return false;
         }
-        try {
-            foreach (array_keys(ClaimRepository::ownerClaimsForPagesStrict($missing)) as $pageId) {
-                $verified[$pageId] = true;
-            }
-        } catch (RepositoryReadFailure $e) {
-            if ($strict) {
-                throw $e;
-            }
-        }
+        $owners = array_column(ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $pageId), 'user_id');
 
-        return $verified;
+        return array_diff($owners, [$ownerId]) === [];
     }
 
     /**
@@ -409,11 +400,6 @@ class PageReadModelRepository
         // null: could not be read, so the upsert below keeps the stored number.
         $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
 
-        // "Claim-verified": somebody holds a verified owner claim on what the
-        // page stands for. Distinct from is_verified (the owner's EMAIL).
-        // Read before the transaction, so no score lock is held meanwhile.
-        $hasVerifiedClaim = isset(self::pagesWithVerifiedClaim([$pageId], true)[$pageId]) ? 1 : 0;
-
         // Wrap the entire read-compute-write in a transaction to prevent
         // a concurrent vote/endorsement from landing between the source
         // reads and the read-model upsert, which would leave the read
@@ -421,7 +407,7 @@ class PageReadModelRepository
         // calls become SAVEPOINTs (callers inside an outer TX will not
         // silently auto-commit via raw START TRANSACTION).
         try {
-            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount, $hasVerifiedClaim) {
+            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount) {
                 global $wpdb;
 
                 $scores_table    = TableRegistry::scores();
@@ -489,6 +475,11 @@ class PageReadModelRepository
             ));
             $isVerified = $userInfo ? (int) $userInfo : 0;
         }
+
+        // ── On-chain claim-verified status ──────────────────────────────
+        // Distinct from is_verified (owner EMAIL verification) — this is
+        // on-chain ownership. A page without an owner asks nothing.
+        $hasVerifiedClaim = $ownerId && self::ownerAloneHoldsTheClaim($ownerId, $pageId) ? 1 : 0;
 
         // ── Social verification + wallet data ──────────────────────────
         $ghUsername  = null;

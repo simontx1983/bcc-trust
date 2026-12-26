@@ -693,7 +693,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
     public function testAPageTiedByAWalletLinkCarriesTheMark(): void
     {
         $this->ownerClaim('validator', $this->validator($this->walletLink(self::PAGE_AGGREGATE)));
-        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY)), 'creator');
+        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY)), 'creator', self::OWNER_CATEGORY);
 
         self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
         self::assertSame('1', $this->markAfterSync(self::PAGE_CATEGORY_ONLY));
@@ -712,30 +712,76 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
     }
 
-    /** Two owners who disagree: somebody owns it, so it is marked. Looking is not reporting. */
-    public function testAPageWithTwoOwnersIsMarkedAndNotReported(): void
+    /** Two members hold it: contested, so no mark, whoever the page belongs to. Looking is not reporting. */
+    public function testAContestedPageCarriesNoMark(): void
     {
         $validator = $this->validator();
         $this->tie(self::PAGE_AGGREGATE, $validator);
-        $this->ownerClaim('validator', $validator, 'operator', 601);
-        $this->ownerClaim('validator', $validator, 'operator', 602);
-
+        $this->ownerClaim('validator', $validator);
         self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $rival = $this->ownerClaim('validator', $validator, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
         self::assertSame([], $this->logLines('warning'));
         self::assertSame([], $this->logLines('error'));
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['status' => 'revoked'], ['id' => $rival]);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** The owner of a second validator on the same page is a rival too. */
+    public function testAPageWithTwoValidatorsAndTwoOwnersCarriesNoMark(): void
+    {
+        foreach ([self::OWNER_AGGREGATE, 602] as $user) {
+            $validator = $this->validator();
+            $this->tie(self::PAGE_AGGREGATE, $validator);
+            $this->ownerClaim('validator', $validator, 'operator', $user);
+        }
+
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** The mark belongs to the page's owner: it comes with the owner step, not before. */
+    public function testAClaimOfSomebodyWhoDoesNotOwnThePageGivesNoMark(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['wpdb']->update(TableRegistry::scores(), ['page_owner_id' => 602], ['page_id' => self::PAGE_AGGREGATE]);
+        $row = $this->markAfterSync(self::PAGE_AGGREGATE);
+        self::assertSame(['1', '602'], [$row, $this->readModelRow(self::PAGE_AGGREGATE)['owner_id'] ?? null]);
+    }
+
+    /** The same two rules on a page that stands for a collection. */
+    public function testACollectionPageFollowsTheSameTwoRules(): void
+    {
+        $collection = $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY));
+        $claim      = $this->ownerClaim('collection', $collection, 'creator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_CATEGORY_ONLY), 'not the owner');
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['user_id' => self::OWNER_CATEGORY], ['id' => $claim]);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_CATEGORY_ONLY));
+
+        $this->ownerClaim('page', self::PAGE_CATEGORY_ONLY, 'creator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_CATEGORY_ONLY), 'somebody else owns it too');
     }
 
     /**
      * "Could not be read" is not "nobody owns it": the stored row stays, and
      * the page stays queued.
      */
+    #[\PHPUnit\Framework\Attributes\TestWith(['w\.post_id IN \('])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['pm\.post_id IN \('])]
     #[\PHPUnit\Framework\Attributes\TestWith(['UNION ALL'])]
-    #[\PHPUnit\Framework\Attributes\TestWith(["pm\\.meta_key = '_bcc_onchain_validator_id'"])]
+    #[\PHPUnit\Framework\Attributes\TestWith(["entity_type = 'page' AND entity_id = 9101 AND status = 'verified'"])]
     public function testAnUnreadableClaimLeavesTheRowAndTheQueueEntry(string $statement): void
     {
-        $validator = $this->validator();
-        $this->tie(self::PAGE_AGGREGATE, $validator);
-        $this->ownerClaim('validator', $validator);
+        // Claimed through a collection, so all four reads are asked.
+        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_AGGREGATE)), 'creator');
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+        $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::pageReadModel() . '`');
         $before = $this->plantSentinelRow(self::PAGE_AGGREGATE);
         PageReadModelSync::markDirty(self::PAGE_AGGREGATE);
         $GLOBALS['wpdb']->failQueriesMatching = '/' . $statement . '/';
@@ -746,40 +792,22 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         $GLOBALS['wpdb']->clearFaultInjection();
         self::assertSame($before, $this->fullReadModelRow(self::PAGE_AGGREGATE));
         self::assertSame(1, $this->dirtyRowCount(self::PAGE_AGGREGATE));
-        self::assertSame([], $this->marks([self::PAGE_AGGREGATE], 'UNION ALL|_bcc_onchain_validator_id'), 'where it is not strict: no mark, no error');
     }
 
-    public function testTheNumberOfQueriesDoesNotGrowWithThePages(): void
+    /** Most pages have no owner: they ask no claim. */
+    public function testAPageWithoutAnOwnerAsksNoClaim(): void
     {
-        $tied = $this->validator();
-        $this->tie(self::PAGE_AGGREGATE, $tied);
-        $this->ownerClaim('validator', $tied);
-        $this->ownerClaim('validator', $this->validator($this->walletLink(self::PAGE_CATEGORY_ONLY)));
-        $wpdb = $GLOBALS['wpdb'];
+        $GLOBALS['__bcc_rm_test_post_authors'] = [];
+        // The resolver remembers owners for the whole process: forget before and after.
+        $remembered = new \ReflectionProperty(\BCC\Trust\Core\Services\PageOwnerResolver::class, 'ownerCache');
+        $remembered->setValue(null, []);
+        $GLOBALS['wpdb']->failQueriesMatching = '/bcc_onchain_claims/';
 
-        $wpdb->resetQueryCount();
-        self::assertSame([self::PAGE_CATEGORY_ONLY => true], $this->marks([self::PAGE_CATEGORY_ONLY]));
-        self::assertSame(1, $wpdb->queryCount, 'found by the first look');
-
-        $wpdb->resetQueryCount();
-        self::assertEqualsCanonicalizing(
-            [self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY],
-            array_keys($this->marks([self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY, ...range(990001, 990030)]))
-        );
-        self::assertSame(3, $wpdb->queryCount);
-    }
-
-    /**
-     * @param list<int> $pageIds
-     * @return array<int, true>
-     */
-    private function marks(array $pageIds, ?string $failing = null): array
-    {
-        $GLOBALS['wpdb']->failQueriesMatching = $failing === null ? null : "/{$failing}/";
         try {
-            return PageReadModelRepository::pagesWithVerifiedClaim($pageIds, false);
+            self::assertSame('0', $this->markAfterSync(self::PAGE_UNSCORED));
+            self::assertSame(0, $GLOBALS['wpdb']->injectedFailures);
         } finally {
-            $GLOBALS['wpdb']->clearFaultInjection();
+            $remembered->setValue(null, []);
         }
     }
 
