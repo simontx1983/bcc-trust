@@ -50,8 +50,7 @@ final class PageClaimReleaseTest extends TestCase
         }
 
         $GLOBALS['__bcc_drain'] = [
-            'rows' => [], 'reads' => 0, 'follows' => 0, 'delete_calls' => [], 'deleted' => [],
-            'by_page_id' => 0, 'meta' => [], 'info' => [], 'errors' => [], 'warnings' => [],
+            'ended' => [], 'errors' => [], 'warnings' => [],
             'post_author' => [], 'author_reads' => 0, 'page_members' => [], 'page_writes' => [],
             'page_counts' => [], 'page_count_drops' => [], 'score_owner' => [], 'page_held' => [],
             'audits' => [],

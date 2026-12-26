@@ -67,6 +67,16 @@ namespace BCC\Trust\Core {
                 };
             }
 
+            public function pageReadModelRepository(): object
+            {
+                return new class {
+                    public function getReputationTier(int $pageId): ?string
+                    {
+                        return null;
+                    }
+                };
+            }
+
             public function pageOwnerResolver(): object
             {
                 return new class {

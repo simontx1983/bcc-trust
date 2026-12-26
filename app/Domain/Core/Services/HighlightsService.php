@@ -41,12 +41,12 @@
 
 namespace BCC\Trust\Core\Services;
 
-use BCC\Core\Repositories\PeepSoFollowerRepository;
 use BCC\Core\Repositories\PeepSoPageRepository;
 use BCC\Trust\Core\Plugin;
-use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
+use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\ScoreEventRepository;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -79,7 +79,8 @@ final class HighlightsService
      */
     public function __construct(
         private readonly ?LivingService $livingService = null,
-        private readonly ?ScoreEventRepository $scoreEventRepository = null
+        private readonly ?ScoreEventRepository $scoreEventRepository = null,
+        private ?PageFollowRepository $pageFollows = null
     ) {
     }
 
@@ -403,15 +404,12 @@ final class HighlightsService
      * V1.5 implementation (2026-05-13): real EXTERNAL slot for the
      * passive-curator / lurker archetype. Composes three reads:
      *
-     *   1. `PeepSoFollowerRepository::getFollowing(viewerId, 200)` —
-     *      the user_ids the viewer is keeping tabs on (canonical follow
-     *      graph; same source the watchlist reads). Capped at 200 — that's
-     *      the same cap the watchlist uses for paginated reads.
+     *   1. `PageFollowRepository::findPageIdsForUser(viewerId, 200)` —
+     *      the pages the viewer watches, newest watch first. Following a
+     *      member says nothing about the pages they run, so those are not
+     *      in it.
      *
-     *   2. `PeepSoPageRepository::getPageIdsOwnedByUsers(followed, 500)` —
-     *      the bridge from follow-graph (user-keyed) to score-events
-     *      (page-keyed). Returns every `member_owner` page owned by
-     *      anyone the viewer follows.
+     *   2. the ones the viewer may open (see Visibility).
      *
      *   3. `ScoreEventRepository::findForPagesSince($pages, $since, 24)` —
      *      recent civic-significant events on those pages (vote_cast,
@@ -424,7 +422,7 @@ final class HighlightsService
      * ("your work got endorsed", "your dispute resolved"), not here.
      *
      * Visibility: only pages the viewer can open go on to the events query
-     * ({@see pagesViewerCanOpen()}), so a highlight never names another one.
+     * ({@see PageAccess::openableAmong()}), so a highlight never names another one.
      *
      * Priority ladder (highest first) — civic + accountability bias:
      *   1. Tier change (any direction)   — rarest, most consequential.
@@ -446,8 +444,8 @@ final class HighlightsService
      * same page. The 24h slot TTL means a re-surfaced signal needs a
      * fresh event row to appear.
      *
-     * Returns null when (a) the viewer follows nobody, (b) followed
-     * users own no pages the viewer can open, (c) no civic-significant
+     * Returns null when (a) the viewer watches no page, (b) none of them
+     * is one the viewer can open, (c) no civic-significant
      * event landed in the 24h window, or (d) the repo dep is missing
      * (legacy bare-construct).
      *
@@ -469,16 +467,13 @@ final class HighlightsService
             return null;
         }
 
-        // (1) Who the viewer watches. 200 cap matches watchlist pagination.
-        $followedUsers = PeepSoFollowerRepository::getFollowing($viewerId, 200);
-        if ($followedUsers === []) {
+        // (1) The pages the viewer watches. A read that failed is logged
+        // by the repository and costs one highlight.
+        try {
+            $pageIds = ($this->pageFollows ??= new PageFollowRepository())->findPageIdsForUser($viewerId, 200);
+        } catch (RepositoryReadFailure) {
             return null;
         }
-
-        // (2) Their owned pages. 500 cap defensively bounds even the
-        // pathological case (200 follows × ~2 pages each = ~400; we
-        // round up to 500 to leave headroom for power users).
-        $pageIds = PeepSoPageRepository::getPageIdsOwnedByUsers($followedUsers, 500);
         if ($pageIds === []) {
             return null;
         }
@@ -502,7 +497,8 @@ final class HighlightsService
             }
         }
 
-        $pageIds = self::pagesViewerCanOpen($pageIds, $viewerId);
+        // (2) The ones the viewer may open.
+        $pageIds = PageAccess::openableAmong($pageIds, $viewerId);
         if ($pageIds === []) {
             return null;
         }
@@ -568,39 +564,6 @@ final class HighlightsService
         }
 
         return self::buildExternalHighlight($viewerId, $top);
-    }
-
-    /**
-     * Of $pageIds, the ones the viewer can open: published, and visible to
-     * them. PageAccess::visibleAmong() decides the second; this only bounds
-     * what it may cost on a list this long.
-     *
-     * One read each finds the published pages (none when it fails) and the
-     * restricted ones among them (all when it fails). Each restricted page
-     * may need its own check, so more than PageAccess::HIDDEN_LIST_CAP are
-     * left out unchecked, for admins too: a missing highlight does no harm,
-     * a wrongly named page does.
-     *
-     * @param list<int> $pageIds
-     * @return list<int>
-     */
-    private static function pagesViewerCanOpen(array $pageIds, int $viewerId): array
-    {
-        $pageIds    = array_keys(PageDiscoveryRepository::findPublishedByIds($pageIds));
-        $restricted = PageDiscoveryRepository::findSecretOrUnknownIds($pageIds);
-        if ($restricted === []) {
-            return $pageIds;
-        }
-
-        $visible = count($restricted) <= PageAccess::HIDDEN_LIST_CAP
-            ? PageAccess::visibleAmong($restricted, $viewerId)
-            : [];
-        $hidden = array_flip(array_diff($restricted, $visible));
-
-        return array_values(array_filter(
-            $pageIds,
-            static fn (int $id): bool => !isset($hidden[$id])
-        ));
     }
 
     /**

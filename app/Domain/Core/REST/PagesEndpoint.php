@@ -686,9 +686,8 @@ final class PagesEndpoint
      *     simultaneous deliveries therefore both read "absent" and both
      *     insert — two backing posts and two wall entries for one claim.
      *   - priority 20 PeepSoIntegration — reads `post_author`, then writes
-     *     it, then drains `bcc_page_follows` through PeepSo's own
-     *     SELECT-then-INSERT follow writer, over a table with no unique
-     *     (active, passive) index.
+     *     it, writes the owner's membership row, and ends the watches the
+     *     new owner may not have.
      *   - priority 30 ValidatorMsgQueueWorker — the ONE that is already
      *     constraint-safe, via `uq_page` + INSERT ... ON DUPLICATE KEY.
      *
@@ -725,11 +724,11 @@ final class PagesEndpoint
      *
      * ⚠⚠ `post_author !== 0` MEANS "THE TRANSFER COMPLETED", NOT "THE
      * EVENT COMPLETED". The priority-20 subscriber moves `post_author`
-     * FIRST and drains `bcc_page_follows` LAST, so a drain that stopped on a
-     * DB fault after a successful transfer is invisible to the check below
-     * — and that check gates the re-fire, so nothing would ever come back
-     * for it. The drain therefore gets a retry of its own, through a hook of
-     * its own; see the branch below and
+     * FIRST and ends watches LAST, so a DB fault after a successful transfer
+     * is invisible to the check below — and that check gates the re-fire, so
+     * nothing would ever come back for it. The last steps therefore get a
+     * retry of their own, through a hook of their own; see the branch below
+     * and
      * PeepSoIntegration::onClaimFollowersDrain().
      */
     private static function dispatchPageClaimed(
@@ -771,18 +770,11 @@ final class PagesEndpoint
                 ]);
 
                 // ⚠ The transfer completing is NOT the event completing
-                // (see the ⚠⚠ note above). Retry the one step that has no
-                // other trigger — the follower drain — and only that step,
-                // under the lock this dispatch already holds, so it cannot
-                // race a concurrent drain of the same page.
-                //
-                // Repeating it is safe BY CONSTRUCTION, not by assumption:
-                // the drain deletes a row only after
-                // PeepSoFollowWriter::follow() has returned a non-zero
-                // follow id for it in that same pass, which for an
-                // already-migrated row is the EXISTING id. So no row is ever
-                // removed on the strength of an earlier pass's claim to have
-                // migrated it. See PeepSoIntegration::onClaimFollowersDrain().
+                // (see the ⚠⚠ note above). Retry the last steps, which have
+                // no other trigger, and only those, under the lock this
+                // dispatch already holds. Repeating them changes nothing that
+                // is already right. See
+                // PeepSoIntegration::onClaimFollowersDrain().
                 do_action('bcc_page_claim_followers_drain', $userId, $pageId);
                 return;
             }

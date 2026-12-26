@@ -8,9 +8,9 @@ use BCC\Trust\Core\Database\TableRegistry;
 use PHPUnit\Framework\Assert;
 
 /**
- * The two tables PageFollowRepository::watcherCountSql() counts in, for the
- * database suites whose lists or pages carry that number: PeepSo's follow
- * rows and our own. Created only when absent. Another suite may have made a
+ * The two tables of watching: who watches which page (ours, the one
+ * PageFollowRepository::watcherCountSql() counts in) and who follows whom
+ * (PeepSo's). Created only when absent. Another suite may have made a
  * smaller copy of PeepSo's table, so a missing column is added.
  */
 final class WatcherTables

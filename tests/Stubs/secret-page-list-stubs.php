@@ -86,6 +86,8 @@ namespace {
             public string $posts      = 'wp_posts';
             public string $postmeta   = 'wp_postmeta';
             public string $last_error = '';
+            public int $insert_id = 0;
+            public int $rows_affected = 0;
             /** @var mixed */
             public $last_result = [];
 

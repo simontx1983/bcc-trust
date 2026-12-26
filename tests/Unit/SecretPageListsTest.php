@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
-use BCC\Trust\Core\Repositories\WatchingRepository;
-use BCC\Trust\Core\Services\WatchingService;
 use BCC\Trust\Core\Support\PageAccess;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -14,19 +12,16 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * SECRET pages in lists shown to ONE viewer, over the REAL bcc-core rule
- * (PeepSoPagePrivacy), the real PageAccess, PageDiscoveryRepository and
- * WatchingRepository, and a `$wpdb` that answers the privacy reads
+ * (PeepSoPagePrivacy), the real PageAccess and PageDiscoveryRepository, and
+ * a `$wpdb` that answers the privacy reads
  * (tests/Stubs/secret-page-list-stubs.php).
  *
- *  - PageAccess::visibleAmong(): the single-page verdict for every page in a
- *    list, with ONE batched read; only secret pages pay a member check.
- *  - The watchlist resolves a followed user's page as the viewer may see it.
- *    A non-member following the owner of a secret page gets a row identical
- *    to the row of a user with no page: no page id, slug, kind or link.
+ * PageAccess::visibleAmong() gives the single-page verdict for every page in
+ * a list, with ONE batched read; only secret pages pay a member check.
  *
- * The watchers list, the watchlist's cards and feed page labels are covered
- * where their worlds already live: CardWatchersProfileGateTest,
- * WatchingProfileGateTest and FeedPageContextHydrationTest.
+ * The watchers list, the watchlist and feed page labels are covered where
+ * their worlds already live: CardWatchersProfileGateTest,
+ * PageWatchIntegrationTest and FeedPageContextHydrationTest.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -199,142 +194,5 @@ final class SecretPageListsTest extends TestCase
 
         self::assertSame([], PageAccess::hiddenAmong([self::OPEN, self::SECRET], self::VIEWER));
         self::assertSame([], $this->db->queries);
-    }
-
-    // ── the watchlist: a followed user's page, as the viewer sees it ────
-
-    public function testAnOwnerWhoseOnlyPageIsSecretReadsExactlyLikeAUserWithNoPage(): void
-    {
-        $this->candidates([self::OWNER => [[self::SECRET, 'validator']]]);
-        $hidden = $this->watchRow();
-
-        $this->candidates([]);
-        $noPage = $this->watchRow();
-
-        self::assertSame($noPage, $hidden);
-        self::assertSame('member', $hidden['card_kind']);
-        self::assertNull($hidden['page_id']);
-        self::assertNull($hidden['card_slug']);
-        self::assertFalse($hidden['is_resolved']);
-    }
-
-    public function testAMemberOfTheSecretPageSeesItResolved(): void
-    {
-        $GLOBALS['__bcc_spl']['statuses'][self::SECRET][self::VIEWER] = ['member'];
-        $this->candidates([self::OWNER => [[self::SECRET, 'validator']]]);
-
-        $row = $this->watchRow();
-
-        self::assertSame('validator', $row['card_kind']);
-        self::assertSame(self::SECRET, $row['page_id']);
-        self::assertSame('page-' . self::SECRET, $row['card_slug']);
-    }
-
-    public function testTheOwnersNextPageTakesTheSecretPagesPlace(): void
-    {
-        // Best first: the secret validator page, then an open project page.
-        $this->candidates([self::OWNER => [[self::SECRET, 'validator'], [self::OTHER, 'builder']]]);
-
-        $row = $this->watchRow();
-
-        self::assertSame('project', $row['card_kind']);
-        self::assertSame(self::OTHER, $row['page_id']);
-
-        $GLOBALS['__bcc_spl']['statuses'][self::SECRET][self::VIEWER] = ['member'];
-        $this->db->queries = [];
-        self::assertSame(self::SECRET, $this->watchRow()['page_id'], 'a member gets the best page, as before');
-    }
-
-    public function testAWholePageOfFollowsCostsOnePrivacyRead(): void
-    {
-        $this->candidates([
-            70 => [[self::OPEN, 'validator']],
-            71 => [[self::OTHER, 'builder']],
-            72 => [[40, 'nft'], [41, 'validator']],
-        ]);
-
-        $map = $this->pageInfoVisibleTo([70, 71, 72]);
-
-        self::assertSame([70 => self::OPEN, 71 => self::OTHER, 72 => 40], array_map(static fn (object $r): int => (int) $r->page_id, $map));
-        self::assertCount(1, $this->db->ofKind('batch'));
-        self::assertSame([self::OPEN, self::OTHER, 40, 41], \BccSecretPageListWpdb::inList($this->db->ofKind('batch')[0]));
-        self::assertSame([], $this->db->ofKind('single'));
-        self::assertSame([], $this->db->ofKind('member'));
-    }
-
-    public function testNoCandidatesMeansNoPrivacyRead(): void
-    {
-        $this->candidates([]);
-
-        self::assertSame([], $this->pageInfoVisibleTo([70, 71]));
-        self::assertSame([], $this->db->ofKind('batch'));
-    }
-
-    // ── helpers ─────────────────────────────────────────────────────────
-
-    /**
-     * Answer WatchingRepository::findPageCandidatesByUserIds() with these
-     * pages, best first per user, in the repository's row shape.
-     *
-     * @param array<int, list<array{0: int, 1: string}>> $byUser user => [page_id, _bcc_page_type]
-     */
-    private function candidates(array $byUser): void
-    {
-        $rows = [];
-        foreach ($byUser as $userId => $pages) {
-            foreach ($pages as [$pageId, $type]) {
-                $rows[] = (object) [
-                    'user_id'   => (string) $userId,
-                    'page_id'   => (string) $pageId,
-                    'page_slug' => 'page-' . $pageId,
-                    'page_type' => $type,
-                ];
-            }
-        }
-        $this->db->other = static fn (string $sql): array => str_contains($sql, "'_bcc_page_type'") ? $rows : [];
-    }
-
-    /**
-     * @param list<int> $userIds
-     * @return array<int, object>
-     */
-    private function pageInfoVisibleTo(array $userIds): array
-    {
-        $service = (new \ReflectionClass(WatchingService::class))->newInstanceWithoutConstructor();
-        \Closure::bind(function (): void {
-            $this->watchingRepo = new WatchingRepository();
-        }, $service, WatchingService::class)();
-
-        /** @var array<int, object> $map */
-        $map = (new \ReflectionMethod(WatchingService::class, 'pageInfoVisibleTo'))
-            ->invoke($service, $userIds, self::VIEWER);
-
-        return $map;
-    }
-
-    /**
-     * The watch row the viewer gets for following OWNER, built the way
-     * getWatching() builds it.
-     *
-     * @return array<string, mixed>
-     */
-    private function watchRow(): array
-    {
-        $map = $this->pageInfoVisibleTo([self::OWNER]);
-
-        $follow = (object) [
-            'follow_id'     => '901',
-            'card_user_id'  => (string) self::OWNER,
-            'card_handle'   => 'owner70',
-            'tier_at_watch' => null,
-            'batch_id'      => null,
-            'watched_at'    => '2026-11-01 10:00:00',
-        ];
-
-        /** @var array<string, mixed> $row */
-        $row = (new \ReflectionMethod(WatchingService::class, 'buildItem'))
-            ->invoke(null, $follow, $map[self::OWNER] ?? null);
-
-        return $row;
     }
 }

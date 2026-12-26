@@ -48,3 +48,20 @@ namespace BCC\Trust\Core {
         }
     }
 }
+
+namespace BCC\Core\Log {
+    if (!class_exists(Logger::class, false)) {
+        final class Logger
+        {
+            /** @param array<string, mixed> $context */
+            public static function error(string $message, array $context = []): void
+            {
+            }
+
+            /** @param array<string, mixed> $context */
+            public static function warning(string $message, array $context = []): void
+            {
+            }
+        }
+    }
+}

@@ -5,26 +5,26 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardWatchersService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * F-26: `GET /entities/{kind}/{id}/watchers` lists the page OWNER's
- * followers, so it answers to the owner's profile privacy and suspension,
+ * F-26: `GET /entities/{kind}/{id}/watchers` names the page's watchers under
+ * its OWNER, so it answers to the owner's profile privacy and suspension,
  * via the SAME gate as /users/:handle/followers (ProfileAccess, F-02 +
  * F-182). And it only accepts a published entity page of the requested
  * kind: it used to take ANY post id, so a member's status-post or draft id
- * listed that member's followers.
+ * listed people for it.
  *
  * A SECRET page the viewer may not see answers exactly like a missing page,
  * and before the owner's profile gate, whose 403 would give it away
  * (PageAccess, over the REAL bcc-core PeepSoPagePrivacy).
  *
  * Real CardWatchersService + real ProfileAccess + real PageAccess; PeepSo,
- * bcc-core Permissions, the post lookup and the follower repository are
- * doubled (tests/Stubs/card-watchers-gate-stubs.php → profile-access-stubs.php),
- * and `$wpdb` answers the page-privacy reads
+ * bcc-core Permissions and the post lookup are doubled (tests/Stubs/card-watchers-gate-stubs.php → profile-access-stubs.php),
+ * and `$wpdb` answers the page-privacy and the watcher reads
  * (tests/Stubs/secret-page-list-stubs.php).
  */
 #[RunTestsInSeparateProcesses]
@@ -35,20 +35,25 @@ final class CardWatchersProfileGateTest extends TestCase
     private const PAGE   = 3101;
     private const VIEWER = 5;
 
+    private \BccSecretPageListWpdb $db;
+
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/card-watchers-gate-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/secret-page-list-stubs.php';
         \bcc_spl_load_core();
         $GLOBALS['__bcc_spl'] = [];
-        $GLOBALS['wpdb']      = new \BccSecretPageListWpdb();
+        require_once CoreSibling::require('src/Feed/PostVisibilityLevel.php');
+        require_once CoreSibling::require('src/Repositories/PeepSoFollowerRepository.php');
+        $this->db        = new \BccSecretPageListWpdb();
+        $this->db->other = static fn (string $sql): array => str_contains($sql, 'COUNT(*)') ? [(object) ['n' => '0']] : [];
+        $GLOBALS['wpdb'] = $this->db;
 
         // The owner's profile is public and PeepSo's ladder admits it.
         $GLOBALS['__bcc_profile_access'] = ['levels' => [self::OWNER => 10], 'verdicts' => [10 => true], 'calls' => []];
         $GLOBALS['__bcc_cw'] = [
             'posts'          => [self::PAGE => self::post('peepso-page', 'publish')],
             'meta'           => [self::PAGE => 'validator'],
-            'follower_reads' => [],
         ];
     }
 
@@ -62,6 +67,19 @@ final class CardWatchersProfileGateTest extends TestCase
         return \bcc_spl_post(self::PAGE, $author, $type, $status);
     }
 
+    /** @return list<int> the pages whose watchers were read */
+    private function watcherReads(): array
+    {
+        $pages = [];
+        foreach ($this->db->queries as $sql) {
+            if (preg_match('/bcc_page_follows bcc_w.*bcc_w\.page_id = (\d+)/s', $sql, $m) === 1) {
+                $pages[] = (int) $m[1];
+            }
+        }
+
+        return $pages;
+    }
+
     /** @return array<string, mixed>|null */
     private static function watchers(string $kind = 'validator', int $viewer = 0): ?array
     {
@@ -73,16 +91,28 @@ final class CardWatchersProfileGateTest extends TestCase
         $result = self::watchers();
 
         self::assertNotNull($result, 'the anti-vacuity control: a public owner is not refused');
-        self::assertSame([self::OWNER], $GLOBALS['__bcc_cw']['follower_reads']);
+        self::assertSame([self::PAGE], $this->watcherReads());
     }
 
-    public function testAPrivateOwnersWatchersAreRefusedBeforeAnyFollowerRead(): void
+    public function testAPageNobodyRunsNamesNoWatchers(): void
+    {
+        $GLOBALS['__bcc_cw']['posts'][self::PAGE] = self::post('peepso-page', 'publish', 0);
+
+        $result = self::watchers();
+
+        self::assertNotNull($result);
+        self::assertSame([], $result['items']);
+        self::assertSame(0, $result['pagination']['total']);
+        self::assertSame([], $this->watcherReads());
+    }
+
+    public function testAPrivateOwnersWatchersAreRefusedBeforeAnyWatcherRead(): void
     {
         $GLOBALS['__bcc_profile_access']['levels']   = [self::OWNER => 40];
         $GLOBALS['__bcc_profile_access']['verdicts'] = [40 => false];
 
         self::assertNull(self::watchers(), 'null → the endpoint answers ProfileAccess::forbidden()');
-        self::assertSame([], $GLOBALS['__bcc_cw']['follower_reads']);
+        self::assertSame([], $this->watcherReads());
     }
 
     public function testASuspendedOwnersWatchersAreRefused(): void
@@ -90,7 +120,7 @@ final class CardWatchersProfileGateTest extends TestCase
         $GLOBALS['__bcc_profile_access']['suspended'] = [self::OWNER => true];
 
         self::assertNull(self::watchers());
-        self::assertSame([], $GLOBALS['__bcc_cw']['follower_reads']);
+        self::assertSame([], $this->watcherReads());
     }
 
     /** F-182's rule: an UNKNOWN suspension (unreadable) does NOT hide the profile. */
@@ -108,13 +138,13 @@ final class CardWatchersProfileGateTest extends TestCase
 
         $result = self::watchers('project');
         self::assertNotNull($result);
-        self::assertSame([self::OWNER], $GLOBALS['__bcc_cw']['follower_reads'], 'project_card on an untyped page lists the watchers');
+        self::assertSame([self::PAGE], $this->watcherReads(), 'project_card on an untyped page lists the watchers');
 
-        $GLOBALS['__bcc_cw']['follower_reads'] = [];
+        $this->db->queries = [];
         $result = self::watchers('validator');
         self::assertNotNull($result);
         self::assertSame([], $result['items']);
-        self::assertSame([], $GLOBALS['__bcc_cw']['follower_reads'], 'validator_card on an untyped page is an empty page');
+        self::assertSame([], $this->watcherReads(), 'validator_card on an untyped page is an empty page');
     }
 
     /**
@@ -140,7 +170,7 @@ final class CardWatchersProfileGateTest extends TestCase
         self::assertNotNull($result, 'a non-matching target is an empty page, not a 403 (no oracle)');
         self::assertSame([], $result['items']);
         self::assertSame(0, $result['pagination']['total']);
-        self::assertSame([], $GLOBALS['__bcc_cw']['follower_reads'], 'no follower read for a non-entity post');
+        self::assertSame([], $this->watcherReads(), 'no watcher read for a non-entity post');
     }
     // ── SECRET pages (PageAccess) ───────────────────────────────────────
 
@@ -162,7 +192,7 @@ final class CardWatchersProfileGateTest extends TestCase
 
         self::assertNotNull($hidden);
         self::assertSame($missing, $hidden);
-        self::assertSame([], $GLOBALS['__bcc_cw']['follower_reads'], 'no follower read for a hidden page');
+        self::assertSame([], $this->watcherReads(), 'no watcher read for a hidden page');
     }
 
     public function testTheSecretPageGateRunsBeforeTheOwnersProfileGate(): void
@@ -195,7 +225,7 @@ final class CardWatchersProfileGateTest extends TestCase
         $GLOBALS['__bcc_spl']['statuses'][self::PAGE][self::VIEWER] = $statuses;
 
         self::assertNotNull(self::watchers('validator', self::VIEWER));
-        self::assertSame([self::OWNER], $GLOBALS['__bcc_cw']['follower_reads']);
+        self::assertSame([self::PAGE], $this->watcherReads());
     }
 
     public function testTheSecretPagesOwnerAndAdminsGetTheList(): void
@@ -203,11 +233,11 @@ final class CardWatchersProfileGateTest extends TestCase
         $GLOBALS['__bcc_spl']['secret'] = [self::PAGE => true];
 
         self::assertNotNull(self::watchers('validator', self::OWNER));
-        self::assertSame([self::OWNER], $GLOBALS['__bcc_cw']['follower_reads'], 'the author');
+        self::assertSame([self::PAGE], $this->watcherReads(), 'the author');
 
-        $GLOBALS['__bcc_cw']['follower_reads']       = [];
+        $this->db->queries = [];
         $GLOBALS['__bcc_profile_access']['is_admin'] = true;
         self::assertNotNull(self::watchers('validator', self::VIEWER));
-        self::assertSame([self::OWNER], $GLOBALS['__bcc_cw']['follower_reads'], 'an admin');
+        self::assertSame([self::PAGE], $this->watcherReads(), 'an admin');
     }
 }

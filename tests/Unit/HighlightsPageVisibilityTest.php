@@ -18,8 +18,8 @@ use PHPUnit\Framework\TestCase;
  * to them.
  *
  * Runs the real service, PageAccess, PageDiscoveryRepository,
- * ScoreEventRepository and bcc-core's follower, page-owner and page-privacy
- * reads, over a `$wpdb` that answers their statements from the fixture
+ * PageFollowRepository, ScoreEventRepository and bcc-core's page-owner and
+ * page-privacy reads, over a `$wpdb` that answers their statements from the fixture
  * (tests/Stubs/secret-page-list-stubs.php).
  */
 #[RunTestsInSeparateProcesses]
@@ -38,10 +38,15 @@ final class HighlightsPageVisibilityTest extends TestCase
     /** @var array<int, list<int>> user id => the pages they own */
     private array $owned = [];
 
+    /** @var list<int> the pages the viewer watches */
+    private array $watched = [];
+
     /** @var list<int> page ids with a recent event, newest first */
     private array $events = [];
 
     private bool $failPublishedRead = false;
+
+    private bool $failWatchRead = false;
 
     protected function setUp(): void
     {
@@ -49,7 +54,6 @@ final class HighlightsPageVisibilityTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/secret-page-list-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/highlights-visibility-stubs.php';
         \bcc_spl_load_core();
-        require_once CoreSibling::require('src/Repositories/PeepSoFollowerRepository.php');
         require_once CoreSibling::require('src/Repositories/PeepSoPageRepository.php');
 
         $GLOBALS['__bcc_profile_access'] = ['viewer_id' => self::VIEWER, 'is_admin' => false];
@@ -140,6 +144,22 @@ final class HighlightsPageVisibilityTest extends TestCase
         self::assertSame([], $this->eventReads());
     }
 
+    public function testAnotherPageOfTheSameOwnerIsNotNamed(): void
+    {
+        $this->world([self::OTHER, self::OPEN], []);
+        $this->watched = [self::OPEN];
+
+        self::assertSame(['Page 10 received a vouch.'], $this->titles());
+    }
+
+    public function testWhenTheWatchedPagesCannotBeReadThereIsNoHighlight(): void
+    {
+        $this->failWatchRead = true;
+
+        self::assertSame([], $this->highlights());
+        self::assertSame([], $this->eventReads());
+    }
+
     public function testTheViewersOwnPageIsStillLeftOut(): void
     {
         $this->world([self::OWN, self::OPEN], []);
@@ -199,14 +219,15 @@ final class HighlightsPageVisibilityTest extends TestCase
     }
 
     /**
-     * One followed member owning $pages, each with one recent event.
+     * The viewer watches $pages, all run by one member, each with one recent event.
      *
      * @param list<int>        $pages  newest event first
      * @param array<int, true> $secret
      */
     private function world(array $pages, array $secret): void
     {
-        $this->owned  = [self::OWNER => $pages];
+        $this->owned   = [self::OWNER => $pages];
+        $this->watched = $pages;
         $this->events = $pages;
 
         $posts = [];
@@ -250,8 +271,12 @@ final class HighlightsPageVisibilityTest extends TestCase
     /** @return list<mixed> */
     private function answer(string $sql): array
     {
-        if (str_contains($sql, 'peepso_user_followers')) {
-            return [(object) ['uf_passive_user_id' => (string) self::OWNER]];
+        if (str_contains($sql, 'wp_bcc_page_follows')) {
+            if ($this->failWatchRead) {
+                $this->db->last_error = 'MySQL server has gone away';
+            }
+
+            return array_map(static fn (int $id): object => (object) ['page_id' => (string) $id], $this->watched);
         }
         if (preg_match('/pm_user_id IN \(([\d,]+)\)/', $sql, $m) === 1) {
             $rows = [];
