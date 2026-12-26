@@ -94,6 +94,33 @@ final class CardWatchersProfileGateTest extends TestCase
         self::assertSame([self::PAGE], $this->watcherReads());
     }
 
+    /** The names, in the order of the read, with the total of the same people. */
+    public function testTheWatchersAreNamedAndCountedByTheSameRule(): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/closed-profile-lists-stubs.php';
+        $this->db->other = static fn (string $sql): array => match (true) {
+            str_contains($sql, 'COUNT(*)')          => [(object) ['n' => '3']],
+            str_contains($sql, 'bcc_page_follows')  => [(object) ['user_id' => '12'], (object) ['user_id' => '11']],
+            default                                 => [],
+        };
+
+        $result = (new CardWatchersService())->listWatchers(self::PAGE, self::VIEWER, 0, 2, 'validator');
+
+        self::assertNotNull($result);
+        self::assertSame([12, 11], array_column($result['items'], 'id'));
+        self::assertSame(['offset' => 0, 'limit' => 2, 'total' => 3, 'has_more' => true], $result['pagination']);
+
+        $rules = [];
+        foreach ($this->db->queries as $sql) {
+            if (preg_match('/bcc_page_follows (bcc_w.*?)(ORDER BY|$)/s', $sql, $m) === 1) {
+                $rules[] = trim($m[1]);
+            }
+        }
+        self::assertCount(2, $rules);
+        self::assertSame($rules[0], $rules[1], 'the number counts the people the list may name');
+        self::assertStringContainsString('usr_profile_acc', $rules[0]);
+    }
+
     public function testAPageNobodyRunsNamesNoWatchers(): void
     {
         $GLOBALS['__bcc_cw']['posts'][self::PAGE] = self::post('peepso-page', 'publish', 0);
