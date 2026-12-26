@@ -44,8 +44,10 @@
  *
  *   1. per-key transforms for the known-sensitive keys (drop / mask / truncate)
  *   2. VALUE-SHAPE scrubbing regardless of key name — anything that looks like
- *      an IP or an email address is masked wherever it appears, including
- *      inside a raw exception message
+ *      an IP or an email address is masked, and a device print is shortened,
+ *      wherever it appears, including inside a raw exception message.
+ *      Values only: the NAME of a field is stored as the caller wrote it, so
+ *      never use an address or a print as one
  *   3. structural caps (depth, elements, scalar length, total encoded bytes)
  *      so no payload can bloat the table, truncating with an explicit marker
  *      rather than silently
@@ -137,6 +139,27 @@ final class AuditMeta {
         'server_fingerprint' => 20,
         'device_fingerprint' => 20,
     ];
+
+    /**
+     * Keys that name something on a chain. On some chains an account is 64
+     * lowercase hex characters, the shape of a device print, and the log has
+     * to show it whole. Only the device-print rule is off under these keys.
+     *
+     * @var list<string>
+     */
+    private const CHAIN_IDENTIFIER_KEYS = [
+        'contract',
+        'contract_address',
+        'canonical_identifier',
+        'collection',
+        'mint',
+        'identifier',
+        'before',
+        'after',
+    ];
+
+    /** Longest written form of an IPv6 address (with an IPv4 tail). */
+    private const MAX_IPV6_LENGTH = 45;
 
     /**
      * FREE TEXT — content is REPLACED, never merely shortened.
@@ -314,7 +337,12 @@ final class AuditMeta {
                 ? self::TRUNCATE_KEYS[$lookup]
                 : self::MAX_SCALAR_LENGTH;
 
-            $out[$key] = self::truncate(self::scrubValue($value), $limit);
+            $clean = self::scrubValue($value);
+            if (!in_array($lookup, self::CHAIN_IDENTIFIER_KEYS, true)) {
+                $clean = self::shortenDevicePrints($clean);
+            }
+
+            $out[$key] = self::truncate($clean, $limit);
         }
 
         return $out;
@@ -368,9 +396,14 @@ final class AuditMeta {
             $value
         );
 
-        // IPv4 dotted quad, only when every octet is in range.
+        // IPv6 before IPv4: an IPv6 address can end in an IPv4 one.
+        $value = self::maskIpv6($value);
+
+        // IPv4 dotted quad, only when every octet is in range. An underscore
+        // in front is a border ("limit_203.0.113.7"), a letter is not ("v1.2.3.4").
+        // What follows doesn't matter, except one more digit.
         $value = (string) preg_replace_callback(
-            '/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/',
+            '/(?<![0-9A-Za-z])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![0-9])/',
             static function (array $m): string {
                 foreach ([1, 2, 3, 4] as $i) {
                     if ((int) $m[$i] > 255) {
@@ -382,18 +415,109 @@ final class AuditMeta {
             $value
         );
 
-        // IPv6 — require at least three groups plus a colon-pair or five
-        // groups, so ordinary "key: value" text and timestamps are not eaten.
-        $value = (string) preg_replace_callback(
-            '/\b(?:[0-9A-Fa-f]{1,4}:){2,7}(?::|[0-9A-Fa-f]{1,4})\b/',
-            static function (array $m): string {
-                $masked = self::maskIpString($m[0]);
-                return $masked === self::REDACTED_MARKER ? $m[0] : $masked;
+        return $value;
+    }
+
+    /**
+     * Mask every IPv6 address in a text, in any written form: short ("::"),
+     * with an IPv4 tail, in brackets, with a port, zone or prefix length.
+     *
+     * The pattern only finds runs of the characters an address can have;
+     * inet_pton() decides what is one. So a time (12:30:45), a hardware
+     * address or a chain address stays.
+     */
+    private static function maskIpv6(string $value): string {
+        return (string) preg_replace_callback(
+            '/[0-9A-Fa-f:.]++/',
+            static function (array $m) use ($value): string {
+                [$run, $offset] = $m[0];
+
+                // After a letter ("Web3::call") the run starts inside a word.
+                $startsInWord = $offset > 0 && ctype_alpha($value[$offset - 1]);
+
+                return self::maskIpv6InRun($run, $startsInWord);
             },
+            $value,
+            -1,
+            $count,
+            PREG_OFFSET_CAPTURE
+        );
+    }
+
+    /**
+     * Within a run, an address starts at the run's start or after ':' or '.'.
+     * The first start wins, then the longest address from there. What follows
+     * doesn't matter: in "2001:db8::7ms" the address is masked too.
+     * Groups directly after it go with it, also when the last one is a port:
+     * behind a label such as "a:" they can be the end of the address.
+     *
+     * Inside a word only a full address with eight groups that starts with a
+     * digit counts, because "Web3::call" has the short form as well.
+     *
+     * An address without any digit stays: "Feed::add" is more likely a method
+     * name, and every public address starts with a digit.
+     */
+    private static function maskIpv6InRun(string $run, bool $startsInWord): string {
+        $length = strlen($run);
+        $out    = '';
+        $start  = 0;
+
+        while ($start < $length) {
+            $mayStart = $start === 0 || $run[$start - 1] === ':' || $run[$start - 1] === '.';
+            $piece    = $mayStart ? self::longestPossibleIpv6($run, $start) : '';
+
+            if ($start === 0 && $startsInWord && (strpos($piece, '::') !== false || !ctype_digit($run[0]))) {
+                $piece = '';
+            }
+
+            for ($size = strlen($piece); $size > 1; $size--) {
+                $candidate = substr($piece, 0, $size);
+                if (strpbrk($candidate, '0123456789') !== false && @inet_pton($candidate) !== false) {
+                    $out   .= self::maskIpString($candidate);
+                    $start += $size;
+                    if (preg_match('/\G(?:[:.]++[0-9A-Fa-f]{1,4}+)++/', $run, $rest, 0, $start) === 1) {
+                        $start += strlen($rest[0]);
+                    }
+                    continue 2;
+                }
+            }
+
+            $out .= $run[$start];
+            $start++;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The part of a run, from $start on, that an address can cover at most.
+     * It has two colons or more and "::" only once, so most starts end here
+     * and a long text stays cheap.
+     */
+    private static function longestPossibleIpv6(string $run, int $start): string {
+        $piece = substr($run, $start, self::MAX_IPV6_LENGTH);
+        $first = strpos($piece, '::');
+        $again = $first === false ? false : strpos($piece, '::', $first + 1);
+
+        if ($again !== false) {
+            $piece = substr($piece, 0, $again);
+        }
+
+        return substr_count($piece, ':') < 2 ? '' : $piece;
+    }
+
+    /**
+     * Shorten a device print under any key, to the length it has under its own.
+     *
+     * A print is 64 lowercase hex characters (DeviceFingerprinter). Hashes
+     * that start with 0x or use capital letters are chain transactions and stay.
+     */
+    private static function shortenDevicePrints(string $value): string {
+        return (string) preg_replace_callback(
+            '/(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])/',
+            static fn(array $m): string => self::truncate($m[0], self::TRUNCATE_KEYS['device_fingerprint']),
             $value
         );
-
-        return $value;
     }
 
     /**
