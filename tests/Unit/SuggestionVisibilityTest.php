@@ -365,6 +365,24 @@ final class SuggestionVisibilityTest extends TestCase
         self::assertSame([60, 40], array_values(array_map(static fn (array $read): int => count($read['users']), $switchReads)));
     }
 
+    /** The top-up too: one read for the recently active members, and one who hides their watchlist is still left out. */
+    public function testTheTopUpReadsTheSwitchesInOneBatch(): void
+    {
+        UserSyncRepository::$recent = range(3001, 3040);
+        self::visible(range(3001, 3040));
+        self::hideWatchlist(3001);
+        UserMetaRepository::$memoize = true;
+
+        $ids = $this->topUp([], 40);
+
+        self::assertEqualsCanonicalizing(range(3002, 3040), $ids);
+        $switchReads = array_filter(
+            UserMetaRepository::$reads,
+            static fn (array $read): bool => in_array('bcc_privacy_watching_hidden', $read['keys'], true)
+        );
+        self::assertSame([40], array_values(array_map(static fn (array $read): int => count($read['users']), $switchReads)));
+    }
+
     public function testTheReasonIsTheHighestContributingSignal(): void
     {
         // Highest contribution wins; an equal one goes by the fixed priority.

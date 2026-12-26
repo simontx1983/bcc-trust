@@ -186,6 +186,7 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
         yield 'never chosen, members profile'  => [null, 20, 'members'];
         yield 'never chosen, friends profile'  => [null, 30, 'friends'];
         yield 'never chosen, private profile'  => [null, 40, 'private'];
+        yield 'never chosen, between two levels' => [null, 25, 'friends'];
         yield 'an empty row, private profile'  => ['', 40, 'private'];
         yield 'chosen public, private profile' => ['10', 40, 'public'];
         yield 'chosen private, public profile' => ['40', 10, 'private'];
