@@ -274,11 +274,15 @@ namespace BCC\Core\Repositories {
                 return $out;
             }
 
-            /** @return list<object> owners/managers etc. of the group, from memberships */
-            public static function listGroupMembers(int $groupId, int $offset, int $limit): array
+            /** @return list<object>|null owners/managers etc. of the group, from memberships */
+            public static function listGroupMembersOrUnknown(int $groupId, int $offset, int $limit): ?array
             {
+                $GLOBALS['__bcc_gjr']['roster_reads'][] = [$groupId, $offset, $limit];
                 if (!empty($GLOBALS['__bcc_gjr']['roster_fails'])) {
-                    return []; // the real read answers [] when it fails
+                    return null;
+                }
+                if (!empty($GLOBALS['__bcc_gjr']['roster_empty'])) {
+                    return []; // read, but without the owner the other read names
                 }
                 $out = [];
                 foreach ($GLOBALS['__bcc_gjr']['memberships'] ?? [] as $userId => $groups) {
