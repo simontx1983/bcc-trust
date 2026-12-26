@@ -365,9 +365,10 @@ namespace BCC\Trust\Onchain\Fetchers {
             }
 
             /** @return array<int, array{validator_address: string, shares: string|null, amount: float|null}>|null */
-            public function fetch_delegations_result(string $delegatorAddress): ?array
+            public function fetch_delegations_result(string $delegatorAddress, ?int $deadlineAt = null): ?array
             {
-                $GLOBALS['__bcc_lcd_calls'][] = $delegatorAddress;
+                $GLOBALS['__bcc_lcd_calls'][]     = $delegatorAddress;
+                $GLOBALS['__bcc_lcd_deadlines'][] = $deadlineAt;
 
                 $hook = $GLOBALS['__bcc_lcd_on_fetch'] ?? null;
                 if (is_callable($hook)) {

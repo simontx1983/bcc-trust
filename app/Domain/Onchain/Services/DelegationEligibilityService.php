@@ -85,8 +85,8 @@ final class DelegationEligibilityService
      * ⚠ null = no deadline, and that is the default on purpose. The revoke
      * sweep calls this from cron, where an unfinished walk returns UNKNOWN
      * and is SKIPPED — so a deadline there would silently stop revoking on a
-     * slow LCD rather than merely slowing it down. Only a caller with a user
-     * waiting should pass one.
+     * slow LCD rather than merely slowing it down. A caller with a user
+     * waiting passes one: the join gate and the communities list.
      *
      * @param list<ValidatorGatedGroupConfig> $configs
      * @return array<int, DelegationVerdict> keyed by group_id

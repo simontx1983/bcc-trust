@@ -38,6 +38,10 @@
  * cache inside the eligibility service means a group's members sharing a
  * validator cost one LCD call per member-wallet, not per (member, group) pair.
  *
+ * A tick also ends by itself: no new member is started RUN_SECONDS after it
+ * began, and the place is saved with every member, so a tick that is stopped
+ * from outside goes on behind the member it was busy with.
+ *
  * The walk is a keyset on group id, so every group is eventually reached
  * however many exist. The saved cursor means "resume at the first group with
  * an id at or above this, at this member offset"; the offset only applies if
@@ -71,6 +75,17 @@ final class ValidatorGroupRevokeService
      */
     public const SWEEP_GROUP_BUDGET = 500;
 
+    /**
+     * No new member is started this many seconds after THIS sweep began. It
+     * runs after the NFT sweep in the same cron request, which has its own
+     * limit, so the time is counted from here and not from the request.
+     *
+     * A member already started is checked to the end, however long the chain
+     * takes: cutting a check short would answer UNKNOWN, and UNKNOWN never
+     * removes anyone.
+     */
+    public const RUN_SECONDS = 20;
+
     /** Option storing the rotation cursor across ticks (own cursor —
      *  never shared with the NFT sweep's). */
     private const CURSOR_OPTION = 'bcc_validator_group_revoke_cursor';
@@ -93,6 +108,8 @@ final class ValidatorGroupRevokeService
         private readonly DelegationEligibilityService $eligibility,
         /** @var (\Closure(int, int): void)|null Replaces the bell, for tests only. */
         private readonly ?\Closure $removalNotifier = null,
+        /** @var (\Closure(): float)|null Seconds now, for tests only. */
+        private readonly ?\Closure $clock = null,
     ) {}
 
     /**
@@ -103,7 +120,10 @@ final class ValidatorGroupRevokeService
      * primitive itself is missing it also does nothing (fail closed: an
      * unserialized sweep is the bug) and logs an error.
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * `stopped_early` says the tick ended on its member budget or its time
+     * with members left to check.
+     *
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     public function sweep(): array
     {
@@ -125,17 +145,17 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     private static function emptyStats(bool $skippedOverlap): array
     {
-        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'skipped_overlap' => $skippedOverlap];
+        return ['checked' => 0, 'revoked' => 0, 'skipped_unknown' => 0, 'groups_touched' => 0, 'stopped_early' => false, 'skipped_overlap' => $skippedOverlap];
     }
 
     /**
      * The tick itself; only ever called under SWEEP_LOCK by sweep().
      *
-     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool}
+     * @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool}
      */
     private function runSweep(): array
     {
@@ -144,7 +164,8 @@ final class ValidatorGroupRevokeService
             $batchCap = self::SWEEP_BATCH_SIZE;
         }
 
-        $stats = self::emptyStats(false);
+        $stats  = self::emptyStats(false);
+        $stopAt = $this->now() + self::RUN_SECONDS;
 
         $cursor  = $this->readCursor();
         $startId = $cursor['group_id'];
@@ -174,6 +195,12 @@ final class ValidatorGroupRevokeService
                     return $stats;
                 }
 
+                if ($visited > 0 && $this->now() >= $stopAt) {
+                    $this->writeCursor(['group_id' => $groupId, 'offset' => 0]);
+                    $stats['stopped_early'] = true;
+                    return $stats; // Out of time; this group is next.
+                }
+
                 $visited++;
                 $afterId = $groupId;
 
@@ -186,8 +213,9 @@ final class ValidatorGroupRevokeService
                 // is gone, this is the next one, and it starts from its top.
                 $offset = (!$wrapped && $groupId === $startId) ? $cursor['offset'] : 0;
 
-                if (!$this->sweepGroup($groupId, $config, $offset, $batchCap, $processed, $stats)) {
-                    return $stats; // Out of budget; sweepGroup saved the cursor.
+                if (!$this->sweepGroup($groupId, $config, $offset, $batchCap, $stopAt, $processed, $stats)) {
+                    $stats['stopped_early'] = true;
+                    return $stats; // Out of budget or time; sweepGroup saved the cursor.
                 }
             }
         }
@@ -200,8 +228,8 @@ final class ValidatorGroupRevokeService
     }
 
     /**
-     * Page through one group's active members. False when the member budget ran
-     * out inside it, having saved where to resume.
+     * Page through one group's active members. False when the member budget or
+     * the time ran out inside it, having saved where to resume.
      *
      * ⚠ THE OFFSET ADVANCES PAST MEMBERS STILL PRESENT, NOT PAST THE PAGE.
      * listGroupMembers() is OFFSET-paged, and a removal moves every later row up
@@ -211,9 +239,15 @@ final class ValidatorGroupRevokeService
      * spin: a removal spends budget and shortens the list, and anything else
      * moves the offset.
      *
-     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, skipped_overlap: bool} $stats
+     * ⚠ THE PLACE IS SAVED BEFORE A MEMBER'S CHECK, as if they stay, and put
+     * back by one if they are removed. A check can outlast the process (many
+     * wallets, a slow chain). Saved afterwards, the next tick would start with
+     * the same member, end the same way, and never reach anyone behind them.
+     * So a member whose check was cut off waits for the next rotation.
+     *
+     * @param array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} $stats
      */
-    private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, int &$processed, array &$stats): bool
+    private function sweepGroup(int $groupId, ValidatorGatedGroupConfig $config, int $offset, int $batchCap, float $stopAt, int &$processed, array &$stats): bool
     {
         $touchedThisGroup = false;
 
@@ -234,11 +268,10 @@ final class ValidatorGroupRevokeService
                 break; // End of this group's member list.
             }
 
-            $removedThisPage = 0;
-
             foreach ($members as $member) {
                 $userId = (int) $member->user_id;
                 if ($userId <= 0) {
+                    $offset++;
                     continue;
                 }
 
@@ -246,8 +279,21 @@ final class ValidatorGroupRevokeService
                 // PeepSoGroupWriter::leave also refuses them; the
                 // short-circuit avoids a pointless LCD call.
                 if ((string) $member->role === 'member_owner') {
+                    $offset++;
                     continue;
                 }
+
+                if ($processed > 0 && $this->now() >= $stopAt) {
+                    // Out of time: resume at this member next tick.
+                    $this->writeCursor(['group_id' => $groupId, 'offset' => $offset]);
+                    if ($touchedThisGroup) {
+                        $stats['groups_touched']++;
+                    }
+                    return false;
+                }
+
+                $offset++;
+                $this->writeCursor(['group_id' => $groupId, 'offset' => $offset]);
 
                 $touchedThisGroup = true;
                 $stats['checked']++;
@@ -265,14 +311,15 @@ final class ValidatorGroupRevokeService
                 if ($verdict->isIneligible()) {
                     if ($this->revokeMember($userId, $groupId, $config, $verdict)) {
                         $stats['revoked']++;
-                        $removedThisPage++;
+                        // Everyone behind them moved up by one.
+                        $offset--;
+                        $this->writeCursor(['group_id' => $groupId, 'offset' => $offset]);
                     }
                     continue;
                 }
                 // ELIGIBLE → keep.
             }
 
-            $offset += count($members) - $removedThisPage;
             if (count($members) < $pageSize) {
                 break; // Short page = end of group.
             }
@@ -377,6 +424,11 @@ final class ValidatorGroupRevokeService
                 'error'    => $e->getMessage(),
             ]);
         }
+    }
+
+    private function now(): float
+    {
+        return $this->clock !== null ? ($this->clock)() : microtime(true);
     }
 
     /**

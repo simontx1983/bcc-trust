@@ -1310,9 +1310,9 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, functio
         $validatorStats = \BCC\Trust\Onchain\OnchainPlugin::instance()
             ->validatorGroupRevokeService()
             ->sweep();
-        if ($validatorStats['revoked'] > 0 || $validatorStats['skipped_unknown'] > 0) {
-            \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
-        }
+        // Always, also with nothing to report: without a line per run nobody
+        // can tell a quiet run from one that never happened. Counts only.
+        \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
     } catch (\Throwable $e) {
         \BCC\Core\Log\Logger::warning('[bcc-trust] Delegator-community revoke sweep failed', [
             'error' => $e->getMessage(),

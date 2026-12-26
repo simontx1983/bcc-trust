@@ -1,0 +1,231 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Onchain\Tests\Unit;
+
+use BCC\Trust\Onchain\Services\DelegationEligibilityService;
+use BCC\Trust\Onchain\Services\ValidatorGroupRevokeService;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The delegator check keeps its place, and ends by itself.
+ *
+ * It saved its place only at the end of a round. A round that was stopped
+ * from outside started again at the same members, so the later ones were
+ * never checked. Now the place is saved with every member, and no new member
+ * is started after RUN_SECONDS.
+ *
+ * ⚠ The place is an OFFSET into a list that gets shorter with every removal.
+ * It may only move past members who are still there, or it skips one for
+ * each member removed. "Stopped" is shown here by taking the saved place and
+ * the member list as they were during one member's check.
+ */
+#[CoversClass(ValidatorGroupRevokeService::class)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class ValidatorRevokeSweepPlaceTest extends TestCase
+{
+    private const GROUP  = 3300;
+    private const OTHER  = 3301;
+    private const OPTION = 'bcc_validator_group_revoke_cursor';
+
+    private float $now = 1000.0;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        require_once __DIR__ . '/../Stubs/validator-revoke-sweep-stubs.php';
+        $GLOBALS['__bcc_vsweep'] = [
+            'groups'   => [],
+            'leaves'   => [],
+            'unknown'  => [],
+            'refused'  => [],
+            'checked'  => [],
+            'on_check' => null,
+            'guard'    => [],
+            'options'  => [],
+            'filters'  => [],
+        ];
+    }
+
+    /** @param list<int> $members */
+    private static function group(int $groupId, array $members): void
+    {
+        $GLOBALS['__bcc_vsweep']['groups'][$groupId] = array_merge(
+            [[1, 'member_owner']],
+            array_map(static fn (int $user): array => [$user, 'member'], $members)
+        );
+    }
+
+    /** @return list<int> who is in the community now, the owner first */
+    private static function members(int $groupId): array
+    {
+        return array_column($GLOBALS['__bcc_vsweep']['groups'][$groupId], 0);
+    }
+
+    /** @return array{checked: int, revoked: int, skipped_unknown: int, groups_touched: int, stopped_early: bool, skipped_overlap: bool} */
+    private function sweep(): array
+    {
+        $GLOBALS['__bcc_vsweep']['checked'] = [];
+
+        return (new ValidatorGroupRevokeService(
+            new DelegationEligibilityService(),
+            static function (): void {},
+            fn (): float => $this->now
+        ))->sweep();
+    }
+
+    /** One round that is stopped from outside while $member is being checked. */
+    private function stopWhileChecking(int $member): void
+    {
+        $seen = null;
+        $GLOBALS['__bcc_vsweep']['on_check'] = static function (int $user) use ($member, &$seen): void {
+            if ($user === $member && $seen === null) {
+                $seen = [$GLOBALS['__bcc_vsweep']['groups'], $GLOBALS['__bcc_vsweep']['options']];
+            }
+        };
+        $this->sweep();
+        self::assertNotNull($seen, 'precondition: the member was reached');
+
+        $GLOBALS['__bcc_vsweep']['on_check'] = null;
+        [$GLOBALS['__bcc_vsweep']['groups'], $GLOBALS['__bcc_vsweep']['options']] = $seen;
+    }
+
+    public function testARoundThatWasStoppedGoesOnAfterTheLastMemberItStarted(): void
+    {
+        self::group(self::GROUP, [11, 12, 13, 14, 15]);
+
+        $this->stopWhileChecking(13);
+        $this->sweep();
+
+        // 13 itself waits for the next pass. Starting with it again would let
+        // one member who always ends the round keep everyone behind them out.
+        self::assertSame([14, 15], array_slice($GLOBALS['__bcc_vsweep']['checked'], 0, 2));
+
+        $this->sweep();
+        self::assertContains(13, $GLOBALS['__bcc_vsweep']['checked'], 'and the next pass has them');
+    }
+
+    /**
+     * @param list<int> $leaves
+     * @param list<int> $next who is left to check, in order
+     */
+    #[DataProvider('removals')]
+    public function testRemovalsBeforeTheSavedPlaceSkipNobody(array $leaves, int $stoppedAt, array $next): void
+    {
+        self::group(self::GROUP, [11, 12, 13, 14, 15, 16]);
+        $GLOBALS['__bcc_vsweep']['leaves'] = $leaves;
+
+        $this->stopWhileChecking($stoppedAt);
+        $this->sweep();
+
+        self::assertSame($next, array_slice($GLOBALS['__bcc_vsweep']['checked'], 0, count($next)));
+        self::assertSame([], array_intersect(array_diff($leaves, [$stoppedAt]), self::members(self::GROUP)));
+    }
+
+    /** @return array<string, array{list<int>, int, list<int>}> */
+    public static function removals(): array
+    {
+        return [
+            'one before'            => [[11], 14, [15, 16]],
+            'several before'        => [[11, 12, 13], 14, [15, 16]],
+            'before and after'      => [[12, 15], 14, [15, 16]],
+            'only after'            => [[15, 16], 13, [14, 15, 16]],
+            'the one just before'   => [[13], 14, [15, 16]],
+        ];
+    }
+
+    public function testTheSavedPlaceCountsOnlyMembersWhoAreStillThere(): void
+    {
+        self::group(self::GROUP, [11, 12, 13, 14]);
+        self::group(self::OTHER, [21]);
+        $GLOBALS['__bcc_vsweep']['leaves']  = [11, 13];
+        $GLOBALS['__bcc_vsweep']['unknown'] = [12];
+        $GLOBALS['__bcc_vsweep']['refused'] = [13];
+
+        $places = [];
+        $GLOBALS['__bcc_vsweep']['on_check'] = static function (int $user) use (&$places): void {
+            $places[$user] = $GLOBALS['__bcc_vsweep']['options'][self::OPTION];
+        };
+        $this->sweep();
+
+        self::assertSame([
+            11 => ['group_id' => self::GROUP, 'offset' => 2],
+            // 11 is gone, so 12 took their place in the list.
+            12 => ['group_id' => self::GROUP, 'offset' => 2],
+            13 => ['group_id' => self::GROUP, 'offset' => 3],
+            // 13 was refused and is still there.
+            14 => ['group_id' => self::GROUP, 'offset' => 4],
+            21 => ['group_id' => self::OTHER, 'offset' => 2],
+        ], $places);
+        self::assertSame([1, 12, 13, 14], self::members(self::GROUP));
+    }
+
+    public function testNoNewMemberIsStartedOnceTheTimeIsUpAndTheNextRoundGoesOn(): void
+    {
+        self::group(self::GROUP, [11, 12, 13, 14, 15]);
+        self::group(self::OTHER, [21]);
+        $GLOBALS['__bcc_vsweep']['leaves']   = [11, 14];
+        $GLOBALS['__bcc_vsweep']['on_check'] = function (): void {
+            $this->now += 8.0; // a slow provider
+        };
+
+        $first = $this->sweep();
+        self::assertSame([11, 12, 13], $GLOBALS['__bcc_vsweep']['checked'], '0, 8 and 16 seconds in');
+        self::assertSame(3, $first['checked']);
+        self::assertSame(1, $first['groups_touched']);
+        self::assertTrue($first['stopped_early']);
+
+        self::assertFalse($this->sweep()['stopped_early'], '14 and 15, then 21 after 16 seconds: all done');
+        self::assertSame([14, 15, 21], $GLOBALS['__bcc_vsweep']['checked']);
+        self::assertSame([1, 12, 13, 15], self::members(self::GROUP));
+    }
+
+    public function testOneMemberSlowerThanTheWholeRoundIsStillCheckedToTheEnd(): void
+    {
+        self::group(self::GROUP, [11, 12]);
+        $GLOBALS['__bcc_vsweep']['leaves']   = [11];
+        $GLOBALS['__bcc_vsweep']['on_check'] = function (): void {
+            $this->now += 300.0;
+        };
+
+        $stats = $this->sweep();
+
+        self::assertSame([11], $GLOBALS['__bcc_vsweep']['checked']);
+        self::assertSame(1, $stats['revoked'], 'the limit is about starting, not about stopping');
+
+        $this->sweep();
+        self::assertSame([12], $GLOBALS['__bcc_vsweep']['checked']);
+    }
+
+    /** The time also ends a walk over communities that have nobody to check. */
+    public function testATimeThatIsUpBetweenCommunitiesKeepsThePlaceToo(): void
+    {
+        self::group(self::GROUP, [11]);
+        self::group(self::OTHER, [21]);
+        $GLOBALS['__bcc_vsweep']['on_check'] = function (): void {
+            $this->now += 20.0;
+        };
+
+        self::assertTrue($this->sweep()['stopped_early']);
+        self::assertSame(['group_id' => self::OTHER, 'offset' => 0], $GLOBALS['__bcc_vsweep']['options'][self::OPTION]);
+
+        $this->sweep();
+        self::assertSame([21], $GLOBALS['__bcc_vsweep']['checked']);
+    }
+
+    public function testEveryRemovalCarriesTheMarkThatItIsOurs(): void
+    {
+        self::group(self::GROUP, [11, 12]);
+        $GLOBALS['__bcc_vsweep']['leaves'] = [11, 12];
+
+        self::assertSame(2, $this->sweep()['revoked']);
+        self::assertSame([true, true], $GLOBALS['__bcc_vsweep']['guard'], 'without it they could never come back');
+        self::assertSame([1], self::members(self::GROUP), 'the owner stays');
+    }
+}
