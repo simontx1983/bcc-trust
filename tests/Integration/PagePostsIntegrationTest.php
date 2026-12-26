@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Application\ScoreReadService;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\FeedEndpoint;
@@ -110,6 +111,10 @@ final class PagePostsIntegrationTest extends TestCase
 
         foreach (['bcc_onchain_claims', 'bcc_onchain_validators', 'bcc_onchain_collections', 'bcc_wallet_links', 'bcc_hidden_activities', 'bcc_trust_page_scores'] as $table) {
             $wpdb->query("DELETE FROM {$wpdb->prefix}{$table}");
+        }
+        $stored = TableRegistry::pageReadModel();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $stored)) === $stored) {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$stored}` WHERE page_id IN (%d, %d, %d)", self::PAGE_A, self::PAGE_B, self::PAGE_NOT_VAL));
         }
         // Shared with other suites (created IF NOT EXISTS), so only this
         // suite's rows go.
@@ -1581,6 +1586,7 @@ final class PagePostsIntegrationTest extends TestCase
     {
         update_option('bcc_validator_messaging_enabled', 1);
         $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $this->storePageA();
         $others = [0, self::STRANGER, self::OPERATOR_B];
         $before = [];
         try {
@@ -1592,6 +1598,7 @@ final class PagePostsIntegrationTest extends TestCase
                 self::assertSame($viewerId > 0, $before[$viewerId]['messaging']['operator'] !== null, "control, viewer {$viewerId}");
                 self::assertTrue($before[$viewerId]['is_claimed']);
                 self::assertSame('wallet', $before[$viewerId]['owner_verification']['kind'] ?? null, "control, viewer {$viewerId}");
+                self::assertTrue($before[$viewerId]['is_claim_verified'], "control, viewer {$viewerId}");
             }
             $own = $this->operatorAnswers(self::OPERATOR);
             self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'control: the send path is open');
@@ -1603,6 +1610,7 @@ final class PagePostsIntegrationTest extends TestCase
                     'can_message'        => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
                     'is_claimed'         => true,
                     'owner_verification' => null,
+                    'is_claim_verified'  => false,
                 ], $this->operatorAnswers($viewerId), "viewer {$viewerId}");
             }
             self::assertSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER));
@@ -1642,6 +1650,7 @@ final class PagePostsIntegrationTest extends TestCase
         update_option('bcc_validator_messaging_enabled', $messaging);
         update_option('bcc_announcements_enabled', 1);
         $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $this->storePageA();
         $profiles = TableRegistry::operatorProfiles();
         try {
             self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => self::OPERATOR, 'user_login' => 'user140', 'display_name' => 'User 140']));
@@ -1651,6 +1660,7 @@ final class PagePostsIntegrationTest extends TestCase
             foreach ($before as $which => $card) {
                 self::assertSame('wallet', $card['owner_verification']['kind'] ?? null, "control, {$which}");
                 self::assertSame('Brand of the operator', $card['operator_profile']['brand_name'] ?? null, "control, {$which}");
+                self::assertTrue($card['is_claim_verified'], "control, {$which}");
             }
 
             $this->setSuspended(self::OPERATOR, 1);
@@ -1659,6 +1669,7 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame($before, $this->cardsOfPageA(), 'back when the suspension ends');
 
             $this->insertOperatorClaim(143, $this->validatorA);
+            $this->storePageA();
             self::assertSame($this->cardsOfPageA(), $suspended);
             foreach ($suspended as $which => $card) {
                 self::assertTrue($card['is_claimed'], $which);
@@ -1722,10 +1733,111 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
+     * What search is told about a marked page: the claim, which orders the
+     * results, and whether the mark may be shown, which follows the card. The
+     * first does not move with a suspension.
+     */
+    public function testSearchIsToldWhetherTheMarkMayBeShown(): void
+    {
+        $this->storePageA();
+        $this->storePage(self::PAGE_NOT_VAL);
+        $before = $this->searchRows();
+        self::assertSame([true, true], [$before[self::PAGE_A]['is_claim_verified'], $before[self::PAGE_A]['claim_mark_shown']], 'control');
+        self::assertSame([false, false], [$before[self::PAGE_NOT_VAL]['is_claim_verified'], $before[self::PAGE_NOT_VAL]['claim_mark_shown']], 'a page nobody claimed');
+        try {
+            $this->setSuspended(self::OPERATOR, 1);
+            $suspended = $this->searchRows();
+            self::assertFalse($suspended[self::PAGE_A]['claim_mark_shown']);
+            $suspended[self::PAGE_A]['claim_mark_shown'] = true;
+            self::assertSame($before, $suspended, 'nothing else moves: place, claim, figures');
+
+            // Everybody reads the same stored results, so the operator and
+            // site admins read this too.
+            $GLOBALS['__bcc_admins'] = [self::STRANGER];
+            foreach ([self::OPERATOR, self::STRANGER] as $viewerId) {
+                $GLOBALS['__bcc_current_user'] = $viewerId;
+                self::assertFalse($this->searchRows()[self::PAGE_A]['claim_mark_shown'], "viewer {$viewerId}");
+            }
+
+            $GLOBALS['wpdb']->failQueriesMatching = '/is_suspended = 1/';
+            self::assertSame($before, $this->searchRows(), 'unreadable: as on the profile');
+            $GLOBALS['wpdb']->failQueriesMatching = null;
+
+            $this->setSuspended(self::OPERATOR, 0);
+            self::assertSame($before, $this->searchRows(), 'back when the suspension ends');
+        } finally {
+            $GLOBALS['wpdb']->failQueriesMatching = null;
+            $GLOBALS['__bcc_admins'] = [];
+            $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    /** One suspension read for all results, none on a stored answer, and no read at all when no result carries the mark. */
+    public function testSearchAsksOnceAboutAllMarkedPages(): void
+    {
+        global $wpdb;
+        $this->storePageA();
+        $this->storePage(self::PAGE_B);
+        $this->storePage(self::PAGE_NOT_VAL);
+        $read = function (array $pageIds) use ($wpdb): array {
+            $counts = [];
+            // Both pages are tied to their validator by the page field, so
+            // finding the operators takes both of its reads.
+            foreach (['/is_suspended = 1/', "/cl.claim_role = 'operator'/"] as $pattern) {
+                ScoreReadService::bustBatchCache();
+                $wpdb->failQueriesMatching = $pattern;
+                $before = $wpdb->injectedFailures;
+                (new ScoreReadService())->getEnrichedScoresForPageIds($pageIds);
+                $counts[] = $wpdb->injectedFailures - $before;
+                (new ScoreReadService())->getEnrichedScoresForPageIds($pageIds);
+                $counts[] = $wpdb->injectedFailures - $before;
+            }
+            $wpdb->failQueriesMatching = null;
+
+            return $counts;
+        };
+        self::assertSame([1, 1, 2, 2], $read([self::PAGE_A, self::PAGE_B, self::PAGE_NOT_VAL]));
+        self::assertSame([0, 0, 0, 0], $read([self::PAGE_NOT_VAL]));
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function searchRows(): array
+    {
+        ScoreReadService::bustBatchCache();
+
+        return (new ScoreReadService())->getEnrichedScoresForPageIds([self::PAGE_A, self::PAGE_NOT_VAL]);
+    }
+
+    /** PAGE_A's stored row, built from the claims as they are now. */
+    private function storePageA(): void
+    {
+        $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, ['post_author' => self::OPERATOR], ['ID' => self::PAGE_A]);
+        $this->storePage(self::PAGE_A);
+    }
+
+    private function storePage(int $pageId): void
+    {
+        global $wpdb;
+        $table = TableRegistry::pageReadModel();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
+            bcc_trust_create_page_tables();
+        }
+        // WordPress connects without the strict modes.
+        $mode = (string) $wpdb->get_var('SELECT @@SESSION.sql_mode');
+        $wpdb->query("SET SESSION sql_mode = ''");
+        try {
+            Plugin::instance()->pageReadModelRepository()->syncPage($pageId);
+        } finally {
+            $wpdb->query("SET SESSION sql_mode = '{$mode}'");
+        }
+    }
+
+    /**
      * What PAGE_A's card says about its operator, checked to be the same on
      * the single card and on a list.
      *
-     * @return array{messaging: mixed, can_message?: mixed, is_claimed: mixed, owner_verification: mixed}
+     * @return array{messaging: mixed, can_message?: mixed, is_claimed: mixed, owner_verification: mixed, is_claim_verified: mixed}
      */
     private function operatorAnswers(int $viewerId): array
     {
@@ -1740,6 +1852,7 @@ final class PagePostsIntegrationTest extends TestCase
             'can_message'        => $card['permissions']['can_message'],
             'is_claimed'         => $card['is_claimed'],
             'owner_verification' => $card['owner_verification'],
+            'is_claim_verified'  => $card['is_claim_verified'],
         ];
         [$one, $listed] = [$answers($single), $answers($list)];
         if ($viewerId === self::OPERATOR) {

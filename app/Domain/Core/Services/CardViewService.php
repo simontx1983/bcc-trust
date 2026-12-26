@@ -512,7 +512,9 @@ final class CardViewService
             // ($rm->has_verified_claim, projected in syncPage) — no per-card
             // ClaimRepository query, so the prefetched-list path stays
             // N+1-free. Distinct from the owner-EMAIL verification signal.
-            'is_claim_verified'   => $rm !== null && (bool) ($rm->has_verified_claim ?? 0),
+            // It shows only while the operator can be shown, as in search
+            // (ScoreReadService::withholdMarks()).
+            'is_claim_verified'   => !$operatorWithheld && $rm !== null && (bool) ($rm->has_verified_claim ?? 0),
             // Contract v1.NEXT: how the page's owner proved it, as public
             // badge copy rendered verbatim: {kind: wallet|node_key|staff,
             // label, description}. Never a method or a date. null = no badge
