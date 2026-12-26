@@ -9,6 +9,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository as StepUps;
+use BCC\Trust\Onchain\Services\ClaimReverifySweepService;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
@@ -959,6 +960,46 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['ok' => true], ValidatorRelationshipService::cancelLinkByStaff(self::STAFF, self::PAGE, $this->ownerClaimId(self::OWNER), '', self::ownerStepUp('cancel_link', self::OWNER), '424242'));
 
         $this->assertTeamEnded('owner_link_cancelled');
+    }
+
+    /**
+     * The weekly check ends a claim, and with it the team, only on a definite
+     * answer. A read that failed answers nothing: claim and team stay.
+     */
+    public function testTheWeeklyCheckEndsATeamOnlyOnADefiniteAnswer(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->update(ClaimRepository::table(), ['chain_id' => $chainId], ['user_id' => self::OWNER]);
+        $sweep = new class ($this->ownerClaimId(self::OWNER)) extends ClaimReverifySweepService {
+            public function __construct(private int $claimId) {}
+            public function enforcing(): bool { return true; }
+            protected function acquireLock(): bool { return true; }
+            protected function releaseLock(): void {}
+            protected function readCursor(): int { return $this->claimId - 1; }
+            protected function clearCursor(): void {}
+            protected function listClaims(int $afterId, int $limit): array { return parent::listClaims($afterId, 1); }
+            protected function writeCursor(int $claimId): void {}
+            protected function scheduleContinuation(): void {}
+            protected function now(): int { static $n = 0; return $n++ * 3600; } // one claim per tick
+            protected function notify(int $userId, int $claimId, string $entityName, string $reason): void {}
+            protected function logStats(array $stats): void {}
+        };
+
+        $wpdb->failQueriesMatching = '/^\s*SELECT .*bcc_wallet_links/s';
+        $failed = $sweep->sweep();
+        self::assertGreaterThan(0, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame([1, 0, ['error' => 1]], [$failed['checked'], $failed['revoked'], $failed['skipped_reasons']]);
+        self::assertSame(self::OWNER, ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['user_id']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertSame([], self::log());
+
+        // Read well: the claim's wallet is no longer linked to its member.
+        self::assertSame([1, 1], [($done = $sweep->sweep())['checked'], $done['revoked']]);
+        $this->assertTeamEnded('owner_revoked');
     }
 
     /** The claim and the team end together or not at all. */

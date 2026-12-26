@@ -755,7 +755,7 @@ final class ValidatorRelationshipService
         return $last;
     }
 
-    /** Batches of the page's team one owner change or end may clear before it gives up (and rolls back). */
+    /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
     private const MAX_TEAM_CLEAR_ROUNDS = 10;
 
     /**
