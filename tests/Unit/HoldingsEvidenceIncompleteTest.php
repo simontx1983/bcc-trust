@@ -7,6 +7,7 @@ namespace BCC\Trust\Onchain\Tests\Unit;
 use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use BCC\Trust\Onchain\Fetchers\EvmFetcher;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -321,6 +322,128 @@ final class HoldingsEvidenceIncompleteTest extends TestCase
         $this->queueJson(['data' => ['tokens' => ['1', '2', '3']]]);
 
         self::assertSame(3, $this->cosmos()->count_holdings(self::COSMOS_WALLET, self::COSMOS_CONTRACT));
+    }
+
+    // ── Cosmos: contracts that name the list `ids` ──────────────────────
+
+    /** Injective contract the two recorded answers below come from. */
+    private const IDS_CONTRACT = 'inj10hx08amyhmekx4f7477pzdmknxs305gmtzmuck';
+
+    /** Recorded 2026-12-25 from a public Injective node: an owner of three. */
+    private const IDS_ANSWER_THREE = '{"data":{"ids":["9","25","98"]}}';
+
+    /** Recorded 2026-12-25 from the same contract: an owner of none. */
+    private const IDS_ANSWER_NONE = '{"data":{"ids":[]}}';
+
+    private function queueBody(string $body): void
+    {
+        \BCC\Trust\Onchain\Support\ApiRetry::$queue[] = ['body' => $body];
+    }
+
+    public function testARecordedIdsAnswerIsCounted(): void
+    {
+        $this->queueBody(self::IDS_ANSWER_THREE);
+        $evidence = $this->cosmos()->count_holdings_evidence(self::COSMOS_WALLET, self::IDS_CONTRACT);
+
+        self::assertNotNull($evidence, 'the contract answered; the list is only named differently');
+        self::assertSame(3, $evidence->count);
+        self::assertTrue($evidence->complete);
+        self::assertTrue($evidence->decide(1));
+
+        // The evidence read stored the page: the plain count agrees without
+        // a second request.
+        self::assertSame(3, $this->cosmos()->count_holdings(self::COSMOS_WALLET, self::IDS_CONTRACT));
+        self::assertCount(1, \BCC\Trust\Onchain\Support\ApiRetry::$calls);
+    }
+
+    public function testARecordedEmptyIdsAnswerIsACompleteZero(): void
+    {
+        $this->queueBody(self::IDS_ANSWER_NONE);
+        $evidence = $this->cosmos()->count_holdings_evidence(self::COSMOS_WALLET, self::IDS_CONTRACT);
+
+        self::assertNotNull($evidence);
+        self::assertSame(0, $evidence->count);
+        self::assertTrue($evidence->complete);
+        self::assertFalse($evidence->decide(1));
+    }
+
+    public function testAnIdsWalkAsksForTheNextPageAfterTheLastId(): void
+    {
+        $first = array_map('strval', range(101, 130));
+        $this->queueJson(['data' => ['ids' => $first]]);
+        $this->queueJson(['data' => ['ids' => ['131', '140']]]);
+
+        $evidence = $this->cosmos()->count_holdings_evidence(self::COSMOS_WALLET, self::IDS_CONTRACT);
+
+        self::assertNotNull($evidence);
+        self::assertSame(32, $evidence->count);
+        self::assertTrue($evidence->complete);
+
+        $calls = \BCC\Trust\Onchain\Support\ApiRetry::$calls;
+        self::assertCount(2, $calls);
+        self::assertSame(
+            ['tokens' => ['owner' => self::COSMOS_WALLET, 'limit' => 30, 'start_after' => '130']],
+            self::smartQueryIn($calls[1]['url'])
+        );
+    }
+
+    public function testAnIdsWalkWhoseSecondPageIsUnreadableIsUnknown(): void
+    {
+        $this->queueJson(['data' => ['ids' => array_map('strval', range(101, 130))]]);
+        $this->queueJson(['data' => ['ids' => 'nope']]);
+
+        self::assertNull(
+            $this->cosmos()->count_holdings_evidence(self::COSMOS_WALLET, self::IDS_CONTRACT),
+            'half a walk is not a count'
+        );
+    }
+
+    public function testBothNamesWithTheSameListAreRead(): void
+    {
+        $this->queueBody('{"data":{"tokens":["1","2"],"ids":["1","2"]}}');
+
+        self::assertSame(2, $this->cosmos()->count_holdings(self::COSMOS_WALLET, self::IDS_CONTRACT));
+    }
+
+    #[DataProvider('unreadableIdsAnswers')]
+    public function testAnUnreadableIdsAnswerIsNeverOwnsNone(string $data): void
+    {
+        $this->queueBody('{"data":' . $data . '}');
+        self::assertNull($this->cosmos()->count_holdings_evidence(self::COSMOS_WALLET, self::IDS_CONTRACT));
+
+        $key = sprintf('cw721_tokens_%d_%s_%s_', self::COSMOS_CHAIN_ID, self::IDS_CONTRACT, self::COSMOS_WALLET);
+        self::assertFalse(wp_cache_get($key, 'bcc_onchain'), 'an unreadable page must never be cached');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function unreadableIdsAnswers(): array
+    {
+        return [
+            'not a list'                        => ['{"ids":"9"}'],
+            'null'                              => ['{"ids":null}'],
+            'an object with numbered keys'      => ['{"ids":{"1":"9","2":"25"}}'],
+            'a number among the ids'            => ['{"ids":["9",25]}'],
+            'an empty id'                       => ['{"ids":["9",""]}'],
+            'objects instead of ids'            => ['{"ids":[{"token_id":"9"}]}'],
+            'both names, different ids'         => ['{"tokens":["1"],"ids":["2"]}'],
+            'both names, tokens empty'          => ['{"tokens":[],"ids":["2"]}'],
+            'both names, ids empty'             => ['{"tokens":["1"],"ids":[]}'],
+            'good tokens beside an unreadable ids' => ['{"tokens":["1"],"ids":null}'],
+            'good ids beside an unreadable tokens' => ['{"tokens":"1","ids":["1"]}'],
+            'another name'                      => ['{"token_ids":["9"]}'],
+        ];
+    }
+
+    /**
+     * The smart query inside an LCD URL.
+     *
+     * @return array<string, mixed>
+     */
+    private static function smartQueryIn(string $url): array
+    {
+        $encoded = substr($url, (int) strrpos($url, '/') + 1);
+
+        return (array) json_decode((string) base64_decode(strtr($encoded, '-_', '+/'), true), true);
     }
 
     public function testCosmosOwnershipEvidenceNeverReadsADayOldCachedEmptyPage(): void
