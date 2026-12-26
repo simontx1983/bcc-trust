@@ -34,7 +34,7 @@ final class ValidatorTeamBootRegistrationTest extends TestCase
             [
                 'hook' => 'bcc_validator_team_changed',
                 'callback' => [ValidatorTeamInviteNotifier::class, 'onTeamChanged'],
-                'priority' => 10, 'accepted_args' => 8,
+                'priority' => 10, 'accepted_args' => 9,
             ],
         ], $GLOBALS['team_boot']['actions']);
     }
@@ -42,12 +42,12 @@ final class ValidatorTeamBootRegistrationTest extends TestCase
     public function testWordPressArgumentSlicingPreservesTheCommittedChangeIdentity(): void
     {
         Plugin::instance()->registerValidatorTeamListeners();
-        $event = ['invited', 10, 22, 7, 'member', 40, 'representative', 80];
+        $event = ['removed', 10, 22, 7, 'member', 40, 'representative', 80, true];
         foreach ($GLOBALS['team_boot']['actions'] as $registration) {
             call_user_func_array($registration['callback'], array_slice($event, 0, $registration['accepted_args']));
         }
-        // Both listeners (the owner's mail and the invitee's bell + mail) get the whole committed event.
-        self::assertSame([$event, $event], $GLOBALS['team_boot']['delivered']);
+        // The owner's mail takes the event as it was; the member's bells also need to know whether a place was lost.
+        self::assertSame([array_slice($event, 0, 8), $event], $GLOBALS['team_boot']['delivered']);
     }
 
     /** Static placement only; the endpoint suite exercises its actual route registrations. */

@@ -1976,7 +1976,7 @@ final class Plugin
     public function registerValidatorTeamListeners(): void
     {
         add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\AccountSecurityMailer::class, 'validatorTeamChanged'], 10, 8);
-        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 8);
+        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 9);
     }
 
     /**

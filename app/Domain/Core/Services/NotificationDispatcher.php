@@ -1908,6 +1908,56 @@ final class NotificationDispatcher
         }
     }
 
+    /** How long one end's bell stays claimed (a double-fired hook, a retry). */
+    private const TEAM_END_BELL_WINDOW_SECS = 86400;
+
+    /**
+     * $memberId had accepted a role on a validator page's team and lost it:
+     * somebody removed them, or ($teamEnded) the whole team ended. Bell only.
+     *
+     * The text names the page and says neither who did it nor why. The row
+     * is the member's own (sender = recipient, as "You are no longer the
+     * verified owner"): a bell shows its sender, and any other sender would
+     * read as the person who did it.
+     *
+     * One bell per end, keyed on the end's own log event; without one, on
+     * page, member and minute. The window is released if the write fails, so
+     * a retry can still ring. A bell the member turned off is a quiet no-op
+     * in writeBell(). Never throws.
+     */
+    public function onValidatorTeamPlaceEnded(int $pageId, int $memberId, bool $teamEnded, int $eventId): void
+    {
+        if ($pageId <= 0 || $memberId <= 0) {
+            return;
+        }
+        try {
+            $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+
+            $key = $eventId > 0
+                ? 'bcc_vte_bell_e' . $eventId
+                : 'bcc_vte_bell_p' . $pageId . '_u' . $memberId . '_' . (int) floor(time() / 60);
+            if (!self::claimBellWindow($key, $eventId > 0 ? self::TEAM_END_BELL_WINDOW_SECS : 60)) {
+                return;
+            }
+            $written = $this->dispatch(
+                $memberId,
+                $memberId,
+                $teamEnded
+                    ? "The team of {$title} has ended. You no longer have a role on that page."
+                    : "You were removed from the team of {$title}.",
+                NotificationType::VALIDATOR_TEAM_ENDED,
+                $pageId,
+                0
+            );
+            if (!$written) {
+                delete_transient($key);
+            }
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] validator team end bell failed', ['page_id' => $pageId, 'error' => $e->getMessage()]);
+        }
+    }
+
     /** The community's name as it was typed: a bell is plain text, and WordPress stores "&" as "&amp;". */
     private static function groupTitle(int $groupId): string
     {

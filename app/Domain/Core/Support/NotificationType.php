@@ -217,6 +217,15 @@ final class NotificationType
     public const VALIDATOR_TEAM_INVITED             = 'bcc_validator_team_invited';
 
     /**
+     * Validator team: the recipient had accepted a role on a page's team and
+     * that role ended: somebody removed them, or the whole team ended. Never
+     * for a member who left by themselves, nor for an invitation nobody
+     * accepted. The recipient is also the actor, so the row shows nobody
+     * else. Bell only, no email. external_id = the page, which the link opens.
+     */
+    public const VALIDATOR_TEAM_ENDED               = 'bcc_validator_team_ended';
+
+    /**
      * F-345 — the reviewed party replied to the member's review. Recipient =
      * the reviewer, actor = the replier. Bell only (no push, kept out of the
      * digest). external_id is the reviewed page, so the row links to its
@@ -247,6 +256,7 @@ final class NotificationType
         self::VALIDATOR_OWNERSHIP_REMOVED,
         self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
+        self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
     ];
 
@@ -299,6 +309,7 @@ final class NotificationType
         self::VALIDATOR_OWNERSHIP_REMOVED,
         self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
+        self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
     ];
 

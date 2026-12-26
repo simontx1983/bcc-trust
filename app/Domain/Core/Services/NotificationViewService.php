@@ -521,7 +521,8 @@ final class NotificationViewService
             NotificationType::VALIDATOR_OWNER_REVOKED,
             NotificationType::VALIDATOR_OWNER_LINK_CANCELLED => '/admin/validators/' . $externalId,
             NotificationType::VALIDATOR_OWNERSHIP_GRANTED,
-            NotificationType::VALIDATOR_OWNERSHIP_REMOVED => self::resolvePageLink($externalId),
+            NotificationType::VALIDATOR_OWNERSHIP_REMOVED,
+            NotificationType::VALIDATOR_TEAM_ENDED => self::resolvePageLink($externalId),
             // An invitation to a validator team is answered from the member's
             // own validator pages; external_id is the page but the list, not
             // the page, is where the invitation shows.
