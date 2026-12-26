@@ -25,6 +25,9 @@ if (!defined('ABSPATH')) {
  */
 final class RepairService
 {
+    /** Pages createMissingScoreRows() looks at in one step. */
+    private const MISSING_PAGES_STEP = 200;
+
     /**
      * Register all admin_post_* and admin_init hooks.
      *
@@ -546,31 +549,9 @@ final class RepairService
         $maxConfidenceVotes = BCC_TRUST_MAX_CONFIDENCE_VOTES;
 
         // STEP 1: Create missing page scores
-        $missing_pages = $scoreRepo->getMissingPages();
-        $results['details'][] = 'Found ' . count($missing_pages) . ' pages missing score entries';
-
-        foreach ($missing_pages as $page) {
-            // getMissingPages returns rows whose numeric columns are the
-            // int|numeric-string union that $wpdb always emits; cast at the
-            // boundary so all downstream calls receive int, not the union.
-            $page_id  = (int) $page->ID;
-            $owner_id = (int) $page->post_author;
-
-            // Try to get correct owner from PeepSo
-            $correct_owner = PeepSoPageResolver::getOwnerId($page_id);
-            if ($correct_owner && $correct_owner > 0) {
-                $owner_id = $correct_owner;
-            }
-
-            if ($scoreRepo->existsForPage($page_id)) {
-                continue;
-            }
-
-            if ($scoreRepo->insertDefaultScore($page_id, $owner_id)) {
-                $results['score_rows_backfilled']++;
-                $results['details'][] = "Inserted score row for existing page #{$page_id} - {$page->post_title}";
-            }
-        }
+        $inserted = $this->createMissingScoreRows();
+        $results['score_rows_backfilled'] = count($inserted);
+        $results['details'] = array_merge($results['details'], $inserted);
 
         // STEP 2: Fix orphaned fraud analysis records
         $orphaned_fraud = $fraudRepo->getOrphaned();
@@ -661,6 +642,37 @@ final class RepairService
         ]);
         wp_safe_redirect(admin_url('admin.php?page=bcc-system-repair&score_rows_backfilled=' . (int) $results['score_rows_backfilled']));
         exit;
+    }
+
+    /**
+     * Give every page somebody owns the score row it is missing. A page
+     * nobody owns gets none; its row comes with its owner.
+     *
+     * @return list<string> one line per row created
+     */
+    public function createMissingScoreRows(): array
+    {
+        $scoreRepo = Plugin::instance()->scoreRepository();
+        $owners    = Plugin::instance()->pageOwnerResolver();
+        $lines     = [];
+        $afterId   = 0;
+
+        // All of them, in steps: unowned pages stay in this list for good, so
+        // the first step alone may hold no page that needs a row.
+        do {
+            $pages = $scoreRepo->getMissingPages($afterId, self::MISSING_PAGES_STEP);
+            $owners->primeOwnerCache(array_map(static fn (object $page): int => (int) $page->ID, $pages));
+
+            foreach ($pages as $page) {
+                $afterId = (int) $page->ID;
+                $ownerId = $owners->getPageOwner($afterId);
+                if ($ownerId > 0 && $scoreRepo->insertDefaultScore($afterId, $ownerId)) {
+                    $lines[] = "Inserted score row for existing page #{$afterId} - {$page->post_title}";
+                }
+            }
+        } while (count($pages) === self::MISSING_PAGES_STEP);
+
+        return $lines;
     }
 
     // ── Sync Users ──────────────────────────────────────────────────────

@@ -76,6 +76,7 @@ final class FirstScoreRowIntegrationTest extends TestCase
 
     protected function tearDown(): void
     {
+        $GLOBALS['wpdb']->clearFaultInjection();
         $GLOBALS['wpdb']->query('ROLLBACK');
         unset($GLOBALS['__bcc_test_ext_object_cache']);
         $GLOBALS['__bcc_test_object_cache'] = [];
@@ -178,6 +179,33 @@ final class FirstScoreRowIntegrationTest extends TestCase
 
         self::review(self::SECOND);
         self::assertSame(2, (int) (self::row(self::PAGE)->vote_count ?? 0));
+    }
+
+    public function testAReviewThatLosesADeadlockIsTriedAgain(): void
+    {
+        $this->loseTheNextInsert();
+
+        self::review(self::FIRST);
+
+        self::assertSame(1, $GLOBALS['wpdb']->injectedFailures, 'precondition: the insert failed once');
+        self::assertSame(1, (int) (self::row(self::PAGE)->vote_count ?? 0));
+    }
+
+    public function testALostDeadlockIsReportedAlthoughTheRowExists(): void
+    {
+        (new ScoreRepository())->createIfNotExists(self::PAGE, self::OWNER);
+        $this->loseTheNextInsert();
+
+        $this->expectExceptionMessage('Deadlock found when trying to get lock');
+        (new ScoreRepository())->createIfNotExists(self::PAGE, self::OWNER);
+    }
+
+    private function loseTheNextInsert(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->failQueriesMatching  = '/^\s*INSERT IGNORE INTO `?' . TableRegistry::scores() . '\b/i';
+        $wpdb->failQueriesLimit     = 1;
+        $wpdb->injectedErrorMessage = 'Deadlock found when trying to get lock; try restarting transaction';
     }
 
     public function testAVouchForAPageWithoutARowCounts(): void
