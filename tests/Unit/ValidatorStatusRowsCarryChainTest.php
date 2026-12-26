@@ -47,6 +47,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             $GLOBALS['wpdb']->rows = [(object) [
                 'validator_id'    => '4',
                 'moniker'         => 'Validator One',
+                'operator_address' => 'cosmosvaloper1one',
                 'status'          => 'active',
                 'commission_rate' => '5.00',
                 'total_stake'     => '1000',
@@ -67,6 +68,9 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             // The unseen check needs it too (ValidatorStatusProjection::isUnseen).
             self::assertSame('2026-11-24 12:00:00', $rows[4]->last_indexed_at ?? null);
             self::assertContains('v.last_indexed_at', self::selectList($GLOBALS['wpdb']->sql[0] ?? ''));
+            // An unnamed validator is shown by its address.
+            self::assertSame('cosmosvaloper1one', $rows[4]->operator_address ?? null);
+            self::assertContains('v.operator_address', self::selectList($GLOBALS['wpdb']->sql[0] ?? ''));
         }
 
         public function testTheCardSignalsReadSelectsTheChainId(): void

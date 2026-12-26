@@ -59,7 +59,7 @@ final class OperatorProfileTakedownTest extends TestCase
     public function testAHiddenOperatorSeesTheirSavedValuesAndCanStillEdit(): void
     {
         \TakedownWorld::$profile = self::profile('2026-12-10 08:30:00');
-        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1]];
+        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1, 'operator_address' => 'cosmosvaloper1one']];
 
         $data = $this->read();
 
@@ -70,10 +70,25 @@ final class OperatorProfileTakedownTest extends TestCase
         self::assertSame('<script>alert(1)</script>', $data['pages'][0]['effective']['bio']);
     }
 
+    /** The list of an operator's pages names each validator as its page does. */
+    public function testEachPageNamesItsValidator(): void
+    {
+        \TakedownWorld::$profile = self::profile();
+        $claim = static fn (int $page, ?string $moniker, ?string $title): object => (object) [
+            'page_id' => $page, 'validator_id' => $page, 'operator_address' => 'cosmosvaloper1one', 'moniker' => $moniker, 'page_title' => $title,
+        ];
+        \TakedownWorld::$claims = [$claim(5, 'Named', 'Old name'), $claim(6, null, 'Page title'), $claim(7, '', 'cosmosvaloper1one')];
+
+        self::assertSame(
+            ['Named', 'Page title', 'Unnamed validator cosmos...1one'],
+            array_map(static fn (array $page): string => $page['validator']['moniker'], $this->read()['pages'])
+        );
+    }
+
     public function testAProfileThatIsNotHiddenHasNoHiddenTime(): void
     {
         \TakedownWorld::$profile = self::profile();
-        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1]];
+        \TakedownWorld::$claims  = [(object) ['page_id' => 5, 'validator_id' => 1, 'operator_address' => 'cosmosvaloper1one']];
 
         self::assertNull($this->read()['hidden_at']);
     }
@@ -81,7 +96,7 @@ final class OperatorProfileTakedownTest extends TestCase
     public function testASuspendedOperatorIsToldTheyCannotEdit(): void
     {
         \TakedownWorld::$suspended = true;
-        \TakedownWorld::$claims    = [(object) ['page_id' => 5, 'validator_id' => 1]];
+        \TakedownWorld::$claims    = [(object) ['page_id' => 5, 'validator_id' => 1, 'operator_address' => 'cosmosvaloper1one']];
 
         self::assertSame(
             ['allowed' => false, 'unlock_hint' => 'Your account is suspended.', 'reason_code' => 'suspended'],

@@ -309,6 +309,24 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([[5, 1, 'Iqlusion', 'operator_address_mismatch']], TestSweep::$bells);
         }
 
+        /** The notice names a validator as its page does; one that is gone has no name to give. */
+        public function testTheNoticeNamesAValidatorWithoutAStoredName(): void
+        {
+            $unnamed              = self::validatorClaim(1);
+            $unnamed->entity_name = null;
+            $gone                   = self::validatorClaim(2, null);
+            $gone->entity_name      = null;
+            $gone->operator_address = null;
+            TestSweep::$rows    = [$unnamed, $gone];
+            TestSweep::$wallets = [5 => []];
+            TestSweep::$enforce = true;
+
+            (new TestSweep())->sweep();
+
+            $short = substr(self::VALOPER, 0, 6) . '...' . substr(self::VALOPER, -4);
+            self::assertSame(['Unnamed validator ' . $short, ''], array_column(TestSweep::$bells, 2));
+        }
+
         // ── claims no linked wallet proved ──────────────────────────────────
 
         private static function notWalletProven(int $id, string $method): object

@@ -135,6 +135,7 @@ final class ValidatorStatusProjectionTest extends TestCase
     {
         $row = (object) [
             'moniker'         => 'Validator One',
+            'operator_address' => 'cosmosvaloper1one',
             'status'          => $status,
             'commission_rate' => '5.00',
             'total_stake'     => '1000',

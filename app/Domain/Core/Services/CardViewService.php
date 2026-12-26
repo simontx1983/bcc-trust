@@ -71,6 +71,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageFacts;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
@@ -446,17 +447,14 @@ final class CardViewService
         // link keeps working across a rename. Freezing the slug is what
         // makes those links permanent; only the DISPLAY was wrong.
         //
-        // ⚠ Bundle first, query second, and kind-gated. A list request
-        // carries the prefetched rows, which now include the moniker, so the
-        // directory pays nothing. Only a single-card read falls through to a
-        // query, and only for a validator - a project or creator card must
-        // not pay for a lookup that cannot apply to it.
+        // ⚠ No query of its own: a list carries the prefetched rows, and the
+        // single card has read the page's rows above. Kind-gated, because
+        // only a validator has them.
         if ($kind === 'validator') {
-            $moniker = is_array($validatorRows)
-                ? (isset($validatorRows[0]->moniker) ? (string) $validatorRows[0]->moniker : null)
-                : ValidatorRepository::findMonikerByPageId($pageId);
-
-            $name = self::preferMoniker($moniker, $name);
+            $firstRow = $chainRows[0] ?? null;
+            if ($firstRow !== null) {
+                $name = ValidatorDisplayName::shown($firstRow->moniker, $firstRow->operator_address, $name);
+            }
         }
 
         $claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);
@@ -2402,7 +2400,7 @@ final class CardViewService
     private static function buildCrest(string $name, string $backgroundKind, string $backgroundValue, string $imageUrl = ''): array
     {
         $initials = '';
-        $name = trim($name);
+        $name = ValidatorDisplayName::forCrest(trim($name));
         if ($name !== '') {
             $tokens = preg_split('/\s+/u', $name) ?: [];
             $tokens = array_slice($tokens, 0, 2);
@@ -3160,34 +3158,10 @@ final class CardViewService
         ];
     }
     /**
-     * Choose the display name: the current moniker, else the stored title.
-     *
-     * ⭐ PURE ON PURPOSE. The bundle-or-query decision stays at the call
-     * site so this - the part with the actual rule in it - is unit-testable
-     * with no database, no WordPress and no fixtures.
-     *
-     * ⚠ A BLANK MONIKER IS NOT A NAME. Trimmed-empty, whitespace-only and
-     * null all fall back, so a page whose validator row has never been
-     * enriched keeps the title it was minted with rather than rendering
-     * nameless. Production carries monikers with real leading whitespace
-     * (' polkachu.com'), which is why the trim is on the value that gets
-     * DISPLAYED and not only on the emptiness test.
-     *
-     * ⚠ The fallback is returned UNTRIMMED, exactly as stored, so this
-     * cannot change what a non-validator card or an un-enriched page shows.
-     */
-    public static function preferMoniker(?string $moniker, string $fallback): string
-    {
-        $moniker = $moniker === null ? '' : trim($moniker);
-
-        return $moniker !== '' ? $moniker : $fallback;
-    }
-
-    /**
      * Was this page's HANDLE made by a machine?
      *
-     * ⭐ The other half of {@see preferMoniker()}, and the reason both
-     * belong in this file. That one fixed the NAME, which resyncs; this one
+     * ⭐ The other half of {@see ValidatorDisplayName::shown()}. That one
+     * decides the NAME, which resyncs; this one
      * describes the HANDLE, which never does — so a card can say which of
      * its two identifiers a person actually chose.
      *

@@ -5,45 +5,27 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Onchain\Services\ClaimService;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * A validator profile shows the CURRENT moniker, falling back to the stored
- * post title.
+ * The name a validator is shown under: its current name, else a title somebody
+ * gave the page, else "Unnamed validator" and the short address. Claimed or
+ * not makes no difference.
  *
- * ── THE DEFECT THIS CLOSES, MEASURED ─────────────────────────────────────
- * `ValidatorPageMinter` writes `post_title` once, at mint, and nothing ever
- * resyncs it — there is no `wp_update_post` anywhere in `Domain/Onchain`. The
- * card then read `$name = (string) $post->post_title`, so a validator that
- * renamed on-chain kept its old name on BCC indefinitely.
- *
- * Measured on production: 61 of 2,906 validator pages were showing a stale
- * name, and some were actively misleading rather than merely dated —
- *
- *   page 3680  showed "Cosmostation"           for "[Shutting down] cosmostation please redelegate"
- *   page 3682  showed "Kraken01"               for "Kraken Decommissioning node, re-delegate to another node"
- *   page 3683  showed "Ledger by Chorus One"   for "Ledger by Bitwise"
- *
- * The first two render a healthy-looking name for an operator telling its
- * delegators to leave, which is the case that makes this a correctness bug
- * and not a cosmetic one. Those three are provider rows below.
- *
- * ── ⚠ WHAT IS DELIBERATELY NOT CHANGED ───────────────────────────────────
- * Page identity. `$handle` is still `post_name`, the slug is still frozen at
- * mint, and nothing here writes to `wp_posts`. Freezing the slug is exactly
- * what makes a shared `/v/<slug>` link survive a rename — only the DISPLAYED
- * name was wrong. A test below pins both halves of that.
+ * Only the DISPLAYED name follows a rename. `handle` stays the slug from the
+ * mint, so a shared `/v/<slug>` link survives it.
  */
+#[CoversClass(ValidatorDisplayName::class)]
 #[CoversClass(CardViewService::class)]
 final class ValidatorProfileMonikerTest extends TestCase
 {
-    /**
-     * The whole rule, by value.
-     *
-     * @param string|null $moniker
-     */
+    private const ADDRESS = '7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2';
+
+    /** The whole rule, by value. */
     #[DataProvider('nameCases')]
     public function testTheDisplayedNamePrefersTheCurrentMoniker(
         string $label,
@@ -89,6 +71,14 @@ final class ValidatorProfileMonikerTest extends TestCase
 
             // Unchanged when they already agree.
             ['moniker equals title', 'Chorus One', 'Chorus One', 'Chorus One'],
+
+            // No name anywhere: the address, in full or shortened, is not one.
+            ['the title is the address', null, self::ADDRESS, 'Unnamed validator 7Np41o...T4K2'],
+            ['the title is the short address', '', '7Np41o...T4K2', 'Unnamed validator 7Np41o...T4K2'],
+            ['the stored name is the short address', '7Np41o...T4K2', self::ADDRESS, 'Unnamed validator 7Np41o...T4K2'],
+            ['no title either', null, '', 'Unnamed validator 7Np41o...T4K2'],
+            ['a title of spaces', null, '   ', 'Unnamed validator 7Np41o...T4K2'],
+            ['only the stored name is the address', '7Np41o...T4K2', 'Chorus One', 'Chorus One'],
         ];
     }
 
@@ -100,7 +90,55 @@ final class ValidatorProfileMonikerTest extends TestCase
     public function testTheFallbackTitleIsReturnedVerbatim(): void
     {
         self::assertSame('  Padded Title  ', self::prefer(null, '  Padded Title  '));
-        self::assertSame('', self::prefer(null, ''), 'an empty title stays empty rather than becoming something');
+        self::assertSame('Page title', ValidatorDisplayName::shown(null, '', 'Page title'), 'no validator row: the title');
+        self::assertSame('', ValidatorDisplayName::shown(null, ''), 'nothing known: nothing is made up');
+        self::assertSame('Unnamed validator short.near', ValidatorDisplayName::shown(null, 'short.near'), 'a short address stays whole');
+    }
+
+    /** Nobody can name a node on THORChain, so its address stands alone, in the form it is stored in. */
+    public function testAThorchainNodeIsShownByItsAddress(): void
+    {
+        $node = 'thor1qpgxwq6ga88u3h5hsdyzlrnhpj5yxc6szq3rmf';
+
+        self::assertSame('thor1qpg...3rmf', ValidatorDisplayName::shown('thor1qpg...3rmf', $node, 'thor1qpg...3rmf'));
+        self::assertSame('thor1qpg...3rmf', ValidatorDisplayName::shown(null, $node));
+        self::assertSame('Our Node', ValidatorDisplayName::shown('thor1qpg...3rmf', $node, 'Our Node'), 'a title somebody gave it');
+        self::assertSame('thor1node', ValidatorDisplayName::shown(null, 'thor1node'), 'a short address stays whole');
+        self::assertSame('Unnamed validator thorn1...near', ValidatorDisplayName::shown(null, 'thorn1.pool.near'), 'another network');
+    }
+
+    /** Without a logo, a card shows letters: from the address, or all unnamed ones would show the same. */
+    public function testTheCrestOfAnUnnamedValidatorComesFromItsAddress(): void
+    {
+        $build = new \ReflectionMethod(CardViewService::class, 'buildCrest');
+        $crest = static fn (string $name): array => $build->invoke(null, $name, 'tier', 'neutral');
+
+        $unnamed = $crest(ValidatorDisplayName::shown(null, self::ADDRESS));
+        self::assertSame($crest('7Np41o...T4K2'), $unnamed, 'letters and colour as from the short address');
+        self::assertSame('7', $unnamed['initials']);
+        self::assertSame('M', $crest(ValidatorDisplayName::shown(null, 'mLoWNNabcdefghijkNRfW'))['initials']);
+        self::assertSame('CO', $crest('Chorus One')['initials'], 'a name is used as it is');
+        self::assertSame('UV', $crest('Unnamed validator of Texas')['initials'], 'also one that begins with the same words');
+        self::assertSame('Unnamed validator', ValidatorDisplayName::forCrest('Unnamed validator'));
+    }
+
+    public function testStoredIsOnlyARealName(): void
+    {
+        self::assertSame('Chorus One', ValidatorDisplayName::stored(' Chorus One ', self::ADDRESS));
+        self::assertSame('0', ValidatorDisplayName::stored('0', self::ADDRESS));
+        self::assertSame('', ValidatorDisplayName::stored('7Np41o...T4K2', self::ADDRESS));
+        self::assertSame('', ValidatorDisplayName::stored(null, self::ADDRESS));
+    }
+
+    /** The answer to an operator whose wallet doesn't match names the validator the same way. */
+    public function testTheAnswerToANonMatchingWalletNamesTheValidator(): void
+    {
+        $answer = new \ReflectionMethod(ClaimService::class, 'noMatchMessage');
+        $to     = static fn (?string $moniker): string => $answer->invoke(null, 'validator', (object) ['moniker' => $moniker, 'operator_address' => self::ADDRESS]);
+
+        self::assertStringContainsString('the operator address for Chorus One. Connect', $to('Chorus One'));
+        self::assertStringContainsString('the operator address for Unnamed validator 7Np41o...T4K2. Connect', $to(''));
+        self::assertStringContainsString('the operator address for Unnamed validator 7Np41o...T4K2. Connect', $to(null));
     }
 
     /**
@@ -134,41 +172,19 @@ final class ValidatorProfileMonikerTest extends TestCase
     }
 
     /**
-     * ⚠⚠ THE OVERRIDE MUST BE KIND-GATED AND BUNDLE-FIRST, OR IT IS AN N+1.
-     *
-     * `CardsListEndpoint` renders the directory grid through
-     * `getPageCardForList()` → `getPageCard()`, so an unconditional per-card
-     * lookup would add one query per card. The prefetched
-     * `findCardRowsByPageIds()` bundle now carries `moniker`, so a list
-     * request must read it from there and never reach the repository; only a
-     * single-card request may fall through. And a project or creator card must
-     * not pay for a lookup that cannot apply to it.
+     * The card reads the name from rows it already has: the directory grid's
+     * bundle, or the page's own rows on a single card. A query of its own here
+     * would cost one per card in the directory.
      */
-    public function testTheMonikerLookupIsKindGatedAndPrefersThePrefetchedBundle(): void
+    public function testTheCardNamesAValidatorFromRowsItAlreadyHas(): void
     {
-        $code = self::source();
+        $code = self::codeOnly(self::source());
 
-        $gate = strpos($code, "if (\$kind === 'validator') {");
-        self::assertNotFalse($gate, 'the override must be gated on the validator kind');
-
-        $bundle = strpos($code, 'isset($validatorRows[0]->moniker)');
-        $query  = strpos($code, 'ValidatorRepository::findMonikerByPageId($pageId)');
-
-        self::assertNotFalse($bundle, 'the prefetched bundle must be consulted');
-        self::assertNotFalse($query, 'a single-card read must still resolve a moniker');
-
-        self::assertGreaterThan($gate, $bundle, 'the bundle read must sit inside the kind gate');
-        self::assertLessThan(
-            $query,
-            $bundle,
-            'the bundle must be preferred OVER the query, or the directory grid pays one query per card'
-        );
-
-        self::assertSame(
-            1,
-            substr_count($code, 'findMonikerByPageId'),
-            'exactly one call site, so no other path can reintroduce the per-card query'
-        );
+        $gate = strpos($code, "if (\$kind === 'validator') {\n            \$firstRow = \$chainRows[0] ?? null;");
+        self::assertNotFalse($gate, 'only a validator card, and from the rows read before');
+        $block = substr($code, $gate, 260);
+        self::assertStringContainsString('ValidatorDisplayName::shown($firstRow->moniker, $firstRow->operator_address, $name)', $block);
+        self::assertStringNotContainsString('Repository::', $block, 'no query for the name');
     }
 
     /**
@@ -221,34 +237,22 @@ final class ValidatorProfileMonikerTest extends TestCase
         );
     }
 
-    /**
-     * ⚠ The single-card reader must be bounded and parameterised, per §2.
-     */
-    public function testTheSingleCardReaderIsBoundedAndParameterised(): void
+    /** Both ways a page is bound to a validator carry the name. */
+    public function testTheSingleCardReadCarriesTheMonikerBothWays(): void
     {
-        $repo = (string) file_get_contents(
-            dirname(__DIR__, 2) . '/app/Domain/Onchain/Repositories/ValidatorRepository.php'
-        );
-
-        $start = strpos($repo, 'public static function findMonikerByPageId');
+        $repo  = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Onchain/Repositories/ValidatorRepository.php');
+        $start = strpos($repo, 'public static function findAllByPageId');
         self::assertNotFalse($start);
-        $body = substr($repo, $start, 1600);
+        $body = substr($repo, $start, (int) strpos($repo, 'return $result', $start) - $start);
 
-        self::assertSame(2, substr_count($body, 'LIMIT 1'), 'both lookups must be bounded');
-        self::assertSame(2, substr_count($body, '$wpdb->prepare('), 'both must be prepared');
-        self::assertStringNotContainsString('SELECT *', $body, 'no SELECT *');
-        self::assertStringContainsString('if ($pageId <= 0) {', $body, 'it must refuse a non-id');
+        self::assertSame(2, preg_match_all('/v\.moniker\s+FROM/', $body));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
 
-    /** The pure chooser, invoked for real. */
-    private static function prefer(?string $moniker, string $fallback): string
+    private static function prefer(?string $moniker, string $title): string
     {
-        $m = new \ReflectionMethod(CardViewService::class, 'preferMoniker');
-        $m->setAccessible(true);
-
-        return (string) $m->invoke(null, $moniker, $fallback);
+        return ValidatorDisplayName::shown($moniker, self::ADDRESS, $title);
     }
 
     /**
@@ -259,7 +263,7 @@ final class ValidatorProfileMonikerTest extends TestCase
     {
         $out = preg_replace('!/\*.*?\*/!s', '', $src) ?? '';
 
-        return (string) preg_replace('!//[^\r\n]*!', '', $out);
+        return str_replace("\r\n", "\n", (string) preg_replace('!//[^\r\n]*!', '', $out));
     }
 
     private static function source(): string

@@ -24,6 +24,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
@@ -858,7 +859,7 @@ class ClaimService {
      */
     private static function noMatchMessage(string $entityType, object $entity): string {
         if ($entityType === 'validator') {
-            $moniker = $entity->moniker ?? 'this validator';
+            $moniker = ValidatorDisplayName::shown($entity->moniker ?? null, $entity->operator_address ?? '') ?: 'this validator';
             return "None of your connected wallets match the operator address for {$moniker}. Connect the wallet that runs this validator.";
         }
         $name = $entity->collection_name ?? 'this collection';

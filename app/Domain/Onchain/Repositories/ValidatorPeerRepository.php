@@ -83,7 +83,7 @@ final class ValidatorPeerRepository
      * figures and neighbours need. The caller drops the rows the projection
      * hides.
      *
-     * @return list<object{id: string, moniker: string|null, status: string, commission_rate: string|null, voting_power_rank: string|null, last_indexed_at: string|null}>
+     * @return list<object{id: string, operator_address: string, moniker: string|null, status: string, commission_rate: string|null, voting_power_rank: string|null, last_indexed_at: string|null}>
      * @throws RepositoryReadFailure
      */
     public static function activeOnChain(int $chainId): array
@@ -95,10 +95,10 @@ final class ValidatorPeerRepository
         global $wpdb;
         $table = DB::table('onchain_validators');
 
-        /** @var list<object{id: string, moniker: string|null, status: string, commission_rate: string|null, voting_power_rank: string|null, last_indexed_at: string|null}> $rows */
+        /** @var list<object{id: string, operator_address: string, moniker: string|null, status: string, commission_rate: string|null, voting_power_rank: string|null, last_indexed_at: string|null}> $rows */
         $rows = self::runRead(
             (string) $wpdb->prepare(
-                "SELECT id, moniker, status, commission_rate,
+                "SELECT id, operator_address, moniker, status, commission_rate,
                         voting_power_rank, last_indexed_at
                    FROM {$table}
                   WHERE chain_id = %d

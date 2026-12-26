@@ -462,7 +462,7 @@ final class ValidatorRepository
      * is the realistic ceiling), no LIMIT needed but kept defensively
      * to cap pathological data at 32.
      *
-     * @return list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string}>
+     * @return list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string, moniker: string|null}>
      */
     public static function findAllByPageId(int $pageId): array
     {
@@ -481,14 +481,16 @@ final class ValidatorRepository
          *     validator_id: numeric-string,
          *     chain_slug: string,
          *     chain_name: string,
-         *     operator_address: string
+         *     operator_address: string,
+         *     moniker: string|null
          * }> $rows
          */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id AS validator_id,
                     c.slug AS chain_slug,
                     c.name AS chain_name,
-                    v.operator_address AS operator_address
+                    v.operator_address AS operator_address,
+                    v.moniker
                FROM {$table} v
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
@@ -506,14 +508,16 @@ final class ValidatorRepository
              *     validator_id: numeric-string,
              *     chain_slug: string,
              *     chain_name: string,
-             *     operator_address: string
+             *     operator_address: string,
+             *     moniker: string|null
              * }> $rows
              */
             $rows = $wpdb->get_results($wpdb->prepare(
                 "SELECT v.id AS validator_id,
                         c.slug AS chain_slug,
                         c.name AS chain_name,
-                        v.operator_address AS operator_address
+                        v.operator_address AS operator_address,
+                        v.moniker
                    FROM {$wpdb->postmeta} pm
                    JOIN {$table} v  ON v.id = CAST(pm.meta_value AS UNSIGNED)
                    JOIN {$chains} c ON c.id = v.chain_id
@@ -532,6 +536,7 @@ final class ValidatorRepository
                 'chain_slug'       => $row->chain_slug,
                 'chain_name'       => $row->chain_name,
                 'operator_address' => $row->operator_address,
+                'moniker'          => $row->moniker,
             ];
         }
         return $out;
@@ -2733,6 +2738,7 @@ final class ValidatorRepository
      * @return array<int, object{
      *     validator_id: int,
      *     moniker: string|null,
+     *     operator_address: string,
      *     status: string|null,
      *     commission_rate: string|null,
      *     total_stake: string|null,
@@ -2769,6 +2775,7 @@ final class ValidatorRepository
          * @var list<object{
          *     validator_id: numeric-string,
          *     moniker: string|null,
+         *     operator_address: string,
          *     status: string|null,
          *     commission_rate: string|null,
          *     total_stake: string|null,
@@ -2783,7 +2790,7 @@ final class ValidatorRepository
          * }>|null $rows
          */
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT v.id AS validator_id, v.moniker, v.status, v.commission_rate,
+            "SELECT v.id AS validator_id, v.moniker, v.operator_address, v.status, v.commission_rate,
                     v.total_stake, v.delegator_count, v.last_indexed_at,
                     c.native_token, c.name AS chain_name, c.slug AS chain_slug, v.chain_id,
                     COALESCE(p_wallet.post_name, p_meta.post_name) AS page_slug,
@@ -2812,6 +2819,7 @@ final class ValidatorRepository
                 $out[$vid] = (object) [
                     'validator_id'    => $vid,
                     'moniker'         => $row->moniker,
+                    'operator_address' => $row->operator_address,
                     'status'          => $row->status,
                     'commission_rate' => $row->commission_rate,
                     'total_stake'     => $row->total_stake,
@@ -2846,52 +2854,5 @@ final class ValidatorRepository
               LIMIT 1",
             (string) $validatorId
         ));
-    }
-
-    /**
-     * The validator moniker currently recorded for a page, for display.
-     *
-     * ⚠ SINGLE-CARD PATH ONLY. A list request arrives with the
-     * findCardRowsByPageIds() bundle, which carries `moniker` already, so
-     * CardViewService prefers that and never reaches this method - otherwise
-     * the name would cost one query PER CARD in the directory grid.
-     *
-     * Resolves the same two ways a validator page can be bound as the other
-     * per-page readers in this class: a wallet link for a claimed validator,
-     * and the `_bcc_onchain_validator_id` post_meta for a system-minted
-     * placeholder. Bounded to one row.
-     */
-    public static function findMonikerByPageId(int $pageId): ?string
-    {
-        if ($pageId <= 0) {
-            return null;
-        }
-
-        global $wpdb;
-        $table   = self::table();
-        $wallets = DB::table('wallet_links');
-
-        $moniker = $wpdb->get_var($wpdb->prepare(
-            "SELECT v.moniker
-               FROM {$table} v
-               JOIN {$wallets} w ON w.id = v.wallet_link_id
-              WHERE w.post_id = %d
-              LIMIT 1",
-            $pageId
-        ));
-
-        if ($moniker === null) {
-            $moniker = $wpdb->get_var($wpdb->prepare(
-                "SELECT v.moniker
-                   FROM {$wpdb->postmeta} pm
-                   JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
-                  WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                    AND pm.post_id = %d
-                  LIMIT 1",
-                $pageId
-            ));
-        }
-
-        return $moniker === null ? null : (string) $moniker;
     }
 }

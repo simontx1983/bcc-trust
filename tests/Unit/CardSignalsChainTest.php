@@ -75,6 +75,27 @@ final class CardSignalsChainTest extends TestCase
         self::assertNull($this->signals([self::row('', 'Nameless', '0')])['chain']);
     }
 
+    /** The name comes from the same first row; without one, from the page or the address. */
+    public function testTheCardIsNamedByTheRowOfItsFigures(): void
+    {
+        $named          = self::row('cosmos', 'Cosmos Hub', '0');
+        $named->moniker = 'Chorus One';
+        $other          = self::row('thorchain', 'THORChain', '0');
+        $other->moniker = 'Another Name';
+        self::assertSame('Chorus One', $this->pageListCard(self::PAGE_ID, [$named, $other])['name']);
+
+        $named->moniker = '';
+        $title          = $this->pageListCard(self::PAGE_ID)['name'];
+        self::assertSame($title, $this->pageListCard(self::PAGE_ID, [$named, $other])['name']);
+
+        $named->operator_address = $title;
+        self::assertSame(
+            'Unnamed validator Acme V...ator',
+            $this->pageListCard(self::PAGE_ID, [$named, $other])['name'],
+            'a title that is only the address is no name'
+        );
+    }
+
     /** The address behind the figures is never part of the block. */
     public function testOnlyTheSlugAndTheNameAreSent(): void
     {

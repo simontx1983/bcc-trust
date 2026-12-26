@@ -57,6 +57,7 @@ use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -352,7 +353,7 @@ final class FeedHydrationPipeline
 
             $items[$i]['page_context'] = self::pageContext(
                 $pageId,
-                CardViewService::preferMoniker($firstRow?->moniker, (string) $page->post_title),
+                ValidatorDisplayName::shown($firstRow?->moniker, (string) $firstRow?->operator_address, (string) $page->post_title),
                 (string) $page->post_name
             );
         }

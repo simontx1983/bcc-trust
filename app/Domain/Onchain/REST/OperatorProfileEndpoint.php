@@ -10,6 +10,7 @@ use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -130,9 +131,7 @@ final class OperatorProfileEndpoint
                 ],
                 'validator' => [
                     'id'      => (int) $claim->validator_id,
-                    'moniker' => isset($claim->moniker) && (string) $claim->moniker !== ''
-                        ? (string) $claim->moniker
-                        : null,
+                    'moniker' => ValidatorDisplayName::shown($claim->moniker ?? null, (string) $claim->operator_address, (string) ($claim->page_title ?? '')),
                 ],
                 'overrides' => $pageOverrides,
                 'effective' => self::effectiveProfile($profile, $pageOverrides),
