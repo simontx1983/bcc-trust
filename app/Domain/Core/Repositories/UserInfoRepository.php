@@ -147,6 +147,9 @@ class UserInfoRepository {
     /** Members per prime read; a longer list is read in chunks of this size. */
     private const PRIME_CHUNK = 200;
 
+    /** Rows per read of allSuspendedOrUnknown(). */
+    public const SUSPENDED_BATCH = 500;
+
     /**
      * Fill the user_info cache for a list of members in one read, so a list
      * that then asks getByUserIdOrThrow() for each member (the suspension
@@ -1614,6 +1617,54 @@ class UserInfoRepository {
         }
 
         return array_values(array_unique(array_merge($suspended, $banned)));
+    }
+
+    /**
+     * EVERY suspended member's id, or NULL when that could not be READ: for
+     * a count over the whole site, which has no id list to ask about.
+     *
+     * Read SUSPENDED_BATCH rows at a time until a batch comes back short, so
+     * each query is bounded and nobody is cut off. Paged on the row id: the
+     * is_suspended index holds it in order, so no batch sorts. One failed
+     * batch makes the whole answer NULL, never a partial list. Same trust
+     * test as suspendedAmongOrUnknown() above.
+     *
+     * @return list<int>|null
+     */
+    public function allSuspendedOrUnknown(): ?array
+    {
+        global $wpdb;
+
+        $ids  = [];
+        $last = 0;
+        do {
+            $this->clearLastError();
+            $ok = $wpdb->query($wpdb->prepare(
+                "SELECT id, user_id FROM {$this->table}
+                  WHERE is_suspended = 1
+                    AND id > %d
+                  ORDER BY id ASC
+                  LIMIT %d",
+                $last,
+                self::SUSPENDED_BATCH
+            ));
+            if ($ok === false || $this->lastReadFailed()) {
+                \BCC\Core\Log\Logger::error('[UserInfoRepository] suspended-ids read failed', [
+                    'after' => $last,
+                    'error' => (string) $wpdb->last_error,
+                ]);
+                return null;
+            }
+
+            $rows   = is_array($wpdb->last_result) ? $wpdb->last_result : [];
+            $before = $last;
+            foreach ($rows as $row) {
+                $last  = max($last, (int) $row->id);
+                $ids[] = (int) $row->user_id;
+            }
+        } while (count($rows) === self::SUSPENDED_BATCH && $last > $before);
+
+        return $ids;
     }
 
     /**

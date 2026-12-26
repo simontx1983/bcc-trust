@@ -21,7 +21,7 @@ final class TrendingHashtagsPublicCountWiringTest extends TestCase
     {
         $source = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/REST/HashtagsEndpoint.php');
 
-        self::assertStringContainsString('PeepSoHashtagRepository::getTrendingPubliclyVisible($limit)', $source);
+        self::assertStringContainsString('PeepSoHashtagRepository::getTrendingPubliclyVisible($limit, $leftOut)', $source);
         self::assertDoesNotMatchRegularExpression('/PeepSoHashtagRepository::getTrending\s*\(/', $source, 'the raw ht_count ranking counts hidden posts');
     }
 }

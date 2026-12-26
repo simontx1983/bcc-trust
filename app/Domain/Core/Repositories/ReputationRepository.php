@@ -559,10 +559,25 @@ class ReputationRepository {
      * @throws \BCC\Trust\Core\Exceptions\RepositoryException when the list could not be read and no usable last-good list exists
      */
     public function getCautionAndRiskyUserIdsForExclusion(): array {
+        return $this->cautionAndRiskyUserIdsOrUnknown() ?? self::serveCautionLastGood(); // never cached
+    }
+
+    /**
+     * The same list, or NULL when it could not be READ: never the last-good
+     * copy, which getCautionAndRiskyUserIdsForExclusion() serves without
+     * telling its caller. For a caller that stores what it computes from the
+     * list and can keep its previous result instead (the trending count).
+     *
+     * @param bool $fresh true = from the database, past the cached list and
+     *        leaving it alone (as HiddenActivityRepository::
+     *        allHiddenIdsOrUnknown())
+     * @return list<int>|null
+     */
+    public function cautionAndRiskyUserIdsOrUnknown(bool $fresh = false): ?array {
         // Without a persistent object cache a generation cannot outlive the
         // request (CacheGeneration), so the list is read as before.
         $cacheKey = null;
-        if (wp_using_ext_object_cache()) {
+        if (!$fresh && wp_using_ext_object_cache()) {
             // The generation is read BEFORE the database: a tier write that
             // lands during this read moves it past the key stored below.
             $cacheKey = self::CAUTION_CACHE_KEY_LIST . ':' . self::cautionListGeneration();
@@ -580,7 +595,7 @@ class ReputationRepository {
             $rows = $this->readCautionAndRisky(self::CAUTION_LIST_CEILING + 1, __FUNCTION__, true);
         } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
             \BCC\Core\Observability\DegradationMetrics::record('caution_list', 'list_read_failed');
-            return self::serveCautionLastGood(); // never cached
+            return null; // never cached
         }
 
         $tierById = [];
