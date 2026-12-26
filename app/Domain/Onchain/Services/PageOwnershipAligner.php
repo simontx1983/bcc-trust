@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Services;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -46,6 +47,10 @@ if (!defined('ABSPATH')) {
  *    demote, then a compare-and-set of post_author, banned pages skipped.
  *  - Any other author the claims do not name (a manual reassignment) is
  *    left alone and reported (page_owner_misaligned), never overwritten.
+ *  - A page is done only when its score rows name its author too. While they
+ *    can't be moved it stays queued: one try per run, logged and counted.
+ *    Where somebody else is still the page's PeepSo owner, nothing is moved
+ *    and the page is reported.
  *  - One run per page at a time (a per-page advisory lock); a second run
  *    is a no-op. An aligned page appends an `owner_aligned` row.
  *
@@ -102,6 +107,9 @@ final class PageOwnershipAligner
         }
         try {
             $outcome = self::alignLocked($pageId);
+            if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
+                $outcome = self::withScoreRows($pageId, $outcome);
+            }
         } finally {
             AdvisoryLock::release($lock);
         }
@@ -227,6 +235,44 @@ final class PageOwnershipAligner
             return self::OUTCOME_MISALIGNED; // skipped (banned, still bound) or failed: reported
         }
         BonusService::clearForUnownedPage($pageId);
+
+        return self::OUTCOME_ALIGNED;
+    }
+
+    /**
+     * The page has the right author; its score rows must name the same one.
+     * Rows that name somebody else are moved, and this run is then the one
+     * that aligned the page.
+     *
+     * @param self::OUTCOME_ALIGNED|self::OUTCOME_NOOP $outcome
+     */
+    private static function withScoreRows(int $pageId, string $outcome): string
+    {
+        $scores = \BCC\Trust\Core\Plugin::instance()->scoreRepository();
+        try {
+            if (!$scores->namesAnotherThanTheAuthor($pageId)) {
+                return $outcome;
+            }
+            $otherOwner = PeepSoQueryRepository::otherPageOwnerId($pageId, self::author($pageId));
+            if ($otherOwner !== null && $otherOwner > 0) {
+                return self::OUTCOME_MISALIGNED; // two owners are named: not ours to decide
+            }
+            if ($otherOwner === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the page\'s PeepSo owner could not be read');
+            }
+            $scores->followTheAuthor($pageId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] page ownership align: score rows not moved to the page\'s author; the sweep tries again', [
+                'page_id' => $pageId,
+                'error'   => $e->getMessage(),
+            ]);
+            self::remember($pageId); // discovery looks for authors, so it would not find a freed page again
+
+            return self::OUTCOME_UNKNOWN;
+        }
+        if (self::author($pageId) === 0) {
+            BonusService::clearForUnownedPage($pageId); // also what was written while the rows named the former owner
+        }
 
         return self::OUTCOME_ALIGNED;
     }

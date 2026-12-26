@@ -41,6 +41,23 @@ namespace {
         public static bool $swapSkips = false;
         /** @var array<int, int> page => post_author */
         public static array $author = [];
+        /** @var array<int, int> page => the owner its score rows name; a page without rows is absent */
+        public static array $scoreOwner = [];
+        /** 'read' or 'move' = that statement on the score rows fails, this many times */
+        public static string $scoreFails = '';
+        public static int $scoreFailures = 0;
+        /** @var int|null a different person who is the page's PeepSo owner; 0 = nobody, null = the read fails */
+        public static ?int $otherOwner = 0;
+        /** @var list<string> */
+        public static array $errors = [];
+
+        public static function scoreStatement(string $which): void
+        {
+            if (self::$scoreFails === $which && self::$scoreFailures > 0) {
+                --self::$scoreFailures;
+                throw new \RuntimeException($which . ' did not run');
+            }
+        }
         /** @var array<string, mixed> */
         public static array $options = [];
         /** @var list<string> */
@@ -73,6 +90,11 @@ namespace {
             self::$discoveryReads = [];
             self::$swapSkips    = false;
             self::$author       = [];
+            self::$scoreOwner   = [];
+            self::$scoreFails   = '';
+            self::$scoreFailures = 0;
+            self::$otherOwner   = 0;
+            self::$errors       = [];
             self::$options      = [];
             self::$calls        = [];
             self::$rowsSettled  = [];
@@ -177,7 +199,10 @@ namespace BCC\Core\Log {
         /** @param array<string, mixed> $c */
         public static function warning(string $m, array $c = []): void {}
         /** @param array<string, mixed> $c */
-        public static function error(string $m, array $c = []): void {}
+        public static function error(string $m, array $c = []): void
+        {
+            \AlignWorld::$errors[] = $m;
+        }
         /** @param array<string, mixed> $c */
         public static function info(string $m, array $c = []): void {}
     }
@@ -238,6 +263,16 @@ namespace BCC\Trust\Onchain\Repositories {
     }
 }
 
+namespace BCC\Trust\Core\Repositories {
+    final class PeepSoQueryRepository
+    {
+        public static function otherPageOwnerId(int $pageId, int $userId): ?int
+        {
+            return \AlignWorld::$otherOwner;
+        }
+    }
+}
+
 namespace BCC\Trust\Onchain\Services {
     final class BonusService
     {
@@ -274,6 +309,26 @@ namespace BCC\Trust\Core {
         public static function instance(): self
         {
             return new self();
+        }
+
+        public function scoreRepository(): object
+        {
+            return new class {
+                public function namesAnotherThanTheAuthor(int $pageId): bool
+                {
+                    \AlignWorld::scoreStatement('read');
+
+                    return isset(\AlignWorld::$scoreOwner[$pageId])
+                        && \AlignWorld::$scoreOwner[$pageId] !== (\AlignWorld::$author[$pageId] ?? 0);
+                }
+
+                public function followTheAuthor(int $pageId): void
+                {
+                    \AlignWorld::scoreStatement('move');
+                    \AlignWorld::$scoreOwner[$pageId] = \AlignWorld::$author[$pageId] ?? 0;
+                    \AlignWorld::$calls[]             = "score:{$pageId}:" . \AlignWorld::$scoreOwner[$pageId];
+                }
+            };
         }
 
         public function peepSoIntegration(): object
