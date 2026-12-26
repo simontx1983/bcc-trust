@@ -390,8 +390,10 @@ final class PagesEndpoint
      * `can_edit_image` comes from the same decision
      * (CardViewService::getPageCard), so the button and the route agree.
      *
-     * Any other page keeps the collection rule: a verified claim on the
-     * collection its wallet link binds to.
+     * A page no validator row binds to keeps the collection rule: a verified
+     * claim on the collection its wallet link binds to. A validator page whose
+     * chain record is gone is still a validator page: it has no operator, so
+     * nobody changes its picture.
      *
      * Neither reads the entity_type='page' mirror row: it follows a claim on a
      * best-effort basis and never stands in for one.
@@ -399,7 +401,9 @@ final class PagesEndpoint
     private static function mayChangePicture(int $pageId, int $userId): bool
     {
         $decision = ValidatorPageOperatorAuthority::decide($pageId, $userId);
-        if ($decision['reason'] === ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR) {
+        if ($decision['reason'] === ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR
+            && !ValidatorPageOperatorAuthority::servesPagePosts($pageId)
+        ) {
             return ClaimRepository::userHasVerifiedClaimOnPage($userId, $pageId);
         }
 

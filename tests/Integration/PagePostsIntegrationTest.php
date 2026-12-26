@@ -1486,6 +1486,15 @@ final class PagePostsIntegrationTest extends TestCase
     /** A page tied to its validator through the operator's wallet row. */
     public function testTheOperatorOfAWalletTiedPageMayChangeThePicture(): void
     {
+        $this->walletTiedPage();
+
+        $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', true);
+        $this->assertPicture(self::STRANGER, 3105, 'wallet-tied', false);
+    }
+
+    /** Page 3105, tied through OPERATOR's wallet row only. @return int the validator */
+    private function walletTiedPage(): int
+    {
         global $wpdb;
         $this->insertPage(3105, 'Wallet Tied', 'wallet-tied');
         $validatorId = $this->bindValidator(3105, 'cosmosvaloper1ddd', 'Wallet Tied Moniker');
@@ -1497,8 +1506,20 @@ final class PagePostsIntegrationTest extends TestCase
         );
         $this->insertOperatorClaim(self::OPERATOR, $validatorId);
 
+        return $validatorId;
+    }
+
+    /** A validator page of a removed network has no operator, however it is tied. */
+    public function testThePictureOfAPageWhoseChainRecordIsGoneIsClosed(): void
+    {
+        $tied = $this->walletTiedPage();
         $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', true);
-        $this->assertPicture(self::STRANGER, 3105, 'wallet-tied', false);
+
+        $this->removeChainRecordOf($tied);
+        $this->removeChainRecordOf($this->validatorA);
+
+        $this->assertPicture(self::OPERATOR, 3105, 'wallet-tied', false);
+        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', false);
     }
 
     /** The page mirror row follows a claim; it never stands in for one. */
@@ -1513,9 +1534,12 @@ final class PagePostsIntegrationTest extends TestCase
     {
         $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
         $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $this->insertOperatorClaim(self::STRANGER, $this->walletTiedPage());
 
-        $this->assertPicture(self::OPERATOR, self::PAGE_A, 'page-a', false);
-        $this->assertPicture(self::STRANGER, self::PAGE_A, 'page-a', false);
+        foreach ([self::PAGE_A => 'page-a', 3105 => 'wallet-tied'] as $pageId => $slug) {
+            $this->assertPicture(self::OPERATOR, $pageId, $slug, false);
+            $this->assertPicture(self::STRANGER, $pageId, $slug, false);
+        }
     }
 
     public function testThePictureClosesWhenTheClaimEnds(): void
