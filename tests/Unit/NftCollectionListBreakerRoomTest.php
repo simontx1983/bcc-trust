@@ -84,6 +84,43 @@ final class NftCollectionListBreakerRoomTest extends TestCase
         self::assertTrue(OnchainCircuitBreaker::isResting(self::CHAIN));
     }
 
+    /**
+     * What public nodes say when a contract refuses to say whether it is an
+     * NFT contract (measured 2026-12-25), and what it doesn't cover.
+     *
+     * @return array<string, array{0: mixed, 1: string}>
+     */
+    public static function nodeErrors(): array
+    {
+        $refused = ContractValidationVerdict::EV_INTERFACE_NOT_DECLARED;
+        $silent  = ContractValidationVerdict::EV_PROVIDER_ERROR;
+
+        return [
+            'revert'                 => [['code' => 3, 'message' => 'execution reverted', 'data' => '0x'], $refused],
+            'revert with its reason' => [['code' => 3, 'message' => 'execution reverted: not allowed'], $refused],
+            'invalid opcode'         => [['code' => -32000, 'message' => 'invalid opcode: INVALID'], $refused],
+            'the same, other node'   => [['code' => -32003, 'message' => 'EVM error: InvalidFEOpcode'], $refused],
+            'a wording nobody knows' => [['code' => 3, 'message' => 'call was reverted'], $silent],
+            'the wording inside'     => [['code' => -32000, 'message' => 'upstream said execution reverted'], $silent],
+            'a node that is busy'    => [['code' => -32005, 'message' => 'Rate limit exceeded'], $silent],
+            'an error without words' => [['code' => 3], $silent],
+            'an error that is text'  => ['execution reverted', $silent],
+        ];
+    }
+
+    #[DataProvider('nodeErrors')]
+    public function testARefusedQuestionIsAskedOnceAndChargesNothing(mixed $error, string $evidence): void
+    {
+        \BccWire::$always = ['code' => 200, 'body' => (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'error' => $error])];
+
+        $verdict = self::ask('evm', ContractValidator::BUDGET_EVM);
+
+        self::assertSame('unavailable', $verdict->state());
+        self::assertSame([$evidence], $verdict->evidence());
+        self::assertCount(1, \BccWire::$urls);
+        self::assertSame(0, \BccBreakerStore::counter(self::CHAIN) ?? 0);
+    }
+
     /** Every family a list can hold has its own number, and is counted above. */
     public function testEveryFamilyIsCounted(): void
     {

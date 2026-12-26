@@ -881,6 +881,9 @@ namespace BCC\Trust\Onchain\Fetchers {
             // is UNAVAILABLE — the same "never claim it is not an NFT" answer
             // those tests were written to pin.
 
+            /** The node says that no contract exists at the address. */
+            public static bool $noContract = false;
+
             /** @var int|null `num_tokens` count, when the probe answered. */
             public static ?int $numTokens = 7;
 
@@ -891,6 +894,10 @@ namespace BCC\Trust\Onchain\Fetchers {
 
                 if (self::$throws !== null) {
                     throw self::$throws;
+                }
+
+                if (self::$noContract) {
+                    return [['probe' => 'num_tokens', 'ok' => false, 'kind' => 'no_contract', 'excerpt' => '']];
                 }
 
                 if (self::$contractInfo === null) {
@@ -953,6 +960,7 @@ namespace BCC\Trust\Onchain\Fetchers {
                 self::$contractInfo = ['name' => 'Seeded CW721', 'symbol' => 'SEED'];
                 self::$probes = [];
                 self::$numTokens = 7;
+                self::$noContract = false;
                 self::$chainHasNoWasm = false;
             }
         }

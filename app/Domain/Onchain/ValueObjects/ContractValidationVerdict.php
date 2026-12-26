@@ -58,6 +58,8 @@ final class ContractValidationVerdict
 
     public const EV_INTERFACE_CONFIRMED   = 'interface_confirmed';
     public const EV_INTERFACE_DENIED      = 'interface_denied';
+    /** It said no, or refused the question. Old NFT contracts do both. */
+    public const EV_INTERFACE_NOT_DECLARED = 'interface_not_declared';
     public const EV_PROBE_ANSWERED        = 'probe_answered';
     public const EV_PROBE_REFUSED         = 'probe_refused';
     public const EV_NO_CODE_AT_ADDRESS    = 'no_code_at_address';
@@ -77,6 +79,7 @@ final class ContractValidationVerdict
     private const EVIDENCE = [
         self::EV_INTERFACE_CONFIRMED,
         self::EV_INTERFACE_DENIED,
+        self::EV_INTERFACE_NOT_DECLARED,
         self::EV_PROBE_ANSWERED,
         self::EV_PROBE_REFUSED,
         self::EV_NO_CODE_AT_ADDRESS,

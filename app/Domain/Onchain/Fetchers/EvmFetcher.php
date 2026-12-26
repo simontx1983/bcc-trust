@@ -860,7 +860,8 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
      * returns WHY, using a bounded token.
      *
      * `kind` is one of: `none` (ok), `credentials_missing`, `transport`,
-     * `rpc_error`, `malformed`.
+     * `reverted` (the contract ran and refused the call), `rpc_error`,
+     * `malformed`.
      *
      * @return array{ok: bool, result: ?string, kind: string}
      */
@@ -910,11 +911,14 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
             return ['ok' => false, 'result' => null, 'kind' => 'malformed'];
         }
         if (isset($json['error'])) {
-            // A JSON-RPC error is the NODE refusing, not the contract
-            // answering. A reverted `supportsInterface` surfaces here too, and
-            // is deliberately not read as "false" — a contract that reverts on
-            // ERC-165 has told us nothing.
-            return ['ok' => false, 'result' => null, 'kind' => 'rpc_error'];
+            // The contract refusing the call and the NODE refusing it both
+            // surface here. Neither is an answer to the question, so a revert
+            // is not read as "false"; it only gets its own name.
+            return [
+                'ok'     => false,
+                'result' => null,
+                'kind'   => self::isRevert($json['error']) ? 'reverted' : 'rpc_error',
+            ];
         }
 
         $result = $json['result'] ?? null;
@@ -923,6 +927,24 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
         }
 
         return ['ok' => true, 'result' => $result, 'kind' => 'none'];
+    }
+
+    /**
+     * Did the contract itself refuse this call?
+     *
+     * Only the wordings nodes were seen to use (2026-12-25, seven public
+     * nodes on Ethereum and Base): a revert, with or without its reason, and
+     * the invalid opcode that old contracts end in. Any other wording stays a
+     * node error.
+     *
+     * @param mixed $error the `error` member of a JSON-RPC response
+     */
+    private static function isRevert(mixed $error): bool
+    {
+        $message = is_array($error) && is_string($error['message'] ?? null) ? $error['message'] : '';
+
+        return in_array($message, ['execution reverted', 'invalid opcode: INVALID', 'EVM error: InvalidFEOpcode'], true)
+            || str_starts_with($message, 'execution reverted: ');
     }
 
     /**

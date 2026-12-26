@@ -96,6 +96,15 @@ final class CosmosContractProbe
             ]);
         }
 
+        // Every question got "no such contract", so there is no contract to
+        // classify. ⚠ UNAVAILABLE, not a negative: a node that is behind may
+        // not know a new contract yet.
+        if (array_unique(array_column($outcomes, 'kind')) === [CosmwasmClassifier::KIND_NO_CONTRACT]) {
+            return ContractValidationVerdict::unavailable([
+                ContractValidationVerdict::EV_NO_CODE_AT_ADDRESS,
+            ]);
+        }
+
         $verdict = CosmwasmClassifier::classify($outcomes);
         $class   = (string) ($verdict['classification'] ?? CosmwasmClassifier::INCONCLUSIVE);
 
