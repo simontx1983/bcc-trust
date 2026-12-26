@@ -440,18 +440,13 @@ final class ValidatorPageMinter
         // Nothing here needs one. `PageReadModelRepository::syncPage()`
         // treats a null score row as 'no score yet' and projects the neutral
         // default (it fails closed only on a read that did not RUN), which
-        // is why all 2,920 production `peepso-page` rows render correctly
-        // with no score row at all. The row is created later, with a REAL
-        // owner: by `PeepSoIntegration::onPageCreated()` for a user-created
-        // page, or lazily by `VoteService` on the first vote.
+        // is why such a page renders correctly with no score row at all. The
+        // row is created later, with a REAL owner: by
+        // `PeepSoIntegration::onPageCreated()` for a user-created page, or by
+        // `ScoreRepository::createIfNotExists()` with the first review, vouch
+        // or bonus once somebody owns the page.
         //
-        // ⚠ This previously called `createDefault($pageId, 0)` inside a
-        // try/catch that swallowed the guaranteed throw and logged it at
-        // ERROR — one production error line per minted page (76 of them in
-        // the 2026-11-02 Cosmos backfill), for an operation that could never
-        // succeed. The command still reported `errors=0`, because the catch
-        // kept it out of the result counter. Pinned by
-        // ValidatorPlaceholderScoreTest.
+        // Pinned by ValidatorPlaceholderScoreTest.
 
         // Project into the denormalized read model so the new page shows up
         // in /directory?kind=validator immediately (rather than waiting for
