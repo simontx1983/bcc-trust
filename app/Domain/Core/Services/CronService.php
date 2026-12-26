@@ -43,13 +43,13 @@ class CronService
         try {
         // The security log has two steps: archiveActivity() below moves rows
         // older than 90 days into the archive, and this deletes rows older than
-        // 12 months for good. It is first and has its own catch, so neither it
-        // nor the steps below can hold the other up. deleteExpired() logs a
-        // failed delete itself.
+        // 12 months for good, or empties the address in those that are kept.
+        // It is first and has its own catch, so neither it nor the steps below
+        // can hold the other up. applyRetention() logs a failed step itself.
         try {
-            (new \BCC\Trust\Core\Repositories\AuditLogRepository())->deleteExpired();
+            (new \BCC\Trust\Core\Repositories\AuditLogRepository())->applyRetention();
         } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[CronService] deleting expired security log rows failed', [
+            \BCC\Core\Log\Logger::error('[CronService] the retention of the security log failed', [
                 'type'  => get_class($e),
                 'error' => $e->getMessage(),
             ]);

@@ -161,9 +161,10 @@ define('BCC_TRUST_CLEANUP_FINGERPRINTS', 90);
 define('BCC_TRUST_CLEANUP_PATTERNS', 30);
 define('BCC_TRUST_CLEANUP_FRAUD_ANALYSIS', 90);
 define('BCC_TRUST_CLEANUP_ACTIVITY', 90);
-// The security log leaves the live table after 90 days (archive) and is deleted
-// for good after this many months. Where the Privacy page names this number,
-// change the two together.
+// The security log leaves the live table after 90 days (archive). After this many
+// months its rows are deleted for good; records of staff, page owners, votes and
+// disputes stay without their IP address (AuditLogRepository::KEPT_ACTIONS).
+// Where the Privacy page names this number, change the two together.
 define('BCC_TRUST_CLEANUP_ACTIVITY_MONTHS', 12);
 define('BCC_TRUST_CLEANUP_VOTES', 30);
 define('BCC_TRUST_CLEANUP_SUSPENSIONS', 30);
