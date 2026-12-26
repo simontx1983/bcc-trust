@@ -22,8 +22,9 @@ namespace BCC\Trust\Onchain\Tests\Unit {
      * that no longer proves the operator revokes; a jailed validator is kept;
      * a STORED Cosmos operator that does not decode is unknown, never a revoke.
      * Holder: INELIGIBLE revokes, an exhausted budget stops the tick on that
-     * claim. Creator (PR C): owner() names the wallet = keep, another non-zero
-     * address = revoke, anything else (renounced, unreadable, non-EVM) = unknown.
+     * claim. Creator (PR C): owner() names one of the claimant's wallets = keep,
+     * another non-zero address that a second source confirms = revoke, anything
+     * else (renounced, unreadable, unconfirmed, non-EVM) = unknown.
      */
     #[CoversClass(ClaimReverifySweepService::class)]
     #[RunTestsInSeparateProcesses]
@@ -402,19 +403,128 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             return $row;
         }
 
-        public function testCreatorOwnerVerdictsMapToKeepRevokeAndUnknown(): void
+        /** @return array{ok: true, owner: string} */
+        private static function names(string $owner): array
+        {
+            return ['ok' => true, 'owner' => $owner];
+        }
+
+        public function testCreatorOwnersMapToKeepRevokeAndUnknown(): void
         {
             TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2), self::creatorClaim(3)];
             TestSweep::$wallets[6] = [self::wallet('0xABC', 1)]; // EVM: case-insensitive
-            TestSweep::$ownerVerdicts = ['owner', 'not_owner', 'unknown'];
+            TestSweep::$owners = ['0xabc', '0xfeed', null];
+            TestSweep::$secondOwners = [self::names('0xfeed')];
 
             $stats = (new TestSweep())->sweep();
 
             self::assertSame(1, $stats['kept']);
             self::assertSame([[2, 'no_longer_owner']], TestSweep::$wouldRevoke);
             self::assertSame(['owner_unknown' => 1], $stats['skipped_reasons'], 'renounced or unreadable never revokes');
-            self::assertSame([['ethereum', '0xabc', '0xc0ffee']], array_slice(TestSweep::$ownerCalls, 0, 1), "asked on the collection's chain, for the claim wallet");
+            self::assertSame(array_fill(0, 3, ['ethereum', '0xc0ffee']), TestSweep::$ownerCalls, "asked once per claim, on the collection's chain");
+            self::assertSame([['ethereum', '0xc0ffee']], TestSweep::$secondCalls, 'the second source is asked about claim 2 only');
             self::assertSame(0, TestSweep::$verdictCalls, 'no holdings read for a creator claim');
+        }
+
+        /** The owner may be any of the claimant's wallets on the chain, as at claim time. */
+        public function testACreatorWhoMovedTheContractToAnotherOwnWalletKeepsTheClaim(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1)];
+            TestSweep::$wallets[6] = [self::wallet('0xabc', 1), self::wallet('0xDEF', 1)];
+            TestSweep::$owners = ['0xdef'];
+            TestSweep::$enforce = true;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame(1, $stats['kept']);
+            self::assertCount(1, TestSweep::$ownerCalls, 'one read, whatever the number of wallets');
+            self::assertSame([], TestSweep::$secondCalls);
+            self::assertSame([], TestSweep::$revoked);
+        }
+
+        /** Only the claimant's own wallets on that chain count. */
+        public function testAnotherMembersWalletOrAnotherChainDoesNotKeepTheClaim(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1)];
+            TestSweep::$wallets = [
+                6 => [self::wallet('0xabc', 1), self::wallet('0xdef', 2)],
+                7 => [self::wallet('0xdef', 1)],
+            ];
+            TestSweep::$owners = ['0xdef'];
+            TestSweep::$secondOwners = [self::names('0xDEF')];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'no_longer_owner']], TestSweep::$wouldRevoke);
+        }
+
+        /** The claim's own link comes first: its end is not undone by another wallet's ownership. */
+        public function testAGoneClaimWalletEndsTheClaimEvenIfAnotherOwnWalletIsTheOwner(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2, 'solana')];
+            TestSweep::$wallets[6] = [self::wallet('0xdef', 1)];
+            TestSweep::$owners = ['0xdef'];
+            TestSweep::$solanaVerdicts = [true];
+
+            (new TestSweep())->sweep();
+
+            self::assertSame([[1, 'wallet_link_gone'], [2, 'wallet_link_gone']], TestSweep::$wouldRevoke);
+            self::assertSame([], TestSweep::$ownerCalls);
+            self::assertSame([], TestSweep::$solanaCalls);
+        }
+
+        /** @return iterable<string, array{array<string, mixed>, string}> */
+        public static function secondSourcesThatSettleNothing(): iterable
+        {
+            yield 'another owner'          => [['ok' => true, 'owner' => '0xbeef'], 'owner_second_source_disagrees'];
+            yield 'the claimant'           => [['ok' => true, 'owner' => '0xabc'], 'owner_second_source_disagrees'];
+            yield 'no answer'              => [['ok' => false, 'reason' => 'unavailable'], 'owner_second_source_unavailable'];
+            yield 'no owner'               => [['ok' => false, 'reason' => 'no_owner'], 'owner_second_source_no_owner'];
+            yield 'the same provider'      => [['ok' => false, 'reason' => 'same_provider'], 'owner_second_source_same_provider'];
+            yield 'none for this chain'    => [['ok' => false, 'reason' => 'none'], 'owner_second_source_none'];
+        }
+
+        /** @param array<string, mixed> $second */
+        #[DataProvider('secondSourcesThatSettleNothing')]
+        public function testAnOwnerTheSecondSourceDoesNotConfirmIsUnknownInBothModes(array $second, string $reason): void
+        {
+            foreach ([false, true] as $enforce) {
+                TestSweep::reset();
+                TestSweep::$rows = [self::creatorClaim(1)];
+                TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
+                TestSweep::$owners = ['0xfeed'];
+                TestSweep::$secondOwners = [$second];
+                TestSweep::$enforce = $enforce;
+
+                $stats = (new TestSweep())->sweep();
+
+                self::assertSame([$reason => 1], $stats['skipped_reasons']);
+                self::assertSame([], TestSweep::$wouldRevoke);
+                self::assertSame([], TestSweep::$revoked);
+                self::assertSame([], TestSweep::$bells);
+            }
+        }
+
+        /** The second question costs a unit too; without it nothing is decided and the claim is retried. */
+        public function testTheSecondSourceIsChargedToTheBudgetAndStopsTheTick(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2)];
+            TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
+            TestSweep::$owners = ['0xabc', '0xfeed'];
+            TestSweep::$secondOwners = [self::names('0xfeed')];
+            TestSweep::$budgetRequests = 2;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertTrue($stats['stopped_on_budget']);
+            self::assertSame([], TestSweep::$secondCalls, 'no question without budget');
+            self::assertSame(1, TestSweep::$cursor, 'claim 2 is retried on a fresh budget');
+            self::assertSame([], TestSweep::$wouldRevoke);
+
+            TestSweep::$owners = ['0xabc', '0xfeed', '0xfeed'];
+            (new TestSweep())->sweep();
+
+            self::assertSame([[2, 'no_longer_owner']], TestSweep::$wouldRevoke, 'a fresh budget pays for both questions');
         }
 
         public function testACreatorWhoseWalletLinkIsGoneRevokesWithoutAnRpc(): void
@@ -450,7 +560,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         public function testSolanaAuthorityVerdictsMapToKeepRevokeAndUnknown(): void
         {
             TestSweep::$rows = [self::creatorClaim(1, 'solana'), self::creatorClaim(2, 'solana'), self::creatorClaim(3, 'solana')];
-            TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
+            TestSweep::$wallets[6] = [self::wallet('0xabc', 1), self::wallet('0xdef', 1), self::wallet('0xdef', 2)];
             TestSweep::$solanaVerdicts = [true, false, null];
 
             $stats = (new TestSweep())->sweep();
@@ -458,7 +568,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame(1, $stats['kept']);
             self::assertSame([[2, 'no_longer_owner']], TestSweep::$wouldRevoke);
             self::assertSame(['owner_unknown' => 1], $stats['skipped_reasons'], 'renounced or unreadable never revokes');
-            self::assertSame(['ethereum', '0xabc', '0xc0ffee'], TestSweep::$solanaCalls[0], "asked on the collection's chain, for the claim wallet and mint");
+            self::assertSame(['ethereum', ['0xabc', '0xdef'], '0xc0ffee'], TestSweep::$solanaCalls[0], "asked on the collection's chain, for the claimant's wallets there and the mint");
             self::assertSame([], TestSweep::$ownerCalls, 'no EVM owner() read for a Solana claim');
             self::assertSame(0, TestSweep::$verdictCalls, 'no holdings read for a creator claim');
         }
@@ -648,7 +758,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             TestSweep::$rows = [self::creatorClaim(1)];
             TestSweep::$walletsThrow = true;
-            TestSweep::$ownerVerdicts = ['not_owner'];
+            TestSweep::$owners = ['0xfeed'];
 
             $stats = (new TestSweep())->sweep();
 
@@ -660,7 +770,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2)];
             TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
-            TestSweep::$ownerVerdicts = ['owner', 'not_owner'];
+            TestSweep::$owners = ['0xabc', '0xfeed'];
             TestSweep::$budgetRequests = 1;
 
             $stats = (new TestSweep())->sweep();
@@ -676,7 +786,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         {
             TestSweep::$rows = [self::creatorClaim(1)];
             TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
-            TestSweep::$ownerVerdicts = ['not_owner'];
+            TestSweep::$owners = ['0xfeed'];
+            TestSweep::$secondOwners = [self::names('0xfeed')];
             TestSweep::$enforce = true;
 
             (new TestSweep())->sweep();
@@ -761,6 +872,70 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], TestSweep::$bells);
         }
 
+        // ── the list of reasons ─────────────────────────────────────────────
+
+        /** A reason the revoke service refuses would leave the claim verified for good. */
+        public function testEveryReasonOfTheCheckIsOneTheRevokeServiceKnows(): void
+        {
+            self::assertSame([], array_values(array_diff(
+                ClaimReverifySweepService::REASONS,
+                \BCC\Trust\Onchain\Services\ClaimService::REVOKE_REASONS
+            )));
+        }
+
+        public function testTheListHoldsExactlyTheReasonsTheCheckGives(): void
+        {
+            $source = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Onchain/Services/ClaimReverifySweepService.php');
+            $calls  = preg_match_all('/\[self::REVOKE,/', $source);
+            preg_match_all("/\\[self::REVOKE, '([a-z_]+)'\\]/", $source, $m);
+
+            self::assertCount((int) $calls, $m[1], 'every reason is written as a plain word');
+            self::assertEqualsCanonicalizing(ClaimReverifySweepService::REASONS, array_values(array_unique($m[1])));
+        }
+
+        public function testAReasonOutsideTheListEndsNothingInEitherMode(): void
+        {
+            foreach ([false, true] as $enforce) {
+                TestSweep::reset();
+                $GLOBALS['__warnings'] = [];
+                TestSweep::$rows    = [self::validatorClaim(1)];
+                TestSweep::$enforce = $enforce;
+                $sweep = new class extends TestSweep {
+                    public function decide(object $row, ProviderRequestBudget $budget): array
+                    {
+                        return [self::REVOKE, 'a_new_reason'];
+                    }
+                };
+
+                $stats = $sweep->sweep();
+
+                self::assertSame(['unlisted_reason' => 1], $stats['skipped_reasons']);
+                self::assertSame([], TestSweep::$wouldRevoke);
+                self::assertSame([], TestSweep::$revoked);
+                self::assertSame([], TestSweep::$bells);
+                self::assertSame([[
+                    '[bcc-trust] claim re-verify: a reason outside the list ends nothing',
+                    ['claim_id' => 1, 'reason' => 'a_new_reason'],
+                ]], $GLOBALS['__warnings']);
+            }
+        }
+
+        /** An ended EVM creator claim costs two units: three pay for one and a half. */
+        public function testBothQuestionsAreTakenFromTheBudget(): void
+        {
+            TestSweep::$rows = [self::creatorClaim(1), self::creatorClaim(2)];
+            TestSweep::$wallets[6] = [self::wallet('0xabc', 1)];
+            TestSweep::$owners = ['0xfeed', '0xfeed'];
+            TestSweep::$secondOwners = [self::names('0xfeed'), self::names('0xfeed')];
+            TestSweep::$budgetRequests = 3;
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertTrue($stats['stopped_on_budget']);
+            self::assertCount(1, TestSweep::$secondCalls);
+            self::assertSame([[1, 'no_longer_owner']], TestSweep::$wouldRevoke);
+        }
+
         // ── lock, cursor, continuation ──────────────────────────────────────
 
         public function testAHeldLockSkipsTheTick(): void
@@ -818,7 +993,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
     }
 
     /** The sweep with every collaborator replaced. */
-    final class TestSweep extends ClaimReverifySweepService
+    class TestSweep extends ClaimReverifySweepService
     {
         /** @var list<object> */
         public static array $rows = [];
@@ -844,13 +1019,17 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         public static int $releases = 0;
         public static int $clock = 0;
         public static int $secondsPerClaim = 0;
-        /** @var list<string> */
-        public static array $ownerVerdicts = [];
+        /** @var list<string|null> */
+        public static array $owners = [];
+        /** @var list<array<string, mixed>> */
+        public static array $secondOwners = [];
+        /** @var list<array{string, string}> */
+        public static array $secondCalls = [];
         /** @var list<bool|null> */
         public static array $solanaVerdicts = [];
-        /** @var list<array{0: string, 1: string, 2: string}> */
+        /** @var list<array{0: string, 1: list<string>, 2: string}> */
         public static array $solanaCalls = [];
-        /** @var list<array{string, string, string}> */
+        /** @var list<array{string, string}> */
         public static array $ownerCalls = [];
         public static int $budgetRequests = 300;
         /** @var list<array<string, mixed>> */
@@ -865,7 +1044,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::$revokeThrow = false; self::$revoked = []; self::$wouldRevoke = []; self::$bells = [];
             self::$cursor = null; self::$continuations = 0; self::$lockHeldElsewhere = false; self::$releases = 0;
             self::$clock = 0; self::$secondsPerClaim = 0;
-            self::$ownerVerdicts = []; self::$ownerCalls = []; self::$budgetRequests = 300;
+            self::$owners = []; self::$ownerCalls = []; self::$secondOwners = []; self::$secondCalls = []; self::$budgetRequests = 300;
             self::$solanaVerdicts = []; self::$solanaCalls = [];
             self::$voteAnswers = []; self::$voteCalls = [];
         }
@@ -910,10 +1089,10 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             return $v;
         }
 
-        protected function solanaAuthority(string $chainSlug, string $wallet, string $collectionMint): ?bool
+        protected function solanaAuthorityAmong(string $chainSlug, array $wallets, string $collectionMint): ?bool
         {
             $v = array_key_exists(count(self::$solanaCalls), self::$solanaVerdicts) ? self::$solanaVerdicts[count(self::$solanaCalls)] : null;
-            self::$solanaCalls[] = [$chainSlug, $wallet, $collectionMint];
+            self::$solanaCalls[] = [$chainSlug, $wallets, $collectionMint];
             return $v;
         }
 
@@ -924,10 +1103,17 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             return $answer;
         }
 
-        protected function ownerVerdict(string $chainSlug, string $wallet, string $contract): string
+        protected function contractOwner(string $chainSlug, string $contract): ?string
         {
-            $v = self::$ownerVerdicts[count(self::$ownerCalls)] ?? 'unknown';
-            self::$ownerCalls[] = [$chainSlug, $wallet, $contract];
+            $v = self::$owners[count(self::$ownerCalls)] ?? null;
+            self::$ownerCalls[] = [$chainSlug, $contract];
+            return $v;
+        }
+
+        protected function secondOwner(string $chainSlug, string $contract): array
+        {
+            $v = self::$secondOwners[count(self::$secondCalls)] ?? ['ok' => false, 'reason' => 'unavailable'];
+            self::$secondCalls[] = [$chainSlug, $contract];
             return $v;
         }
 

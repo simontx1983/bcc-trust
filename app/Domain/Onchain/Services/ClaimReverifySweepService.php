@@ -41,6 +41,16 @@ declare(strict_types=1);
  *                the claimant's verified wallets on the chain (any wallet that
  *                still holds keeps the badge). One SURFACE_REVOKE budget per
  *                tick; an exhausted budget stops the tick on that claim.
+ *   creator    — the claim's wallet is no longer a VERIFIED link of the
+ *                claimant on that chain, or the contract's owner (Solana: the
+ *                mint's update authority) is a real address that is NONE of
+ *                the claimant's verified wallets on that chain. On EVM a
+ *                second, independent endpoint must name the same owner
+ *                ({@see EvmOwnerSecondSource}); without that it is UNKNOWN.
+ *                Solana has one source.
+ *
+ * Every REVOKE carries one of REASONS. A reason outside that list ends
+ * nothing in either mode: it is logged and counted as unknown.
  *
  * Shape (F-13): a zero-wait advisory lock, a persisted id cursor, a 30 s
  * budget, one same-tick continuation on the deadline, and the cursor kept on
@@ -78,6 +88,17 @@ class ClaimReverifySweepService
     public const REVOKE  = 'revoke';
     public const UNKNOWN = 'unknown';
     public const STOP    = 'stop';
+
+    /**
+     * Every reason this check ends a claim for. Each one must be in
+     * {@see ClaimService::REVOKE_REASONS}, or the revoke would refuse it.
+     *
+     * @var list<string>
+     */
+    public const REASONS = [
+        'validator_row_gone', 'wallet_link_gone', 'operator_address_mismatch',
+        'owner_key_changed', 'no_longer_holder', 'no_longer_owner',
+    ];
 
     private const CURSOR_OPTION      = 'bcc_claim_reverify_cursor';
     private const LOCK               = 'claim_reverify_sweep';
@@ -366,12 +387,16 @@ class ClaimReverifySweepService
     }
 
     /**
-     * F-14 PR C: is the claim wallet still the collection contract's owner()?
+     * F-14 PR C: is the collection still owned by the claimant?
      *
-     * The wallet link is read fail-closed, as for validators; a link that is
-     * gone is a revoke. The owner() read costs one unit of the tick's budget
-     * (STOP when it cannot be paid). Only a DIFFERENT non-zero owner revokes;
-     * an unreadable, reverting or renounced (zero) owner is UNKNOWN.
+     * The claim's own wallet link is read fail-closed, as for validators; a
+     * link that is gone is a revoke, whoever owns the contract. After that the
+     * owner may be ANY of the claimant's verified wallets on the chain, as at
+     * claim time, so moving a contract between one's own wallets keeps the
+     * claim. Nothing is written: the claim keeps the wallet it was made with.
+     *
+     * Each question costs one unit of the tick's budget (STOP when it cannot
+     * be paid). An unreadable, reverting or renounced (zero) owner is UNKNOWN.
      *
      * @param ReverifyRow $row
      * @return array{0: string, 1: string}
@@ -387,16 +412,18 @@ class ClaimReverifySweepService
             return [self::UNKNOWN, 'creator_check_unsupported_chain'];
         }
 
-        $link = null;
+        $linked  = false;
+        $wallets = [];
         // FAIL-CLOSED: a failed wallet read throws and becomes UNKNOWN.
         foreach ($this->verifiedWallets((int) $row->user_id) as $wallet) {
-            if ((int) $wallet->chain_id === (int) $row->chain_id
-                && self::sameAddress((string) $wallet->wallet_address, (string) $row->wallet_address, $chainType)) {
-                $link = $wallet;
-                break;
+            if ((int) $wallet->chain_id !== (int) $row->chain_id) {
+                continue;
             }
+            $address   = (string) $wallet->wallet_address;
+            $wallets[] = $address;
+            $linked    = $linked || self::sameAddress($address, (string) $row->wallet_address, $chainType);
         }
-        if ($link === null) {
+        if (!$linked) {
             return [self::REVOKE, 'wallet_link_gone'];
         }
 
@@ -405,27 +432,46 @@ class ClaimReverifySweepService
         }
         $budget->spend(1);
 
+        $slug     = (string) $row->chain_slug;
+        $contract = (string) $row->contract_address;
+
         // F-339: Solana creatorship is the collection mint's current full
         // update authority. Same three outcomes and the same rule as EVM
         // (F-14 decision A): a renounced or unreadable authority is
         // unknown, which never revokes.
         if ($chainType === 'solana') {
-            $isAuthority = $this->solanaAuthority((string) $row->chain_slug, (string) $row->wallet_address, (string) $row->contract_address);
-
-            return match ($isAuthority) {
+            return match ($this->solanaAuthorityAmong($slug, $wallets, $contract)) {
                 true    => [self::KEEP, ''],
                 false   => [self::REVOKE, 'no_longer_owner'],
                 default => [self::UNKNOWN, 'owner_unknown'],
             };
         }
 
-        $verdict = $this->ownerVerdict((string) $row->chain_slug, (string) $row->wallet_address, (string) $row->contract_address);
+        $owner = $this->contractOwner($slug, $contract);
+        if ($owner === null) {
+            return [self::UNKNOWN, 'owner_unknown'];
+        }
+        foreach ($wallets as $address) {
+            if (self::sameAddress($address, $owner, 'evm')) {
+                return [self::KEEP, ''];
+            }
+        }
 
-        return match ($verdict) {
-            BlockchainQueryService::OWNER_VERDICT_OWNER     => [self::KEEP, ''],
-            BlockchainQueryService::OWNER_VERDICT_NOT_OWNER => [self::REVOKE, 'no_longer_owner'],
-            default                                         => [self::UNKNOWN, 'owner_unknown'],
-        };
+        // Somebody else's address: only a second source naming the SAME owner
+        // ends the claim.
+        if (!$budget->canSpend(1)) {
+            return [self::STOP, EligibilityVerdict::REASON_BUDGET_EXHAUSTED];
+        }
+        $budget->spend(1);
+
+        $second = $this->secondOwner($slug, $contract);
+        if ($second['ok'] !== true) {
+            return [self::UNKNOWN, 'owner_second_source_' . $second['reason']];
+        }
+
+        return self::sameAddress($second['owner'], $owner, 'evm')
+            ? [self::REVOKE, 'no_longer_owner']
+            : [self::UNKNOWN, 'owner_second_source_disagrees'];
     }
 
     /**
@@ -441,6 +487,17 @@ class ClaimReverifySweepService
         if ($decision !== self::REVOKE) {
             $stats['skipped_unknown']++;
             $stats['skipped_reasons'][$reason] = ($stats['skipped_reasons'][$reason] ?? 0) + 1;
+            return;
+        }
+
+        // Both modes, so a report shows what enforcing would do.
+        if (!in_array($reason, self::REASONS, true)) {
+            $stats['skipped_unknown']++;
+            $stats['skipped_reasons']['unlisted_reason'] = ($stats['skipped_reasons']['unlisted_reason'] ?? 0) + 1;
+            \BCC\Core\Log\Logger::warning('[bcc-trust] claim re-verify: a reason outside the list ends nothing', [
+                'claim_id' => (int) $row->id,
+                'reason'   => $reason,
+            ]);
             return;
         }
 
@@ -551,29 +608,41 @@ class ClaimReverifySweepService
         return HoldingsService::eligibilityVerdict($userId, $chainSlug, $contract, 1, $budget);
     }
 
-    /** One owner() read on the collection's own chain. */
-    protected function ownerVerdict(string $chainSlug, string $wallet, string $contract): string
+    /** One owner() read on the collection's own chain; null when unknown or renounced. */
+    protected function contractOwner(string $chainSlug, string $contract): ?string
     {
         $chain = ChainRepository::getBySlug($chainSlug);
-        if ($chain === null) {
-            return BlockchainQueryService::OWNER_VERDICT_UNKNOWN;
-        }
 
-        return BlockchainQueryService::evmContractOwnerVerdict($chain, $wallet, $contract);
+        return $chain === null ? null : BlockchainQueryService::evmContractOwner($chain, $contract);
     }
 
     /**
-     * One DAS getAsset on the collection mint (F-339): true / false / null
-     * (unknown, either kind).
+     * The same question to the second source.
+     *
+     * @return array{ok: true, owner: string}|array{ok: false, reason: string}
      */
-    protected function solanaAuthority(string $chainSlug, string $wallet, string $collectionMint): ?bool
+    protected function secondOwner(string $chainSlug, string $contract): array
+    {
+        $chain = ChainRepository::getBySlug($chainSlug);
+
+        return $chain === null ? ['ok' => false, 'reason' => 'none'] : EvmOwnerSecondSource::owner($chain, $contract);
+    }
+
+    /**
+     * One DAS getAsset on the collection mint (F-339), compared with every
+     * wallet: true when one holds the authority, false when a different real
+     * address does, null when unknown (either kind).
+     *
+     * @param list<string> $wallets
+     */
+    protected function solanaAuthorityAmong(string $chainSlug, array $wallets, string $collectionMint): ?bool
     {
         $chain = ChainRepository::getBySlug($chainSlug);
         if ($chain === null) {
             return null;
         }
 
-        return (new SolanaCollectionAuthority(new SolanaFetcher($chain)))->isAuthority($wallet, $collectionMint);
+        return (new SolanaCollectionAuthority(new SolanaFetcher($chain)))->isAuthorityAmong($wallets, $collectionMint);
     }
 
     /**

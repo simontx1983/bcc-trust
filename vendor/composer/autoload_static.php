@@ -762,6 +762,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Services\\DelegationEligibilityService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/DelegationEligibilityService.php',
         'BCC\\Trust\\Onchain\\Services\\DelegatorGroupView' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/DelegatorGroupView.php',
         'BCC\\Trust\\Onchain\\Services\\EnrichmentScheduler' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/EnrichmentScheduler.php',
+        'BCC\\Trust\\Onchain\\Services\\EvmOwnerSecondSource' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/EvmOwnerSecondSource.php',
         'BCC\\Trust\\Onchain\\Services\\GateIdentityResolver' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/GateIdentityResolver.php',
         'BCC\\Trust\\Onchain\\Services\\GatedGroupProvisioningService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/GatedGroupProvisioningService.php',
         'BCC\\Trust\\Onchain\\Services\\HallProvisioningService' => __DIR__ . '/../..' . '/app/Domain/Onchain/Services/HallProvisioningService.php',
