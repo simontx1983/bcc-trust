@@ -45,11 +45,16 @@ if (!defined('ABSPATH')) {
  *  - Every change appends one relationship log row naming the actor and the
  *    membership's previous and new role and status, so an owner's team
  *    changes can later be reversed by actor.
- *  - The system ends memberships in two cases (Phillip, 2026-12-02), logged
- *    with actor 'system': a member's end cancels the open invites they
- *    sent (`inviter_removed`), and a DIFFERENT owner proving the page ends
- *    its whole team (`owner_changed`, in ValidatorRelationshipService::
- *    claimByWallet()). Both build their log row with systemEndEvent().
+ *  - The system ends memberships in three cases, logged with actor
+ *    'system': a member's end cancels the open invites they sent
+ *    (`inviter_removed`), a DIFFERENT owner ends the page's whole team
+ *    (`owner_changed`), and so does the end of its last owner
+ *    (`owner_left`; both in ValidatorRelationshipService::endTeam()). All
+ *    build their log row with systemEndEvent().
+ *  - A page without an owner has no team: nobody but its owner holds a
+ *    place, nobody is invited, and no invite is accepted
+ *    (`ownership_unresolved`). Leaving, declining and a staff removal
+ *    always work.
  *  - A `co_owner` row is never read, written or counted here; owners are
  *    whoever placeOnPage() says owns the page.
  *
@@ -161,6 +166,7 @@ final class ValidatorTeamService
 
         $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $targetId, $role, $stepUpId, $note): array {
             self::refuseUnlessStaffMayManage($pageId);
+            self::requireOwnedPage($pageId);
             self::spendPassword($staffId, $stepUpId, self::ACTION_ADD, $pageId, $targetId, $role, true);
 
             return self::writeInvite($pageId, $targetId, $role, $staffId, 'staff', true, $note);
@@ -753,9 +759,9 @@ final class ValidatorTeamService
     /**
      * The viewer's place on the page, read LIVE and fail-closed inside the
      * caller's transaction: 'operator' for the page's verified owner, their
-     * ACTIVE team role, or null. Pages whose owner rows disagree (AMBIGUOUS)
-     * give nobody a place. This is the one "who owns this page" seam for team
-     * decisions (co-owners join it in A4).
+     * ACTIVE team role, or null. A page nobody owns gives nobody a place, and
+     * neither does one whose owner rows disagree (AMBIGUOUS). This is the one
+     * "who owns this page" seam for team decisions (co-owners join it in A4).
      *
      * @return array{role: string|null, reconfirmed: bool}
      * @throws RepositoryReadFailure
@@ -770,11 +776,25 @@ final class ValidatorTeamService
         if ($owner['state'] === ClaimRepository::OPERATOR_RESOLVED && $owner['user_id'] === $userId) {
             return ['role' => PageClaimRolePolicy::ROLE_OPERATOR, 'reconfirmed' => true];
         }
+        if ($owner['state'] === ClaimRepository::OPERATOR_UNCLAIMED) {
+            return ['role' => null, 'reconfirmed' => false];
+        }
         $member = ClaimRepository::activeTeamMembershipStrict($userId, $pageId);
 
         return $member === null
             ? ['role' => null, 'reconfirmed' => false]
             : ['role' => $member['role'], 'reconfirmed' => $member['reconfirmed']];
+    }
+
+    /**
+     * @throws RepositoryReadFailure
+     * @throws RelationshipRefusal when nobody owns the page, or its owner rows disagree
+     */
+    private static function requireOwnedPage(int $pageId): void
+    {
+        if (ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId)['state'] !== ClaimRepository::OPERATOR_RESOLVED) {
+            throw new RelationshipRefusal('ownership_unresolved', 409);
+        }
     }
 
     /**
@@ -818,9 +838,9 @@ final class ValidatorTeamService
     }
 
     /**
-     * D3 for team changes: staff may manage the team of an unowned page or
-     * of a STAFF-approved owner, never of an owner proven by a wallet or key
-     * or whose method is unknown.
+     * D3 for team changes: staff may manage the team of a STAFF-approved
+     * owner, never of an owner proven by a wallet or key or whose method is
+     * unknown. On a page without an owner they may only remove.
      *
      * @throws RepositoryReadFailure
      * @throws RelationshipRefusal wallet_owner_present (409)
@@ -1000,10 +1020,10 @@ final class ValidatorTeamService
     /**
      * The log event of a membership the SYSTEM ended, as a consequence, not
      * an actor's choice: an inviter's open invites when their membership
-     * ends (`inviter_removed`), the old team when a different owner proves
-     * the page (`owner_changed`). The caller revokes the row and appends
-     * this inside its locked transaction (each append stays in a method the
-     * lock-order guard can see is wrapped).
+     * ends (`inviter_removed`), the old team when the page's owner changes
+     * (`owner_changed`) or its last owner is gone (`owner_left`). The caller
+     * revokes the row and appends this inside its locked transaction (each
+     * append stays in a method the lock-order guard can see is wrapped).
      *
      * @param TeamMembership $member the row as read, before it was revoked
      * @param array<string, int> $context extra payload (who left; who now owns the page)
@@ -1111,6 +1131,7 @@ final class ValidatorTeamService
                 if (ClaimRepository::teamInviteExpired($member['invite_expires_at'], $now)) {
                     throw new RelationshipRefusal('invite_expired', 409);
                 }
+                self::requireOwnedPage($pageId);
                 if (self::placeOnPage($userId, $pageId)['role'] === PageClaimRolePolicy::ROLE_OPERATOR) {
                     throw new RelationshipRefusal('is_owner', 409);
                 }
