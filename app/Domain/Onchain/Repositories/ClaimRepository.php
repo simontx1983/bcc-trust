@@ -1321,11 +1321,11 @@ class ClaimRepository {
     {
         global $wpdb;
         $table = self::table();
-        $kept  = "entity_type = 'page' AND status = 'revoked' AND claim_role IN ('operator', 'creator')
+        $kept  = "WHERE entity_type = 'page' AND status = 'revoked' AND claim_role IN ('operator', 'creator')
                   AND verification_method = 'wallet' AND wallet_address = ''
                   AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} p
                                    WHERE p.ID = {$table}.entity_id AND p.post_author = {$table}.user_id)";
-        $sql = "SELECT id FROM {$table} WHERE {$kept}";
+        $sql = "SELECT id FROM {$table} {$kept}";
 
         // Read first: there is nearly never one, and a DELETE would lock what it looks at.
         /** @var list<object{id: numeric-string}> $rows */
@@ -1338,7 +1338,7 @@ class ClaimRepository {
             return;
         }
         $ids = implode(', ', array_map(static fn (object $row): int => (int) $row->id, $rows));
-        if ($wpdb->query("DELETE FROM {$table} WHERE id IN ({$ids}) AND {$kept}") === false) {
+        if ($wpdb->query("DELETE FROM {$table} {$kept} AND id IN ({$ids})") === false) {
             \BCC\Core\Log\Logger::error('[bcc-trust] ended owner rows of former page authors not deleted', ['page_id' => $pageId, 'rows' => count($rows)]);
         }
     }

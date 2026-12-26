@@ -162,6 +162,16 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
         self::assertSame([], self::toFree());
     }
 
+    /** Only an ENDED row stays: one that still says "verified" goes with the wallet that proved it. */
+    public function testAVerifiedPageRowIsNotKept(): void
+    {
+        $this->db->query('UPDATE `' . ClaimRepository::table() . "` SET status = 'verified' WHERE user_id = " . self::MEMBER . " AND entity_type = 'page' AND entity_id = " . self::PAGE);
+
+        self::assertSame(3, $this->removeWallet());
+
+        self::assertSame([self::kept(self::PAGE_2)], $this->rows());
+    }
+
     /** Only this wallet's rows are touched, with and without a known chain. */
     public function testRowsOfAnotherChainOrMethodStayAsTheyAre(): void
     {
@@ -235,6 +245,47 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
 
             self::assertFalse(ClaimRepository::userHadRevokedOwnerRowOnPage(self::MEMBER, self::PAGE));
             self::assertSame([self::PAGE_2], self::toFree());
+            $this->tearDown();
+            $this->setUp();
+        }
+    }
+
+    /** Between the look and the delete the page came back to them, or they claimed it again: the delete looks once more itself. */
+    public function testAChangeJustBeforeTheDeleteIsSeen(): void
+    {
+        $claims  = ClaimRepository::table();
+        $changes = [
+            'the page is theirs again' => "UPDATE `{$this->db->posts}` SET post_author = " . self::MEMBER . ' WHERE ID = ' . self::PAGE,
+            'the row holds a claim'    => "UPDATE `{$claims}` SET status = 'verified' WHERE entity_type = 'page' AND entity_id = " . self::PAGE . ' AND user_id = ' . self::MEMBER,
+        ];
+        foreach ($changes as $what => $change) {
+            $this->removeWallet();
+            $this->author(self::PAGE, self::NEXT);
+
+            $db = new class ($this->db, $change) {
+                public int $changed = 0;
+                public function __construct(private MysqliWpdb $inner, private string $change) {}
+                public function __get(string $name): mixed { return $this->inner->$name; }
+                public function __set(string $name, mixed $value): void { $this->inner->$name = $value; }
+                public function __isset(string $name): bool { return isset($this->inner->$name); }
+                public function __call(string $name, array $args): mixed
+                {
+                    if ($name === 'query' && str_starts_with(ltrim($args[0]), 'DELETE FROM')) {
+                        $this->changed += (int) $this->inner->query($this->change);
+                    }
+
+                    return $this->inner->$name(...$args);
+                }
+            };
+            $GLOBALS['wpdb'] = $db;
+            try {
+                ClaimRepository::deleteRowsOfFormerAuthors(self::PAGE);
+            } finally {
+                $GLOBALS['wpdb'] = $this->db;
+            }
+
+            self::assertSame(1, $db->changed, "control, {$what}: the row was found, and the change came before the delete");
+            self::assertCount(2, $this->rows(), $what);
             $this->tearDown();
             $this->setUp();
         }
