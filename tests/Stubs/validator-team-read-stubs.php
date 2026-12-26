@@ -38,6 +38,13 @@ namespace BCC\Trust\Onchain\Repositories {
             }
             return null;
         }
+        public static function activeTeamMembershipStrict(int $user, int $page): ?array
+        {
+            foreach ($GLOBALS['team_reads']['members'] as $member) {
+                if ($member['user_id'] === $user && $member['page_id'] === $page && $member['status'] === 'active') { return $member; }
+            }
+            return null;
+        }
     }
     final class ValidatorRepository
     {

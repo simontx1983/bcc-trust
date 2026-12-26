@@ -8,6 +8,7 @@ if (!defined('ABSPATH')) {
 
 use BCC\Core\DB\DB;
 use BCC\Core\PeepSo\PeepSo;
+use BCC\Trust\Core\Security\TransactionManager;
 
 /**
  * @phpstan-type TrustSignalMinimalRow object{
@@ -32,12 +33,6 @@ class SignalRepository
     private const COLUMNS = 'id, user_id, wallet_address, chain, wallet_age_days, first_tx_at,
                  tx_count, contract_count, score_contribution, raw_data, fetched_at,
                  role, contract_address, meta, last_synced';
-
-    /** @var string Object-cache group. */
-    private const CACHE_GROUP = 'bcc_onchain_signals';
-
-    /** @var int Default TTL in seconds (1 hour). Filterable via bcc_onchain_signal_cache_ttl. */
-    private const DEFAULT_TTL = HOUR_IN_SECONDS;
 
     public static function table(): string
     {
@@ -115,8 +110,68 @@ class SignalRepository
         }
     }
 
-    /** @param array<string, mixed> $data */
-    public static function upsert(array $data): void
+    /**
+     * A wallet's row exists only for the member who has that wallet now.
+     *
+     * The FROM of both INSERT ... SELECT writers below: the member's verified
+     * link for this chain and address, any chain state. No link, no row.
+     *
+     * ⚠ The condition and the write are ONE statement on purpose. The data
+     * comes from a provider call that takes seconds, and the wallet can be
+     * removed, or linked by someone else, meanwhile. The SELECT holds a
+     * shared lock on the link row until the write is done, so a removal is
+     * either before this write, and nothing is written, or after it, and its
+     * own clean-up finds the row. A separate look before the write leaves
+     * that gap open.
+     *
+     * ⚠ LOCK IN SHARE MODE is what takes that lock. Production runs READ
+     * COMMITTED, where the SELECT of an INSERT ... SELECT locks nothing by
+     * itself (it does under REPEATABLE READ, MySQL's default). Not FOR SHARE:
+     * MariaDB doesn't have it (see PageReadModelRepository).
+     *
+     * Placeholders: user id, address, chain slug.
+     */
+    private static function fromVerifiedLink(): string
+    {
+        return self::verifiedLink() . ' LOCK IN SHARE MODE';
+    }
+
+    /** The same condition without the lock. Placeholders: user id, address, chain slug. */
+    private static function verifiedLink(): string
+    {
+        $links  = WalletRepository::table();
+        $chains = ChainRepository::table();
+
+        return "FROM {$links} l
+             INNER JOIN {$chains} c ON c.id = l.chain_id
+             WHERE l.user_id = %d AND l.wallet_address = %s AND c.slug = %s
+               AND l.verified_at IS NOT NULL";
+    }
+
+    /** Whose row is this now? 0 when there is none. */
+    private static function rowOwner(string $address, string $chain): int
+    {
+        global $wpdb;
+        $table = self::table();
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT user_id FROM {$table} WHERE wallet_address = %s AND chain = %s LIMIT 1",
+            $address,
+            $chain
+        ));
+    }
+
+    /**
+     * Store a wallet's signals for the member who has it linked and verified.
+     * Without that link nothing is written ({@see fromVerifiedLink()}).
+     *
+     * `moved_from` is the member the row belonged to until now, or 0. The
+     * caller recomputes that member's bonus: it just lost these points.
+     *
+     * @param array<string, mixed> $data
+     * @return array{stored: bool, moved_from: int}
+     */
+    public static function upsert(array $data): array
     {
         // Range-validate numeric fields from blockchain APIs.
         // Corrupted/malicious API responses returning negative or astronomically
@@ -140,10 +195,7 @@ class SignalRepository
         $table  = self::table();
         $userId = (int) $data['user_id'];
 
-        // Invalidate BEFORE the write so any concurrent reader that misses
-        // the cache will query the DB and see the new (or in-flight) data
-        // rather than re-caching a stale snapshot.
-        self::invalidateUser($userId);
+        $before = self::rowOwner((string) $data['wallet_address'], (string) $data['chain']);
 
         // VALUES() is deprecated in MySQL 8.0.20+ but MariaDB does not support
         // the replacement AS-alias syntax. Since WordPress supports both MySQL
@@ -151,7 +203,8 @@ class SignalRepository
         $result = $wpdb->query($wpdb->prepare(
             "INSERT INTO {$table}
                 (user_id, wallet_address, chain, wallet_age_days, first_tx_at, tx_count, contract_count, score_contribution, raw_data, fetched_at)
-             VALUES (%d, %s, %s, %d, %s, %d, %d, %f, %s, NOW())
+             SELECT %d, %s, %s, %d, %s, %d, %d, %f, %s, NOW()
+             " . self::fromVerifiedLink() . "
              ON DUPLICATE KEY UPDATE
                 user_id = VALUES(user_id),
                 wallet_age_days = VALUES(wallet_age_days),
@@ -169,7 +222,10 @@ class SignalRepository
             $data['tx_count'],
             $data['contract_count'],
             $data['score_contribution'],
-            isset($data['raw_data']) ? wp_json_encode($data['raw_data']) : null
+            isset($data['raw_data']) ? wp_json_encode($data['raw_data']) : null,
+            $userId,
+            $data['wallet_address'],
+            $data['chain']
         ));
         // Snapshot last_error immediately — Logger::error below may internally
         // touch the DB (depending on log handler), which would clobber this
@@ -178,19 +234,33 @@ class SignalRepository
 
         if ($result === false) {
             \BCC\Core\Log\Logger::error('[Onchain] Upsert failed for ' . $data['wallet_address'] . ' on ' . $data['chain'] . ': ' . $lastError);
-        } else {
-            // Invalidate again after the write to catch any reader that
-            // re-cached stale data between the pre-invalidation and commit.
-            self::invalidateUser($userId);
         }
+
+        return self::writeResult($result, $before, $userId);
     }
 
     /**
-     * Return stored data if fetched within BCC_ONCHAIN_CACHE_HOURS.
+     * @param int|bool $result what query() answered: affected rows, false on error
+     * @return array{stored: bool, moved_from: int}
+     */
+    private static function writeResult(int|bool $result, int $before, int $userId): array
+    {
+        $stored = (int) $result > 0;
+
+        return [
+            'stored'     => $stored,
+            'moved_from' => $stored && $before !== $userId ? $before : 0,
+        ];
+    }
+
+    /**
+     * Return this member's stored data if fetched within
+     * BCC_ONCHAIN_CACHE_HOURS. A row left by a previous holder of the wallet
+     * is not this member's, however fresh.
      *
      * @return array<string, mixed>|null
      */
-    public static function get_cached(string $address, string $chain): ?array
+    public static function get_cached(int $userId, string $address, string $chain): ?array
     {
         global $wpdb;
         $table   = self::table();
@@ -198,42 +268,50 @@ class SignalRepository
 
         $row = $wpdb->get_row($wpdb->prepare(
             "SELECT " . self::COLUMNS . " FROM {$table}
-             WHERE wallet_address = %s AND chain = %s
+             WHERE wallet_address = %s AND chain = %s AND user_id = %d
                AND fetched_at > DATE_SUB(NOW(), INTERVAL %d HOUR)
              LIMIT 1",
-            $address, $chain, $max_age
+            $address, $chain, $userId, $max_age
         ), ARRAY_A);
 
         return $row ?: null;
     }
 
     /**
-     * Return stored data regardless of age.
+     * Return this member's stored data regardless of age.
      *
      * @return array<string, mixed>|null
      */
-    public static function get_permanent(string $address, string $chain): ?array
+    public static function get_permanent(int $userId, string $address, string $chain): ?array
     {
         global $wpdb;
         $table = self::table();
 
         $row = $wpdb->get_row($wpdb->prepare(
-            "SELECT " . self::COLUMNS . " FROM {$table} WHERE wallet_address = %s AND chain = %s LIMIT 1",
-            $address, $chain
+            "SELECT " . self::COLUMNS . " FROM {$table}
+             WHERE wallet_address = %s AND chain = %s AND user_id = %d LIMIT 1",
+            $address, $chain, $userId
         ), ARRAY_A);
 
         return $row ?: null;
     }
 
     /**
-     * Get all on-chain signals for all wallets belonging to the page owner.
+     * The points that count for a page: one row per wallet its owner has
+     * linked and verified now.
      *
-     * Results are served from object cache (per-request, persistent with Redis)
-     * backed by a transient (cross-request on vanilla WP). The cache is keyed
-     * by owner user_id and invalidated automatically on upsert().
+     * Both callers are bonus WRITERS (BonusService, BonusRetryService), which
+     * SET onchain_bonus from the sum. So:
+     *   - a row whose wallet is gone, or belongs to someone else now, does
+     *     not count, also when cleaning it up failed;
+     *   - the read is never cached: a cached list would bring such a row back;
+     *   - it is FAIL-CLOSED (F-101): "could not read" must not be written as
+     *     "no points". The writers retry later.
      *
-     * @return array<int, array<string, mixed>>
-     * @throws RepositoryReadFailure when the signal read did not run (F-101)
+     * The chain is joined in any state: a switched-off chain keeps its points.
+     *
+     * @return list<array<string, mixed>>
+     * @throws RepositoryReadFailure when the read did not run
      */
     public static function get_for_page(int $page_id): array
     {
@@ -242,119 +320,55 @@ class SignalRepository
             return [];
         }
 
-        return self::getByUser($owner_id);
-    }
-
-    /**
-     * Get all signals for a user, with two-tier caching.
-     *
-     * FAIL-CLOSED (F-101). Every caller is a bonus WRITER (BonusService /
-     * BonusRetryService via get_for_page), which SETs onchain_bonus from
-     * these rows. A failed read used to come back as [] and be cached in
-     * the object cache AND a transient for the TTL, so the bonus was
-     * rewritten as claims-only and the score drop persisted. A failed read
-     * now throws and caches nothing; the writers retry later.
-     *
-     * @return array<int, array<string, mixed>>
-     * @throws RepositoryReadFailure when the read did not run
-     */
-    public static function getByUser(int $userId): array
-    {
-        $cache_key     = 'signals_user_' . $userId;
-        $transient_key = 'bcc_signals_u' . $userId;
-
-        // 1. Object cache (fastest).
-        $cached = wp_cache_get($cache_key, self::CACHE_GROUP);
-        if (is_array($cached)) {
-            return $cached;
-        }
-
-        // 2. Transient (cross-request fallback without persistent object cache).
-        $transient = get_transient($transient_key);
-        if (is_array($transient)) {
-            wp_cache_set($cache_key, $transient, self::CACHE_GROUP, self::ttl());
-            return $transient;
-        }
-
-        // 3. DB query on cache miss.
         global $wpdb;
-        $table = self::table();
+        $table  = self::table();
+        $links  = WalletRepository::table();
+        $chains = ChainRepository::table();
 
-        // runRead() yields objects; (array) is exactly what ARRAY_A does.
-        $rows = array_map(
+        return array_map(
             static fn (object $row): array => (array) $row,
             self::runRead(
-                (string) $wpdb->prepare("SELECT " . self::COLUMNS . " FROM {$table} WHERE user_id = %d ORDER BY score_contribution DESC LIMIT 1000", $userId),
+                (string) $wpdb->prepare(
+                    "SELECT s.id, s.wallet_address, s.chain, s.score_contribution
+                       FROM {$table} s
+                       INNER JOIN {$chains} c ON c.slug = s.chain
+                       INNER JOIN {$links} l
+                               ON l.chain_id = c.id
+                              AND l.wallet_address = s.wallet_address
+                              AND l.user_id = s.user_id
+                              AND l.verified_at IS NOT NULL
+                      WHERE s.user_id = %d
+                      ORDER BY s.score_contribution DESC
+                      LIMIT 1000",
+                    $owner_id
+                ),
                 __FUNCTION__,
                 true
             )
         );
-
-        $ttl = self::ttl();
-        wp_cache_set($cache_key, $rows, self::CACHE_GROUP, $ttl);
-        set_transient($transient_key, $rows, $ttl);
-
-        return $rows;
     }
 
     /**
-     * Invalidate cached signals for a user.
+     * Delete one member's row for a wallet they removed.
      *
-     * Called automatically from upsert(). Also safe to call manually
-     * from cron handlers or admin tools.
-     */
-    public static function invalidateUser(int $userId): void
-    {
-        wp_cache_delete('signals_user_' . $userId, self::CACHE_GROUP);
-        delete_transient('bcc_signals_u' . $userId);
-    }
-
-    /**
-     * Delete signal rows for a specific wallet address and chain.
+     * Limited to the member: the row belongs to whoever has the wallet NOW,
+     * and by the time this runs that can be someone else.
      *
-     * Called on wallet disconnect to prevent stale score_contribution
-     * from lingering after the wallet link is removed.
-     *
-     * Resolves the affected user_id(s) BEFORE deletion so that the
-     * per-user signal cache is invalidated. Without this, a subsequent
-     * BonusService::recomputeAndApply read served from cache would
-     * include the just-deleted row and write an inflated onchain_bonus
-     * that persists until HOUR_IN_SECONDS expiry.
-     */
-    /**
-     * Returns the row count on success or FALSE on DB error. Callers that
-     * sit inside a transaction MUST treat false as a hard failure and
-     * roll back — previously we collapsed false to 0 via (int) casting,
-     * which let a transient DB error on wallet disconnect look like
-     * "nothing to delete", leaving stale signal rows inflating the
-     * user's onchain_bonus until the next scheduled refresh.
+     * Callers inside a transaction MUST treat false as a hard failure and
+     * roll back.
      *
      * @return int|false Rows deleted on success, false on query error.
      */
-    public static function deleteByWallet(string $walletAddress, string $chain)
+    public static function deleteByWallet(int $userId, string $walletAddress, string $chain)
     {
         global $wpdb;
         $table = self::table();
 
-        // Snapshot owners before delete — can't resolve them afterward.
-        // Bounded by LIMIT: a single wallet_address on a single chain should
-        // never legitimately map to more than a handful of users. The cap
-        // keeps memory predictable if a misconfigured indexer ever writes
-        // fan-out rows here — we'd rather under-notify a few stragglers
-        // than OOM the worker on the snapshot.
-        /** @var list<string>|null $userIds */
-        $userIds = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT user_id FROM {$table}
-              WHERE wallet_address = %s AND chain = %s
-              LIMIT 50",
-            $walletAddress,
-            $chain
-        ));
-
         $deleted = $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$table} WHERE wallet_address = %s AND chain = %s",
+            "DELETE FROM {$table} WHERE wallet_address = %s AND chain = %s AND user_id = %d",
             $walletAddress,
-            $chain
+            $chain,
+            $userId
         ));
         // Snapshot last_error immediately — any downstream log call could
         // issue another query that clobbers the connection-global field.
@@ -366,17 +380,135 @@ class SignalRepository
                 'chain'    => $chain,
                 'db_error' => $lastError,
             ]);
-            // Do NOT invalidate cache — the rows still exist, the cache
-            // is still correct. Returning false lets the caller (inside
-            // a transaction in handleWalletDisconnect) roll back cleanly.
             return false;
         }
 
-        foreach ($userIds ?: [] as $uid) {
-            self::invalidateUser((int) $uid);
+        return max(0, (int) $deleted);
+    }
+
+    /**
+     * The ids of a member's points rows for one wallet, read before its link
+     * is deleted. The clean-up afterwards knows the rows by these ids, so it
+     * needs no address.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public static function idsForWalletOrThrow(int $userId, string $walletAddress, string $chain): array
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $ids = [];
+        foreach (self::runRead(
+            (string) $wpdb->prepare(
+                "SELECT id FROM {$table} WHERE user_id = %d AND wallet_address = %s AND chain = %s ORDER BY id ASC LIMIT 10",
+                $userId,
+                $walletAddress,
+                $chain
+            ),
+            __FUNCTION__,
+            true
+        ) as $row) {
+            $ids[] = (int) ($row->id ?? 0);
         }
 
-        return max(0, (int) $deleted);
+        return $ids;
+    }
+
+    /**
+     * Delete one points row of a member who no longer has its wallet. A row
+     * of another member, and a row whose wallet this member has (again), stay.
+     *
+     * One short transaction of its own, in this order:
+     *   1. lock the row and read whose it is and which wallet it is for: it
+     *      keeps its id when the wallet moves to someone else;
+     *   2. look for the link with a PLAIN read, the transaction's first one,
+     *      so no older snapshot answers. Not a locking read: the writers
+     *      ({@see fromVerifiedLink()}) lock the link first and the row
+     *      second, and two opposite orders can block each other;
+     *   3. delete, with the same conditions once more.
+     * A wallet added again before step 1 is seen in step 2. One added after
+     * it has to wait for this row and writes its own afterwards.
+     *
+     * @throws \Throwable whenever a step did not run; nothing is deleted then
+     */
+    public static function deleteUnlinkedRow(int $id, int $userId): void
+    {
+        if (TransactionManager::isInRunTransaction()) {
+            throw new \LogicException(__METHOD__ . '() needs a transaction of its own');
+        }
+
+        TransactionManager::run(static function () use ($id, $userId): bool {
+            $row = self::unlinkedRow($id, $userId, true);
+            if ($row === null) {
+                return true;
+            }
+
+            global $wpdb;
+            $table = self::table();
+            $done  = $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$table} WHERE id = %d AND user_id = %d
+                    AND NOT EXISTS (SELECT 1 " . self::verifiedLink() . ')',
+                $id,
+                $userId,
+                $userId,
+                $row['wallet_address'],
+                $row['chain']
+            ));
+            if ($done === false) {
+                throw new \RuntimeException('points row not deleted: ' . $wpdb->last_error);
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * Is this still the member's row, for a wallet they don't have?
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function unlinkedRowLeftOrThrow(int $id, int $userId): bool
+    {
+        return self::unlinkedRow($id, $userId, false) !== null;
+    }
+
+    /**
+     * @return array{wallet_address: string, chain: string}|null null when the
+     *         row is gone, is another member's, or has its link
+     * @throws RepositoryReadFailure
+     */
+    private static function unlinkedRow(int $id, int $userId, bool $lock): ?array
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $row = self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT user_id, wallet_address, chain FROM {$table} WHERE id = %d" . ($lock ? ' FOR UPDATE' : ''),
+                $id
+            ),
+            __FUNCTION__,
+            true
+        );
+        if ($row === null || (int) ($row->user_id ?? 0) !== $userId) {
+            return null;
+        }
+
+        $wallet = ['wallet_address' => (string) ($row->wallet_address ?? ''), 'chain' => (string) ($row->chain ?? '')];
+        $linked = self::runReadRow(
+            (string) $wpdb->prepare(
+                'SELECT l.id ' . self::verifiedLink() . ' LIMIT 1',
+                $userId,
+                $wallet['wallet_address'],
+                $wallet['chain']
+            ),
+            __FUNCTION__,
+            true
+        );
+
+        return $linked === null ? $wallet : null;
     }
 
     // ── Trust-signal write/read methods ─────────────────────────────────
@@ -391,7 +523,13 @@ class SignalRepository
      * presence checks (e.g. the read-model hasWallet flag). The role-based
      * trust_boost / fraud_reduction columns were removed 2026-07-07.
      *
+     * Written only while the member has this wallet linked and verified
+     * ({@see fromVerifiedLink()}). A row that belonged to someone else moves
+     * to this member with its points; `moved_from` names that member, so the
+     * caller can recompute both.
+     *
      * @param array<string, mixed> $extra
+     * @return array{stored: bool, moved_from: int}
      */
     public static function upsertTrustSignal(
         int    $userId,
@@ -400,7 +538,7 @@ class SignalRepository
         string $role,
         string $contractAddress = '',
         array  $extra = []
-    ): void {
+    ): array {
         global $wpdb;
         $table = self::table();
 
@@ -408,12 +546,13 @@ class SignalRepository
             'verified_at' => current_time('mysql', true),
         ]));
 
-        self::invalidateUser($userId);
+        $before = self::rowOwner($walletAddress, $chain);
 
-        $wpdb->query($wpdb->prepare(
+        $result = $wpdb->query($wpdb->prepare(
             "INSERT INTO {$table}
                 (user_id, wallet_address, chain, role, contract_address, meta, last_synced, fetched_at)
-             VALUES (%d, %s, %s, %s, %s, %s, %s, NOW())
+             SELECT %d, %s, %s, %s, %s, %s, %s, NOW()
+             " . self::fromVerifiedLink() . "
              ON DUPLICATE KEY UPDATE
                user_id          = VALUES(user_id),
                role             = VALUES(role),
@@ -426,10 +565,13 @@ class SignalRepository
             $role,
             $contractAddress ?: null,
             $meta,
-            current_time('mysql', true)
+            current_time('mysql', true),
+            $userId,
+            $walletAddress,
+            $chain
         ));
 
-        self::invalidateUser($userId);
+        return self::writeResult($result, $before, $userId);
     }
 
     /**
@@ -471,8 +613,6 @@ class SignalRepository
             ],
             ['id' => (int) $existing->id]
         );
-
-        self::invalidateUser($userId);
     }
 
     /**
@@ -527,7 +667,9 @@ class SignalRepository
     }
 
     /**
-     * Get all trust-signal rows for a user, keyed by chain name.
+     * Get all trust-signal rows for a user, keyed by chain name: only rows of
+     * wallets the member has linked and verified now, on any chain state. The
+     * page read model's has-wallet flag is made from this.
      *
      * Each returned stdClass has the same decoration contract as
      * getTrustSignalForUserChain() — including the ⚠️ UNTRUSTED / re-validate
@@ -538,14 +680,22 @@ class SignalRepository
     public static function getAllTrustSignalsForUser(int $userId): array
     {
         global $wpdb;
-        $table = self::table();
+        $table  = self::table();
+        $links  = WalletRepository::table();
+        $chains = ChainRepository::table();
 
         /** @var list<TrustSignalRow>|null $rows */
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT wallet_address, chain, role,
-                    contract_address, meta, last_synced
-             FROM {$table}
-             WHERE user_id = %d AND role != 'pending'",
+            "SELECT s.wallet_address, s.chain, s.role,
+                    s.contract_address, s.meta, s.last_synced
+             FROM {$table} s
+             INNER JOIN {$chains} c ON c.slug = s.chain
+             INNER JOIN {$links} l
+                     ON l.chain_id = c.id
+                    AND l.wallet_address = s.wallet_address
+                    AND l.user_id = s.user_id
+                    AND l.verified_at IS NOT NULL
+             WHERE s.user_id = %d AND s.role != 'pending'",
             $userId
         ));
 
@@ -659,7 +809,10 @@ class SignalRepository
     }
 
     /**
-     * Reset a disconnected wallet's role to 'none'.
+     * Set the role of ALL of a member's wallets on a chain to 'none'.
+     *
+     * Not called: a removed wallet's row is deleted ({@see deleteByWallet()}).
+     * bcc-core's WalletSignalWriteInterface still requires it.
      */
     public static function disconnectTrustSignal(int $userId, string $chain): void
     {
@@ -675,8 +828,6 @@ class SignalRepository
             $userId,
             $chain
         ));
-
-        self::invalidateUser($userId);
     }
 
     /**
@@ -687,11 +838,5 @@ class SignalRepository
         global $wpdb;
         $table = self::table();
         $wpdb->delete($table, ['user_id' => $userId], ['%d']);
-        self::invalidateUser($userId);
-    }
-
-    private static function ttl(): int
-    {
-        return (int) apply_filters('bcc_onchain_signal_cache_ttl', self::DEFAULT_TTL);
     }
 }
