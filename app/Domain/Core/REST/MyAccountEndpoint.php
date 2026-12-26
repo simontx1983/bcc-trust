@@ -268,10 +268,10 @@ final class MyAccountEndpoint
         // ERR_REVOKED. (Same order and reason as patchPassword.) The fresh
         // token CONTINUES this session (F-253): read when it began before
         // the revoke invalidates the presented token.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         \BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId);
         $handle     = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // Account-state mutation — log after the write commits.
         AuditLogger::log('account_email_changed', $userId, [], 'user', $userId);
@@ -289,8 +289,8 @@ final class MyAccountEndpoint
         $resp = ApiResponse::ok([
             'ok'         => true,
             'email'      => $newEmail,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
@@ -379,7 +379,7 @@ final class MyAccountEndpoint
         // The new token is returned below so the caller's own session stays
         // alive. [audit H-2] It CONTINUES this session (F-253): read when it
         // began before the revoke.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         if (\BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId) === null) {
             return \BCC\Trust\Core\Support\BearerAuth::unavailableResponse(self::PASSWORD_UNAVAILABLE_MESSAGE);
         }
@@ -391,7 +391,7 @@ final class MyAccountEndpoint
         wp_set_password($newPassword, $userId);
 
         $handle    = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // A rotation cuts off every other token, so it must also cut off
         // every device's push subscription — including the caller's own,
@@ -407,8 +407,8 @@ final class MyAccountEndpoint
 
         $resp = ApiResponse::ok([
             'ok'         => true,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');

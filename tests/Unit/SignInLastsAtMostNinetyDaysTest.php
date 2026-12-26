@@ -182,17 +182,69 @@ final class SignInLastsAtMostNinetyDaysTest extends TestCase
     public function testEveryContinuedTokenKeepsTheLimit(): void
     {
         $signedIn = time() - 88 * self::DAY;
-        self::assertEqualsWithDelta(
-            $signedIn + JwtToken::MAX_SESSION_SECONDS,
-            self::claims(JwtToken::encodeContinuation(self::USER, 'handle9090', $signedIn))['exp'],
-            2
-        );
+        $token    = JwtToken::encode(self::USER, 'handle9090', ['auth_time' => $signedIn]);
 
-        $unknown = self::claims(JwtToken::encodeContinuation(self::USER, 'handle9090', 0));
-        self::assertSame(0, $unknown['auth_time']);
-        self::assertEqualsWithDelta(time() + JwtToken::TTL_SECONDS, $unknown['exp'], 2, 'nothing to count from: one token\'s life');
+        [$new, $says] = self::continued($token);
 
-        self::assertSame(0, JwtToken::continuationLifetime(time() - 91 * self::DAY), 'never a negative life');
+        self::assertSame($signedIn, $new['auth_time']);
+        self::assertEqualsWithDelta($signedIn + JwtToken::MAX_SESSION_SECONDS, $new['exp'], 2);
+        self::assertEqualsWithDelta($new['exp'] - $new['iat'], $says, 1, 'the life it names is the token\'s real one');
+
+        self::assertSame(0, JwtToken::continuationLifetime(['started_at' => time() - 91 * self::DAY, 'ends_at' => time() + self::DAY]), 'never a negative life');
+    }
+
+    /**
+     * Continued again and again, a sign-in without a date still ends with the
+     * token it had.
+     *
+     * @param array<string, mixed> $claims
+     */
+    #[DataProvider('withoutAStart')]
+    public function testContinuingASignInWithoutADateDoesNotMoveItsEnd(array $claims): void
+    {
+        $end   = time() + 2 * self::DAY;
+        $token = JwtToken::encode(self::USER, 'handle9090', ['exp' => $end] + $claims);
+
+        for ($i = 0; $i < 3; $i++) {
+            [$new, $says, $token] = self::continued($token);
+            self::assertSame(0, $new['auth_time']);
+            self::assertLessThanOrEqual($end, $new['exp']);
+            self::assertEqualsWithDelta($end, $new['exp'], 3);
+            self::assertEqualsWithDelta($new['exp'] - $new['iat'], $says, 1);
+        }
+        self::assertSame(401, self::refresh($token)->get_status(), 'and is not renewed');
+    }
+
+    /** Neither the start nor the end can be read: an hour, whatever the presented token said. */
+    public function testAnUnreadableSignInGetsAnHour(): void
+    {
+        $dated = JwtToken::encode(self::USER, 'handle9090', ['auth_time' => time() - self::DAY]);
+        $other = JwtToken::encode(self::USER + 1, 'other', ['auth_time' => time() - self::DAY]);
+
+        foreach (['no token' => null, 'not a token' => $dated . 'x', 'somebody else\'s' => $other] as $case => $token) {
+            [$new, $says] = self::continued($token);
+            self::assertSame(0, $new['auth_time'], $case);
+            self::assertSame(3600, $says, $case);
+            self::assertEqualsWithDelta(time() + 3600, $new['exp'], 2, $case);
+        }
+    }
+
+    /**
+     * What the routes that continue a sign-in do: read the presented token,
+     * then make the next one.
+     *
+     * @return array{array<string, mixed>, int, string} the new token's claims, the life it names, the token
+     */
+    private static function continued(?string $presented): array
+    {
+        unset($_SERVER['HTTP_AUTHORIZATION']);
+        if ($presented !== null) {
+            $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $presented;
+        }
+        $new = JwtToken::encodeContinuation(self::USER, 'handle9090', JwtToken::presentedSession(self::USER));
+        unset($_SERVER['HTTP_AUTHORIZATION']);
+
+        return [self::claims($new['token']), $new['expires_in'], $new['token']];
     }
 
     /** Signing in again starts a new count. */

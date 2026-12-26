@@ -123,6 +123,7 @@ final class WalletUnlinkSessionTest extends TestCase
         $GLOBALS['__bcc_ph']['options'][WalletController::UNLINK_REVOKES_SESSIONS_OPTION] = '1';
         $walletLoginSession = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
         self::assertNull(self::decodeError($walletLoginSession), 'control: valid before the unlink');
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . JwtToken::encodeNewSession(self::OWNER, 'handle' . self::OWNER);
 
         $data = self::unlink(501);
 
@@ -147,11 +148,13 @@ final class WalletUnlinkSessionTest extends TestCase
 
     public function testWithTheSwitchOffByDefaultNothingIsRevokedButATokenIsReturned(): void
     {
-        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
+        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER, ['exp' => time() + 86400]);
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $session;
 
         $data = self::unlink(501);
 
         self::assertTrue($data['removed']);
+        self::assertEqualsWithDelta(86400, $data['expires_in'], 5, 'no longer than the token it follows');
         self::assertNull(self::decodeError($session), 'default OFF: other sessions survive (frontend may not store the token yet)');
         self::assertNull(self::decodeError((string) ($data['token'] ?? '')), 'the token is returned regardless of the switch');
     }

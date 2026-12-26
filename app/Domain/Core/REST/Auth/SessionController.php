@@ -492,9 +492,8 @@ final class SessionController
 
         // The longest one sign-in may last. Refused like any ended sign-in,
         // and before anything is written.
-        $startedAt = JwtToken::sessionStartedAt($payload);
-        $lifetime  = $startedAt > 0 ? JwtToken::continuationLifetime($startedAt) : 0;
-        if ($lifetime === 0) {
+        $session = JwtToken::sessionOf($payload);
+        if ($session['started_at'] <= 0 || JwtToken::continuationLifetime($session) === 0) {
             return self::refusedRefresh('ended', ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401));
         }
 
@@ -527,15 +526,15 @@ final class SessionController
 
         // A refresh continues the same sign-in: keep when it began (F-253's
         // "wallet linked before this sign-in" rule must not reset here).
-        $fresh = JwtToken::encodeContinuation($userId, $handle, $startedAt);
+        $fresh = JwtToken::encodeContinuation($userId, $handle, $session);
 
         Logger::audit('token_refreshed', [
             'user_id' => $userId,
         ]);
 
         $response = ApiResponse::ok([
-            'token'      => $fresh,
-            'expires_in' => $lifetime,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
             'suspended'  => AuthSupport::resolveSuspended($userId),
             'can_moderate' => AuthSupport::resolveCanModerate($userId),

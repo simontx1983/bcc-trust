@@ -83,6 +83,12 @@ final class JwtToken
     public const MAX_SESSION_SECONDS = 7776000;
 
     /**
+     * How long a continued token lives when neither the start of its sign-in
+     * nor the end of the token it follows is known.
+     */
+    public const UNKNOWN_SESSION_SECONDS = 3600;
+
+    /**
      * Per-user revocation counter. Stored as wp_usermeta integer; a
      * mint embeds the current value as the `tv` claim, decode rejects
      * mismatches. Bumping the counter (via revokeAllForUser) invalidates
@@ -148,34 +154,44 @@ final class JwtToken
      * mid-session would count as linked before the sign-in, and could
      * confirm account changes (AccountCredentialCheck).
      *
-     * @param int $sessionStartedAt from sessionStartedAt() of the token being
-     *                              continued, or presentedSessionStartedAt()
-     *                              read BEFORE any revocation; 0 when unknown
-     *                              (fails closed: no wallet predates it).
+     * @param array{started_at: int, ends_at: int} $session sessionOf() the
+     *        token being continued, or presentedSession() read BEFORE any
+     *        revocation; an unknown start is 0 (fails closed: no wallet
+     *        predates it).
+     * @return array{token: string, expires_in: int} the token and how long it lives
      */
-    public static function encodeContinuation(int $userId, string $handle, int $sessionStartedAt): string
+    public static function encodeContinuation(int $userId, string $handle, array $session): array
     {
-        return self::encode($userId, $handle, [
-            'auth_time' => max(0, $sessionStartedAt),
-            'exp'       => time() + self::continuationLifetime($sessionStartedAt),
-        ]);
+        $lifetime = self::continuationLifetime($session);
+
+        return [
+            'token'      => self::encode($userId, $handle, [
+                'auth_time' => max(0, $session['started_at']),
+                'exp'       => time() + $lifetime,
+            ]),
+            'expires_in' => $lifetime,
+        ];
     }
 
     /**
-     * Seconds a token made now lives when it continues the sign-in that began
-     * at $sessionStartedAt: a full TTL_SECONDS, cut short at
-     * MAX_SESSION_SECONDS after that sign-in; 0 once that has passed.
+     * Seconds a token made now lives when it continues $session: a full
+     * TTL_SECONDS, cut short at MAX_SESSION_SECONDS after the sign-in; 0 once
+     * that has passed.
      *
-     * With an unknown start (0) there is nothing to count from: a full TTL,
-     * and /auth/refresh does not renew it.
+     * With an unknown start there is nothing to count from, so the new token
+     * ends no later than the one it follows, or after UNKNOWN_SESSION_SECONDS
+     * when that end is unknown too. /auth/refresh renews neither.
+     *
+     * @param array{started_at: int, ends_at: int} $session
      */
-    public static function continuationLifetime(int $sessionStartedAt): int
+    public static function continuationLifetime(array $session): int
     {
-        if ($sessionStartedAt <= 0) {
-            return self::TTL_SECONDS;
+        $end = $session['started_at'] > 0 ? $session['started_at'] + self::MAX_SESSION_SECONDS : $session['ends_at'];
+        if ($end <= 0) {
+            return self::UNKNOWN_SESSION_SECONDS;
         }
 
-        return max(0, min(self::TTL_SECONDS, $sessionStartedAt + self::MAX_SESSION_SECONDS - time()));
+        return max(0, min(self::TTL_SECONDS, $end - time()));
     }
 
     /**
@@ -525,22 +541,38 @@ final class JwtToken
     }
 
     /**
-     * The session start of the bearer token PRESENTED with this request, if
-     * it is a valid token for $userId; else 0. Read it BEFORE
+     * What encodeContinuation() needs to know of the token it continues.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{started_at: int, ends_at: int} when its sign-in began (0 = unknown) and when the token ends
+     */
+    public static function sessionOf(array $payload): array
+    {
+        return ['started_at' => self::sessionStartedAt($payload), 'ends_at' => (int) ($payload['exp'] ?? 0)];
+    }
+
+    /**
+     * sessionOf() the bearer token PRESENTED with this request, if it is a
+     * valid token for $userId; else 0 for both. Read it BEFORE
      * revokeAllForUser() (which would make the presented token fail decode)
      * and pass it to encodeContinuation().
+     *
+     * @return array{started_at: int, ends_at: int}
      */
+    public static function presentedSession(int $userId): array
+    {
+        $token   = BearerAuth::readBearerToken();
+        $decoded = $token === null ? null : self::decode($token);
+        if ($decoded === null || $decoded['ok'] !== true || (int) ($decoded['payload']['user_id'] ?? 0) !== $userId) {
+            return ['started_at' => 0, 'ends_at' => 0];
+        }
+        return self::sessionOf($decoded['payload']);
+    }
+
+    /** When the sign-in behind the presented token began, or 0 ({@see presentedSession()}). */
     public static function presentedSessionStartedAt(int $userId): int
     {
-        $token = BearerAuth::readBearerToken();
-        if ($token === null) {
-            return 0;
-        }
-        $decoded = self::decode($token);
-        if ($decoded['ok'] !== true || (int) ($decoded['payload']['user_id'] ?? 0) !== $userId) {
-            return 0;
-        }
-        return self::sessionStartedAt($decoded['payload']);
+        return self::presentedSession($userId)['started_at'];
     }
 
     /** User-meta key holding the user's single-token-logout denylist. */
