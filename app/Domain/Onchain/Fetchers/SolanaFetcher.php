@@ -1705,6 +1705,27 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
+     * Every name published on this chain, from the last name read: as written
+     * by its operator, NOT made safe to show (SolanaValidatorNames::resolve()
+     * does that). Never reads the chain: empty until the index run has read
+     * names, and again once that answer has expired.
+     *
+     * @return array<string, string> identity => raw name
+     */
+    public static function publishedNames(int $chainId): array
+    {
+        $cached = get_transient(self::NAMES_CACHE_PREFIX . $chainId);
+        if (!is_array($cached) || !is_array($cached['raw'] ?? null)) {
+            return [];
+        }
+
+        /** @var array<string, string> $raw */
+        $raw = $cached['raw'];
+
+        return $raw;
+    }
+
+    /**
      * The monikers from the cached names only, with no read. Null when there
      * is no usable cache (the caller then keeps the stored name).
      *

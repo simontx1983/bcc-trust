@@ -56,6 +56,9 @@ namespace {
         /** What retireUnlisted() answers: rows changed, or null for a failed write. */
         public static ?int $retired = 0;
 
+        /** Does naming the validators that left fail? */
+        public static bool $leftNamesFail = false;
+
         /** @var list<int> chain ids whose fetch notes a provider refusal on its receipt before it answers */
         public static array $refusals = [];
 
@@ -71,6 +74,7 @@ namespace {
             self::$unlisted     = ['active' => 100, 'recent' => 0, 'unread' => 0];
             self::$retired      = 0;
             self::$refusals     = [];
+            self::$leftNamesFail = false;
         }
 
         public static function record(string $what, mixed $detail = null): void
@@ -330,6 +334,19 @@ namespace BCC\Trust\Onchain\Services {
             {
                 \IndexRunRecorder::record('mintMissing', $chainId);
                 return ['scanned' => 0, 'minted' => 0, 'skipped' => 0, 'errors' => 0];
+            }
+        }
+    }
+
+    if (!class_exists(__NAMESPACE__ . '\\LeftValidatorNames', false)) {
+        final class LeftValidatorNames
+        {
+            public static function run(): void
+            {
+                \IndexRunRecorder::record('leftNames.run');
+                if (\IndexRunRecorder::$leftNamesFail) {
+                    throw new \RuntimeException('names could not be read');
+                }
             }
         }
     }

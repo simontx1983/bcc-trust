@@ -246,8 +246,8 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         }
 
         preg_match_all('/catch\s*\(\s*([^\s$)]+)/', $code, $m);
-        self::assertCount(4, $m[1], 'the service has exactly four catch sites');
-        self::assertSame(array_fill(0, 4, '\\Throwable'), $m[1]);
+        self::assertCount(5, $m[1], 'the service has exactly five catch sites');
+        self::assertSame(array_fill(0, 5, '\\Throwable'), $m[1]);
     }
 
     /**
@@ -271,5 +271,18 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         // Holding pages back is not a partial fetch: the list itself was whole.
         self::assertSame([[self::CHAIN_A, self::CHAIN_B]], \IndexRunRecorder::callsOf('markDeadValidators'));
         self::assertCount(1, \IndexRunRecorder::callsOf('titleSync.run'));
+    }
+
+    /** The titles follow the stored names, so the names come first; without them the titles still run. */
+    public function testNamesOfValidatorsThatLeftComeBeforeTheTitlesAndCannotStopThem(): void
+    {
+        $this->chain(self::CHAIN_A, 'chain-a');
+        \IndexRunRecorder::$fetchResults[self::CHAIN_A] = self::validators(40);
+        \IndexRunRecorder::$leftNamesFail = true;
+
+        ChainRefreshService::index_validators();
+
+        $order = array_values(array_intersect(array_column(\IndexRunRecorder::$calls, 0), ['leftNames.run', 'titleSync.run']));
+        self::assertSame(['leftNames.run', 'titleSync.run'], $order);
     }
 }
