@@ -10,7 +10,7 @@
  * Fixture ($GLOBALS['__bcc_vl']):
  *   meta[postId][key], thumbs[pageId] => URL, attachments[id] => URL,
  *   logos[pageId] => URL, operators[pageId] => user id, brands[userId] => attachment id,
- *   owners[pageId] => user id
+ *   owners[pageId] => user id, authors[pageId] => user id (the operator when absent)
  *   calls => list<array{0: string, 1: list<int>}>  every batched read, in order
  */
 
@@ -26,6 +26,17 @@ namespace {
     function get_post_meta(int $postId, string $key = '', bool $single = false): mixed
     {
         return $GLOBALS['__bcc_vl']['meta'][$postId][$key] ?? '';
+    }
+
+    /** From the post cache: not a read of its own once the posts are primed. */
+    function get_post_field(string $field, int $postId): string
+    {
+        $primed = array_merge(...array_column(array_filter($GLOBALS['__bcc_vl']['calls'], static fn (array $call): bool => $call[0] === 'prime'), 1));
+        if ($field !== 'post_author' || !in_array($postId, $primed, true)) {
+            throw new \LogicException("{$field} of post {$postId} was not primed");
+        }
+
+        return (string) ($GLOBALS['__bcc_vl']['authors'][$postId] ?? $GLOBALS['__bcc_vl']['operators'][$postId] ?? 0);
     }
 
     /** @param list<int> $ids */
