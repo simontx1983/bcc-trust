@@ -76,9 +76,10 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $resolved['bcc.resolve.page_owner_resolver'] = new PageOwnerResolver();
         $cache->setValue(null, $resolved);
 
-        // The entity pages' owner, as bcc-core's PeepSo page-owner cache holds it.
-        $peepso = new \ReflectionProperty(\BCC\Core\PeepSo\PeepSo::class, 'cache');
-        $peepso->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
+        // The entity pages' owner, as the resolver holds it. bcc-core's
+        // PeepSo::get_page_owner() asks this same resolver.
+        $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
+        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
 
         // The owner's wallet signals, as SignalRepository::getByUser() caches them.
         wp_cache_set('signals_user_' . self::OWNER, [['score_contribution' => self::SIGNALS]], 'bcc_onchain_signals');
