@@ -30,8 +30,8 @@ use PHPUnit\Framework\TestCase;
  *  4. A NON-VALIDATOR PAGE IS ACCEPTED. The resolver reads the validator leg
  *     only. A collection-backed page would come back UNCLAIMED and deny with
  *     `claim_absent` — "nobody owns this" — when the truth is "out of scope".
- *     Worse, widening to the collection leg (as the live page-image gate
- *     does) would let a verified CREATOR speak as a validator.
+ *     Worse, widening to the collection leg (as the page-image gate for
+ *     other pages does) would let a verified CREATOR speak as a validator.
  *  5. A HALF-RESOLUTION IS TRUSTED. RESOLVED with a null or non-positive
  *     user id is a contradiction. Comparing it to the viewer id with loose
  *     typing is how `0 === 0` grants an anonymous viewer operator rights.

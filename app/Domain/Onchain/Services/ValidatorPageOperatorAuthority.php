@@ -25,12 +25,13 @@ if (!defined('ABSPATH')) {
  *   2. {@see ClaimRepository::userHasVerifiedClaimOnPage} — validator OR
  *      collection leg, `claim_role IN ('operator','creator')`, and it
  *      returns TRUE for ANY ONE of several rivals because it has no
- *      ambiguity concept. This is the live page-image write gate.
+ *      ambiguity concept. The page-image write gate uses it only for a page
+ *      that is no validator page; a validator page asks this class.
  *   3. `CardViewService::viewerHasClaim()` — the best-effort
  *      `entity_type='page'` MIRROR row, status only, no role filter. A
  *      failed mirror write is never repaired, so this both over- and
- *      under-reports. It drives `can_post_as_entity`, `can_edit_bio` and
- *      `can_edit_image`.
+ *      under-reports. It drives `can_post_as_entity` and `can_edit_bio`,
+ *      and `can_edit_image` on a card that is no validator card.
  *   4. `BCC\Core\Permissions\Permissions::owns_page()` — resolves through
  *      PeepSo to `wp_posts.post_author`. This is the dispute gate.
  *

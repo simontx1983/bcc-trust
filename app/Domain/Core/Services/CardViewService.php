@@ -662,6 +662,14 @@ final class CardViewService
         if ($kind === 'validator') {
             $operatorDecision = self::operatorDecision($pageId, $viewerId, $prefetched);
 
+            // The picture routes ask this same decision. A signed-out viewer
+            // keeps the sign-in answer resolvePagePermissions() gave.
+            if ($viewerId > 0) {
+                $card['permissions']['can_edit_image'] = $operatorDecision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR
+                    ? self::allow()
+                    : self::deny(null, 'not_claimer');
+            }
+
             $announcements = AnnouncementCapabilityResolver::forOwnerScope(
                 $operatorDecision,
                 AnnouncementFeature::isEnabled()
