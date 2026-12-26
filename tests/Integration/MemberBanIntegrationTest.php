@@ -104,6 +104,18 @@ final class MemberBanIntegrationTest extends TestCase
         }
     }
 
+    private function endOf(int $id): ?string
+    {
+        global $wpdb;
+        return $wpdb->get_var("SELECT meta_value FROM {$wpdb->usermeta} WHERE meta_key = 'peepso_ban_user_date' AND user_id = {$id}");
+    }
+
+    /** @return list<string> the ends of the four members the test cleaned up */
+    private function ends(): array
+    {
+        return array_values(array_filter(array_map(fn (int $id): ?string => $this->endOf($id), [self::OVER, self::RUNNING, self::ZERO_END, self::WORDS]), static fn (?string $end): bool => $end !== null));
+    }
+
     private function purge(): void
     {
         global $wpdb;
@@ -146,6 +158,36 @@ final class MemberBanIntegrationTest extends TestCase
             self::assertSame(in_array($id, self::BANNED, true), $repo->isBanned($id), (string) $id);
         }
         self::assertSame([], $repo->bannedAmong([]));
+    }
+
+    /**
+     * Banned again from PeepSo's member list, which leaves an old end date
+     * where it is: without the clean-up the new ban counts as over.
+     */
+    public function testAnOldEndDoesNotEndANewBan(): void
+    {
+        $repo = new MemberBanRepository();
+        // A minute ago can be this ban's own end, "until today": it stays.
+        $repo->removeLeftoverEnd(self::OVER, true);
+        self::assertFalse(Permissions::suspensionState(self::OVER));
+
+        $this->purge();
+        $this->member(self::OVER, 'ban', (string) (time() - 2 * 86400));
+        $this->member(self::LIFTED, 'member', (string) (time() + 86400));
+        $this->member(self::ZERO_END, 'ban', '0');
+        $this->member(self::RUNNING, 'ban', (string) (time() + 86400));
+        $this->member(self::WORDS, 'ban', '31 December');
+        foreach ([self::OVER, self::RUNNING, self::ZERO_END, self::WORDS] as $id) {
+            $repo->removeLeftoverEnd($id, true);
+        }
+        $GLOBALS['__bcc_test_object_cache'] = [];
+
+        self::assertTrue(Permissions::suspensionState(self::OVER));
+        self::assertEqualsCanonicalizing(['0', '31 December', (string) $this->endOf(self::RUNNING)], $this->ends(), 'every other end stays');
+
+        // Unban leaves the date as well; the next ban must not run out with it.
+        $repo->removeLeftoverEnd(self::LIFTED, false);
+        self::assertNull($this->endOf(self::LIFTED));
     }
 
     /** One rule for one member and for a list. */

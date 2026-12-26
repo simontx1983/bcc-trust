@@ -719,6 +719,8 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// Ends PeepSo bans whose end date is reached.
+add_action(\BCC\Trust\Core\Integration\PeepSoBanExpiry::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoBanExpiry::class, 'runScheduled']);
 // F-618: the background run the admin "Run now" button queues. A one-shot
 // hook of its own, because DigestScheduler::apply()/realign() both call
 // wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending

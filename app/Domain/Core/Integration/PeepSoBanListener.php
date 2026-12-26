@@ -18,6 +18,9 @@ if (!defined('ABSPATH')) {
  * ban by itself, but its answer is remembered for a minute. PeepSo reports
  * every change of a member's role, so what is remembered is dropped then.
  *
+ * An end date left over from an earlier ban goes too, so that it cannot end
+ * the next one ({@see MemberBanRepository::removeLeftoverEnd()}).
+ *
  * On a ban the member's BCC sign-ins end too, as on a suspension. They may
  * sign in again, read-only.
  *
@@ -27,9 +30,27 @@ if (!defined('ABSPATH')) {
  */
 final class PeepSoBanListener
 {
+    /** The member whose ban ran out and is being announced; see {@see announceRunOut()}. */
+    private static int $ranOut = 0;
+
     public static function register(): void
     {
         add_action('peepso_action_user_role_change', [self::class, 'onRoleChange'], 10, 2);
+    }
+
+    /**
+     * Tell everybody who listens to PeepSo that a ban ran out, as PeepSo does
+     * after a change of role. Staff may set a new ban at the same moment, so
+     * only an end that is reached goes then.
+     */
+    public static function announceRunOut(int $userId): void
+    {
+        self::$ranOut = $userId;
+        try {
+            do_action('peepso_action_user_role_change', $userId, 'member');
+        } finally {
+            self::$ranOut = 0;
+        }
     }
 
     /**
@@ -43,7 +64,13 @@ final class PeepSoBanListener
             return;
         }
 
-        (new MemberBanRepository())->forget($userId);
+        $bans = new MemberBanRepository();
+        if ($userId === self::$ranOut) {
+            $bans->removeReachedEnd($userId);
+        } else {
+            $bans->removeLeftoverEnd($userId, $role === 'ban');
+        }
+        $bans->forget($userId);
         if ($role === 'ban') {
             JwtToken::revokeAllForUser($userId); // logs its own failure
         }
