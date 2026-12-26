@@ -54,6 +54,32 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame([], A::pending());
     }
 
+    /** The stored page row names the owner, so it is refreshed once the page has the right one. */
+    public function testAPageIsRefreshedAfterItsOwnerIsSettled(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        A::align(self::PAGE); // promoted
+        A::align(self::PAGE); // already theirs
+        \AlignWorld::$desired    = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$hadRevoked = true;
+        A::align(self::PAGE); // swapped
+        \AlignWorld::$desired = ['state' => 'UNCLAIMED', 'user_id' => null];
+        A::align(self::PAGE); // freed
+
+        self::assertSame(['501:5', '501:5', '501:6', '501:0'], \AlignWorld::$refreshed);
+    }
+
+    public function testAPageThatCouldNotBeSettledIsNotRefreshed(): void
+    {
+        \AlignWorld::$desired            = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        \AlignWorld::$desired = null;
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$refreshed);
+    }
+
     public function testAnAuthorTheClaimsDoNotNameIsNeverOverwritten(): void
     {
         \AlignWorld::$desired           = ['state' => 'RESOLVED', 'user_id' => 5];
@@ -197,6 +223,27 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame(0, \AlignWorld::$author[self::PAGE]);
     }
 
+    /**
+     * Rows of former authors are looked for after every look at a page,
+     * whatever came of it, and for all pages with every sweep.
+     */
+    public function testRowsOfFormerAuthorsAreClearedWhateverTheOutcome(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 9; // given to somebody by hand
+        \AlignWorld::$hadRevoked         = false;
+        self::assertSame('misaligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE], \AlignWorld::$rowsSettled);
+
+        \AlignWorld::$hadRevoked = null; // can't be read
+        self::assertSame('unknown', A::align(self::PAGE));
+        \AlignWorld::$hadRevoked = true;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE], \AlignWorld::$rowsSettled);
+
+        A::sweep();
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE, 0], \AlignWorld::$rowsSettled, 'and once for every page');
+    }
+
     public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void
     {
         \AlignWorld::$author[self::PAGE] = 5;
@@ -210,6 +257,39 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame('unknown', A::align(self::PAGE));
         self::assertSame([], \AlignWorld::$calls, 'unknown never demotes');
         self::assertSame([self::PAGE], A::pending());
+    }
+
+    /** A page nobody owns has no team. While it can't be ended, the page stays queued as it is. */
+    public function testThePagesTeamEndsWithItsLastOwner(): void
+    {
+        \AlignWorld::$teamEnded = false;
+        self::assertSame('unknown', A::align(self::PAGE), 'no author');
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked         = true;
+        self::assertSame('unknown', A::align(self::PAGE), 'the former owner is still the author');
+        self::assertSame([], \AlignWorld::$calls, 'not released before its team has ended');
+        self::assertSame([self::PAGE], A::pending());
+
+        \AlignWorld::$teamEnded = true;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE], \AlignWorld::$teamEnds);
+    }
+
+    /** A page somebody owns, one the claims do not decide, and one its author still holds: its team is left alone. */
+    public function testOnlyAPageWithoutAnOwnerLosesItsTeam(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        A::align(self::PAGE);
+        \AlignWorld::$desired = ['state' => 'AMBIGUOUS', 'user_id' => null];
+        A::align(self::PAGE);
+        \AlignWorld::$desired = null; // can't be read
+        A::align(self::PAGE);
+        \AlignWorld::$desired            = ['state' => 'UNCLAIMED', 'user_id' => null];
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$holds              = true;
+        A::align(self::PAGE);
+
+        self::assertSame([], \AlignWorld::$teamEnds);
     }
 
     /** F-611: no owner left, but the author is a living user the claims never named: left alone and reported. */

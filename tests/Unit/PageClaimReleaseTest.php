@@ -127,9 +127,11 @@ final class PageClaimReleaseTest extends TestCase
         self::assertTrue($integration->releaseClaimedPage(self::PAGE, self::OLD));
         self::assertSame([[self::OLD, self::PAGE]], $GLOBALS['__bcc_drain']['page_count_drops']);
         self::assertSame([], self::audits('page_owner_changed'));
+        self::assertArrayNotHasKey('rows_settled', $GLOBALS['__bcc_drain'], 'the repair job settles its own release');
 
         $integration->onPageSaved(self::PAGE, new \WP_Post(self::NEW), true);
         self::assertCount(1, self::audits('page_owner_changed'));
+        self::assertSame([self::PAGE], $GLOBALS['__bcc_drain']['rows_settled'], 'a page given to somebody by hand: at once');
     }
 
     // ── the swap: a wallet proof superseded the staff-approved owner ────

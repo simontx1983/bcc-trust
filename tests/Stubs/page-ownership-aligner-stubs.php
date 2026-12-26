@@ -16,6 +16,10 @@ namespace {
     final class AlignWorld
     {
         public static bool $lockFree = true;
+        /** false = the page's team could not be ended now */
+        public static bool $teamEnded = true;
+        /** @var list<int> pages whose team was asked to end */
+        public static array $teamEnds = [];
         /** @var array{state: string, user_id: int|null}|null null = the read fails */
         public static ?array $desired = ['state' => 'UNCLAIMED', 'user_id' => null];
         /** @var bool|null null = the read fails */
@@ -41,6 +45,10 @@ namespace {
         public static array $options = [];
         /** @var list<string> */
         public static array $calls = [];
+        /** @var list<int> pages whose former authors' kept rows were deleted */
+        public static array $rowsSettled = [];
+        /** @var list<string> "page:author" at the moment the page was marked for a refresh */
+        public static array $refreshed = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
         /** @var list<string> */
@@ -51,6 +59,8 @@ namespace {
         public static function reset(): void
         {
             self::$lockFree     = true;
+            self::$teamEnded    = true;
+            self::$teamEnds     = [];
             self::$desired      = ['state' => 'UNCLAIMED', 'user_id' => null];
             self::$holds        = false;
             self::$releaseSkips = false;
@@ -65,6 +75,8 @@ namespace {
             self::$author       = [];
             self::$options      = [];
             self::$calls        = [];
+            self::$rowsSettled  = [];
+            self::$refreshed    = [];
             self::$logRows      = [];
             self::$metrics      = [];
             self::$scheduled    = [];
@@ -195,6 +207,11 @@ namespace BCC\Trust\Onchain\Repositories {
             return array_slice($after, 0, $limit);
         }
 
+        public static function deleteRowsOfFormerAuthors(?int $pageId = null): void
+        {
+            \AlignWorld::$rowsSettled[] = $pageId ?? 0;
+        }
+
         public static function accountExistsStrict(int $userId): bool
         {
             if (\AlignWorld::$existenceReadFails) {
@@ -227,6 +244,16 @@ namespace BCC\Trust\Onchain\Services {
         public static function clearForUnownedPage(int $pageId): void
         {
             \AlignWorld::$calls[] = 'bonus_clear:' . $pageId;
+        }
+    }
+
+    final class ValidatorRelationshipService
+    {
+        public static function endTeamOfUnownedPage(int $pageId): bool
+        {
+            \AlignWorld::$teamEnds[] = $pageId;
+
+            return \AlignWorld::$teamEnded;
         }
     }
 
@@ -280,6 +307,16 @@ namespace BCC\Trust\Core {
                     return true;
                 }
             };
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Services {
+    final class PageReadModelSync
+    {
+        public static function markDirty(int $pageId): void
+        {
+            \AlignWorld::$refreshed[] = $pageId . ':' . (\AlignWorld::$author[$pageId] ?? 0);
         }
     }
 }

@@ -324,6 +324,27 @@ final class ValidatorTeamReadServiceTest extends TestCase
         ValidatorTeamReadService::authorizeMember(7, 10);
     }
 
+    public function testLeavingAsksForTheMembershipNotForAPlace(): void
+    {
+        $GLOBALS['team_reads']['place'] = ['role' => null, 'reconfirmed' => false];
+        ValidatorTeamReadService::authorizeLeaving(22, 10);
+        self::assertSame([], $GLOBALS['team_reads']['place_calls'], 'who owns the page is not asked');
+
+        foreach ([23 => 'an invitation is no membership', 7 => 'nobody of the team'] as $viewer => $what) {
+            try {
+                ValidatorTeamReadService::authorizeLeaving($viewer, 10);
+                self::fail($what);
+            } catch (RelationshipRefusal $e) {
+                self::assertSame(['forbidden', 403], [$e->reason, $e->status], $what);
+            }
+        }
+
+        $GLOBALS['team_reads']['eligible'] = false;
+        $this->expectException(RelationshipRefusal::class);
+        $this->expectExceptionMessage('forbidden');
+        ValidatorTeamReadService::authorizeLeaving(22, 10);
+    }
+
     public function testMemberPreflightRequiresCurrentEligibility(): void
     {
         $GLOBALS['team_reads']['eligible'] = false;

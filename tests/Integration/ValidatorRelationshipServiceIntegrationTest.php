@@ -391,6 +391,45 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame('wallet', $this->row(self::OWNER, 'page', self::PAGE)['method'] ?? null);
     }
 
+    /** The stored row carries the owner and the claim mark: a claim refreshes it, a repeat has nothing to refresh. */
+    public function testAWalletClaimQueuesThePageForARefreshOnce(): void
+    {
+        self::unqueue(self::PAGE);
+        self::assertTrue($this->walletClaim(self::OWNER)['success']);
+        self::assertSame(1, self::unqueue(self::PAGE));
+
+        self::assertTrue($this->walletClaim(self::OWNER)['success']);
+        self::assertSame(0, self::unqueue(self::PAGE));
+    }
+
+    public function testEveryWayAClaimEndsQueuesThePageForARefresh(): void
+    {
+        self::unqueue(self::PAGE);
+        $claims  = \BCC\Trust\Onchain\Services\ClaimService::class;
+        $claimId = $this->seedOwner(self::OWNER, 'wallet');
+        self::assertTrue($claims::revokeClaim($claimId, 'wallet_link_gone', 'system', null));
+        self::assertSame(1, self::unqueue(self::PAGE), 'the weekly check');
+
+        self::assertTrue($this->walletClaim(self::OWNER)['success']);
+        self::unqueue(self::PAGE);
+        self::assertSame(1, $claims::revokeAllForUser(self::OWNER, 'wallet_unlinked', 'cosmos1proof' . self::OWNER, 7, 'member', self::OWNER));
+        self::assertSame(1, self::unqueue(self::PAGE), 'the member removes the wallet');
+
+        $link = $this->link(self::OWNER);
+        self::assertTrue($link['ok']);
+        self::assertSame(1, self::unqueue(self::PAGE), 'a staff link');
+        self::assertTrue(Service::revokeOwnerByStaff(self::STAFF, self::PAGE, (int) $link['link_id'], 'linked_in_error', '', self::stepUp('revoke_owner', self::OWNER), self::CODE)['ok']);
+        self::assertSame(1, self::unqueue(self::PAGE), 'staff end it');
+    }
+
+    /** Takes the page out of the refresh queue and says whether it was in it. */
+    private static function unqueue(int $pageId): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->query($wpdb->prepare('DELETE FROM `' . \BCC\Trust\Core\Database\TableRegistry::dirtyQueue() . '` WHERE page_id = %d', $pageId));
+    }
+
     public function testAReClaimBySameUserIsIdempotent(): void
     {
         $first  = $this->walletClaim(self::OWNER);

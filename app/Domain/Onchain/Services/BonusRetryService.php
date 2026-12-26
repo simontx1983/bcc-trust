@@ -26,11 +26,14 @@ final class BonusRetryService
      * Queue a failed bonus application for retry.
      *
      * Uses a MySQL advisory lock to prevent concurrent read-modify-write races.
+     *
+     * @return bool true when the page is in the queue now; false when the lock
+     *              was busy or the list was not saved, so nothing will retry it
      */
-    public static function queue(int $pageId, float $bonus): void
+    public static function queue(int $pageId, float $bonus): bool
     {
         if (!\BCC\Core\DB\AdvisoryLock::acquire(self::LOCK_KEY, 5)) {
-            return; // Could not acquire lock — will be picked up by retry cron.
+            return false;
         }
 
         try {
@@ -41,15 +44,21 @@ final class BonusRetryService
                 'queued_at' => time(),
                 'attempts'  => $pending[$pageId]['attempts'] ?? 0,
             ];
-            update_option(self::OPTION_KEY, $pending, false);
+            // update_option() also answers false when nothing changed (the
+            // same page queued twice in one second), so look at the list.
+            $queued = update_option(self::OPTION_KEY, $pending, false)
+                || get_option(self::OPTION_KEY, []) === $pending;
 
             if (class_exists('BCC\\Core\\Log\\Logger')) {
                 \BCC\Core\Log\Logger::error('[bcc-onchain-signals] bonus_queued_for_retry', [
                     'page_id'  => $pageId,
                     'bonus'    => $bonus,
                     'attempts' => $pending[$pageId]['attempts'],
+                    'queued'   => $queued,
                 ]);
             }
+
+            return $queued;
         } finally {
             \BCC\Core\DB\AdvisoryLock::release(self::LOCK_KEY);
         }
@@ -180,20 +189,18 @@ final class BonusRetryService
                     $totalBonus = 0.0;
                 } else {
                     // Recalculate from signals + claims (full bonus, not signals only).
-                    // F-101: a failed signal read must not be written as a
-                    // claims-only bonus; count it as a failed attempt instead.
+                    // F-101: a failed read must not be written as "no signals"
+                    // or "no claims"; count it as a failed attempt instead.
                     try {
                         $signalRows = SignalRepository::get_for_page($pageIdInt);
+                        $claimBonus = $ownerId > 0
+                            ? \BCC\Trust\Onchain\Repositories\ClaimRepository::computePageClaimBonus($ownerId)
+                            : 0.0;
                     } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
                         $failed[$pageId] = ($entry['attempts'] ?? 0) + 1;
                         continue;
                     }
                     $signalBonus = array_sum(array_column($signalRows, 'score_contribution'));
-
-                    $claimBonus = 0.0;
-                    if ($ownerId > 0) {
-                        $claimBonus = \BCC\Trust\Onchain\Repositories\ClaimRepository::computePageClaimBonus($ownerId);
-                    }
 
                     $totalBonus = min($signalBonus + $claimBonus, BCC_ONCHAIN_MAX_TOTAL_BONUS);
                 }

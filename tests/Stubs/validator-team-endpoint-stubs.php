@@ -62,6 +62,13 @@ namespace BCC\Trust\Core\Services {
                 throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('forbidden', 403);
             }
         }
+        public static function authorizeLeaving(int $actor, int $page): void
+        {
+            $GLOBALS['team_endpoint']['leaving_calls'][] = [$actor, $page];
+            if (!$GLOBALS['team_endpoint']['leaving_allowed']) {
+                throw new \BCC\Trust\Onchain\Services\RelationshipRefusal('forbidden', 403);
+            }
+        }
         public static function permissions(int $actor, int $page): array
         {
             self::resultGate();
