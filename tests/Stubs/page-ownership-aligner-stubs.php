@@ -41,6 +41,10 @@ namespace {
         public static array $options = [];
         /** @var list<string> */
         public static array $calls = [];
+        /** false = the page's team could not be ended now */
+        public static bool $teamEnded = true;
+        /** @var list<int> pages whose team was asked to end */
+        public static array $teamEnds = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
         /** @var list<string> */
@@ -65,6 +69,8 @@ namespace {
             self::$author       = [];
             self::$options      = [];
             self::$calls        = [];
+            self::$teamEnded    = true;
+            self::$teamEnds     = [];
             self::$logRows      = [];
             self::$metrics      = [];
             self::$scheduled    = [];
@@ -227,6 +233,16 @@ namespace BCC\Trust\Onchain\Services {
         public static function clearForUnownedPage(int $pageId): void
         {
             \AlignWorld::$calls[] = 'bonus_clear:' . $pageId;
+        }
+    }
+
+    final class ValidatorRelationshipService
+    {
+        public static function endTeamOfUnownedPage(int $pageId): bool
+        {
+            \AlignWorld::$teamEnds[] = $pageId;
+
+            return \AlignWorld::$teamEnded;
         }
     }
 

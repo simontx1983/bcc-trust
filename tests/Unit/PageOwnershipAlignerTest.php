@@ -197,6 +197,39 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame(0, \AlignWorld::$author[self::PAGE]);
     }
 
+    /** A page nobody owns has no team. While it can't be ended, the page stays queued as it is. */
+    public function testThePagesTeamEndsWithItsLastOwner(): void
+    {
+        \AlignWorld::$teamEnded = false;
+        self::assertSame('unknown', A::align(self::PAGE), 'no author');
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked         = true;
+        self::assertSame('unknown', A::align(self::PAGE), 'the former owner is still the author');
+        self::assertSame([], \AlignWorld::$calls, 'not released before its team has ended');
+        self::assertSame([self::PAGE], A::pending());
+
+        \AlignWorld::$teamEnded = true;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE], \AlignWorld::$teamEnds);
+    }
+
+    /** A page somebody owns, one the claims do not decide, and one its author still holds: its team is left alone. */
+    public function testOnlyAPageWithoutAnOwnerLosesItsTeam(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        A::align(self::PAGE);
+        \AlignWorld::$desired = ['state' => 'AMBIGUOUS', 'user_id' => null];
+        A::align(self::PAGE);
+        \AlignWorld::$desired = null; // can't be read
+        A::align(self::PAGE);
+        \AlignWorld::$desired            = ['state' => 'UNCLAIMED', 'user_id' => null];
+        \AlignWorld::$author[self::PAGE] = 5;
+        \AlignWorld::$holds              = true;
+        A::align(self::PAGE);
+
+        self::assertSame([], \AlignWorld::$teamEnds);
+    }
+
     public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void
     {
         \AlignWorld::$author[self::PAGE] = 5;

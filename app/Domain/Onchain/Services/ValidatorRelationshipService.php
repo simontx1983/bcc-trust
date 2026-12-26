@@ -143,6 +143,11 @@ final class ValidatorRelationshipService
             if (!$write['ok']) {
                 throw new RelationshipRefusal('owner_exists', 409);
             }
+            // The page had no owner, so a team still there is not theirs.
+            $clearedTeams = [];
+            foreach ($write['mirror_page_ids'] as $gainedPage) {
+                $clearedTeams[$gainedPage] = self::endTeam($gainedPage, 'owner_changed', ['new_owner_user_id' => $userId]);
+            }
 
             $appended = Log::append([
                 'action'          => 'owner_linked',
@@ -166,10 +171,12 @@ final class ValidatorRelationshipService
                 'link_id'  => $write['claim_id'],
                 'appended' => $appended,
                 'pages'    => $write['mirror_page_ids'],
+                'cleared_team' => $clearedTeams,
             ];
         }, static function (array $done) use ($staffId, $pageId, $userId): array {
             self::safely('audit', static fn () => AuditLogger::log('validator_owner_linked', $pageId, ['user_id' => $userId, 'link_id' => $done['link_id']], 'page', $staffId));
             self::afterOwnerGained($userId, $done['pages']);
+            self::announceTeamEnds($done['cleared_team'], 'owner_changed');
             self::changed('owner_linked', $pageId, $userId, $staffId, (int) $done['link_id']);
 
             return ['ok' => true, 'link_id' => (int) $done['link_id']];
@@ -365,7 +372,7 @@ final class ValidatorRelationshipService
                 ) {
                     $takenPages[] = $teamPage;
                     if (!self::otherOwnerRowOnPage($teamPage, $userId)) {
-                        $clearedTeams[$teamPage] = self::clearTeamForNewOwner($teamPage, $userId);
+                        $clearedTeams[$teamPage] = self::endTeam($teamPage, 'owner_changed', ['new_owner_user_id' => $userId]);
                     }
                 }
             }
@@ -421,11 +428,7 @@ final class ValidatorRelationshipService
             }
             /** @var array<int, list<array{membership_id: int, user_id: int, role: string}>> $clearedTeams */
             $clearedTeams = $done['cleared_team'] ?? [];
-            foreach ($clearedTeams as $clearedPage => $clearedTeam) {
-                if ($clearedTeam !== []) {
-                    self::safely('team_cleared', static fn () => ValidatorTeamService::announceSystemEnds((int) $clearedPage, $clearedTeam, 'owner_changed'));
-                }
-            }
+            self::announceTeamEnds($clearedTeams, 'owner_changed');
             $byReason = [];
             foreach ($superseded as $old) {
                 $byReason[$old['reason']][] = $old['user_id'];
@@ -481,6 +484,7 @@ final class ValidatorRelationshipService
      * ONLY when something was revoked, naming the real initiator. Release
      * page ownership after commit as in the original revoke path, since
      * some access checks still depend on PeepSo ownership or post_author.
+     * A page left without an owner loses its team in the same transaction.
      *
      * The claim's entity is read first, unlocked, only to name the locks.
      * Whether anything is revoked is decided under them (a claim no longer
@@ -512,7 +516,7 @@ final class ValidatorRelationshipService
             $validatorId = $claim['entity_id'];
             $pages       = ClaimRepository::boundPagesFor('validator', $validatorId);
 
-            $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($claimId, $claim, $validatorId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote): array {
+            $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($claimId, $claim, $validatorId, $reason, $actorKind, $actorId, $payloadExtra, $evidenceNote, $pages): array {
                 // A CLI preflight can precede a newly verified claim. Enforce
                 // break-glass evidence at the locked owner-end boundary too.
                 if (($payloadExtra['via'] ?? null) === 'cli') {
@@ -531,6 +535,10 @@ final class ValidatorRelationshipService
                 if ($revoked['entity_type'] !== 'validator' || $revoked['entity_id'] !== $validatorId || $revoked['claim_role'] !== $claim['claim_role']) {
                     throw new RelationshipRefusal('claim_moved', 409); // not the claim the locks were taken for
                 }
+                $endedTeams = [];
+                foreach (self::withoutOwner(array_intersect($revoked['bound_page_ids'], $pages)) as $leftPage) {
+                    $endedTeams[$leftPage] = self::endTeam($leftPage, 'owner_left', ['former_owner_user_id' => $revoked['user_id']]);
+                }
                 $appended = Log::append([
                     'action'          => 'owner_revoked',
                     'page_id'         => $revoked['mirror_page_ids'][0] ?? ($revoked['bound_page_ids'][0] ?? 0),
@@ -548,11 +556,12 @@ final class ValidatorRelationshipService
 
                 return [
                     'appended' => $appended,
-                    'release'  => static function () use ($claimId, $revoked, $reason, $actorKind, $actorId): void {
+                    'release'  => static function () use ($claimId, $revoked, $reason, $actorKind, $actorId, $endedTeams): void {
                         self::safely('revoke_followups', static fn () => ClaimService::afterRevokeCommitted($claimId, $revoked, $reason, true));
                         foreach (array_values(array_unique(array_merge($revoked['mirror_page_ids'], $revoked['bound_page_ids']))) as $page) {
                             self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                         }
+                        self::announceTeamEnds($endedTeams, 'owner_left');
                         // F-644 — tell the member their ownership ended,
                         // the way a staff end already tells them. This path
                         // raised nothing at all: the only bell was the
@@ -625,8 +634,13 @@ final class ValidatorRelationshipService
         if ($stepUpError !== null) {
             return self::refused($stepUpError, 403);
         }
+        try {
+            $lockedPages = ClaimRepository::boundPagesFor('validator', $validatorId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return self::refused('unavailable', 503);
+        }
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $linkId, $reason, $note, $stepUpId, $stepUpAction, $logAction): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $linkId, $reason, $note, $stepUpId, $stepUpAction, $logAction, $lockedPages): array {
             $link = null;
             foreach (ClaimRepository::ownerClaimsForPageStrict($pageId) as $owner) {
                 if ($owner['claim_id'] === $linkId) {
@@ -647,6 +661,10 @@ final class ValidatorRelationshipService
             if (!$result['revoked']) {
                 throw new RelationshipRefusal('already_cancelled', 409);
             }
+            $endedTeams = [];
+            foreach (self::withoutOwner(array_intersect($result['bound_page_ids'], $lockedPages)) as $leftPage) {
+                $endedTeams[$leftPage] = self::endTeam($leftPage, 'owner_left', ['former_owner_user_id' => $link['user_id']]);
+            }
             $appended = Log::append([
                 'action'          => $logAction,
                 'page_id'         => $pageId,
@@ -662,7 +680,7 @@ final class ValidatorRelationshipService
                 'evidence_note'   => $note === '' ? null : $note,
             ]);
 
-            return ['result' => $result, 'appended' => $appended, 'user_id' => $link['user_id']];
+            return ['result' => $result, 'appended' => $appended, 'user_id' => $link['user_id'], 'cleared_team' => $endedTeams];
         }, static function (array $done) use ($staffId, $pageId, $linkId, $reason, $logAction): array {
             self::safely('audit', static fn () => AuditLogger::log('validator_' . $logAction, $pageId, ['user_id' => $done['user_id'], 'link_id' => $linkId, 'reason' => $reason], 'page', $staffId));
             // Existing page access checks can still depend on the stored
@@ -671,10 +689,11 @@ final class ValidatorRelationshipService
             foreach ($done['result']['mirror_page_ids'] as $lostPage) {
                 self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule((int) $lostPage));
             }
+            self::announceTeamEnds($done['cleared_team'], 'owner_left');
             self::changed($logAction, $pageId, (int) $done['user_id'], $staffId, $linkId);
 
             return ['ok' => true];
-        });
+        }, $lockedPages);
 
         if (($result['ok'] ?? false) !== true) {
             return self::refused((string) ($result['reason'] ?? 'unavailable'), (int) ($result['status'] ?? 503));
@@ -736,7 +755,7 @@ final class ValidatorRelationshipService
         return $last;
     }
 
-    /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
+    /** Batches of the page's team one owner change or end may clear before it gives up (and rolls back). */
     private const MAX_TEAM_CLEAR_ROUNDS = 10;
 
     /**
@@ -758,23 +777,27 @@ final class ValidatorRelationshipService
     }
 
     /**
-     * A DIFFERENT owner proved the page (Phillip, 2026-12-02): every live
-     * team row there ends, active members and invites that can still be
-     * accepted (staff invites included), so the proven owner starts with no
-     * team they did not choose. Each is revoked with one `team_member_removed`
-     * log row (`owner_changed`, actor 'system'). Runs inside claimByWallet()'s
-     * locked transaction, once per bound page the proof takes. On the
-     * requested page the claimer's own team row has already become their
-     * owner row (`became_owner`); on another bound page it ends here too.
-     * Expired invites are left as they are: they can never be accepted, and
-     * reading only live rows keeps the clear within its bound however many
-     * of them pile up.
+     * A page's team is its owner's: every live team row there ends, active
+     * members and invites that can still be accepted (staff invites
+     * included). Two reasons:
+     *  - `owner_changed` (Phillip, 2026-12-02): a DIFFERENT owner proved the
+     *    page or was linked by staff, and starts with no team they did not
+     *    choose. On the requested page the new owner's own team row has
+     *    already become their owner row (`became_owner`); on another bound
+     *    page of a wallet proof it ends here too.
+     *  - `owner_left`: the page has no owner any more.
+     * Each is revoked with one `team_member_removed` log row (actor
+     * 'system'), inside the caller's locked transaction, which appends its
+     * own row last. Expired invites are left as they are: they can never be
+     * accepted, and reading only live rows keeps the clear within its bound
+     * however many of them pile up.
      *
-     * @return list<array{membership_id: int, user_id: int, role: string}>
+     * @param array<string, int> $context extra log payload
+     * @return list<array{membership_id: int, user_id: int, role: string, appended: array{id: int, seq: int, row_hash: string}}>
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      * @throws \RuntimeException when the team does not clear within the bound
      */
-    private static function clearTeamForNewOwner(int $pageId, int $newOwnerId): array
+    private static function endTeam(int $pageId, string $reason, array $context): array
     {
         $cleared = [];
         $now     = time();
@@ -782,8 +805,8 @@ final class ValidatorRelationshipService
             $batch = ClaimRepository::liveTeamMembershipsForPageStrict($pageId, $now);
             foreach ($batch as $member) {
                 ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
-                Log::append(ValidatorTeamService::systemEndEvent($member, 'owner_changed', ['new_owner_user_id' => $newOwnerId]));
-                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role']];
+                $appended  = Log::append(ValidatorTeamService::systemEndEvent($member, $reason, $context));
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
             }
             if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
                 return $cleared;
@@ -791,6 +814,75 @@ final class ValidatorRelationshipService
         }
 
         throw new \RuntimeException('The page team did not clear within the bound.');
+    }
+
+    /**
+     * The pages among $pageIds nobody owns now. A page somebody still owns,
+     * or whose owners disagree, is not one: a team ends with the LAST owner.
+     * Read fail-closed.
+     *
+     * @param array<int> $pageIds
+     * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function withoutOwner(array $pageIds): array
+    {
+        $without = [];
+        foreach ($pageIds as $pageId) {
+            if (ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId)['state'] === ClaimRepository::OPERATOR_UNCLAIMED
+                && !self::otherOwnerRowOnPage($pageId, 0)
+            ) {
+                $without[] = $pageId;
+            }
+        }
+
+        return $without;
+    }
+
+    /**
+     * The PageOwnershipAligner's step for a page nobody owns: end a team that
+     * is still there (an account deletion whose claim end did not go
+     * through). True when no team is left; false to try again later.
+     */
+    public static function endTeamOfUnownedPage(int $pageId): bool
+    {
+        try {
+            if (ClaimRepository::liveTeamMembershipsForPageStrict($pageId, time()) === []) {
+                return true;
+            }
+            $validator = ValidatorRepository::findFirstByPageIdStrict($pageId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return false;
+        }
+        if ($validator === null) {
+            return true; // no validator, no team action: ValidatorTeamService refuses the page
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks((int) $validator->validator_id, static function () use ($pageId): array {
+            $team = self::withoutOwner([$pageId]) === [] ? [] : self::endTeam($pageId, 'owner_left', []);
+
+            return ['team' => $team] + ($team === [] ? [] : ['appended' => $team[count($team) - 1]['appended']]);
+        }, static function (array $done) use ($pageId): array {
+            self::announceTeamEnds([$pageId => $done['team']], 'owner_left');
+
+            return ['ok' => true];
+        }, [$pageId]);
+
+        return ($result['ok'] ?? false) === true;
+    }
+
+    /**
+     * After the commit: tell each member whose place on a team ended.
+     *
+     * @param array<int, list<array{membership_id: int, user_id: int, role: string}>> $teams page id => who
+     */
+    private static function announceTeamEnds(array $teams, string $reason): void
+    {
+        foreach ($teams as $pageId => $team) {
+            if ($team !== []) {
+                self::safely('team_cleared', static fn () => ValidatorTeamService::announceSystemEnds((int) $pageId, $team, $reason));
+            }
+        }
     }
 
     /**
