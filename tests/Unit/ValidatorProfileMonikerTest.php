@@ -95,6 +95,18 @@ final class ValidatorProfileMonikerTest extends TestCase
         self::assertSame('Unnamed validator short.near', ValidatorDisplayName::shown(null, 'short.near'), 'a short address stays whole');
     }
 
+    /** Nobody can name a node on THORChain, so its address stands alone, in the form it is stored in. */
+    public function testAThorchainNodeIsShownByItsAddress(): void
+    {
+        $node = 'thor1qpgxwq6ga88u3h5hsdyzlrnhpj5yxc6szq3rmf';
+
+        self::assertSame('thor1qpg...3rmf', ValidatorDisplayName::shown('thor1qpg...3rmf', $node, 'thor1qpg...3rmf'));
+        self::assertSame('thor1qpg...3rmf', ValidatorDisplayName::shown(null, $node));
+        self::assertSame('Our Node', ValidatorDisplayName::shown('thor1qpg...3rmf', $node, 'Our Node'), 'a title somebody gave it');
+        self::assertSame('thor1node', ValidatorDisplayName::shown(null, 'thor1node'), 'a short address stays whole');
+        self::assertSame('Unnamed validator thorn1...near', ValidatorDisplayName::shown(null, 'thorn1.pool.near'), 'another network');
+    }
+
     public function testStoredIsOnlyARealName(): void
     {
         self::assertSame('Chorus One', ValidatorDisplayName::stored(' Chorus One ', self::ADDRESS));
