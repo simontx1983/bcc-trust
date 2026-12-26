@@ -245,9 +245,9 @@ final class PagesEndpoint
     /**
      * POST /pages/:id/avatar — claimer uploads a page image.
      *
-     * Gate: authenticated AND holds a verified operator/creator claim on
-     * an entity whose wallet link binds to this page (canonical claim→page
-     * resolution — see ClaimRepository::userHasVerifiedClaimOnPage).
+     * Gate: authenticated AND the page's verified operator, or for a page
+     * that is no validator page the verified creator of its collection
+     * (see {@see self::mayChangePicture()}).
      * Persists via BlogCoverImageWriter (attachment owned by the uploader)
      * then pins it with set_post_thumbnail so CardViewService's crest
      * resolver picks it up above the auto-imported logo.
@@ -350,9 +350,8 @@ final class PagesEndpoint
 
     /**
      * Shared gate for the avatar routes: returns an error response when the
-     * caller is unauthenticated, the page doesn't exist, or the caller does
-     * not hold a verified operator/creator claim resolving to it; null when
-     * allowed to proceed.
+     * caller is unauthenticated, the page doesn't exist, or the caller may
+     * not change its picture; null when allowed to proceed.
      */
     private static function requireClaimer(int $pageId, int $userId): ?WP_REST_Response
     {
@@ -371,15 +370,7 @@ final class PagesEndpoint
             return ApiResponse::error('bcc_not_found', 'Page not found.', 404);
         }
 
-        // Canonical claim→page resolution: the caller holds a VERIFIED
-        // operator/creator claim on an entity (validator/collection) whose
-        // wallet link binds to this page — the same source of truth as the
-        // read model's has_verified_claim flag. Deliberately NOT the
-        // entity_type='page' mirror row: the mirror is best-effort (a failed
-        // mirror write is never repaired — the idempotent re-claim path
-        // returns before re-mirroring), so gating on it 403s real verified
-        // operators whose mirror row is missing.
-        if (!ClaimRepository::userHasVerifiedClaimOnPage($userId, $pageId)) {
+        if (!self::mayChangePicture($pageId, $userId)) {
             return ApiResponse::error(
                 'bcc_forbidden',
                 'Only the verified operator of this page can change its image.',
@@ -388,6 +379,35 @@ final class PagesEndpoint
         }
 
         return null;
+    }
+
+    /**
+     * May this member change the page's picture?
+     *
+     * A validator page answers through the one operator decision, like posting
+     * for the page: exactly one verified operator, however the page is tied to
+     * its validator. A contested page is closed to everyone. The card's
+     * `can_edit_image` comes from the same decision
+     * (CardViewService::getPageCard), so the button and the route agree.
+     *
+     * A page no validator row binds to keeps the collection rule: a verified
+     * claim on the collection its wallet link binds to. A validator page whose
+     * chain record is gone is still a validator page: it has no operator, so
+     * nobody changes its picture.
+     *
+     * Neither reads the entity_type='page' mirror row: it follows a claim on a
+     * best-effort basis and never stands in for one.
+     */
+    private static function mayChangePicture(int $pageId, int $userId): bool
+    {
+        $decision = ValidatorPageOperatorAuthority::decide($pageId, $userId);
+        if ($decision['reason'] === ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR
+            && !ValidatorPageOperatorAuthority::servesPagePosts($pageId)
+        ) {
+            return ClaimRepository::userHasVerifiedClaimOnPage($userId, $pageId);
+        }
+
+        return $decision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR;
     }
 
     public function claim(WP_REST_Request $request): WP_REST_Response
