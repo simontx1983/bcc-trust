@@ -16,6 +16,10 @@ namespace {
     final class AlignWorld
     {
         public static bool $lockFree = true;
+        /** false = the page's team could not be ended now */
+        public static bool $teamEnded = true;
+        /** @var list<int> pages whose team was asked to end */
+        public static array $teamEnds = [];
         /** @var array{state: string, user_id: int|null}|null null = the read fails */
         public static ?array $desired = ['state' => 'UNCLAIMED', 'user_id' => null];
         /** @var bool|null null = the read fails */
@@ -51,6 +55,8 @@ namespace {
         public static function reset(): void
         {
             self::$lockFree     = true;
+            self::$teamEnded    = true;
+            self::$teamEnds     = [];
             self::$desired      = ['state' => 'UNCLAIMED', 'user_id' => null];
             self::$holds        = false;
             self::$releaseSkips = false;
@@ -227,6 +233,16 @@ namespace BCC\Trust\Onchain\Services {
         public static function clearForUnownedPage(int $pageId): void
         {
             \AlignWorld::$calls[] = 'bonus_clear:' . $pageId;
+        }
+    }
+
+    final class ValidatorRelationshipService
+    {
+        public static function endTeamOfUnownedPage(int $pageId): bool
+        {
+            \AlignWorld::$teamEnds[] = $pageId;
+
+            return \AlignWorld::$teamEnded;
         }
     }
 
