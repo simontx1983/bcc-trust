@@ -21,6 +21,7 @@
 namespace BCC\Trust\Core\REST\Auth;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Observability\DegradationMetrics;
 use BCC\Trust\Core\Repositories\PushSubscriptionRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\AccountSecurityMailer;
@@ -105,6 +106,30 @@ final class SessionController
 
     /** Per-TOKEN ceiling for POST /auth/logout. */
     public const LOGOUT_RATE_LIMIT = 30;
+
+    /**
+     * The hourly counter behind the log lines about refused renewals. NOT on
+     * bcc-core's health map, on purpose: most refusals are normal (a sign-in
+     * ends), so they must never raise a degradation alert.
+     */
+    public const REFUSED_REFRESH_COUNTER = 'auth_refresh_refused';
+
+    /** Why POST /auth/refresh refused => whether that is worth a warning. */
+    public const REFUSED_REFRESH_KINDS = [
+        'ended'        => false,
+        'signed_out'   => false,
+        'switched_off' => false,
+        'replaced'     => false,
+        'suspended'    => false,
+        'invalid'      => false,
+        'no_token'     => false,
+        'limited'      => true,
+        'unavailable'  => true,
+        'no_handle'    => true,
+    ];
+
+    /** One line at the 1st, 10th, ... refusal of a kind per UTC hour, none in between. */
+    private const REFUSED_REFRESH_LINES_AT = [1, 10, 100, 1000];
 
     /**
      * POST /auth/logout — sign out the PRESENTED Bearer token, and only it.
@@ -391,6 +416,10 @@ final class SessionController
      *   - Grace window is bounded (REFRESH_GRACE_SECONDS = 86400). After
      *     that the path 401s and the user re-authenticates fully.
      *
+     * Every refusal goes through refusedRefresh(), which counts and logs it.
+     * One never gets here: when the state of a token that still counts can't
+     * be read, BearerAuth answers the 503 before the route runs.
+     *
      *   - F-282: the presented token is RETIRED once the new one is minted
      *     (JwtToken::retireAfterRefresh): it keeps working for
      *     REFRESH_OVERLAP_SECONDS so the session's other tabs and in-flight
@@ -407,23 +436,23 @@ final class SessionController
         // IP-keyed throttle (the caller is not yet authenticated by the
         // standard means — we're INSIDE the auth-recovery path).
         if (!\BCC\Core\Security\Throttle::allow('auth_refresh', AuthSupport::REFRESH_RATE_LIMIT, 60)) {
-            return ApiResponse::error('bcc_rate_limited', 'Too many refresh attempts.', 429);
+            return self::refusedRefresh('limited', ApiResponse::error('bcc_rate_limited', 'Too many refresh attempts.', 429));
         }
 
         $authHeader = (string) ($request->get_header('Authorization') ?? '');
         if (stripos($authHeader, 'Bearer ') !== 0) {
-            return ApiResponse::error('bcc_unauthorized', 'Bearer token required.', 401);
+            return self::refusedRefresh('no_token', ApiResponse::error('bcc_unauthorized', 'Bearer token required.', 401));
         }
         $token = trim(substr($authHeader, 7));
         if ($token === '') {
-            return ApiResponse::error('bcc_unauthorized', 'Bearer token required.', 401);
+            return self::refusedRefresh('no_token', ApiResponse::error('bcc_unauthorized', 'Bearer token required.', 401));
         }
 
         $decoded = JwtToken::decodeForRefresh($token);
         if ($decoded['ok'] !== true && $decoded['error'] === JwtToken::ERR_STATE_UNAVAILABLE) {
             // F-462: whether this token was revoked, signed out or retired is
             // unknown. Mint nothing, write nothing; the client tries again.
-            return self::stateUnavailable();
+            return self::refusedRefresh('unavailable', self::stateUnavailable());
         }
         if ($decoded['ok'] !== true) {
             // F-305: a suspension revokes every token (F-119), so a suspended
@@ -435,23 +464,26 @@ final class SessionController
             if ($decoded['error'] === JwtToken::ERR_REVOKED
                 && AuthSupport::resolveSuspended((int) ($decoded['user_id'] ?? 0))
             ) {
-                return ApiResponse::error(
+                return self::refusedRefresh('suspended', ApiResponse::error(
                     'bcc_forbidden',
                     'Your account is suspended. Sign in again to browse read-only.',
                     403,
                     ['reason_code' => 'account_suspended']
-                );
+                ));
             }
             // Don't leak the specific JWT failure code — every failure
             // is bcc_unauthorized to the client. The PHP-side audit log
             // is the place to inspect the underlying error if needed.
-            return ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401);
+            return self::refusedRefresh(
+                self::refusedRefreshKind($decoded['error']),
+                ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401)
+            );
         }
 
         $payload = $decoded['payload'];
         $userId  = isset($payload['user_id']) ? (int) $payload['user_id'] : 0;
         if ($userId <= 0) {
-            return ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401);
+            return self::refusedRefresh('invalid', ApiResponse::error('bcc_unauthorized', 'Token cannot be refreshed.', 401));
         }
 
         // F-305 (user decision 2026-11-12): a suspended member stays signed
@@ -465,11 +497,11 @@ final class SessionController
         // mint should be reflected in the fresh token.
         $handle = (string) get_user_meta($userId, HandleService::META_HANDLE, true);
         if ($handle === '') {
-            return ApiResponse::error(
+            return self::refusedRefresh('no_handle', ApiResponse::error(
                 'bcc_invalid_state',
                 'Account is missing a handle — re-login required.',
                 409
-            );
+            ));
         }
 
         // F-282: the old token stops working once the overlap has passed.
@@ -478,7 +510,7 @@ final class SessionController
         // this order: the old token keeps its overlap, and refreshing it again
         // within the overlap keeps the first cutoff.
         if (!JwtToken::retireAfterRefresh($payload)) {
-            return self::stateUnavailable();
+            return self::refusedRefresh('unavailable', self::stateUnavailable());
         }
 
         // A refresh continues the same sign-in: keep when it began (F-253's
@@ -499,5 +531,46 @@ final class SessionController
         $response->header('Cache-Control', 'no-store');
 
         return $response;
+    }
+
+    /**
+     * Count a refused renewal, log it now and then, and hand the answer back
+     * untouched. The line carries the kind and how many of it there were this
+     * hour: never the member, their address or anything of the token.
+     *
+     * Read before and after, so that two refusals at the same moment can log
+     * a step twice but never skip it.
+     *
+     * @param key-of<self::REFUSED_REFRESH_KINDS> $kind
+     */
+    private static function refusedRefresh(string $kind, WP_REST_Response $answer): WP_REST_Response
+    {
+        $before = DegradationMetrics::readEvent(self::REFUSED_REFRESH_COUNTER, $kind, time());
+        DegradationMetrics::record(self::REFUSED_REFRESH_COUNTER, $kind);
+        $count = DegradationMetrics::readEvent(self::REFUSED_REFRESH_COUNTER, $kind, time());
+
+        foreach (self::REFUSED_REFRESH_LINES_AT as $step) {
+            if ($before < $step && $step <= $count) {
+                $line = ['kind' => $kind, 'this_hour' => $count];
+                self::REFUSED_REFRESH_KINDS[$kind]
+                    ? Logger::warning('[bcc-trust] sign-in renewal refused', $line)
+                    : Logger::audit('[bcc-trust] sign-in renewal refused', $line);
+                break;
+            }
+        }
+
+        return $answer;
+    }
+
+    /** @return key-of<self::REFUSED_REFRESH_KINDS> the kind for a JwtToken::ERR_* */
+    private static function refusedRefreshKind(string $error): string
+    {
+        return match ($error) {
+            JwtToken::ERR_EXPIRED                        => 'ended',
+            JwtToken::ERR_LOGGED_OUT                     => 'signed_out',
+            JwtToken::ERR_REVOKED, JwtToken::ERR_CUT_OFF => 'switched_off',
+            JwtToken::ERR_SUPERSEDED                     => 'replaced',
+            default                                      => 'invalid',
+        };
     }
 }

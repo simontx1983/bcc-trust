@@ -633,6 +633,11 @@ namespace BCC\Core\Observability {
                     $GLOBALS['__bcc_hibp']['metrics'][] = $subsystem . '/' . $event;
                 }
             }
+
+            public static function readEvent(string $subsystem, string $event, int $timestamp): int
+            {
+                return count(array_keys($GLOBALS['__bcc_ph']['metrics'] ?? [], $subsystem . ':' . $event, true));
+            }
         }
     }
 }
