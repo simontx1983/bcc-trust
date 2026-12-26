@@ -664,6 +664,7 @@ return array(
     'BCC\\Trust\\Onchain\\Services\\WalletLeftoverCheck' => $baseDir . '/app/Domain/Onchain/Services/WalletLeftoverCheck.php',
     'BCC\\Trust\\Onchain\\Services\\WalletLinkReadService' => $baseDir . '/app/Domain/Onchain/Services/WalletLinkReadService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletLinkWriteService' => $baseDir . '/app/Domain/Onchain/Services/WalletLinkWriteService.php',
+    'BCC\\Trust\\Onchain\\Services\\WalletPageLossReadService' => $baseDir . '/app/Domain/Onchain/Services/WalletPageLossReadService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletRemovalCleanup' => $baseDir . '/app/Domain/Onchain/Services/WalletRemovalCleanup.php',
     'BCC\\Trust\\Onchain\\Services\\WalletSeedService' => $baseDir . '/app/Domain/Onchain/Services/WalletSeedService.php',
     'BCC\\Trust\\Onchain\\Services\\WalletSignalWriteService' => $baseDir . '/app/Domain/Onchain/Services/WalletSignalWriteService.php',

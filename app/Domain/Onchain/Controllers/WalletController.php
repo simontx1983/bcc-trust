@@ -13,6 +13,7 @@ use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\WalletLinkWriteService;
+use BCC\Trust\Onchain\Services\WalletPageLossReadService;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -125,7 +126,11 @@ class WalletController
 
         $userId  = get_current_user_id();
         $wallets = WalletRepository::getForUser($userId);
-        $items   = array_map([self::class, 'projectWalletFields'], $wallets);
+        // What the member would lose with each wallet, for the unlink dialog.
+        $lost    = WalletPageLossReadService::perWallet($userId, $wallets);
+        $items   = array_map(static fn (object $w): array => self::projectWalletFields($w) + [
+            'ends_pages' => $lost === null ? null : ($lost[(int) $w->id] ?? []),
+        ], $wallets);
 
         // Account-recovery posture for the settings UI: drives the
         // "set up a recovery method" banner and mirrors the unlink

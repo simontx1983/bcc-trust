@@ -2405,6 +2405,105 @@ class ClaimRepository {
     }
 
     /**
+     * The published validator and collection pages the member is the author of
+     * AND holds through a verified claim of their own, with every claim of
+     * theirs that holds each page (the binding {@see userHoldsPageThroughAnyClaim()}
+     * counts), whether another member holds an owner row on the page, and
+     * whether it has a team (active members, or invites that can still be
+     * accepted). At most two reads, whatever the number of pages.
+     *
+     * Read FAIL-CLOSED, and never a part of the answer: more than
+     * REVOKE_ALL_MAX rows throw as well.
+     *
+     * @return array<int, array{title: string, claims: list<array{wallet_address: string, chain_id: int, claim_role: string, entity_type: string, verification_method: string}>, other_owner: bool, has_team: bool}> keyed by page id
+     * @throws RepositoryReadFailure
+     */
+    public static function pagesHeldByTheirAuthorStrict(int $userId, int $now): array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table       = self::table();
+        $wallets     = \BCC\Core\DB\DB::table('wallet_links');
+        $validators  = \BCC\Core\DB\DB::table('onchain_validators');
+        $collections = \BCC\Core\DB\DB::table('onchain_collections');
+        [$roleSql, $roleArgs] = self::roleCondition('cl.claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::ENTITY_CLAIM_ROLES);
+
+        /** @var list<object{page_id: numeric-string, title: string, wallet_address: string, chain_id: numeric-string, claim_role: string, entity_type: string, verification_method: string}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT p.ID AS page_id, p.post_title AS title, cl.wallet_address, cl.chain_id,
+                    cl.claim_role, cl.entity_type, cl.verification_method
+               FROM {$table} cl
+               JOIN {$wpdb->posts} p ON p.post_author = cl.user_id
+                AND p.post_type = 'peepso-page' AND p.post_status = 'publish'
+              WHERE cl.user_id = %d AND cl.status = 'verified' AND {$roleSql}
+                AND (
+                     (cl.entity_type = 'validator' AND (
+                          EXISTS (SELECT 1 FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
+                                   WHERE v.id = cl.entity_id AND w.post_id = p.ID)
+                       OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm
+                                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
+                                     AND pm.post_id = p.ID
+                                     AND CAST(pm.meta_value AS UNSIGNED) = cl.entity_id)))
+                  OR (cl.entity_type = 'collection' AND
+                          EXISTS (SELECT 1 FROM {$collections} c JOIN {$wallets} w ON w.id = c.wallet_link_id
+                                   WHERE c.id = cl.entity_id AND w.post_id = p.ID))
+                )
+              ORDER BY p.ID ASC, cl.id ASC LIMIT %d",
+            ...[$userId, ...$roleArgs, self::REVOKE_ALL_MAX + 1]
+        ), __FUNCTION__, true);
+        if (count($rows) > self::REVOKE_ALL_MAX) {
+            throw new RepositoryReadFailure(static::class, __FUNCTION__, 'more than ' . self::REVOKE_ALL_MAX . ' claims on pages');
+        }
+
+        $titles = [];
+        $claims = [];
+        foreach ($rows as $row) {
+            $titles[(int) $row->page_id]   = (string) $row->title;
+            $claims[(int) $row->page_id][] = [
+                'wallet_address'      => (string) $row->wallet_address,
+                'chain_id'            => (int) $row->chain_id,
+                'claim_role'          => (string) $row->claim_role,
+                'entity_type'         => (string) $row->entity_type,
+                'verification_method' => (string) $row->verification_method,
+            ];
+        }
+        if ($titles === []) {
+            return [];
+        }
+
+        $ph = implode(',', array_fill(0, count($titles), '%d'));
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        /** @var list<object{page_id: numeric-string, is_team: numeric-string}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT entity_id AS page_id, status <> 'verified' AS is_team FROM {$table}
+              WHERE entity_type = 'page' AND entity_id IN ({$ph})
+                AND ((status = 'verified' AND user_id <> %d AND claim_role IN ('operator', 'creator'))
+                  OR ((status = 'active' OR (status = 'invited' AND invite_expires_at > %s)) AND {$roleSql}))
+              GROUP BY entity_id, is_team",
+            ...[...array_keys($titles), $userId, gmdate('Y-m-d H:i:s', $now), ...$roleArgs]
+        ), __FUNCTION__, true);
+        $found = [];
+        foreach ($rows as $row) {
+            $found[(int) $row->page_id][(int) $row->is_team] = true;
+        }
+
+        $pages = [];
+        foreach ($titles as $pageId => $title) {
+            $pages[$pageId] = [
+                'title'       => $title,
+                'claims'      => $claims[$pageId],
+                'other_owner' => isset($found[$pageId][0]),
+                'has_team'    => isset($found[$pageId][1]),
+            ];
+        }
+
+        return $pages;
+    }
+
+    /**
      * The user's row for an entity, locked FOR UPDATE, or null.
      *
      * @return object{id: numeric-string, status: string, claim_role: string, invite_expires_at: string|null}|null
