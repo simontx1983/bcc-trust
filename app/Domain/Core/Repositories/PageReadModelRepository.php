@@ -323,7 +323,8 @@ class PageReadModelRepository
      * A validator page is answered by its verified operators, however the page
      * is tied to its validator, as every operator decision is: a page two
      * members hold is contested and carries no mark. Any other page follows
-     * the collection rule of the picture route, with the same exclusion.
+     * the collection rule of the picture route. Neither carries it while
+     * somebody else holds an owner row on the page itself.
      *
      * @throws RepositoryException|RepositoryReadFailure when a read failed: a
      *         stored mark must not go because it could not be read
@@ -331,14 +332,14 @@ class PageReadModelRepository
     private static function ownerAloneHoldsTheClaim(int $ownerId, int $pageId): bool
     {
         $operators = array_column(ClaimRepository::ownerClaimsForPageStrict($pageId, false), 'user_id');
-        if ($operators !== []) {
-            return array_values(array_unique($operators)) === [$ownerId];
-        }
-
-        $GLOBALS['wpdb']->last_error = '';
-        $holds = ClaimRepository::userHasVerifiedClaimOnPage($ownerId, $pageId);
-        if (strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
-            throw new RepositoryException(self::FAILURE_CLAIM_READ);
+        if ($operators === []) {
+            $GLOBALS['wpdb']->last_error = '';
+            $holds = ClaimRepository::userHasVerifiedClaimOnPage($ownerId, $pageId);
+            if (strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
+                throw new RepositoryException(self::FAILURE_CLAIM_READ);
+            }
+        } else {
+            $holds = array_diff($operators, [$ownerId]) === [];
         }
         if (!$holds) {
             return false;
@@ -396,6 +397,7 @@ class PageReadModelRepository
 
         $resolver = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver();
         $preOwnerId = $resolver->getPageOwner($pageId);
+        $authorId   = (int) $post->post_author;
 
         // null: could not be read, so the upsert below keeps the stored number.
         $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
@@ -407,7 +409,7 @@ class PageReadModelRepository
         // calls become SAVEPOINTs (callers inside an outer TX will not
         // silently auto-commit via raw START TRANSACTION).
         try {
-            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount) {
+            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $authorId, $followerCount) {
                 global $wpdb;
 
                 $scores_table    = TableRegistry::scores();
@@ -478,8 +480,10 @@ class PageReadModelRepository
 
         // ── On-chain claim-verified status ──────────────────────────────
         // Distinct from is_verified (owner EMAIL verification) — this is
-        // on-chain ownership. A page without an owner asks nothing.
-        $hasVerifiedClaim = $ownerId && self::ownerAloneHoldsTheClaim($ownerId, $pageId) ? 1 : 0;
+        // on-chain ownership. The page's author must be that owner too: the
+        // score row can still name a former one. A page without an author
+        // asks nothing.
+        $hasVerifiedClaim = $authorId > 0 && $authorId === $ownerId && self::ownerAloneHoldsTheClaim($ownerId, $pageId) ? 1 : 0;
 
         // ── Social verification + wallet data ──────────────────────────
         $ghUsername  = null;

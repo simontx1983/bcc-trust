@@ -167,7 +167,11 @@ final class PageReadModelSyncIntegrationTest extends TestCase
 
         $GLOBALS['__bcc_test_object_cache'] = [];
         $GLOBALS['__bcc_test_transients']   = [];
-        $GLOBALS['__bcc_rm_test_post_authors'] = [self::PAGE_UNSCORED => self::OWNER_UNSCORED];
+        $GLOBALS['__bcc_rm_test_post_authors'] = [
+            self::PAGE_AGGREGATE     => self::OWNER_AGGREGATE,
+            self::PAGE_CATEGORY_ONLY => self::OWNER_CATEGORY,
+            self::PAGE_UNSCORED      => self::OWNER_UNSCORED,
+        ];
         // The key the number used to come from. Nothing writes it, and nothing reads it any more.
         $GLOBALS['__bcc_rm_test_user_meta']    = [
             self::OWNER_AGGREGATE => ['peepso_followers_count' => '33'],
@@ -750,8 +754,37 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
 
         $GLOBALS['wpdb']->update(TableRegistry::scores(), ['page_owner_id' => 602], ['page_id' => self::PAGE_AGGREGATE]);
+        $GLOBALS['__bcc_rm_test_post_authors'][self::PAGE_AGGREGATE] = 602;
         $row = $this->markAfterSync(self::PAGE_AGGREGATE);
         self::assertSame(['1', '602'], [$row, $this->readModelRow(self::PAGE_AGGREGATE)['owner_id'] ?? null]);
+    }
+
+    /** The score row can name a former owner: the page's author must be the claimant too. */
+    #[\PHPUnit\Framework\Attributes\TestWith([777])]
+    #[\PHPUnit\Framework\Attributes\TestWith([0])]
+    public function testAPageOfAnotherAuthorCarriesNoMark(int $author): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['__bcc_rm_test_post_authors'][self::PAGE_AGGREGATE] = $author;
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame((string) self::OWNER_AGGREGATE, $this->readModelRow(self::PAGE_AGGREGATE)['owner_id'] ?? null);
+    }
+
+    /** Somebody else's owner row on the page itself is a rival on a validator page as well. */
+    public function testAnotherMembersOwnerRowOnAValidatorPageGivesNoMark(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        $this->ownerClaim('page', self::PAGE_AGGREGATE);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $this->ownerClaim('page', self::PAGE_AGGREGATE, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
     }
 
     /** The same two rules on a page that stands for a collection. */
