@@ -29,6 +29,8 @@ namespace {
         public static string $credential = 'password';
         /** @var array<string, bool> limiter key prefix => allowed */
         public static array $limits = [];
+        /** @var list<string> limiter calls and password comparisons, in order */
+        public static array $steps = [];
         /** @var array<string, object> id => row */
         public static array $rows = [];
         /** @var list<array{string, string, string}> [to, code, label] */
@@ -46,6 +48,7 @@ namespace {
             self::$hasPassword = true;
             self::$credential  = 'password';
             self::$limits      = [];
+            self::$steps       = [];
             self::$rows        = [];
             self::$mails       = [];
             self::$logRows     = [];
@@ -90,6 +93,7 @@ namespace BCC\Trust\Core\REST {
         {
             public static function confirm(\WP_REST_Request $request, int $userId, string $purpose): string
             {
+                \StepUpWorld::$steps[] = "compare:{$userId}:{$purpose}";
                 return \StepUpWorld::$credential;
             }
         }
@@ -124,6 +128,7 @@ namespace BCC\Trust\Core\Security {
         {
             public static function allowByKey(string $key, int $limit, int $window, bool $countDenied = true): bool
             {
+                \StepUpWorld::$steps[] = "limit:{$key}:{$limit}/{$window}";
                 foreach (\StepUpWorld::$limits as $prefix => $allowed) {
                     if (str_starts_with($key, $prefix)) {
                         return $allowed;

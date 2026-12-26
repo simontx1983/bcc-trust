@@ -293,6 +293,9 @@ final class AdminValidatorWriteEndpoint
         if (in_array($reason, ['credential_invalid', 'password_required'], true)) {
             return self::error('bcc_step_up_failed', 403, ['reason' => 'password']);
         }
+        if (in_array($reason, ['password_not_set', 'password_unknown'], true)) {
+            return self::error('bcc_step_up_failed', 403, ['reason' => $reason]);
+        }
         if (in_array($reason, ['step_up_invalid', 'step_up_expired', 'code_invalid'], true)) {
             $publicReason = $reason === 'code_invalid' ? 'code' : ($reason === 'step_up_expired' ? 'expired' : 'mismatch');
             if ($reason === 'step_up_invalid' && $stepId !== null) {

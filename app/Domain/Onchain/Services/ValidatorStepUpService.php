@@ -2,11 +2,10 @@
 
 namespace BCC\Trust\Onchain\Services;
 
-use BCC\Trust\Core\REST\AccountCredentialCheck;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\RateLimiter;
-use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Services\AuthMailer;
+use BCC\Trust\Core\Support\AdminPasswordCheck;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository as StepUps;
 
 if (!defined('ABSPATH')) {
@@ -82,18 +81,21 @@ final class ValidatorStepUpService
             return self::fail('auth_required', 401);
         }
 
-        // An OAuth-only account has no password to re-enter: refuse rather
-        // than fall back to a weaker proof.
-        if (AccountRecoveryService::hasPassword($actorId) !== true || (string) $request->get_param('current_password') === '') {
-            return self::fail('password_required', 403);
-        }
-        if (!RateLimiter::allowByKey('validator_step_up_password:' . $actorId, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW)) {
+        // An account without a password is refused rather than let through on
+        // a weaker proof.
+        $refused = AdminPasswordCheck::check($request, $actorId, 'validator_step_up_password', self::PASSWORD_LIMIT, self::PASSWORD_WINDOW);
+        if ($refused === AdminPasswordCheck::RATE_LIMITED) {
             return self::rateLimited('validator_step_up_password:' . $actorId, self::PASSWORD_LIMIT, self::PASSWORD_WINDOW);
         }
-        $checked = AccountCredentialCheck::confirm($request, $actorId, 'verify');
-        if ($checked !== 'password') {
+        if ($refused === AdminPasswordCheck::MISSING) {
+            return self::fail('password_required', 403);
+        }
+        if ($refused === AdminPasswordCheck::NOT_SET) {
+            return self::fail($refused, 403);
+        }
+        if ($refused !== null) {
             self::recordFailure($actorId, $action, $pageId, $targetUserId, 'credential_invalid');
-            return self::fail('credential_invalid', 403);
+            return self::fail($refused === AdminPasswordCheck::WRONG ? 'credential_invalid' : $refused, 403);
         }
         if ($withCode && !RateLimiter::allowByKey('validator_step_up_mail:' . $actorId, self::MAIL_LIMIT, self::MAIL_WINDOW)) {
             return self::rateLimited('validator_step_up_mail:' . $actorId, self::MAIL_LIMIT, self::MAIL_WINDOW);

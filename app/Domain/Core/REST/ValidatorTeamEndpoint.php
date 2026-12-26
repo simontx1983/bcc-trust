@@ -330,11 +330,11 @@ final class ValidatorTeamEndpoint
             $response->header('Retry-After', (string) $retry);
             return $response;
         }
-        if (in_array($reason, ['invalid_request', 'invalid_field', 'password_required'], true)) {
-            $field = $result['field'] ?? ($reason === 'password_required' ? 'current_password' : 'body');
+        if (in_array($reason, ['invalid_request', 'invalid_field', 'password_required', 'password_not_set'], true)) {
+            $field = $result['field'] ?? (in_array($reason, ['password_required', 'password_not_set'], true) ? 'current_password' : 'body');
             return self::invalid(is_string($field) ? $field : 'body');
         }
-        if ($reason === 'credential_invalid') {
+        if (in_array($reason, ['credential_invalid', 'password_unknown'], true)) {
             return self::error('bcc_forbidden', 403, ['reason' => 'credential_invalid']);
         }
         if ($reason === 'forbidden') {
