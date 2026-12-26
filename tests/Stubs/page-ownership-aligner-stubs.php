@@ -234,6 +234,13 @@ namespace BCC\Trust\Onchain\Services {
         {
             \AlignWorld::$calls[] = 'bonus_clear:' . $pageId;
         }
+
+        public static function recomputeAndApply(int $pageId, int $userId): string
+        {
+            \AlignWorld::$calls[] = 'bonus:' . $pageId . ':' . $userId;
+
+            return 'written';
+        }
     }
 
     final class ValidatorRelationshipService

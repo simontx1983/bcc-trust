@@ -315,8 +315,18 @@ class SignalRepository
      */
     public static function get_for_page(int $page_id): array
     {
-        $owner_id = PeepSo::get_page_owner($page_id);
-        if (!$owner_id) {
+        return self::get_for_user((int) PeepSo::get_page_owner($page_id));
+    }
+
+    /**
+     * One member's signal rows, only for wallets they have linked and proven.
+     *
+     * @return list<array<string, mixed>>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function get_for_user(int $user_id): array
+    {
+        if ($user_id <= 0) {
             return [];
         }
 
@@ -340,7 +350,7 @@ class SignalRepository
                       WHERE s.user_id = %d
                       ORDER BY s.score_contribution DESC
                       LIMIT 1000",
-                    $owner_id
+                    $user_id
                 ),
                 __FUNCTION__,
                 true

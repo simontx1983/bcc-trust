@@ -137,7 +137,7 @@ final class BonusRetryService
         $succeeded = [];
         $failed    = [];
         $exhausted = [];
-        /** @var array<int, true> $settleOwners owners whose entity page just took their bonus */
+        /** @var array<int, int> $settleOwners owner => their page that was just written */
         $settleOwners = [];
 
         foreach ($pending as $pageId => $entry) {
@@ -208,8 +208,8 @@ final class BonusRetryService
 
                 if ($applied) {
                     $succeeded[] = $pageId;
-                    if ($ownerId > 0 && !\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageIdInt)) {
-                        $settleOwners[$ownerId] = true;
+                    if ($ownerId > 0) {
+                        $settleOwners[$ownerId] = $pageIdInt;
                     }
                 } else {
                     $failed[$pageId] = ($entry['attempts'] ?? 0) + 1;
@@ -281,15 +281,15 @@ final class BonusRetryService
             \BCC\Core\DB\AdvisoryLock::release(self::LOCK_KEY);
         }
 
-        // Option (a): an owner whose entity page just took their bonus must
-        // not keep it on their self-page too (BonusService::settleSelfPageBonus;
-        // outside every per-page lock, after the queue write-back).
-        foreach (array_keys($settleOwners) as $settleOwnerId) {
+        // The bonus is the owner's, so their other pages follow the one that
+        // was just written (outside every per-page lock, after the queue
+        // write-back: a page that can't be written now is queued by itself).
+        foreach ($settleOwners as $settleOwnerId => $writtenPageId) {
             try {
-                BonusService::settleSelfPageBonus($settleOwnerId);
+                BonusService::recomputeOtherPages($settleOwnerId, $writtenPageId);
             } catch (\Throwable $e) {
                 if (class_exists('BCC\Core\Log\Logger')) {
-                    \BCC\Core\Log\Logger::error('[bcc-onchain-signals] self_page_bonus_settle_failed', [
+                    \BCC\Core\Log\Logger::error('[bcc-onchain-signals] other_pages_bonus_failed', [
                         'user_id' => $settleOwnerId,
                         'error'   => $e->getMessage(),
                     ]);

@@ -112,14 +112,20 @@ final class PageOwnershipAligner
             self::recordNotAligned($outcome);
         }
         if ($outcome === self::OUTCOME_ALIGNED) {
+            $author = self::author($pageId);
             RelationshipLogWriter::appendStandalone([
                 'action'          => 'owner_aligned',
                 'page_id'         => $pageId,
                 'subject_user_id' => null,
                 'actor_kind'      => 'system',
                 'actor_user_id'   => null,
-                'payload'         => ['author' => self::author($pageId)],
+                'payload'         => ['author' => $author],
             ]);
+            // The page takes its new owner's bonus, as after a wallet claim.
+            // A released page was cleared in alignLocked().
+            if ($author > 0) {
+                BonusService::recomputeAndApply($pageId, $author);
+            }
         }
 
         return $outcome;

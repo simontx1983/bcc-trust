@@ -76,6 +76,19 @@ final class PointsMoveWithTheWalletTest extends TestCase
         self::assertSame(['page:70:7'], \PointsWorld::$steps);
     }
 
+    /** What is stored decides, so a refresh with nothing new still brings a new page up to date. */
+    public function testAPageIsRecomputedWithoutAnyNewSignal(): void
+    {
+        \PointsWorld::$providerAnswers = false;
+        self::assertSame([], SignalRefreshService::fetchAndStoreForPage(self::PAGE));
+        self::assertSame(['page:70:7'], \PointsWorld::$steps, 'the provider did not answer');
+
+        \PointsWorld::$steps   = [];
+        \PointsWorld::$wallets = [];
+        self::assertSame([], SignalRefreshService::fetchAndStoreForPage(self::PAGE));
+        self::assertSame(['page:70:7'], \PointsWorld::$steps, 'no wallet to refresh');
+    }
+
     public function testAFreshRowOfAnotherMemberDoesNotStopTheRefresh(): void
     {
         \PointsWorld::$cachedFor = self::PREVIOUS;

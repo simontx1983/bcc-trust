@@ -18,6 +18,9 @@ namespace {
         /** @var list<int> every owner with a link, the "table" */
         public static array $owners = [];
 
+        /** @var list<int> members with a verified claim */
+        public static array $claimants = [];
+
         /** @var array<string, mixed> */
         public static array $options = [];
 
@@ -44,6 +47,7 @@ namespace {
         public static function reset(): void
         {
             self::$owners          = [];
+            self::$claimants       = [];
             self::$options         = [];
             self::$refreshed       = [];
             self::$scheduled       = [];
@@ -141,6 +145,21 @@ namespace BCC\Trust\Onchain\Repositories {
                     throw new RepositoryReadFailure(self::class, 'getUserIdsWithChainSlugsAfter', 'Lost connection');
                 }
                 $ids = array_values(array_filter(\RefreshWorld::$owners, static fn (int $id): bool => $id > $afterUserId));
+                sort($ids);
+                return array_slice($ids, 0, $limit);
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(__NAMESPACE__ . '\\ClaimRepository', false)) {
+        final class ClaimRepository
+        {
+            /** @return list<int> */
+            public static function getVerifiedClaimantIdsAfter(int $afterUserId, int $limit): array
+            {
+                $ids = array_values(array_filter(\RefreshWorld::$claimants, static fn (int $id): bool => $id > $afterUserId));
                 sort($ids);
                 return array_slice($ids, 0, $limit);
             }

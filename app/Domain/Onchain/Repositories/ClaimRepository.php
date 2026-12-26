@@ -1419,6 +1419,38 @@ class ClaimRepository {
         ), __FUNCTION__, true);
     }
 
+    /**
+     * Members with a verified claim on a validator or a collection, in
+     * ascending user_id AFTER $afterUserId: keyset paging for the daily
+     * refresh, like WalletRepository::getUserIdsWithChainSlugsAfter().
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function getVerifiedClaimantIdsAfter(int $afterUserId, int $limit): array
+    {
+        if ($limit <= 0) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        return array_map(
+            static fn (object $row): int => (int) ($row->user_id ?? 0),
+            self::runRead((string) $wpdb->prepare(
+                "SELECT DISTINCT user_id
+                   FROM {$table}
+                  WHERE user_id > %d
+                    AND status = 'verified'
+                    AND entity_type IN ('validator', 'collection')
+                  ORDER BY user_id ASC
+                  LIMIT %d",
+                max(0, $afterUserId),
+                $limit
+            ), __FUNCTION__, true)
+        );
+    }
 
     /**
      * Every validator page this user has a VERIFIED operator claim on,

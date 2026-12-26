@@ -22,15 +22,15 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Where a person's on-chain bonus lives, end to end on a real database
- * (user decisions 2026-11-17 / 2026-11-18):
+ * (owner decisions 2026-11-17, 2026-11-18 and 2026-12-25):
  *
- *   - the BONUS PAGE is the owner's oldest owned entity page, else their
- *     member self-page (ScoreRepository::getPageIdForOwner). It used to be
- *     `LIMIT 1` with no ORDER, so the owner's lowest-scoring row won and a
- *     bonus write could flip the target;
- *   - the bonus counts ONCE: a self-page carries it only while its owner has
- *     no entity page, and a write to an entity page takes it off the
- *     self-page — in the live recompute AND in the retry queue;
+ *   - EVERY entity page a person owns carries their full bonus, the same on
+ *     each, whichever page the recompute starts from;
+ *   - a self-page carries it only while its owner has no entity page, and a
+ *     write to an entity page takes it off the self-page — in the live
+ *     recompute AND in the retry queue;
+ *   - the owner's first page is their oldest entity page, else the self-page
+ *     (ScoreRepository::getPageIdForOwner);
  *   - owner-0: a released page's score rows leave the old owner, the page is
  *     cleared to an explicit 0 (its existing ownerless row accepts the
  *     write), and the owner's bonus is recomputed onto a page they own;
@@ -66,10 +66,13 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         if (!function_exists('do_action')) {
             eval('function do_action(string $hook, ...$args): void {}');
         }
+        if (!function_exists('get_current_user_id')) {
+            eval('function get_current_user_id(): int { return 0; }'); // the audit row of a capped score
+        }
         $GLOBALS['__bcc_test_object_cache'] = [];
 
         $this->self   = MemberSelfPageService::ID_BASE + self::OWNER;
-        $this->scores = new ScoreRepository();
+        $this->scores = \BCC\Trust\Core\Plugin::instance()->scoreRepository(); // one for all, as in a request
 
         // The real writer and resolver, where the harness's pass-through
         // apply_filters would otherwise resolve bcc-core's null services.
@@ -104,6 +107,10 @@ final class BonusPageRoutingIntegrationTest extends TestCase
             $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores', ['page_id' => $pageId]);
             $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores_velocity', ['page_id' => $pageId]);
         }
+        foreach ([self::OWNER, self::OTHER, self::ATTESTOR] as $userId) {
+            $wpdb->delete(\BCC\Trust\Onchain\Repositories\ClaimRepository::table(), ['user_id' => $userId]);
+        }
+        $wpdb->query('DELETE FROM `' . \BCC\Trust\Onchain\Repositories\ValidatorRepository::table() . '` WHERE id BETWEEN 986591 AND 986599');
         $att = \BCC\Trust\Core\Database\TableRegistry::trustAttestations();
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $att)) === $att) {
             $wpdb->delete($att, ['attestor_user_id' => self::ATTESTOR]);
@@ -154,6 +161,33 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         ));
     }
 
+    /** The limit on how far a page's score moves in a day starts anew. */
+    private function nextDay(): void
+    {
+        global $wpdb;
+        foreach ([self::OLDER, self::NEWER, $this->self] as $pageId) {
+            $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores_velocity', ['page_id' => $pageId]);
+        }
+    }
+
+    /** A minute goes by: writing the same values again is a write again. */
+    private function later(): void
+    {
+        global $wpdb;
+        $wpdb->query("UPDATE `{$wpdb->prefix}bcc_trust_page_scores` SET last_calculated_at = '2026-01-01 00:00:00' WHERE page_owner_id = " . self::OWNER);
+    }
+
+    private function otherConnection(): \mysqli
+    {
+        return new \mysqli(
+            getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
+            getenv('BCC_TEST_DB_USER') ?: 'root',
+            getenv('BCC_TEST_DB_PASS') ?: 'root',
+            getenv('BCC_TEST_DB_NAME') ?: 'bcc_test',
+            (int) (getenv('BCC_TEST_DB_PORT') ?: 10005)
+        );
+    }
+
     private function owner(int $pageId): int
     {
         global $wpdb;
@@ -184,9 +218,9 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         }
     }
 
-    // ── the bonus page ──────────────────────────────────────────────────
+    // ── the first page ──────────────────────────────────────────────────
 
-    public function testTheBonusPageIsTheOldestOwnedEntityPageNotTheLowestScoringRow(): void
+    public function testTheFirstPageIsTheOldestOwnedEntityPageNotTheLowestScoringRow(): void
     {
         self::assertSame(0, $this->scores->getPageIdForOwner(self::OWNER), 'no row: no page');
 
@@ -201,7 +235,192 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([self::OLDER], $this->scores->getOwnedPageIds(self::OWNER, 1), 'bounded');
     }
 
-    // ── option (a): the bonus counts once ───────────────────────────────
+    // ── every entity page ───────────────────────────────────────────────
+
+    /** @return list<float> older, newer, self */
+    private function bonuses(): array
+    {
+        return array_map(fn (int $p): float => round($this->bonus($p), 2), [self::OLDER, self::NEWER, $this->self]);
+    }
+
+    /** One verified operator claim of $userId, worth 5.0. */
+    private function claim(int $userId, int $validatorId, string $status = 'verified'): void
+    {
+        global $wpdb;
+        $validators = \BCC\Trust\Onchain\Repositories\ValidatorRepository::table();
+        $chain      = (int) $wpdb->get_var('SELECT id FROM `' . ChainRepository::table() . '` ORDER BY id LIMIT 1');
+        $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$validators} (id, chain_id, operator_address) VALUES (%d, %d, %s)",
+            $validatorId,
+            $chain,
+            'bonus-routing-operator-' . $validatorId
+        ));
+        self::assertNotFalse($wpdb->insert(\BCC\Trust\Onchain\Repositories\ClaimRepository::table(), [
+            'user_id' => $userId, 'entity_type' => 'validator', 'entity_id' => $validatorId, 'wallet_address' => '',
+            'chain_id' => 0, 'claim_role' => 'operator', 'status' => $status,
+        ]), $wpdb->last_error);
+    }
+
+    public function testEveryEntityPageCarriesTheSameFullBonusWhicheverPageIsRecomputed(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 52.0, 2.0);
+        $this->row($this->self, self::OWNER, 53.0, 3.0);
+
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+
+        // The claims count on each of them too.
+        $this->claim(self::OWNER, 986591);
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeAndApply(self::NEWER, self::OWNER));
+        // At most 8 points up a day per page: 4 are used on the older, 2 on the newer.
+        self::assertSame([8.0, 9.0, 0.0], $this->bonuses());
+        $this->nextDay();
+        BonusService::recomputeForMember(self::OWNER);
+        self::assertSame([9.0, 9.0, 0.0], $this->bonuses());
+    }
+
+    /** A page that is right already is left alone, also when it is asked twice in one second. */
+    public function testAnotherPageThatIsRightAlreadyIsNotWrittenAgain(): void
+    {
+        global $wpdb;
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 54.0, 4.0);
+        $wpdb->update($wpdb->prefix . 'bcc_trust_page_scores', ['last_calculated_at' => '2026-01-01 00:00:00'], ['page_id' => self::NEWER]);
+        BonusRetryService::queue(self::NEWER, 0.0);
+
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeOtherPages(self::OWNER, self::OLDER));
+        self::assertSame(BonusService::WRITTEN, BonusService::recomputeOtherPages(self::OWNER, self::OLDER));
+
+        self::assertSame('2026-01-01 00:00:00', $wpdb->get_var($wpdb->prepare(
+            "SELECT last_calculated_at FROM `{$wpdb->prefix}bcc_trust_page_scores` WHERE page_id = %d",
+            self::NEWER
+        )));
+        self::assertSame([], get_option(self::OPTION, []), 'and no retry is left for it');
+    }
+
+    /** The points come from the member, not from who the page's owner cache names. */
+    public function testAPageJustTakenOverGetsTheSameBonus(): void
+    {
+        $peepso = new \ReflectionProperty(\BCC\Core\PeepSo\PeepSo::class, 'cache');
+        $peepso->setValue(null, [self::OLDER => self::OWNER, self::NEWER => 0]);
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 50.0);
+
+        BonusService::recomputeAndApply(self::NEWER, self::OWNER);
+
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+    }
+
+    public function testAPageThatGetsItsRowLaterIsBroughtUpToDateNextTime(): void
+    {
+        $this->row(self::NEWER, self::OWNER, 50.0);
+        BonusService::recomputeForMember(self::OWNER);
+        self::assertSame([0.0, 4.0, 0.0], $this->bonuses());
+        self::assertFalse($this->scores->existsForPage(self::OLDER), 'no row is made for a page without one');
+
+        $this->row(self::OLDER, self::OWNER, 50.0); // a first review, say
+        BonusService::recomputeForMember(self::OWNER);
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+    }
+
+    public function testSomebodyElsesPageIsNotTouched(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OTHER, 57.0, 7.0);
+
+        BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+
+        self::assertSame([4.0, 7.0, 0.0], $this->bonuses());
+    }
+
+    /** One page that can't be written now is queued by itself; the others go on. */
+    public function testABusyPageIsQueuedAndTheOthersAreWritten(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 50.0);
+        $other = $this->otherConnection();
+        self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_onchain_bonus_" . self::NEWER . "', 0)")->fetch_row()[0]);
+
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertSame([4.0, 0.0, 0.0], $this->bonuses());
+        self::assertSame([self::NEWER], array_keys(get_option(self::OPTION, [])));
+
+        $other->close();
+        BonusRetryService::processAll();
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+        self::assertSame([], get_option(self::OPTION, []));
+    }
+
+    /** A list that can't be read is not "no other pages". */
+    public function testAnUnreadableListOfPagesIsTriedAgain(): void
+    {
+        global $wpdb;
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 50.0);
+
+        $wpdb->failQueriesMatching = '/SELECT DISTINCT page_id/';
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        self::assertSame([4.0, 0.0, 0.0], $this->bonuses());
+        self::assertSame([self::OLDER], array_keys(get_option(self::OPTION, [])));
+        $wpdb->clearFaultInjection();
+
+        $this->later();
+        BonusRetryService::processAll();
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses(), 'the retry of one page brings the others along');
+        self::assertSame([], get_option(self::OPTION, []));
+    }
+
+    public function testARecomputeIsBounded(): void
+    {
+        global $wpdb;
+        $base = 986600;
+        $max  = BonusService::OWNER_PAGES_MAX;
+        for ($i = 1; $i <= $max + 2; $i++) {
+            $this->row($base + $i, self::OWNER, 50.0);
+        }
+        $this->row($this->self, self::OWNER, 53.0, 3.0);
+
+        try {
+            BonusService::recomputeAndApply($base + 1, self::OWNER);
+
+            self::assertSame(
+                range($base + 1, $base + $max),
+                array_map('intval', $wpdb->get_col("SELECT page_id FROM `{$wpdb->prefix}bcc_trust_page_scores` WHERE page_id BETWEEN {$base} AND " . ($base + 99) . ' AND onchain_bonus = 4 ORDER BY page_id'))
+            );
+            self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'the self-page is settled however many there are');
+        } finally {
+            foreach (['bcc_trust_page_scores', 'bcc_trust_page_scores_velocity'] as $table) {
+                $wpdb->query("DELETE FROM `{$wpdb->prefix}{$table}` WHERE page_id BETWEEN {$base} AND " . ($base + 99));
+            }
+        }
+    }
+
+    public function testMembersWithAVerifiedClaimAreListedInOrder(): void
+    {
+        $this->claim(self::OTHER, 986591);
+        $this->claim(self::OWNER, 986592);
+        $this->claim(self::OWNER, 986593);
+        $this->claim(self::ATTESTOR, 986594, 'revoked');
+        $read = static fn (int $after, int $limit): array => \BCC\Trust\Onchain\Repositories\ClaimRepository::getVerifiedClaimantIdsAfter($after, $limit);
+
+        self::assertSame([self::OWNER, self::OTHER], $read(self::OWNER - 1, 2));
+        self::assertSame([self::OWNER], $read(self::OWNER - 1, 1));
+        self::assertNotContains(self::OWNER, $read(self::OWNER, 20));
+        self::assertNotContains(self::ATTESTOR, $read(self::OWNER, 20));
+
+        global $wpdb;
+        $wpdb->failQueriesMatching = '/SELECT DISTINCT user_id/';
+        try {
+            $read(0, 20);
+            self::fail('a failed read is not "nobody"');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+    }
+
+    // ── option (a): the self-page ───────────────────────────────────────
 
     public function testAnEntityPageWriteTakesTheBonusOffTheSelfPage(): void
     {
@@ -211,7 +430,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         BonusService::recomputeAndApply(self::OLDER, self::OWNER);
 
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
-        self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'counted once');
+        self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'not on the self-page as well');
     }
 
     public function testASelfPageCarriesTheBonusOnlyWhileItsOwnerHasNoEntityPage(): void
@@ -241,6 +460,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         // A later day: the first clear spent the page's daily velocity budget.
         $wpdb->delete($wpdb->prefix . 'bcc_trust_page_scores_velocity', ['page_id' => $this->self]);
         BonusRetryService::queue(self::OLDER, 0.0);
+        $this->later();
         BonusRetryService::processAll();
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
         self::assertEqualsWithDelta(0.0, $this->bonus($this->self), 0.0001, 'an entity-page retry settles the self-page');
@@ -269,13 +489,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertEqualsWithDelta(7.0, $this->bonus(self::OLDER), 0.0001);
 
         // And the queue is busy: nothing will repeat it, and the answer says so.
-        $other = new \mysqli(
-            getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
-            getenv('BCC_TEST_DB_USER') ?: 'root',
-            getenv('BCC_TEST_DB_PASS') ?: 'root',
-            getenv('BCC_TEST_DB_NAME') ?: 'bcc_test',
-            (int) (getenv('BCC_TEST_DB_PORT') ?: 10005)
-        );
+        $other = $this->otherConnection();
         self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_bonus_retry', 0)")->fetch_row()[0]);
         self::assertSame(BonusService::FAILED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
         $other->close();
