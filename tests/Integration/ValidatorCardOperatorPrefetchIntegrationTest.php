@@ -10,6 +10,8 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -321,6 +323,45 @@ final class ValidatorCardOperatorPrefetchIntegrationTest extends TestCase
             $operators[self::P_WALLET],
             'the claim still resolves, so the denial comes from the failed row read alone'
         );
+    }
+
+    /** The other viewer-independent map a list card reads: who has a Caution review that counts. */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testTheBundleNamesThePagesACautionReviewCountsOn(): void
+    {
+        global $wpdb;
+        // primeFor()'s WordPress lookups, which this map doesn't use.
+        foreach ([
+            '_prime_post_caches' => '(array $ids, bool $terms = true, bool $meta = true): void {}',
+            'get_post'           => '(int $id) { return null; }',
+            'get_post_meta'      => '(int $id, string $key = "", bool $single = false) { return ""; }',
+        ] as $function => $body) {
+            if (!function_exists($function)) {
+                eval("function {$function}{$body}");
+            }
+        }
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_trust_votes', [
+            'voter_user_id' => self::USER_A,
+            'page_id'       => self::P_META,
+            'vote_type'     => -1,
+            'weight'        => 1.0,
+            'status'        => 1,
+            'created_at'    => '2026-01-01 00:00:00',
+        ]), $wpdb->last_error);
+        $voteId = (int) $wpdb->insert_id;
+
+        try {
+            $ask = static fn (): ?array => PageCardPrefetcher::primeFor([self::P_WALLET, self::P_META], 0)['caution_review_pages'];
+            self::assertSame([self::P_META => true], $ask());
+
+            $wpdb->failQueriesMatching = '/SELECT DISTINCT v\.page_id.*vote_type = -1/s';
+            self::assertNull($ask(), 'unreadable is not "none"');
+        } finally {
+            $wpdb->clearFaultInjection();
+            $wpdb->delete($wpdb->prefix . 'bcc_trust_votes', ['id' => $voteId]);
+        }
+        self::assertSame([], PageCardPrefetcher::primeFor([], 0)['caution_review_pages']);
     }
 
     /**

@@ -102,6 +102,7 @@ if (!defined('ABSPATH')) {
  *   dispute_active_counts?: array<int, int>,
  *   attestation_active_counts?: array<int, int>,
  *   attestation_revoked_counts?: array<int, int>,
+ *   caution_review_pages?: array<int, true>|null,
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
@@ -787,16 +788,19 @@ final class CardViewService
      * page-card PageCardPrefetcher bundle (dispute counts keyed by page
      * id) and the member-card MemberCardPrefetcher bundle (dispute
      * counts keyed by selfPageId, attestation counts keyed by raw user
-     * id). Both expose the same three keys this branch reads; the
-     * `$disputeId` translation above resolves the right dispute key for
-     * each. Single-card callers pass null and take the per-row read
+     * id). Both expose the same keys this branch reads; the `$disputeId`
+     * translation above resolves the right dispute key for each, and the
+     * right key into `caution_review_pages`, which is page-scoped too.
+     * That map is null when the reviews couldn't be read, and a missing
+     * one is treated the same: the card then carries no "well regarded"
+     * label, and never a per-row read. Single-card callers pass null and take the per-row read
      * fallback. `$prefetched` is therefore typed loosely (the union of
      * the two bundle shapes) — every read is `isset`/`?? 0` guarded.
      *
      * @param array<string, mixed>|null $prefetched
      * @return array{
      *   under_review: bool,
-     *   divergence_state: string,
+     *   divergence_state: string|null,
      *   volatile: bool,
      *   unresolved_claims_count: int
      * }
@@ -819,13 +823,16 @@ final class CardViewService
             $activeCount = $prefetched['dispute_active_counts'][$disputeId] ?? 0;
             $hasActive   = $activeCount > 0;
 
+            $cautionPages = $prefetched['caution_review_pages'] ?? null;
+
             $state = $targetKind !== null
                 ? $this->divergenceClassifier->classifyFromCounts(
                     $targetKind,
                     $targetId,
                     $hasActive,
                     $prefetched['attestation_active_counts'][$targetId] ?? 0,
-                    $prefetched['attestation_revoked_counts'][$targetId] ?? 0
+                    $prefetched['attestation_revoked_counts'][$targetId] ?? 0,
+                    is_array($cautionPages) ? isset($cautionPages[$disputeId]) : null
                 )
                 : DivergenceStateClassifier::STATE_UNTESTED;
         } else {

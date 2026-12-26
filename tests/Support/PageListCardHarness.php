@@ -122,6 +122,7 @@ trait PageListCardHarness
             'dispute_active_counts'      => [],
             'attestation_active_counts'  => [],
             'attestation_revoked_counts' => [],
+            'caution_review_pages'       => [],
         ]);
 
         self::assertIsArray($card, 'the harness did not produce a page card at all');

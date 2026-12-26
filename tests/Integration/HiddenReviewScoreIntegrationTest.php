@@ -34,7 +34,10 @@ require_once __DIR__ . '/PeepSoActivitiesTable.php';
  *    `bcc_trust_activity_visibility_changed` on every REAL hide / unhide
  *    (never on an idempotent re-hide), and ReviewVisibilityScoreSync
  *    recalculates the review's page on it; non-review activities are
- *    ignored.
+ *    ignored;
+ *  - THE LABEL — pagesWithCautionReview(), behind "well regarded", names a
+ *    page only for a Caution review that counts: a hidden, removed or
+ *    successfully disputed one doesn't.
  *
  * Fixtures mirror HiddenReviewListsIntegrationTest (F-55): a review is a
  * votes row + its feed activity + the activity's backing wp_post meta. The
@@ -283,6 +286,61 @@ final class HiddenReviewScoreIntegrationTest extends TestCase
             $this->votes->findReviewVoteByActivity($act),
             'control: healthy again, the right page'
         );
+    }
+
+    public function testOnlyACautionReviewThatCountsNamesItsPage(): void
+    {
+        global $wpdb;
+        $votes = $wpdb->prefix . 'bcc_trust_votes';
+        $other = $this->page + 1;
+        [$trust, $caution] = $this->voteIds;
+        $ask = fn (): ?array => $this->votes->pagesWithCautionReview([$this->page, $other, $this->page, 0]);
+
+        self::assertSame([], $ask(), 'two Trust reviews');
+
+        $wpdb->update($votes, ['vote_type' => -1], ['id' => $caution]);
+        self::assertSame([$this->page => true], $ask(), 'one Caution review is enough, and only its own page is named');
+
+        $act = $this->actByVote[$caution];
+        self::assertTrue($this->hidden->add($act, 0, 'admin_action'));
+        self::assertSame([], $ask(), 'hidden by a moderator');
+        self::assertTrue($this->votes->hasActiveDownvoteForPage($this->page), 'control: the dispute entry point still counts it');
+        self::assertTrue($this->hidden->remove($act));
+        self::assertSame([$this->page => true], $ask(), 'restored');
+
+        foreach ([0 => 'removed by its writer', 2 => 'successfully disputed'] as $status => $why) {
+            $wpdb->update($votes, ['status' => $status], ['id' => $caution]);
+            self::assertSame([], $ask(), $why);
+        }
+        $wpdb->update($votes, ['status' => 1], ['id' => $caution]);
+
+        // Two on one page and one on another: each page once.
+        $wpdb->update($votes, ['vote_type' => -1], ['id' => $trust]);
+        self::assertSame([$this->page => true], $ask());
+        $wpdb->update($votes, ['page_id' => $other], ['id' => $trust]);
+        self::assertEqualsCanonicalizing([$this->page, $other], array_keys((array) $ask()));
+
+        self::assertSame([], $this->votes->pagesWithCautionReview([]), 'nothing asked');
+    }
+
+    #[DataProvider('unreadableProbes')]
+    public function testCautionReviewsThatCannotBeReadAreUnknownNotNone(string $fault): void
+    {
+        global $wpdb;
+        // An earlier query's row, left in last_result for the silent mode.
+        $wpdb->get_results('SELECT 1 AS page_id');
+
+        $wpdb->{$fault} = '/SELECT DISTINCT v\.page_id.*vote_type = -1/s';
+        try {
+            $answer = $this->votes->pagesWithCautionReview([$this->page]);
+        } finally {
+            $fired = $wpdb->injectedFailures + $wpdb->silentFailures;
+            $wpdb->clearFaultInjection();
+        }
+
+        self::assertGreaterThan(0, $fired, 'the fault must actually have fired');
+        self::assertNull($answer);
+        self::assertSame([], $this->votes->pagesWithCautionReview([$this->page]), 'control: healthy again');
     }
 
     public function testANonReviewActivityIsIgnored(): void

@@ -31,7 +31,10 @@
  *        - attestation_active_counts  — AttestationRepository::
  *          countActiveByTargets('user_profile', …), keyed by the RAW
  *          user id where user_profile attestations live;
- *        - attestation_revoked_counts — the revoked sibling, same raw id.
+ *        - attestation_revoked_counts — the revoked sibling, same raw id;
+ *        - caution_review_pages       — VoteRepository::
+ *          pagesWithCautionReview, keyed by the SELF-PAGE id like the
+ *          disputes; null when unreadable.
  *      This is the id-duality: the dispute map keys on selfPageId, the
  *      attestation maps key on the raw user id, exactly as
  *      CardViewService::buildNegativeSignals consumes them. These three
@@ -123,17 +126,18 @@ final class MemberCardPrefetcher
             )
             : [];
 
-        // §J.6 negative_signals batch (id-duality). Three bounded queries
+        // §J.6 negative_signals batch (id-duality). Four bounded queries
         // for the whole page — the same keys CardViewService::
-        // buildNegativeSignals' prefetch branch reads. Disputes key on
-        // the member self-page id (selfPageId), attestation counts on the
-        // raw user id; CardViewService translates user_profile→selfPageId
-        // for its dispute lookup, so the dispute map MUST be self-page
-        // keyed here to match. Absent ids default to 0 at the read side.
+        // buildNegativeSignals' prefetch branch reads. Disputes and Caution
+        // reviews key on the member self-page id (selfPageId), attestation
+        // counts on the raw user id; CardViewService translates
+        // user_profile→selfPageId for its lookups, so those two maps MUST
+        // be self-page keyed here to match. Absent ids default to 0 at the read side.
         if ($idList === []) {
             $map['dispute_active_counts']      = [];
             $map['attestation_active_counts']  = [];
             $map['attestation_revoked_counts'] = [];
+            $map['caution_review_pages']       = [];
             $map['viewer_votes']               = [];
         } else {
             $selfPageIds = [];
@@ -143,6 +147,7 @@ final class MemberCardPrefetcher
             $map['dispute_active_counts']      = DisputeRepository::countActiveDisputesForPages($selfPageIds);
             $map['attestation_active_counts']  = $attestationRepo->countActiveByTargets('user_profile', $idList);
             $map['attestation_revoked_counts'] = $attestationRepo->countRevokedByTargets('user_profile', $idList);
+            $map['caution_review_pages']       = (new VoteRepository())->pagesWithCautionReview($selfPageIds);
             // v1.49 viewer_has_reviewed batch — one bounded IN() over
             // the page's self-page ids. Same map key + keying the
             // page-card path reads (viewer_votes[pageId] => true), so

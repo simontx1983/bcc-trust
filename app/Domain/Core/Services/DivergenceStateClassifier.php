@@ -2,7 +2,7 @@
 /**
  * DivergenceStateClassifier — read-time §J.8 five-state classification.
  *
- * Maps a target to exactly one of:
+ * Maps a target to at most one of:
  *
  *   - `disputed`        — active dispute exists on the target's
  *                         backing page (status = 'reviewing'). Meaningful
@@ -16,7 +16,11 @@
  *                         casts. V1 heuristic, refined by outcome
  *                         classifier in Slice E.4+.
  *   - `well_regarded`   — ≥ 3 active attestations AND no active dispute
- *                         AND not polarizing.
+ *                         AND not polarizing AND no Caution review that
+ *                         counts on the page. One such review (or reviews
+ *                         that can't be read) gives NO state at all: the
+ *                         answer is null and the label is left out, with
+ *                         nothing negative in its place.
  *   - `untested`        — ≤ 2 active attestations (the starting state).
  *
  * **Asymmetric display rule (§J.4.1, §J.3.2):** all five states are
@@ -31,6 +35,7 @@
  *   - 1 dispute-existence check (page-scoped, indexed)
  *   - 1 active-cast count (`countByTarget`)
  *   - 1 revoked-cast count (`countRevokedByTarget`)
+ *   - 1 Caution-review check (`pagesWithCautionReview`, page-scoped)
  * Slice E.5 ships `bcc_target_divergence_state` sidecar table that
  * memoizes the result via a nightly worker. Until then the classifier
  * runs at request time — cheap at V1 scale.
@@ -41,9 +46,9 @@
  * The one trap: for `user_profile` the `target_id` is a RAW user id
  * (attestation counts key on it), but disputes/votes/scores key on the
  * member's self-page id `MemberSelfPageService::selfPageId(target_id)`.
- * classify() reads attestation counts by the raw user id and the
- * dispute existence by the translated self-page id — never crossing the
- * two. (`polarizing` remains the Slice E.5 forward-compat stub.)
+ * classify() reads attestation counts by the raw user id, and the
+ * dispute existence and Caution reviews by the translated self-page id —
+ * never crossing the two. (`polarizing` remains the Slice E.5 forward-compat stub.)
  *
  * @package BCC\Trust\Core\Services
  * @since V2 Trust Attestation Layer PR-8a (2026-05-14)
@@ -54,6 +59,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Repositories\AttestationRepository;
+use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) {
@@ -75,23 +81,25 @@ final class DivergenceStateClassifier
     public const POORLY_REGARDED_MIN_TOTAL = 3;
 
     public function __construct(
-        private readonly AttestationRepository $repo
+        private readonly AttestationRepository $repo,
+        private readonly VoteRepository $votes
     ) {
     }
 
     /**
-     * Classify a target into one of the five §J.8 states.
+     * Classify a target into one of the five §J.8 states, or null when
+     * none fits.
      *
-     * Thin I/O wrapper: fetches the three inputs (dispute existence,
-     * active-cast count, revoked-cast count) and delegates the actual
-     * decision to classifyFromCounts() — the ONE heuristic
-     * implementation, shared with the batch path where
-     * PageCardPrefetcher supplies the same three inputs from grouped
-     * queries instead of per-target reads.
+     * Thin I/O wrapper: fetches the four inputs (dispute existence,
+     * active-cast count, revoked-cast count, Caution reviews) and
+     * delegates the actual decision to classifyFromCounts() — the ONE
+     * heuristic implementation, shared with the batch path where the two
+     * card prefetchers supply the same inputs from grouped queries
+     * instead of per-target reads.
      *
-     * @return self::STATE_*
+     * @return self::STATE_*|null
      */
-    public function classify(string $targetKind, int $targetId): string
+    public function classify(string $targetKind, int $targetId): ?string
     {
         if (!in_array($targetKind, AttestationRepository::TARGET_KINDS, true)) {
             return self::STATE_UNTESTED;
@@ -100,46 +108,51 @@ final class DivergenceStateClassifier
             return self::STATE_UNTESTED;
         }
 
-        // Dispute reads are page-scoped. For user_profile the backing
-        // page is the member's self-page (ID_BASE + user_id), NOT the
-        // raw user id the attestation counts below use — translate here
-        // so the dispute existence read hits the right row (id-duality).
-        $disputePageId = $targetKind === 'user_profile'
+        // Dispute and review reads are page-scoped. For user_profile the
+        // backing page is the member's self-page (ID_BASE + user_id), NOT
+        // the raw user id the attestation counts below use — translate
+        // here so both hit the right rows (id-duality).
+        $backingPageId = $targetKind === 'user_profile'
             ? MemberSelfPageService::selfPageId($targetId)
             : $targetId;
-        $hasActiveDispute = $disputePageId > 0
-            && DisputeRepository::hasActiveDisputeForPage($disputePageId);
+        $hasActiveDispute = $backingPageId > 0
+            && DisputeRepository::hasActiveDisputeForPage($backingPageId);
 
         $counts = $this->repo->countByTarget($targetKind, $targetId);
         $activeTotal = (int) ($counts['total'] ?? 0);
 
         $revokedTotal = $this->repo->countRevokedByTarget($targetKind, $targetId);
 
+        $cautionPages = $this->votes->pagesWithCautionReview([$backingPageId]);
+
         return $this->classifyFromCounts(
             $targetKind,
             $targetId,
             $hasActiveDispute,
             $activeTotal,
-            $revokedTotal
+            $revokedTotal,
+            $cautionPages === null ? null : isset($cautionPages[$backingPageId])
         );
     }
 
     /**
      * Pure §J.8 classification from pre-fetched inputs — no I/O. The
      * single source of the five-state heuristic; classify() feeds it
-     * per-target reads, PageCardPrefetcher consumers feed it grouped
-     * batch counts. Keep ALL decision logic here so the two paths can
-     * never diverge.
+     * per-target reads, the card lists feed it grouped batch counts. Keep
+     * ALL decision logic here so the two paths can never diverge.
      *
-     * @return self::STATE_*
+     * @param bool|null $hasCautionReview whether a Caution review counts on
+     *        the target's page; null when the reviews couldn't be read
+     * @return self::STATE_*|null null = no label
      */
     public function classifyFromCounts(
         string $targetKind,
         int $targetId,
         bool $hasActiveDispute,
         int $activeTotal,
-        int $revokedTotal
-    ): string {
+        int $revokedTotal,
+        ?bool $hasCautionReview
+    ): ?string {
         if (!in_array($targetKind, AttestationRepository::TARGET_KINDS, true)) {
             return self::STATE_UNTESTED;
         }
@@ -176,7 +189,15 @@ final class DivergenceStateClassifier
         //    in the response shape but the heuristic never fires —
         //    forward-compat only. Documented in the class header.
 
-        // 5. Default for active + non-disputed targets.
+        // 5. "Well regarded" promises broad agreement, so one Caution
+        //    review that counts takes it away, and so does not knowing.
+        //    ⚠ `!== false`, never a truthiness test: null (unreadable)
+        //    must not read as "no Caution review".
+        if ($hasCautionReview !== false) {
+            return null;
+        }
+
+        // 6. Default for active + non-disputed targets.
         return self::STATE_WELL_REGARDED;
     }
 }
