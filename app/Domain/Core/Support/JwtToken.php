@@ -73,6 +73,16 @@ final class JwtToken
     public const REFRESH_GRACE_SECONDS = 86400;
 
     /**
+     * How long one sign-in can last, however often it is renewed: 90 days
+     * from the real sign-in (`auth_time`), never from the last renewal.
+     * After that the member signs in again.
+     *
+     * continuationLifetime() owns the rule: /auth/refresh renews nothing past
+     * it, and no token that continues a sign-in ends after it.
+     */
+    public const MAX_SESSION_SECONDS = 7776000;
+
+    /**
      * Per-user revocation counter. Stored as wp_usermeta integer; a
      * mint embeds the current value as the `tv` claim, decode rejects
      * mismatches. Bumping the counter (via revokeAllForUser) invalidates
@@ -145,7 +155,27 @@ final class JwtToken
      */
     public static function encodeContinuation(int $userId, string $handle, int $sessionStartedAt): string
     {
-        return self::encode($userId, $handle, ['auth_time' => max(0, $sessionStartedAt)]);
+        return self::encode($userId, $handle, [
+            'auth_time' => max(0, $sessionStartedAt),
+            'exp'       => time() + self::continuationLifetime($sessionStartedAt),
+        ]);
+    }
+
+    /**
+     * Seconds a token made now lives when it continues the sign-in that began
+     * at $sessionStartedAt: a full TTL_SECONDS, cut short at
+     * MAX_SESSION_SECONDS after that sign-in; 0 once that has passed.
+     *
+     * With an unknown start (0) there is nothing to count from: a full TTL,
+     * and /auth/refresh does not renew it.
+     */
+    public static function continuationLifetime(int $sessionStartedAt): int
+    {
+        if ($sessionStartedAt <= 0) {
+            return self::TTL_SECONDS;
+        }
+
+        return max(0, min(self::TTL_SECONDS, $sessionStartedAt + self::MAX_SESSION_SECONDS - time()));
     }
 
     /**
