@@ -792,8 +792,12 @@ final class ValidatorRelationshipService
      * accepted, and reading only live rows keeps the clear within its bound
      * however many of them pile up.
      *
+     * `lost_place` is true for an accepted member, who is told after the
+     * commit; false for an invite, and for the page's new owner, whose role
+     * became the ownership.
+     *
      * @param array<string, int> $context extra log payload
-     * @return list<array{membership_id: int, user_id: int, role: string, appended: array{id: int, seq: int, row_hash: string}}>
+     * @return list<array{membership_id: int, user_id: int, role: string, lost_place: bool, appended: array{id: int, seq: int, row_hash: string}}>
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      * @throws \RuntimeException when the team does not clear within the bound
      */
@@ -806,7 +810,7 @@ final class ValidatorRelationshipService
             foreach ($batch as $member) {
                 ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
                 $appended  = Log::append(ValidatorTeamService::systemEndEvent($member, $reason, $context));
-                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'lost_place' => $member['status'] === \BCC\Trust\Onchain\ValueObjects\ClaimStatus::ACTIVE && $member['user_id'] !== ($context['new_owner_user_id'] ?? 0), 'appended' => $appended];
             }
             if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
                 return $cleared;
