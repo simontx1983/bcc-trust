@@ -13,7 +13,7 @@ parameters:
     # and the platform together with the floor. (bcc-search pins the same way.)
     phpVersion:
         min: 80200
-        max: 80399
+        max: 80599
     paths:
         - app/
         # ⚠ BOUNDED EXPANSION, two files, not all of includes/.

@@ -42,7 +42,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
           #
           # ⚠ imagick is here for ONE suite, and its absence does not fail
@@ -62,7 +62,8 @@ jobs:
         run: composer install --no-interaction --no-progress --prefer-dist
 
       - name: Unit tests
-        run: composer test
+        if: ${{ !cancelled() }}
+        run: composer test -- --display-deprecations --display-warnings --display-notices
 
       # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
       # skips itself when imagick is absent — correct on a developer machine,
@@ -83,6 +84,7 @@ jobs:
       # Neither flag substitutes for the other: a real filter with no imagick
       # still exits 0 under --fail-on-empty-test-suite alone.
       - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
+        if: ${{ !cancelled() }}
         run: |
           vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
             --fail-on-skipped --fail-on-empty-test-suite
@@ -115,7 +117,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
           # Same extensions as php-unit, so both halves run the same PHP.
           extensions: gmp, mbstring, intl, imagick
@@ -140,13 +142,25 @@ jobs:
       # If this step ever fails with "lock file is not up to date", the fix is
       # to run `composer update` locally and commit the lock as its own change.
       # Do NOT switch this back to `update` to make it green.
+      # Trial only: every notice PHP 8.5 gives while it reads a file, shipped
+      # packages included. Never fails; the list is what is wanted.
+      - name: Trial - what PHP 8.5 says about our files and the shipped packages
+        if: ${{ !cancelled() }}
+        run: |
+          php -v
+          git ls-files '*.php' | tr '\n' '\0' | xargs -0 -n1 -P4 php -d error_reporting=-1 -d display_errors=1 -d log_errors=0 -l 2>&1 | grep -vE '^(No syntax errors detected|\s*$)' | sort | uniq > /tmp/lint.txt || true
+          wc -l /tmp/lint.txt
+          head -400 /tmp/lint.txt
+
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
       - name: PHPStan (level 8)
+        if: ${{ !cancelled() }}
         run: composer phpstan
 
       - name: Architecture guardrails (incl. PHP syntax)
+        if: ${{ !cancelled() }}
         run: bash scripts/arch-guardrails.sh bcc-trust
 
       # ⚠⚠⚠ Armed 2026-09-30 after a live Alchemy API key was printed by a
@@ -160,6 +174,7 @@ jobs:
       # Blocking from the first run: the tree is clean, so there is no backlog to
       # work down and nothing to ratchet. See security issue #267.
       - name: Endpoint-exposure guard (no credential reaches an output)
+        if: ${{ !cancelled() }}
         run: php scripts/endpoint-exposure-guard.php
 
       # The guard above is the kind that can silently match nothing and report a
@@ -168,6 +183,7 @@ jobs:
       # the named test to FAIL, so a guard that stopped detecting anything turns
       # the build red instead of green.
       - name: Endpoint redaction / identity mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/endpoint-redaction-mutation-controls.sh
 
       # The credential-source half of issue #267. Two of these controls pin
@@ -176,6 +192,7 @@ jobs:
       # because nothing else gates them) and routing standard JSON-RPC through the
       # Alchemy resolver (which removes ERC-721 gating from Avalanche and BSC).
       - name: Alchemy credential-source mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/alchemy-credential-mutation-controls.sh
 
       # F-96 part 4: the authorization and privacy controls. Each one plants a
@@ -184,14 +201,19 @@ jobs:
       # the build red. Unit suite only — no DB. The remaining controls stay
       # manual; see scripts/tests/MUTATION-CONTROLS.md.
       - name: Operator-authority mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/operator-authority-mutation-controls.sh
       - name: Announcement capability mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/announcement-capability-mutation-controls.sh
       - name: Announcement read-route mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/announcement-endpoint-mutation-controls.sh
       - name: Announcement read-path visibility mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/announcement-read-mutation-controls.sh
       - name: Announcement reporting mutation controls
+        if: ${{ !cancelled() }}
         run: bash scripts/tests/announcement-reporting-mutation-controls.sh
 
       # verify-golden.sh itself needs a live WordPress + seeded DB, which CI
@@ -201,6 +223,7 @@ jobs:
       # /locals). This guard catches that whole class statically, so the rot
       # cannot come back silently.
       - name: Golden-fixture staleness guard
+        if: ${{ !cancelled() }}
         run: php scripts/golden-staleness-guard.php
 
       # scripts/intent-guard.sh cannot run in CI (it needs a live WordPress and
@@ -221,6 +244,7 @@ jobs:
       # exists over), and both the assertion total and the jq-oracle skip count
       # are pinned so a smaller green cannot pass for a complete one.
       - name: Intent-guard prerequisite + jq-parity harness
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
 
@@ -351,7 +375,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -363,7 +387,7 @@ jobs:
       # rows, or note a fixture the harness did not seed), so any skip here
       # means a check silently stopped running. Local runs keep skipping.
       - name: Integration tests (real $wpdb vs MySQL)
-        run: composer test:integration -- --fail-on-skipped
+        run: composer test:integration -- --fail-on-skipped --display-deprecations --display-warnings --display-notices
 
   # F-96 part 4: the one authorization control that needs a real engine. It
   # re-runs integration tests once per planted defect, which is too slow to
@@ -401,7 +425,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -456,7 +480,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, intl, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -522,7 +546,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
