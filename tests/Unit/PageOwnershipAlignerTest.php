@@ -39,8 +39,33 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame('aligned', A::align(self::PAGE));
         self::assertSame(['claimed:501:5'], \AlignWorld::$calls);
         self::assertSame(5, \AlignWorld::$author[self::PAGE]);
+        self::assertSame([self::PAGE], \AlignWorld::$ownerRows);
         self::assertSame('owner_aligned', \AlignWorld::$logRows[0]['action']);
         self::assertSame([], A::pending(), 'no longer queued');
+    }
+
+    /** A page made after the claim: its owner row first. While that can't be written, the page stays queued as it is. */
+    public function testAPageWhoseOwnerRowCannotBeWrittenStaysQueued(): void
+    {
+        \AlignWorld::$desired         = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$ownerRowWritten = false;
+
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$calls);
+        self::assertSame([self::PAGE], A::pending());
+    }
+
+    /** A page nobody owns, or one the claims do not decide, gets no owner row. */
+    public function testOnlyAnOwnedPageIsAskedForItsOwnerRow(): void
+    {
+        A::align(self::PAGE);
+        \AlignWorld::$desired = ['state' => 'AMBIGUOUS', 'user_id' => null];
+        A::align(self::PAGE);
+        \AlignWorld::$desired           = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+        A::align(self::PAGE);
+
+        self::assertSame([], \AlignWorld::$ownerRows);
     }
 
     public function testAnAlignedPageIsANoOpButTheOwnerRowIsEnsured(): void

@@ -173,17 +173,18 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
 
     /**
      * The guards that are NOT about membership must survive, or widening the
-     * allowlist would also start minting for claimed validators and for rows
-     * whose chain has no bcc_chains entry.
+     * allowlist would also start minting for validators that have a page and
+     * for rows whose chain has no bcc_chains entry. What counts as a page is
+     * proven on real SQL in ValidatorPageCandidateStatusIntegrationTest.
      */
     public function testTheNonMembershipGuardsSurvive(): void
     {
         $repo = self::code(self::repository());
 
-        self::assertStringContainsString("'v.wallet_link_id IS NULL'", $repo, 'claimed rows stay excluded');
-        self::assertStringContainsString("'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')", $repo, 'stopped networks stay excluded');
+        self::assertSame(3, substr_count($repo, 'self::withoutPage($chainId'), 'the list and the counts share one rule');
+        self::assertStringContainsString("AND NOT \" . StoppedNetworks::stoppedSql('v.operator_address')", $repo, 'stopped networks stay excluded');
         self::assertStringContainsString('JOIN {$chains} c ON c.id = v.chain_id', $repo, 'orphan chains stay excluded');
-        self::assertStringContainsString('pm.meta_id IS NULL', $repo, 'rows with a page stay excluded');
+        self::assertStringContainsString('WHERE v.id NOT IN (', $repo, 'rows with a page stay excluded');
         self::assertStringContainsString('LIMIT %d OFFSET %d', $repo, 'the read stays bounded (§2)');
     }
 

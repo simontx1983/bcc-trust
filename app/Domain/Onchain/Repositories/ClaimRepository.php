@@ -1254,6 +1254,7 @@ class ClaimRepository {
      * that share the same address format (e.g., multiple EVM chains).
      *
      * @return int Number of rows deleted.
+     * @throws \RuntimeException when the delete did not run
      */
     public static function deleteByUserAndWallet(int $userId, string $walletAddress, ?int $chainId = null): int {
         // Only claims PROVEN by this wallet are its claims: a staff or proof
@@ -1265,23 +1266,29 @@ class ClaimRepository {
         global $wpdb;
         $table = self::table();
 
-        if ($chainId !== null) {
-            return (int) $wpdb->query($wpdb->prepare(
+        // Without a chain (backward compat) the wallet is matched alone.
+        $sql = $chainId !== null
+            ? $wpdb->prepare(
                 "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s AND chain_id = %d
                     AND verification_method = 'wallet'",
                 $userId,
                 $walletAddress,
                 $chainId
-            ));
+            )
+            : $wpdb->prepare(
+                "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s
+                    AND verification_method = 'wallet'",
+                $userId,
+                $walletAddress
+            );
+
+        // "It failed" is not "there were none": the caller commits on 0.
+        $deleted = $wpdb->query($sql);
+        if ($deleted === false) {
+            throw new \RuntimeException('claims of a removed wallet not deleted: ' . $wpdb->last_error);
         }
 
-        // Fallback for callers that don't have chain context (backward compat).
-        return (int) $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s
-                AND verification_method = 'wallet'",
-            $userId,
-            $walletAddress
-        ));
+        return (int) $deleted;
     }
 
     /**
@@ -1329,7 +1336,7 @@ class ClaimRepository {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
-            $signalsDeleted = SignalRepository::deleteByWallet($walletAddress, $chainSlug);
+            $signalsDeleted = SignalRepository::deleteByWallet($userId, $walletAddress, $chainSlug);
             // deleteByWallet returns int on success, false on DB error.
             // A false return MUST abort so the claim delete rolls back —
             // otherwise we'd leave the claim revoked but the signal row
@@ -1341,7 +1348,9 @@ class ClaimRepository {
                     . $walletAddress . ' on ' . $chainSlug
                 );
             }
-            $wpdb->query('COMMIT');
+            if ($wpdb->query('COMMIT') === false) {
+                throw new \RuntimeException('COMMIT failed: ' . $wpdb->last_error);
+            }
             return $claimsRemoved;
         } catch (\Throwable $e) {
             $wpdb->query('ROLLBACK');
@@ -1368,6 +1377,11 @@ class ClaimRepository {
      *
      * Bonus map mirrors BonusService::CLAIM_BONUS_MAP:
      *   operator/creator → 5.0, holder → 1.0.
+     *
+     * FAIL-CLOSED: both callers SET the page's bonus from this number, so a
+     * failed read must not become "no claims". They retry later.
+     *
+     * @throws RepositoryReadFailure when the read did not run
      */
     public static function computePageClaimBonus(int $userId): float
     {
@@ -1376,7 +1390,7 @@ class ClaimRepository {
         $validators  = \BCC\Core\DB\DB::table('onchain_validators');
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
 
-        return (float) $wpdb->get_var($wpdb->prepare(
+        return (float) self::runReadVar((string) $wpdb->prepare(
             "SELECT COALESCE(SUM(bonus), 0) FROM (
                 /* Validator claims held by the user */
                 SELECT CASE
@@ -1402,7 +1416,7 @@ class ClaimRepository {
             ) AS combined_bonuses",
             $userId,
             $userId
-        ));
+        ), __FUNCTION__, true);
     }
 
 
@@ -1780,6 +1794,69 @@ class ClaimRepository {
         }
 
         return ['ok' => true, 'claim_id' => $claimId, 'mirror_page_ids' => $mirrors, 'converted_team_roles' => $converted];
+    }
+
+    /**
+     * Give a page made after its validator was claimed the page row that claim
+     * would have written, INSIDE the caller's TransactionManager run. It is a
+     * copy of the claim (wallet, chain, role, method, who approved it), so
+     * ending the claim ends this row too ({@see flipRevoked()} matches a page
+     * row on them). Nothing is written when the claim no longer stands or the
+     * member already owns the page.
+     *
+     * @return bool was a row written
+     * @throws RepositoryReadFailure on a failed read
+     * @throws \RuntimeException on a failed write
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function copyValidatorClaimToPage(int $claimId, int $pageId): bool
+    {
+        self::assertInRunTransaction(__FUNCTION__);
+        if ($claimId <= 0 || $pageId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{user_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, verified_by: numeric-string|null}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT user_id, wallet_address, chain_id, claim_role, verified_at, verification_method, verified_by
+               FROM {$table}
+              WHERE id = %d AND entity_type = 'validator' AND status = 'verified' AND claim_role = 'operator'
+              FOR UPDATE",
+            $claimId
+        ), __FUNCTION__, true);
+        $claim = $rows[0] ?? null;
+        if ($claim === null) {
+            return false;
+        }
+
+        $userId = (int) $claim->user_id;
+        $row    = self::lockedUserRow($userId, 'page', $pageId);
+        if ($row !== null && $row->status === ClaimStatus::VERIFIED) {
+            return false;
+        }
+        self::writeRow($row, [
+            'user_id'             => $userId,
+            'entity_type'         => 'page',
+            'entity_id'           => $pageId,
+            'wallet_address'      => (string) $claim->wallet_address,
+            'chain_id'            => (int) $claim->chain_id,
+            'claim_role'          => (string) $claim->claim_role,
+            'status'              => ClaimStatus::VERIFIED,
+            'verified_at'         => $claim->verified_at,
+            'verification_method' => (string) $claim->verification_method,
+            'verified_by'         => $claim->verified_by === null ? null : (int) $claim->verified_by,
+            'invited_by'          => null,
+            'invite_expires_at'   => null,
+            'accepted_at'         => null,
+            'added_by_staff'      => 0,
+            'reconfirmed'         => 0,
+            'show_publicly'       => 0,
+            'created_at'          => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        return true;
     }
 
     /**
