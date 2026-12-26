@@ -1660,21 +1660,19 @@ add_action('init', function () {
 
     // Symmetric revoke: when a wallet is disconnected AND the user has no
     // verified wallets left, revoke the quest (mirrors GitHub/X unlink).
-    // bcc_wallet_disconnected fires AFTER the row is deleted, so the validator
-    // observes the post-removal state. A user with other linked wallets keeps
-    // the quest. Guarded: if the Onchain classes aren't loaded the validator
-    // throws — skip the revoke rather than fatal on a disconnect.
+    // bcc_wallet_disconnected fires AFTER the row is deleted, so the wallet list
+    // is read in its post-removal state. A user with other linked wallets
+    // keeps the quest, and so does one whose wallets can't be read now: the
+    // clean-up job (WalletRemovalCleanup) checks again.
     add_action('bcc_wallet_disconnected', function ($userId) {
         $userId = (int) $userId;
         if ($userId <= 0) {
             return;
         }
         try {
-            if (!\BCC\Trust\Core\Services\Quest\QuestValidator::validate($userId, 'connect_wallet')) {
-                do_action('bcc_trust_quest_signal_revoke', $userId, 'connect_wallet');
-            }
+            \BCC\Trust\Onchain\Services\WalletRemovalCleanup::settleQuest($userId);
         } catch (\Throwable $e) {
-            // Onchain domain unavailable — leave the quest state untouched.
+            // Could not tell: leave the quest state untouched.
         }
     }, 10, 1);
 }, 20);
@@ -1890,6 +1888,11 @@ add_action('plugins_loaded', function (): void {
     add_action('bcc_onchain_refresh_page',  [\BCC\Trust\Onchain\Services\SignalRefreshService::class, 'refreshPage']);
     add_action('bcc_onchain_retry_bonus',   [\BCC\Trust\Onchain\Services\BonusRetryService::class,    'processAll']);
 
+    // Look for what removed wallets left behind (counts only). BEFORE the
+    // refresh: that one can use up the request's time, this one stops itself
+    // after a few seconds.
+    add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\WalletLeftoverCheck::class, 'run'], 5);
+
     // Prune quarantined bonus entries (>14 days or >100 rows) on daily refresh.
     add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\BonusRetryService::class, 'pruneQuarantine'], 20);
 
@@ -1957,6 +1960,14 @@ add_action('plugins_loaded', function (): void {
             }
         }
     }, 10, 3);
+
+    // Stored by the removal itself; finishes whatever the listeners left.
+    add_action(
+        \BCC\Trust\Onchain\Services\WalletRemovalCleanup::HOOK,
+        [\BCC\Trust\Onchain\Services\WalletRemovalCleanup::class, 'run'],
+        10,
+        4
+    );
 
     // Bounded backoff for the Helius subscribe/unsubscribe async jobs.
     // Overridable via wp-config for ops tuning.

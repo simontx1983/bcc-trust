@@ -1254,6 +1254,7 @@ class ClaimRepository {
      * that share the same address format (e.g., multiple EVM chains).
      *
      * @return int Number of rows deleted.
+     * @throws \RuntimeException when the delete did not run
      */
     public static function deleteByUserAndWallet(int $userId, string $walletAddress, ?int $chainId = null): int {
         // Only claims PROVEN by this wallet are its claims: a staff or proof
@@ -1265,23 +1266,29 @@ class ClaimRepository {
         global $wpdb;
         $table = self::table();
 
-        if ($chainId !== null) {
-            return (int) $wpdb->query($wpdb->prepare(
+        // Without a chain (backward compat) the wallet is matched alone.
+        $sql = $chainId !== null
+            ? $wpdb->prepare(
                 "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s AND chain_id = %d
                     AND verification_method = 'wallet'",
                 $userId,
                 $walletAddress,
                 $chainId
-            ));
+            )
+            : $wpdb->prepare(
+                "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s
+                    AND verification_method = 'wallet'",
+                $userId,
+                $walletAddress
+            );
+
+        // "It failed" is not "there were none": the caller commits on 0.
+        $deleted = $wpdb->query($sql);
+        if ($deleted === false) {
+            throw new \RuntimeException('claims of a removed wallet not deleted: ' . $wpdb->last_error);
         }
 
-        // Fallback for callers that don't have chain context (backward compat).
-        return (int) $wpdb->query($wpdb->prepare(
-            "DELETE FROM {$table} WHERE user_id = %d AND wallet_address = %s
-                AND verification_method = 'wallet'",
-            $userId,
-            $walletAddress
-        ));
+        return (int) $deleted;
     }
 
     /**
@@ -1329,7 +1336,7 @@ class ClaimRepository {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
-            $signalsDeleted = SignalRepository::deleteByWallet($walletAddress, $chainSlug);
+            $signalsDeleted = SignalRepository::deleteByWallet($userId, $walletAddress, $chainSlug);
             // deleteByWallet returns int on success, false on DB error.
             // A false return MUST abort so the claim delete rolls back —
             // otherwise we'd leave the claim revoked but the signal row
@@ -1341,7 +1348,9 @@ class ClaimRepository {
                     . $walletAddress . ' on ' . $chainSlug
                 );
             }
-            $wpdb->query('COMMIT');
+            if ($wpdb->query('COMMIT') === false) {
+                throw new \RuntimeException('COMMIT failed: ' . $wpdb->last_error);
+            }
             return $claimsRemoved;
         } catch (\Throwable $e) {
             $wpdb->query('ROLLBACK');
@@ -1368,6 +1377,11 @@ class ClaimRepository {
      *
      * Bonus map mirrors BonusService::CLAIM_BONUS_MAP:
      *   operator/creator → 5.0, holder → 1.0.
+     *
+     * FAIL-CLOSED: both callers SET the page's bonus from this number, so a
+     * failed read must not become "no claims". They retry later.
+     *
+     * @throws RepositoryReadFailure when the read did not run
      */
     public static function computePageClaimBonus(int $userId): float
     {
@@ -1376,7 +1390,7 @@ class ClaimRepository {
         $validators  = \BCC\Core\DB\DB::table('onchain_validators');
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
 
-        return (float) $wpdb->get_var($wpdb->prepare(
+        return (float) self::runReadVar((string) $wpdb->prepare(
             "SELECT COALESCE(SUM(bonus), 0) FROM (
                 /* Validator claims held by the user */
                 SELECT CASE
@@ -1402,7 +1416,7 @@ class ClaimRepository {
             ) AS combined_bonuses",
             $userId,
             $userId
-        ));
+        ), __FUNCTION__, true);
     }
 
 
