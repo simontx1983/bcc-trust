@@ -270,8 +270,10 @@ require_once BCC_TRUST_PATH . 'includes/database/unschedule-discovery-maintenanc
 // PR 7.3 — adds bcc_discovery_runs.chunks_used to installs that already have
 // ⚠⚠⚠ S9b — the destructive scanner-schema drop. Three tables and eight
 // columns holding real rows. Runs through the migration runner below, NOT
-// dbDelta, and requires a fresh verified backup immediately before the
-// deploy that lands it — see docs/scanner-schema-drop-runbook.md.
+// dbDelta, and requires a fresh verified backup immediately before it
+// is switched on with `bcc_trust_allow_drop_scanner_schema`
+// (scripts/scanner-schema-backup.php). How to restore it:
+// docs/scanner-schema-drop-runbook.md.
 //
 // `add-discovery-run-chunks-used.php` was required here and is deleted in
 // the same change: it added a column to a table this migration drops.
