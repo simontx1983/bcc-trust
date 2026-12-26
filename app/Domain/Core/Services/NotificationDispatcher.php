@@ -154,7 +154,7 @@ final class NotificationDispatcher
             } else {
                 $pageName = self::resolvePageName($pageId);
                 $message  = $pageName !== ''
-                    ? sprintf('@%s reviewed %s.', $actorHandle, $pageName)
+                    ? self::bellText('@%s reviewed %s.', $actorHandle, $pageName)
                     : sprintf('@%s reviewed your page.', $actorHandle);
             }
 
@@ -211,6 +211,11 @@ final class NotificationDispatcher
             // filter still apply; the readers never show them.
             if (NotificationViewService::speaksAsPage(NotificationType::REVIEW_REPLY, $pageId)) {
                 $message = NotificationViewService::pageVoiceReplyMessage($pageId);
+                $name    = trim(self::resolvePageName($pageId));
+                if ($name !== '') {
+                    // It starts with the page's name; only the stored copy is shortened.
+                    $message = self::bellText('%s' . substr($message, strlen($name)), $name);
+                }
             } else {
                 $message = sprintf('@%s replied to your review.', self::resolveHandle($replierId));
             }
@@ -995,7 +1000,7 @@ final class NotificationDispatcher
             $bellId = 0;
             if (self::claimBellWindow($transientKey, self::HALL_POST_BELL_WINDOW_SECS)) {
                 $message = $hallName !== ''
-                    ? sprintf('@%s posted in %s.', $authorHandle, $hallName)
+                    ? self::bellText('@%s posted in %s.', $authorHandle, $hallName)
                     : sprintf('@%s posted in your Hall.', $authorHandle);
 
                 $bellId = $this->writeBell(
@@ -1578,11 +1583,15 @@ final class NotificationDispatcher
      * the stance panel) that its holder community is now live.
      *
      * This is the waitlist's payoff — verification converts directly
-     * into founding members instead of an empty room. Idempotent: only
-     * stance rows with `notified_at IS NULL` are fetched, and every
-     * delivered user is stamped afterwards, so provisioning re-runs
-     * (the daily sweep re-fires the hook path for its whole scan on
-     * some flows) can never double-bell.
+     * into founding members instead of an empty room. Only stance rows with
+     * `notified_at IS NULL` are fetched, and a member is stamped once their
+     * bell is written, or not owed because they switched it off or blocked
+     * the sender.
+     *
+     * A bell that could not be written leaves the member unstamped and is
+     * logged. Nothing tries again on its own: the hook fires once, when the
+     * community is created. The member is picked up only if the collection
+     * gets a new community.
      *
      * System event — no human actor (same posture as the divergence
      * warning above).
@@ -1610,7 +1619,7 @@ final class NotificationDispatcher
             }
 
             $message = $name !== null
-                ? sprintf("The %s holders community is live — you're on its waitlist and you qualify to join.", $name)
+                ? self::bellText("The %s holders community is live — you're on its waitlist and you qualify to join.", $name)
                 : 'A holders community you waitlisted is live — you qualify to join.';
 
             // Sender = the group's owner (provisioning sets post_author).
@@ -1633,11 +1642,9 @@ final class NotificationDispatcher
 
             // Per-user isolation: a throw from one user's dispatch/enqueue must
             // not abort the batch and skip markNotified for the already-belled
-            // subset — that left `notified_at` NULL and the daily sweep
-            // re-bells them (duplicate go-live bell). A user is recorded as
-            // delivered the moment the in-app bell (dispatch) succeeds; the
-            // web-push enqueue is best-effort and its failure must not un-count
-            // an already-sent bell. [audit L-B4]
+            // subset. A user is recorded as delivered the moment the in-app
+            // bell succeeds; the web-push enqueue is best-effort and its
+            // failure must not un-count an already-sent bell. [audit L-B4]
             $delivered = [];
             foreach ($pending as $userId) {
                 try {
@@ -1650,8 +1657,7 @@ final class NotificationDispatcher
                         0         // no associated activity row
                     );
                 } catch (\Throwable $e) {
-                    // Bell not sent → leave unstamped so the next sweep retries;
-                    // no duplicate risk because notified_at stays NULL.
+                    // Bell not sent → leave unstamped.
                     Logger::warning('[NotificationDispatcher] holder-community-live bell failed', [
                         'group_id' => $groupId,
                         'user_id'  => $userId,
@@ -1660,9 +1666,11 @@ final class NotificationDispatcher
                     continue;
                 }
 
-                // Bell delivered — record it BEFORE the best-effort push so a
-                // push failure can't cause a re-bell on the next sweep.
-                $delivered[] = $userId;
+                // Record it BEFORE the best-effort push, so a push failure
+                // can't leave a member who has the bell unstamped.
+                if ($bellId !== self::BELL_WRITE_FAILED) {
+                    $delivered[] = $userId;
+                }
 
                 try {
                     $this->pushDispatcher->enqueue($userId, 'holder_community_live', [
@@ -1725,7 +1733,7 @@ final class NotificationDispatcher
             $this->dispatch(
                 $userId,
                 $userId,
-                sprintf(
+                self::bellText(
                     "You're no longer in %s. It requires a minimum delegation we couldn't confirm. You can rejoin once you meet it.",
                     $title
                 ),
@@ -1759,7 +1767,7 @@ final class NotificationDispatcher
             return;
         }
         try {
-            $message = sprintf('@%s asked to join %s.', self::resolveHandle($requesterId), self::groupTitle($groupId));
+            $message = self::bellText('@%s asked to join %s.', self::resolveHandle($requesterId), self::groupTitle($groupId));
             foreach (array_unique($recipientIds) as $recipientId) {
                 if ($recipientId > 0 && $recipientId !== $requesterId) {
                     $this->dispatch($requesterId, $recipientId, $message, NotificationType::GROUP_JOIN_REQUESTED, $groupId, 0);
@@ -1783,7 +1791,7 @@ final class NotificationDispatcher
             $this->dispatch(
                 $approverId,
                 $requesterId,
-                sprintf("You're now a member of %s.", self::groupTitle($groupId)),
+                self::bellText("You're now a member of %s.", self::groupTitle($groupId)),
                 NotificationType::GROUP_JOIN_APPROVED,
                 $groupId,
                 0
@@ -1806,7 +1814,7 @@ final class NotificationDispatcher
             $this->dispatch(
                 $inviterId,
                 $inviteeId,
-                sprintf('@%s invited you to join %s.', self::resolveHandle($inviterId), self::groupTitle($groupId)),
+                self::bellText('@%s invited you to join %s.', self::resolveHandle($inviterId), self::groupTitle($groupId)),
                 NotificationType::GROUP_INVITED,
                 $groupId,
                 0
@@ -1832,7 +1840,7 @@ final class NotificationDispatcher
             $this->dispatch(
                 $userId,
                 $userId,
-                sprintf('You are now the owner of %s.', self::groupTitle($groupId)),
+                self::bellText('You are now the owner of %s.', self::groupTitle($groupId)),
                 NotificationType::COMMUNITY_OWNER_APPOINTED,
                 $groupId,
                 0
@@ -1895,7 +1903,7 @@ final class NotificationDispatcher
             $written = $this->dispatch(
                 $from,
                 $inviteeId,
-                mb_substr(sprintf('%s invited you to join the team of %s as %s.', $who, $title, $roleLabel === 'administrator' ? 'an administrator' : 'a representative'), 0, 200),
+                self::bellText('%s invited you to join the team of %s as ' . ($roleLabel === 'administrator' ? 'an administrator' : 'a representative') . '.', $who, $title),
                 NotificationType::VALIDATOR_TEAM_INVITED,
                 $pageId,
                 0
@@ -2066,14 +2074,14 @@ final class NotificationDispatcher
             };
             $from      = !$superseded && $actorId !== null && $actorId > 0 ? $actorId : self::resolveSystemSenderId();
             $adminText = match (true) {
-                $action === 'owner_superseded_by_owner_key' => "The validator's owner key replaced the node-key owner of {$title}.",
-                $superseded => "A wallet proof replaced the staff-approved owner of {$title}.",
-                default     => "{$staff} {$verb} {$title}.",
+                $action === 'owner_superseded_by_owner_key' => self::bellText("The validator's owner key replaced the node-key owner of %s.", $title),
+                $superseded => self::bellText('A wallet proof replaced the staff-approved owner of %s.', $title),
+                default     => self::bellText("%s {$verb} %s.", $staff, $title),
             };
 
             foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
                 try {
-                    $this->dispatch($from, $adminId, mb_substr($adminText, 0, 200), $adminType, $pageId, 0);
+                    $this->dispatch($from, $adminId, $adminText, $adminType, $pageId, 0);
                 } catch (\Throwable $e) {
                     Logger::warning('[NotificationDispatcher] validator relationship admin bell failed', ['page_id' => $pageId, 'admin_id' => $adminId, 'error' => $e->getMessage()]);
                 }
@@ -2082,9 +2090,9 @@ final class NotificationDispatcher
 
         try {
             if ($action === 'owner_linked') {
-                $this->dispatch($subjectUserId, $subjectUserId, mb_substr("You are now the verified owner of {$title}.", 0, 200), NotificationType::VALIDATOR_OWNERSHIP_GRANTED, $pageId, 0);
+                $this->dispatch($subjectUserId, $subjectUserId, self::bellText('You are now the verified owner of %s.', $title), NotificationType::VALIDATOR_OWNERSHIP_GRANTED, $pageId, 0);
             } else {
-                $this->dispatch($subjectUserId, $subjectUserId, mb_substr("You are no longer the verified owner of {$title}.", 0, 200), NotificationType::VALIDATOR_OWNERSHIP_REMOVED, $pageId, 0);
+                $this->dispatch($subjectUserId, $subjectUserId, self::bellText('You are no longer the verified owner of %s.', $title), NotificationType::VALIDATOR_OWNERSHIP_REMOVED, $pageId, 0);
             }
         } catch (\Throwable $e) {
             Logger::warning('[NotificationDispatcher] validator relationship member bell failed', ['page_id' => $pageId, 'user_id' => $subjectUserId, 'error' => $e->getMessage()]);
@@ -2133,7 +2141,7 @@ final class NotificationDispatcher
         try {
             $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
             $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
-            $text  = sprintf($template, $title);
+            $text  = self::bellText($template, $title);
 
             foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
                 // Skip the subject admin to avoid deduplication with the
@@ -2145,7 +2153,7 @@ final class NotificationDispatcher
                     $this->dispatch(
                         self::resolveSystemSenderId(),
                         $adminId,
-                        mb_substr($text, 0, 200),
+                        $text,
                         NotificationType::VALIDATOR_OWNER_REVOKED,
                         $pageId,
                         0
@@ -2207,16 +2215,16 @@ final class NotificationDispatcher
         $name = trim($entityName) !== '' ? mb_strimwidth(trim($entityName), 0, 80, '…', 'UTF-8') : '';
 
         if ($reason === 'no_longer_holder') {
-            return sprintf(self::CLAIM_HOLDER_BADGE_REMOVED_MESSAGE, $name !== '' ? $name : 'this collection');
+            return self::bellText(self::CLAIM_HOLDER_BADGE_REMOVED_MESSAGE, $name !== '' ? $name : 'this collection');
         }
         if ($reason === 'no_longer_owner') {
             return $name !== ''
-                ? sprintf(self::CLAIM_CREATOR_BADGE_REMOVED_MESSAGE, $name)
+                ? self::bellText(self::CLAIM_CREATOR_BADGE_REMOVED_MESSAGE, $name)
                 : str_replace('the %s contract', "this collection's contract", self::CLAIM_CREATOR_BADGE_REMOVED_MESSAGE);
         }
 
         if ($reason === 'owner_key_changed') {
-            return sprintf(self::CLAIM_OWNER_KEY_BADGE_REMOVED_MESSAGE, $name !== '' ? $name : 'this validator');
+            return self::bellText(self::CLAIM_OWNER_KEY_BADGE_REMOVED_MESSAGE, $name !== '' ? $name : 'this validator');
         }
 
         $template = $reason === 'validator_row_gone'
@@ -2224,7 +2232,7 @@ final class NotificationDispatcher
             : self::CLAIM_BADGE_REMOVED_MESSAGE;
 
         return $name !== ''
-            ? sprintf($template, $name)
+            ? self::bellText($template, $name)
             : str_replace('your %s claim', 'your claim', $template);
     }
 
@@ -2287,7 +2295,10 @@ final class NotificationDispatcher
             if ($authorId <= 0) {
                 return;
             }
-            $title = trim((string) $post->post_title);
+            // As typed, and before the cut, which would otherwise split a stored code.
+            // ⚠ PeepSo's own mail would show this notice as HTML. That mail is off
+            // (PeepSoMailSilence); don't switch it back on without looking at this.
+            $title = trim(\BCC\Trust\Core\Support\PlainTextFields::textFromStored((string) $post->post_title));
             $name  = $title !== '' ? mb_strimwidth($title, 0, 80, '…', 'UTF-8') : '';
             $this->dispatch(
                 $authorId,
@@ -2318,7 +2329,7 @@ final class NotificationDispatcher
     {
         $template = $hidden ? self::ANNOUNCEMENT_HIDDEN_MESSAGE : self::ANNOUNCEMENT_RESTORED_MESSAGE;
         return $title !== ''
-            ? sprintf($template, $title)
+            ? self::bellText($template, $title)
             : str_replace(' "%s"', '', $template);
     }
 
@@ -2330,6 +2341,34 @@ final class NotificationDispatcher
     // ──────────────────────────────────────────────────────────────────
     // Shared write path
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * A bell's sentence with its names filled in. PeepSo keeps 200 bytes of a
+     * bell, so when the whole is longer, the NAMES get shorter ("…") and the
+     * sentence stays: its end often says what the member can do. Several names
+     * share the room equally, and what a short one doesn't need goes to the
+     * others. A text that fits is not changed.
+     *
+     * @param string $sentence sprintf() template with one %s per name
+     */
+    private static function bellText(string $sentence, string ...$names): string
+    {
+        $names = array_values($names);
+        $room  = NotificationViewService::MESSAGE_MAX_LENGTH - strlen(sprintf($sentence, ...array_fill(0, count($names), '')));
+
+        $lengths = array_map('strlen', $names);
+        asort($lengths); // the shortest first, so its rest is known
+        $waiting = count($names);
+        foreach ($lengths as $i => $length) {
+            $share = intdiv($room, $waiting--);
+            if ($length > $share) {
+                $names[$i] = mb_strcut($names[$i], 0, max(0, $share - strlen('…')), 'UTF-8') . '…';
+            }
+            $room -= strlen($names[$i]);
+        }
+
+        return sprintf($sentence, ...$names);
+    }
 
     /**
      * The one bell-coalescing gate: claim the window $key for $windowSecs

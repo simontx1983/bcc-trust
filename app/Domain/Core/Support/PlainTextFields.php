@@ -50,6 +50,7 @@ final class PlainTextFields
      * WordPress's cleaning reads every `<` as the start of a tag and drops what follows, so "5 < 6",
      * `Map<string, int>` or a code sample lost words. Coded, there is nothing for it to take out.
      * Coded TWICE, so the text is still plain text for a reader that decodes HTML entities once.
+     * ⚠ Safe for ONE decode only: a reader that decodes twice gets real tags back.
      */
     private const STORED_AS = ['&' => '&amp;amp;', '<' => '&amp;lt;', '>' => '&amp;gt;'];
 

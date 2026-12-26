@@ -3019,9 +3019,9 @@ final class Plugin
 
         // Collection-stances slice — waitlist go-live bell. Fired by
         // GatedGroupProvisioningService when a verified collection's
-        // holder community is created. Dispatcher is idempotent per
-        // (user, collection) via CollectionSignalRepository.notified_at,
-        // so re-provision sweeps can't double-bell.
+        // holder community is created, once per community. The dispatcher
+        // stamps each member it told (CollectionSignalRepository.notified_at),
+        // so a collection's next community doesn't tell them again.
         add_action(
             'bcc_gated_group_provisioned',
             function (int $groupId, int $collectionId, int $chainId, string $contract): void {
