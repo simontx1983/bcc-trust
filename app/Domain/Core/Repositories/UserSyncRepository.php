@@ -60,6 +60,28 @@ final class UserSyncRepository
         ];
     }
 
+    /**
+     * Save who may see a member's profile: this column and no other. The
+     * row's other columns, the role among them, belong to staff and to PeepSo,
+     * and may change while a member saves a setting. PeepSo's own
+     * `update_peepso_user()` writes every column as it was read, so it is not
+     * for a single setting.
+     *
+     * @return bool whether the database took it (an unchanged value counts)
+     */
+    public static function writeProfileAccess(int $userId, int $level): bool
+    {
+        global $wpdb;
+
+        return $wpdb->update(
+            $wpdb->prefix . 'peepso_users',
+            ['usr_profile_acc' => $level],
+            ['usr_id' => $userId],
+            ['%d'],
+            ['%d']
+        ) !== false;
+    }
+
     /** The one live hide-from-listings flag (PrivacySettings::HIDE_FROM_LISTING_META). */
     public const LISTING_OPTOUT_KEY = 'peepso_is_hide_profile_from_user_listing';
 

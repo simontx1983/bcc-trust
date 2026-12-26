@@ -510,4 +510,43 @@ final class MyProfilePrefsEndpointAtomicityTest extends TestCase
         self::assertSame(500, $response->get_status());
         self::assertSame([], self::visibilityAnnouncements());
     }
+
+    // ── A save changes the member's own setting and nothing else ─────────
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function rolesThatChangeMeanwhile(): iterable
+    {
+        yield 'staff ban the member'  => ['member', 'ban'];
+        yield 'staff lift the ban'    => ['ban', 'member'];
+        yield 'staff make a moderator' => ['member', 'moderator'];
+    }
+
+    #[DataProvider('rolesThatChangeMeanwhile')]
+    public function testARoleChangedDuringTheSaveStays(string $asRead, string $now): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';
+        $GLOBALS['__bcc_prefs_role'] = $asRead;
+        \PeepSoUser::get_instance(self::USER_ID); // the request has read the row
+        $GLOBALS['__bcc_prefs_role'] = $now;      // staff change it before the write
+
+        $response = (new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request(['profile_visibility' => 'private']));
+
+        self::assertSame(200, $response->get_status());
+        self::assertSame($now, $GLOBALS['__bcc_prefs_role']);
+        self::assertSame(40, $GLOBALS['__bcc_prefs_profile_acc'], 'the setting is saved');
+        self::assertSame('private', $response->get_data()['data']['profile_visibility'], 'and the answer says so');
+    }
+
+    public function testALostVisibilityWriteIsNotReportedAsSaved(): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/profile-prefs-peepso-stub.php';
+        $GLOBALS['__bcc_prefs_lose_update'] = true;
+
+        $response = (new MyProfilePrefsEndpoint())->patch(new \WP_REST_Request(self::allFields()));
+
+        self::assertSame(500, $response->get_status());
+        self::assertSame([], $response->get_data()['error']['data']['saved']);
+        self::assertSame('profile_visibility', $response->get_data()['error']['data']['failed']);
+        self::assertSame([], self::visibilityAnnouncements());
+    }
 }
