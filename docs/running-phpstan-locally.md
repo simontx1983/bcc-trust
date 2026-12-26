@@ -40,8 +40,8 @@ So now:
   its own reviewable change — never as a by-product.
 - `config.platform.php` is pinned to **8.2.0** in `composer.json`, so the
   resolution does not depend on whose PHP ran composer.
-  ⚠ It is pinned to the FLOOR, not to production. Production and staging run
-  **PHP 8.5.12** while CI runs **8.2**; resolving against 8.5.12 pulls
+  ⚠ It is pinned to the FLOOR, not to production. Production,
+  staging and CI run **PHP 8.5**; resolving against 8.5.12 pulls
   `symfony/finder v8.1.11`, which requires `php >= 8.4.1`. Measured: 8.2.0
   and 8.5.12 differ by that one dev package and nothing else, so pinning to
   production buys no fidelity at all.
