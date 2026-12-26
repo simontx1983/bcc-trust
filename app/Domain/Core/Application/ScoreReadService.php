@@ -211,8 +211,8 @@ final class ScoreReadService implements ScoreReadServiceInterface
      * answer is stored for every reader. The claim itself, and with it the
      * page's place in the results, stays.
      *
-     * At most three reads for the whole batch, none when no page carries the
-     * mark. Fails open, as {@see ProfileAccess::suspendedAuthorsHiddenFrom()}
+     * At most four reads for the whole batch (two find the operators, two
+     * their suspensions and bans), none when no page carries the mark. Fails open, as {@see ProfileAccess::suspendedAuthorsHiddenFrom()}
      * does.
      *
      * @template T of array{claim_mark_shown: bool}

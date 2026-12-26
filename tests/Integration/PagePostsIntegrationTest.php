@@ -1740,8 +1740,10 @@ final class PagePostsIntegrationTest extends TestCase
     public function testSearchIsToldWhetherTheMarkMayBeShown(): void
     {
         $this->storePageA();
+        $this->storePage(self::PAGE_B, self::OPERATOR_B);
         $this->storePage(self::PAGE_NOT_VAL);
         $before = $this->searchRows();
+        self::assertTrue($before[self::PAGE_B]['claim_mark_shown'], "control: another operator's page");
         self::assertSame([true, true], [$before[self::PAGE_A]['is_claim_verified'], $before[self::PAGE_A]['claim_mark_shown']], 'control');
         self::assertSame([false, false], [$before[self::PAGE_NOT_VAL]['is_claim_verified'], $before[self::PAGE_NOT_VAL]['claim_mark_shown']], 'a page nobody claimed');
         try {
@@ -1749,7 +1751,7 @@ final class PagePostsIntegrationTest extends TestCase
             $suspended = $this->searchRows();
             self::assertFalse($suspended[self::PAGE_A]['claim_mark_shown']);
             $suspended[self::PAGE_A]['claim_mark_shown'] = true;
-            self::assertSame($before, $suspended, 'nothing else moves: place, claim, figures');
+            self::assertSame($before, $suspended, 'nothing else moves: place, claim, figures, the other page');
 
             // Everybody reads the same stored results, so the operator and
             // site admins read this too.
@@ -1777,7 +1779,7 @@ final class PagePostsIntegrationTest extends TestCase
     {
         global $wpdb;
         $this->storePageA();
-        $this->storePage(self::PAGE_B);
+        $this->storePage(self::PAGE_B, self::OPERATOR_B);
         $this->storePage(self::PAGE_NOT_VAL);
         $read = function (array $pageIds) use ($wpdb): array {
             $counts = [];
@@ -1805,19 +1807,19 @@ final class PagePostsIntegrationTest extends TestCase
     {
         ScoreReadService::bustBatchCache();
 
-        return (new ScoreReadService())->getEnrichedScoresForPageIds([self::PAGE_A, self::PAGE_NOT_VAL]);
+        return (new ScoreReadService())->getEnrichedScoresForPageIds([self::PAGE_A, self::PAGE_B, self::PAGE_NOT_VAL]);
     }
 
     /** PAGE_A's stored row, built from the claims as they are now. */
     private function storePageA(): void
     {
-        $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, ['post_author' => self::OPERATOR], ['ID' => self::PAGE_A]);
-        $this->storePage(self::PAGE_A);
+        $this->storePage(self::PAGE_A, self::OPERATOR);
     }
 
-    private function storePage(int $pageId): void
+    private function storePage(int $pageId, int $ownerId = 0): void
     {
         global $wpdb;
+        $wpdb->update($wpdb->posts, ['post_author' => $ownerId], ['ID' => $pageId]);
         $table = TableRegistry::pageReadModel();
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
             require_once dirname(__DIR__, 2) . '/includes/database/schema-project.php';
