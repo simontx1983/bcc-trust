@@ -13,8 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  php:
-    name: PHP — PHPStan L8 · PHPUnit · guardrails
+  # The PHP checks run as two halves side by side, php-unit and php-static.
+  # The `php` job below them carries the check name that main requires, and
+  # is green only when both halves are.
+  php-unit:
+    name: PHP unit tests
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
@@ -54,29 +57,9 @@ jobs:
           tools: composer:v2
           coverage: none
 
-      # ⚠ BEFORE `composer install`, and deliberately so. The committed vendor/ is
-      # what the deploy rsyncs to staging and production; installing first would
-      # rewrite the classmap in the runner and the guard would then pass over
-      # freshly written files instead of the ones this commit actually ships.
-      - name: Composer classmap parity (committed vendor, pre-install)
-        run: php scripts/composer-classmap-guard.php
-
-      # ⚠ `install`, NOT `update` — changed in #379 (issue #191, still open),
-      # and the distinction is the whole point of that issue. composer.lock is
-      # now COMMITTED, so `install` reproduces exactly the set the deploy ships.
-      # `update` re-resolved on every run, which is how CI came to be testing
-      # guzzle 7.16.1 and brick/math 1.0.0 while production ran 7.10.0 and
-      # 0.17.1 — drift that nothing reported, because neither side ever
-      # looked at the other.
-      #
-      # If this step ever fails with "lock file is not up to date", the fix is
-      # to run `composer update` locally and commit the lock as its own change.
-      # Do NOT switch this back to `update` to make it green.
+      # `install`, not `update` — see the note in php-static below (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
-
-      - name: PHPStan (level 8)
-        run: composer phpstan
 
       - name: Unit tests
         run: composer test
@@ -103,6 +86,65 @@ jobs:
         run: |
           vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
             --fail-on-skipped --fail-on-empty-test-suite
+
+  # The mutation controls write planted defects into the real source files,
+  # so they must never share a checkout with the unit tests above.
+  php-static:
+    name: PHP static checks and controls
+    runs-on: ubuntu-latest
+    # Composer's script timeout is off (process-timeout 0), so cap the job
+    # here instead of GitHub's 360-minute default.
+    timeout-minutes: 30
+    # Checked out INTO the WordPress plugins layout so arch-guardrails.sh
+    # resolves its sibling-plugin paths (scripts/../../<plugin>).
+    defaults:
+      run:
+        working-directory: app/public/wp-content/plugins/bcc-trust
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app/public/wp-content/plugins/bcc-trust
+
+      # bcc-trust's phpstan.neon scans ../bcc-core/src for cross-plugin type
+      # resolution (ServiceLocator, DB helpers, logging). Check out the public
+      # sibling into the WP layout so the path resolves.
+      - uses: actions/checkout@v7
+        with:
+          repository: simontx1983/bcc-core
+          path: app/public/wp-content/plugins/bcc-core
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          # gmp is required by simplito/elliptic-php (on-chain crypto).
+          # Same extensions as php-unit, so both halves run the same PHP.
+          extensions: gmp, mbstring, intl, imagick
+          tools: composer:v2
+          coverage: none
+
+      # ⚠ BEFORE `composer install`, and deliberately so. The committed vendor/ is
+      # what the deploy rsyncs to staging and production; installing first would
+      # rewrite the classmap in the runner and the guard would then pass over
+      # freshly written files instead of the ones this commit actually ships.
+      - name: Composer classmap parity (committed vendor, pre-install)
+        run: php scripts/composer-classmap-guard.php
+
+      # ⚠ `install`, NOT `update` — changed in #379 (issue #191, still open),
+      # and the distinction is the whole point of that issue. composer.lock is
+      # now COMMITTED, so `install` reproduces exactly the set the deploy ships.
+      # `update` re-resolved on every run, which is how CI came to be testing
+      # guzzle 7.16.1 and brick/math 1.0.0 while production ran 7.10.0 and
+      # 0.17.1 — drift that nothing reported, because neither side ever
+      # looked at the other.
+      #
+      # If this step ever fails with "lock file is not up to date", the fix is
+      # to run `composer update` locally and commit the lock as its own change.
+      # Do NOT switch this back to `update` to make it green.
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: PHPStan (level 8)
+        run: composer phpstan
 
       - name: Architecture guardrails (incl. PHP syntax)
         run: bash scripts/arch-guardrails.sh bcc-trust
@@ -243,6 +285,31 @@ jobs:
             exit 1
           fi
 
+  # ⚠ This job's NAME is a required check on main. Keep it.
+  #
+  # ⚠ `if: always()` and the comparison with `success` belong together. When a
+  # half fails, a job that only `needs` it is SKIPPED, and GitHub counts a
+  # skipped required check as passed. So this job always runs, and anything
+  # but `success` (failure, cancelled, skipped) turns it red.
+  php:
+    name: PHP — PHPStan L8 · PHPUnit · guardrails
+    needs: [php-unit, php-static]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        env:
+          UNIT: ${{ needs.php-unit.result }}
+          STATIC: ${{ needs.php-static.result }}
+        run: |
+          echo "PHP unit tests                 : $UNIT"
+          echo "PHP static checks and controls : $STATIC"
+          if [ "$UNIT" != "success" ] || [ "$STATIC" != "success" ]; then
+            echo "::error::Both halves must end in success. See the job that did not."
+            exit 1
+          fi
+
   integration:
     name: PHP integration (MySQL)
     runs-on: ubuntu-latest
@@ -288,7 +355,7 @@ jobs:
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       # F-96: --fail-on-skipped, in CI only. A fresh CI database trips none of
@@ -459,7 +526,7 @@ jobs:
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: Integration tests — MariaDB compatibility group
