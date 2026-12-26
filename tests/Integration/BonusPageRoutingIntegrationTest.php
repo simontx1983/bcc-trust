@@ -82,9 +82,10 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $resolved['bcc.resolve.page_owner_resolver'] = new PageOwnerResolver();
         $cache->setValue(null, $resolved);
 
-        // The entity pages' owner, as bcc-core's PeepSo page-owner cache holds it.
-        $peepso = new \ReflectionProperty(\BCC\Core\PeepSo\PeepSo::class, 'cache');
-        $peepso->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
+        // The entity pages' owner, as the resolver holds it. bcc-core's
+        // PeepSo::get_page_owner() asks this same resolver.
+        $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
+        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
 
         $this->purge();
         $this->ownerSignals();
@@ -300,10 +301,21 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     }
 
     /** The points come from the member, not from who the page's owner cache names. */
+    /** A wallet or a claim went away: the smaller bonus reaches the other pages too. */
+    public function testALowerBonusReachesTheOwnersOtherPages(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 59.0, 9.0);
+        $this->row(self::NEWER, self::OWNER, 59.0, 9.0);
+
+        BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+    }
+
     public function testAPageJustTakenOverGetsTheSameBonus(): void
     {
-        $peepso = new \ReflectionProperty(\BCC\Core\PeepSo\PeepSo::class, 'cache');
-        $peepso->setValue(null, [self::OLDER => self::OWNER, self::NEWER => 0]);
+        $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
+        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => 0]);
         $this->row(self::OLDER, self::OWNER, 50.0);
         $this->row(self::NEWER, self::OWNER, 50.0);
 
@@ -353,6 +365,30 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     }
 
     /** A list that can't be read is not "no other pages". */
+    /** A stored score that does not add up can't be loaded: that page waits, the others go on. */
+    public function testAPageWhoseScoreDoesNotAddUpIsQueuedAndTheOthersAreWritten(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0, 2.0); // 50 + 2 is not 50
+        $this->row(self::NEWER, self::OWNER, 50.0);
+        $this->row($this->self, self::OWNER, 54.0, self::SIGNALS);
+
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::NEWER, self::OWNER));
+
+        self::assertSame([2.0, 4.0, 0.0], $this->bonuses());
+        self::assertSame([self::OLDER], array_keys(get_option(self::OPTION, [])));
+    }
+
+    public function testASelfPageWhoseScoreDoesNotAddUpIsQueued(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row($this->self, self::OWNER, 50.0, 2.0);
+
+        self::assertSame(BonusService::QUEUED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+
+        self::assertSame([4.0, 0.0, 2.0], $this->bonuses());
+        self::assertSame([$this->self], array_keys(get_option(self::OPTION, [])));
+    }
+
     public function testAnUnreadableListOfPagesIsTriedAgain(): void
     {
         global $wpdb;
@@ -522,6 +558,84 @@ final class BonusPageRoutingIntegrationTest extends TestCase
 
         BonusService::recomputeAndApply($this->scores->getPageIdForOwner(self::OWNER), self::OWNER);
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus($this->self), 0.0001, 'their bonus lives on their self-page again');
+    }
+
+    /** The list of an owner's pages was read, then one of them was released. */
+    public function testAPageReleasedDuringTheWalkDoesNotGetTheBonusBack(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 50.0);
+        $real = $GLOBALS['wpdb'];
+        $GLOBALS['wpdb'] = $this->databaseThatRunsBeforeTheLockOf(
+            self::NEWER,
+            fn () => $this->scores->releaseOwner(self::NEWER, self::OWNER, 0)
+        );
+        try {
+            BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+        } finally {
+            $GLOBALS['wpdb'] = $real;
+        }
+
+        self::assertSame(0, $this->owner(self::NEWER), 'control: it was released');
+        self::assertSame([4.0, 0.0, 0.0], $this->bonuses());
+        self::assertSame([], get_option(self::OPTION, []));
+    }
+
+    /** The real test database, with one step of somebody else's put in before a page's bonus lock is taken. */
+    private function databaseThatRunsBeforeTheLockOf(int $pageId, \Closure $step): object
+    {
+        return new class ($GLOBALS['wpdb'], "bcc_onchain_bonus_{$pageId}'", $step) {
+            public function __construct(private object $db, private string $lock, private ?\Closure $step) {}
+
+            public function get_var(?string $sql = null, int $x = 0, int $y = 0): mixed
+            {
+                if ($this->step !== null && str_contains((string) $sql, 'GET_LOCK') && str_contains((string) $sql, $this->lock)) {
+                    $step       = $this->step;
+                    $this->step = null;
+                    $step();
+                }
+
+                return $this->db->get_var($sql, $x, $y);
+            }
+
+            /** @param list<mixed> $args */
+            public function __call(string $name, array $args): mixed
+            {
+                return $this->db->$name(...$args);
+            }
+
+            public function __get(string $name): mixed
+            {
+                return $this->db->$name;
+            }
+
+            public function __set(string $name, mixed $value): void
+            {
+                $this->db->$name = $value;
+            }
+
+            public function __isset(string $name): bool
+            {
+                return isset($this->db->$name);
+            }
+        };
+    }
+
+    /** The claim on one of several pages ends: that page loses the bonus, the others keep it. */
+    public function testAReleasedPageLosesTheBonusAndTheOwnersOtherPageKeepsIt(): void
+    {
+        $this->row(self::OLDER, self::OWNER, 50.0);
+        $this->row(self::NEWER, self::OWNER, 50.0);
+        $this->row($this->self, self::OWNER, 50.0);
+        BonusService::recomputeForMember(self::OWNER);
+        self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
+
+        // The steps ClaimService::afterRevokeCommitted() takes, in its order.
+        self::assertSame(1, $this->scores->releaseOwner(self::OLDER, self::OWNER, 0));
+        BonusService::clearForUnownedPage(self::OLDER);
+        BonusService::recomputeAndApply($this->scores->getPageIdForOwner(self::OWNER), self::OWNER);
+
+        self::assertSame([0.0, 4.0, 0.0], $this->bonuses());
     }
 
     public function testAnOwnerlessPageStillNeverGetsANewRow(): void
