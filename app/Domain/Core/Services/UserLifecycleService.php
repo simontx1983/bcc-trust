@@ -12,6 +12,7 @@ use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Support\JwtToken;
 use BCC\Trust\Infrastructure\EdgeCache;
+use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -316,6 +317,35 @@ class UserLifecycleService
         return $legs['targeted'];
     }
 
+    /**
+     * An operator profile is deleted with its account: the shared texts, the
+     * texts for single pages, and the logo.
+     *
+     * WordPress removes a deleted member's pictures itself, except when staff
+     * hand the member's content to somebody else. So the logo goes here, by
+     * the one rule for uploaded pictures (the member's own, and used nowhere
+     * else).
+     *
+     * A failure is logged, without the member's number, and never stops the
+     * deletion of the account.
+     */
+    public function deleteOperatorProfileOf(int $userId): void
+    {
+        $complete = false;
+        try {
+            ['complete' => $complete, 'logo_attachment_id' => $logoId] = (new OperatorProfileRepository())->deleteForUser($userId);
+            if ($logoId !== null) {
+                Plugin::instance()->storedPictureRemovalService()->releaseAttachment($logoId, $userId);
+            }
+        } catch (\Throwable $e) {
+            $complete = false;
+            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s operator logo was not checked', ['error' => $e->getMessage()]);
+        }
+        if (!$complete) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s operator profile was not completely removed');
+        }
+    }
+
     public function onUserDelete(int $userId): void
     {
         // Before anything else goes: from here on nobody can take the
@@ -435,6 +465,8 @@ class UserLifecycleService
         // deleting their own account, a staff member, or the system.
         [$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id());
         \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
+        // After the claims: without one, nobody can save this profile again.
+        $this->deleteOperatorProfileOf($userId);
         \BCC\Trust\Onchain\Repositories\WalletRepository::deleteForUser($userId);
 
         // Wallet signals: delegate to onchain-signals via contract.
