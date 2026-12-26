@@ -81,6 +81,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     {
         global $wpdb;
         $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id IN (%d, %d)', self::OWNER, self::OTHER));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id IN (%d, %d)", self::OWNER, self::OTHER));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . StepUps::table() . '` WHERE user_id = %d', self::STAFF));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'VRS Fixture'");
@@ -202,10 +203,24 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
 
     // ── a wallet proof claims the validator (the page-claim flow) ──────
 
+    /** The wallet the proof was made with, linked and verified: claimByWallet() asks for it. */
+    private static function linkedWallet(int $userId, string $address): string
+    {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bcc_wallet_links';
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE user_id = %d AND wallet_address = %s", $userId, $address));
+        self::assertNotFalse($wpdb->insert($table, [
+            'user_id' => $userId, 'post_id' => 0, 'wallet_address' => $address, 'chain_id' => 7,
+            'wallet_type' => 'user', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]), 'fixture: wallet ' . $wpdb->last_error);
+
+        return $address;
+    }
+
     /** @return array<string, mixed> */
     private function walletClaim(int $userId): array
     {
-        return Service::claimByWallet($userId, $this->validatorId, 'cosmos1proof' . $userId, 7, self::PAGE);
+        return Service::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'cosmos1proof' . $userId), 7, self::PAGE);
     }
 
     /** @return array{status: string, method: string}|null */
@@ -270,7 +285,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     /** @return array<string, mixed> */
     private function ownerKeyClaim(int $userId): array
     {
-        return Service::claimByWallet($userId, $this->validatorId, 'OwnerKeyWallet' . $userId, 7, self::PAGE, true);
+        return Service::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'OwnerKeyWallet' . $userId), 7, self::PAGE, true);
     }
 
     /** @return list<array<string, mixed>> */
@@ -448,7 +463,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     /** Security #881 belt: a page that is not bound to the validator is never mirrored. */
     public function testAWalletClaimNeverMirrorsAnUnboundPage(): void
     {
-        $result = Service::claimByWallet(self::OWNER, $this->validatorId, 'cosmos1proof', 7, self::PAGE + 50);
+        $result = Service::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'cosmos1proof'), 7, self::PAGE + 50);
 
         self::assertSame([true, false], [$result['success'], $result['mirror_written']]);
         self::assertSame('verified', $this->row(self::OWNER, 'validator', $this->validatorId)['status'] ?? null);

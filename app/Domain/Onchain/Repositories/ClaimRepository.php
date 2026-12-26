@@ -990,6 +990,10 @@ class ClaimRepository {
      * this advisory lock (not via a DB UNIQUE KEY, which would also
      * block non-exclusive holder claims).
      *
+     * Under the lock, one transaction: the wallet's link row is locked
+     * first and must still be there, then the claim is written. A claim is
+     * never written for a wallet that was removed in the meantime.
+     *
      * @return array{success: true, claim_id: int}|array{success: false, message: string, error?: string}
      */
     public static function createExclusiveClaim(
@@ -1010,36 +1014,49 @@ class ClaimRepository {
         }
 
         try {
-            // Under lock: check if anyone already holds this exclusive role.
-            // getPrimaryClaim() THROWS on DB error — we deliberately let it propagate
-            // to the outer catch so the lock releases and the user sees a transient
-            // failure, rather than silently granting a claim on empty result.
-            $existingPrimary = self::getPrimaryClaim($entityType, $entityId, $role);
+            return \BCC\Trust\Core\Security\TransactionManager::run(static function () use ($userId, $entityType, $entityId, $walletAddress, $chainId, $role): array {
+                // First, before any claim row is locked.
+                $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
 
-            if ($existingPrimary) {
-                if ((int) $existingPrimary->user_id === $userId) {
-                    // Idempotent re-claim by the same user.
-                    return ['success' => true, 'claim_id' => (int) $existingPrimary->id];
+                // Under lock: check if anyone already holds this exclusive role.
+                // getPrimaryClaim() THROWS on DB error — we deliberately let it propagate
+                // to the outer catch so the lock releases and the user sees a transient
+                // failure, rather than silently granting a claim on empty result.
+                $existingPrimary = self::getPrimaryClaim($entityType, $entityId, $role);
+
+                if ($existingPrimary) {
+                    if ((int) $existingPrimary->user_id === $userId) {
+                        // Idempotent re-claim by the same user.
+                        return ['success' => true, 'claim_id' => (int) $existingPrimary->id];
+                    }
+
+                    $roleLabel = ucfirst($role);
+                    return [
+                        'success' => false,
+                        'error'   => 'already_claimed',
+                        'message' => "This project already has a verified {$roleLabel}.",
+                    ];
                 }
 
-                $roleLabel = ucfirst($role);
-                return [
-                    'success' => false,
-                    'error'   => 'already_claimed',
-                    'message' => "This project already has a verified {$roleLabel}.",
-                ];
-            }
+                if (!$walletLinked) {
+                    // Removed since it was matched. Trying again gives the
+                    // member the real reason.
+                    return ['success' => false, 'error' => 'transient', 'message' => 'Could not complete the claim right now. Please try again.'];
+                }
 
-            // No one holds this role yet — safe to upsert under the lock.
-            $upsertResult = self::upsert($userId, $entityType, $entityId, $walletAddress, $chainId, $role, 'verified');
+                // No one holds this role yet — safe to upsert under the lock.
+                $upsertResult = self::upsert($userId, $entityType, $entityId, $walletAddress, $chainId, $role, 'verified');
 
-            if (!$upsertResult) {
-                return ['success' => false, 'error' => 'transient', 'message' => 'Failed to save claim.'];
-            }
+                if (!$upsertResult) {
+                    global $wpdb;
+                    // The database's own words: run() retries a deadlock by them.
+                    throw new \RuntimeException('claim write failed: ' . (string) $wpdb->last_error);
+                }
 
-            return ['success' => true, 'claim_id' => $upsertResult['id']];
-        } catch (\RuntimeException $e) {
-            // Fail closed: if the exclusivity check itself errored, do not grant a claim.
+                return ['success' => true, 'claim_id' => $upsertResult['id']];
+            });
+        } catch (\Throwable $e) {
+            // Fail closed: if anything in here errored, do not grant a claim.
             if (class_exists('\\BCC\\Core\\Log\\Logger')) {
                 \BCC\Core\Log\Logger::error('[ClaimRepository] exclusive claim aborted on DB error', [
                     'entity_type' => $entityType,
@@ -1843,6 +1860,21 @@ class ClaimRepository {
     }
 
     /**
+     * Does the user hold a verified claim that makes them the OWNER of this
+     * page (operator or creator, never holder)? Read fail-closed.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function userOwnsPageThroughClaim(int $userId, int $pageId): bool
+    {
+        if ($userId <= 0 || $pageId <= 0) {
+            return false;
+        }
+
+        return self::verifiedClaimsBoundToPage($userId, 0, $pageId, true) > 0;
+    }
+
+    /**
      * The TEAM role (administrator / representative) the user holds on a
      * page through an invited or active row, read FOR UPDATE inside the
      * caller's transaction; null when their row (if any) is not a team row.
@@ -2476,12 +2508,13 @@ class ClaimRepository {
     /**
      * Verified validator/collection claims bound to $pageId (wallet-link leg,
      * or the placeholder postmeta leg for validators). With $userId, that
-     * user's claims of any role except $exceptClaimId; without, any user's
-     * OPERATOR/CREATOR claims (a holder never holds a page).
+     * user's claims of any role except $exceptClaimId ($ownerRolesOnly: only
+     * their operator/creator ones); without, any user's OPERATOR/CREATOR
+     * claims (a holder never holds a page).
      *
      * @throws RepositoryReadFailure
      */
-    private static function verifiedClaimsBoundToPage(?int $userId, int $exceptClaimId, int $pageId): int
+    private static function verifiedClaimsBoundToPage(?int $userId, int $exceptClaimId, int $pageId, bool $ownerRolesOnly = false): int
     {
         global $wpdb;
         $table       = self::table();
@@ -2489,9 +2522,10 @@ class ClaimRepository {
         $validators  = \BCC\Core\DB\DB::table('onchain_validators');
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
 
+        $ownerRoles = "cl.claim_role IN ('operator','creator')";
         $who = $userId !== null
-            ? $wpdb->prepare('cl.user_id = %d AND cl.id <> %d', $userId, $exceptClaimId)
-            : "cl.claim_role IN ('operator','creator')";
+            ? $wpdb->prepare('cl.user_id = %d AND cl.id <> %d', $userId, $exceptClaimId) . ($ownerRolesOnly ? " AND {$ownerRoles}" : '')
+            : $ownerRoles;
 
         /** @var list<object{n: numeric-string}> $rows */
         $rows = self::runRead($wpdb->prepare(
