@@ -136,6 +136,7 @@ final class PageOwnershipAlignerTest extends TestCase
 
         self::assertSame('aligned', A::align(self::PAGE));
         self::assertSame(['claimed:501:6', 'score:501:6'], \AlignWorld::$calls, 'no bonus cleared');
+        self::assertSame([6], \AlignWorld::$scoreAtRefresh, 'the page is refreshed after its rows have moved');
     }
 
     /** Author and PeepSo owner are two people: nobody has decided, so the rows stay and the page is reported. */

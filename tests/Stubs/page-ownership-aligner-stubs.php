@@ -66,6 +66,8 @@ namespace {
         public static array $rowsSettled = [];
         /** @var list<string> "page:author" at the moment the page was marked for a refresh */
         public static array $refreshed = [];
+        /** @var list<int> the owner in the score rows at each refresh */
+        public static array $scoreAtRefresh = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
         /** @var list<string> */
@@ -371,7 +373,8 @@ namespace BCC\Trust\Core\Services {
     {
         public static function markDirty(int $pageId): void
         {
-            \AlignWorld::$refreshed[] = $pageId . ':' . (\AlignWorld::$author[$pageId] ?? 0);
+            \AlignWorld::$refreshed[]      = $pageId . ':' . (\AlignWorld::$author[$pageId] ?? 0);
+            \AlignWorld::$scoreAtRefresh[] = \AlignWorld::$scoreOwner[$pageId] ?? 0;
         }
     }
 }
