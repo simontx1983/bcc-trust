@@ -67,6 +67,19 @@ final class SignalFetcherSolanaAgeTest extends TestCase
         return (int) floor((time() - $ts) / DAY_IN_SECONDS);
     }
 
+    /** The other cases call the reader directly; this one goes through fetch(). */
+    public function testASolanaWalletReachesItsReaderThroughFetch(): void
+    {
+        \SolanaWalkWorld::respond(self::page('a', 3, time() - 30 * DAY_IN_SECONDS));
+
+        $r = SignalFetcher::fetch(self::ADDR, 'solana');
+
+        self::assertCount(1, \SolanaWalkWorld::$requests);
+        self::assertSame(self::ADDR, \SolanaWalkWorld::$requests[0]['params'][0] ?? null);
+        self::assertSame(3, $r['tx_count'] ?? null);
+        self::assertSame(30, $r['wallet_age_days'] ?? null);
+    }
+
     public function testAgeComesFromTheLastPageNotTheFirst(): void
     {
         $now = time();
