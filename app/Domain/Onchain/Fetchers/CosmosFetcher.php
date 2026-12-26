@@ -1134,7 +1134,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * PR 7.14: an envelope with neither name, or with one that is not a list
      * of non-empty token-id strings, is null: the answer is unreadable, never
      * "owns none". The same goes for an envelope with both names whose lists
-     * differ, because nothing says which of the two is right.
+     * differ, because nothing says which of the two is right. (An empty JSON
+     * object can't be told from an empty list once decoded; it reads as empty.)
      *
      * @param array<string, mixed>|null $data unwrapped `data` from the smart query
      * @return list<string>|null
