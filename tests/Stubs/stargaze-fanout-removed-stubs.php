@@ -945,7 +945,7 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(__NAMESPACE__ . '\\SignalRepository', false)) {
         final class SignalRepository
         {
-            public static function get_permanent(string $address, string $chain): ?object { return null; }
+            public static function get_permanent(int $userId, string $address, string $chain): ?array { return null; }
         }
     }
 
