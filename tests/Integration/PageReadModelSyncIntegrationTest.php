@@ -6,8 +6,10 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
+use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Services\PageReadModelSync;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -100,6 +102,16 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             self::assertSame($table, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)), "{$table} must exist");
         }
 
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
+        // The shared wp_posts lacks the author, whom a page's watchers follow.
+        if (!in_array('post_author', (array) $wpdb->get_col($wpdb->prepare(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+            $wpdb->posts
+        )), true)) {
+            $wpdb->query("ALTER TABLE `{$wpdb->posts}` ADD COLUMN post_author BIGINT UNSIGNED NOT NULL DEFAULT 0");
+        }
+
         self::$originalSqlMode = (string) $wpdb->get_var('SELECT @@SESSION.sql_mode');
         $wordpressModes = array_values(array_filter(
             explode(',', self::$originalSqlMode),
@@ -130,6 +142,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             TableRegistry::userInfo(),
             TableRegistry::userVerifications(),
             TableRegistry::trustAttestations(),
+            TableRegistry::pageFollows(),
         ] as $table) {
             $wpdb->query("TRUNCATE TABLE `{$table}`");
         }
@@ -146,9 +159,15 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             self::PAGE_UNSCORED
         ));
 
+        $owners = implode(',', [self::OWNER_AGGREGATE, self::OWNER_CATEGORY, self::OWNER_UNSCORED]);
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}peepso_user_followers` WHERE uf_passive_user_id IN ({$owners})");
+        $wpdb->query("DELETE FROM `{$wpdb->usermeta}` WHERE user_id IN ({$owners})");
+        (new \ReflectionProperty(PageFollowRepository::class, 'unreadableCountLogged'))->setValue(null, false);
+
         $GLOBALS['__bcc_test_object_cache'] = [];
         $GLOBALS['__bcc_test_transients']   = [];
         $GLOBALS['__bcc_rm_test_post_authors'] = [self::PAGE_UNSCORED => self::OWNER_UNSCORED];
+        // The key the number used to come from. Nothing writes it, and nothing reads it any more.
         $GLOBALS['__bcc_rm_test_user_meta']    = [
             self::OWNER_AGGREGATE => ['peepso_followers_count' => '33'],
             self::OWNER_UNSCORED  => ['peepso_followers_count' => '11'],
@@ -183,7 +202,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             'vote_count'          => '7',
             'unique_voters'       => '5',
             'endorsement_count'   => '2',
-            'follower_count'      => '33',
+            'follower_count'      => '3',
             'page_type'           => 'validator',
             'is_verified'         => '1',
             'has_verified_claim'  => '0',
@@ -227,7 +246,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             'vote_count'          => '0',
             'unique_voters'       => '0',
             'endorsement_count'   => '0',
-            'follower_count'      => '11',
+            'follower_count'      => '1',
             'page_type'           => 'builder',
             'is_verified'         => '0',
             'has_verified_claim'  => '0',
@@ -242,6 +261,84 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             'last_vote_at'        => '0000-00-00 00:00:00',
             'last_endorsement_at' => '0000-00-00 00:00:00',
         ], $this->readModelRow(self::PAGE_UNSCORED), 'a page that genuinely has no score row must still receive the neutral defaults');
+    }
+
+    // ── the number of watchers ─────────────────────────────────────────────
+
+    public function testAPageWithoutAnOwnerCountsItsOwnWatchers(): void
+    {
+        $this->repo()->syncPage(self::PAGE_CATEGORY_ONLY);
+
+        self::assertSame('2', $this->readModelRow(self::PAGE_CATEGORY_ONLY)['follower_count'] ?? null);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function hideSettings(): iterable
+    {
+        yield 'hidden' => ['1', '0'];
+        yield 'shown'  => ['0', '3'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('hideSettings')]
+    public function testAnOwnerWhoHidesTheNumberCountsAsNoneInTheOrder(string $setting, string $expected): void
+    {
+        $GLOBALS['wpdb']->insert($GLOBALS['wpdb']->usermeta, [
+            'user_id' => self::OWNER_AGGREGATE, 'meta_key' => 'bcc_privacy_follower_count_hidden', 'meta_value' => $setting,
+        ]);
+
+        $this->repo()->syncPage(self::PAGE_AGGREGATE);
+
+        self::assertSame($expected, $this->readModelRow(self::PAGE_AGGREGATE)['follower_count'] ?? null);
+    }
+
+    public function testACountThatCouldNotBeReadKeepsTheStoredNumberAndIsLoggedOnce(): void
+    {
+        $this->repo()->syncAll();
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query('UPDATE `' . TableRegistry::pageReadModel() . "` SET trust_score = '1.00'");
+        \BCC\Core\Log\Logger::reset();
+        $wpdb->failQueriesMatching = '/peepso_user_followers/';
+
+        self::assertSame(3, $this->repo()->syncAll(), 'the pages still sync');
+
+        self::assertSame(3, $wpdb->injectedFailures, 'precondition: each count failed');
+        $row = $this->readModelRow(self::PAGE_AGGREGATE);
+        self::assertSame(['3', '61.25'], [$row['follower_count'] ?? null, $row['trust_score'] ?? null], 'the number stays, the rest is new');
+        self::assertSame('2', $this->readModelRow(self::PAGE_CATEGORY_ONLY)['follower_count'] ?? null);
+        self::assertCount(1, $this->logLines('error'), 'one line for the run, not one per page');
+    }
+
+    public function testAWatchMovesTheNumberOfEveryPageOfTheOwner(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query($wpdb->prepare("UPDATE `{$wpdb->posts}` SET post_author = %d WHERE ID = %d", self::OWNER_AGGREGATE, self::PAGE_UNSCORED));
+        $this->repo()->syncAll();
+        $this->watch(self::OWNER_AGGREGATE, 804);
+
+        PageReadModelSync::onWatchersChanged(self::OWNER_AGGREGATE);
+        self::assertSame([1, 0, 1], array_map($this->dirtyRowCount(...), [self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY, self::PAGE_UNSCORED]));
+        PageReadModelSync::processDirtyPages();
+
+        self::assertSame('4', $this->readModelRow(self::PAGE_AGGREGATE)['follower_count'] ?? null);
+        self::assertSame('4', $this->readModelRow(self::PAGE_UNSCORED)['follower_count'] ?? null);
+    }
+
+    public function testOnlyTheWatcherSettingMarksTheOwnersPages(): void
+    {
+        PageReadModelSync::onPrivacyChanged(self::OWNER_AGGREGATE, ['watching_hidden', 'reviews_hidden']);
+        self::assertSame(0, $this->dirtyRowCount(self::PAGE_AGGREGATE));
+
+        PageReadModelSync::onPrivacyChanged(self::OWNER_AGGREGATE, ['reviews_hidden', 'follower_count_hidden']);
+        self::assertSame(1, $this->dirtyRowCount(self::PAGE_AGGREGATE));
+        self::assertSame(0, $this->dirtyRowCount(self::PAGE_UNSCORED));
+    }
+
+    private function watch(int $owner, int $by, int $follow = 1): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
+            'uf_passive_user_id' => $owner, 'uf_active_user_id' => $by, 'uf_follow' => $follow,
+        ]), $wpdb->last_error);
     }
 
     // ── 4–5, 9: a failed score read writes nothing ─────────────────────────
@@ -580,8 +677,17 @@ final class PageReadModelSyncIntegrationTest extends TestCase
     {
         $wpdb = $GLOBALS['wpdb'];
 
-        foreach ([self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY, self::PAGE_UNSCORED] as $pageId) {
-            $wpdb->insert($wpdb->posts, ['ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => 'publish']);
+        foreach ([self::PAGE_AGGREGATE => self::OWNER_AGGREGATE, self::PAGE_CATEGORY_ONLY => 0, self::PAGE_UNSCORED => self::OWNER_UNSCORED] as $pageId => $author) {
+            $wpdb->insert($wpdb->posts, ['ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => $author]);
+        }
+        // Three watch the first owner and one stopped; one watches the third; two watch the page without an owner.
+        foreach ([801, 802, 803] as $by) {
+            $this->watch(self::OWNER_AGGREGATE, $by);
+        }
+        $this->watch(self::OWNER_AGGREGATE, 805, 0);
+        $this->watch(self::OWNER_UNSCORED, 801);
+        foreach ([801, 802] as $by) {
+            self::assertNotFalse($wpdb->insert(TableRegistry::pageFollows(), ['user_id' => $by, 'page_id' => self::PAGE_CATEGORY_ONLY, 'card_kind' => 'validator']), $wpdb->last_error);
         }
         $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE_AGGREGATE, 'meta_key' => '_bcc_page_type', 'meta_value' => 'validator']);
 

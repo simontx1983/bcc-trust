@@ -198,6 +198,8 @@ final class PageCardPrefetcher
         }
         if ($ownerIds !== []) {
             cache_users(array_keys($ownerIds));
+            // Whether the owner hides their number of watchers, per card.
+            PrivacySettings::prime(array_keys($ownerIds));
         }
         if ($thumbIds !== []) {
             _prime_post_caches(array_keys($thumbIds), false, true);

@@ -57,6 +57,7 @@ use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -576,7 +577,7 @@ final class CardViewService
                 $rep['reputation_tier'],
                 self::resolvePageAvatarUrl($pageId, $validatorRows, $validatorLogo, $operatorProfileLogo)
             ),
-            'stats'               => self::buildPageStats($trustScore, $rm),
+            'stats'               => self::buildPageStats($trustScore, $rm, PrivacySettings::flag((int) $post->post_author, CountPrivacy::FLAG_FOLLOWERS)),
             // Where a message to this entity would GO — the frontend
             // must not infer claim lifecycle from is_claimed (which
             // cannot tell never-claimed from previously-claimed).
@@ -2451,9 +2452,11 @@ final class CardViewService
 
     /**
      * @param PageReadModelRow|null $rm
+     * @param bool $watchersHidden the page's owner hides their number of watchers: it is left out, for
+     *                             every viewer, because a 0 would be a false number
      * @return list<Stat>
      */
-    private static function buildPageStats(int $trustScore, ?object $rm): array
+    private static function buildPageStats(int $trustScore, ?object $rm, bool $watchersHidden): array
     {
         $followers    = $rm !== null ? (int) $rm->follower_count : 0;
         $reviews      = $rm !== null ? (int) $rm->vote_count : 0;
@@ -2461,7 +2464,7 @@ final class CardViewService
 
         return [
             ['key' => 'trust',        'label' => 'Trust',        'value' => (string) $trustScore, 'raw' => $trustScore,  'format' => 'score'],
-            ['key' => 'followers',    'label' => 'Followers',    'value' => (string) $followers,  'raw' => $followers,    'format' => 'count'],
+            ...($watchersHidden ? [] : [['key' => 'followers', 'label' => 'Followers', 'value' => (string) $followers, 'raw' => $followers, 'format' => 'count']]),
             ['key' => 'reviews',      'label' => 'Reviews',      'value' => (string) $reviews,    'raw' => $reviews,      'format' => 'count'],
             ['key' => 'endorsements', 'label' => 'Vouches', 'value' => (string) $endorsements, 'raw' => $endorsements, 'format' => 'count'],
         ];

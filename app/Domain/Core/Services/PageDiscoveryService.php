@@ -360,7 +360,7 @@ class PageDiscoveryService {
         }
         $all_user_ids = array_unique(array_filter(array_merge($author_ids, $owner_ids)));
 
-        // 3. Prime WP user objects + user meta (covers get_user_meta for followers etc.).
+        // 3. Prime WP user objects + user meta.
         if (!empty($all_user_ids)) {
             cache_users($all_user_ids);
         }
@@ -426,12 +426,6 @@ class PageDiscoveryService {
             \BCC\Core\Observability\DegradationMetrics::record('audit_log_swallow', 'discovery_owner_verified_status');
         }
 
-        // Followers.
-        $followers = 0;
-        if (function_exists('peepso') && $owner_id) {
-            $followers = (int) get_user_meta($owner_id, 'peepso_followers_count', true);
-        }
-
         $claimer = $claimsMap[$post_id] ?? null;
 
         return [
@@ -445,7 +439,7 @@ class PageDiscoveryService {
             'tier'         => sanitize_key($row->reputation_tier),
             'endorsements' => (int) $row->endorsements,
             'verified'     => $verified,
-            'followers'    => $followers,
+            'followers'    => (int) $row->follower_count,
             'claimed'      => $claimer !== null,
             'claimed_by'   => $claimer,
         ];

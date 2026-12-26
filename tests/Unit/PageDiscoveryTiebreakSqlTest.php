@@ -130,7 +130,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             foreach ($runs as $label => $run) {
                 $GLOBALS['wpdb']->results = [];
                 $run();
-                $counts = array_values(array_filter($GLOBALS['wpdb']->results, static fn (string $sql): bool => str_contains($sql, 'COUNT(')));
+                $counts = array_values(array_filter($GLOBALS['wpdb']->results, static fn (string $sql): bool => str_starts_with(ltrim($sql), 'SELECT COUNT(')));
                 self::assertCount(1, $counts, $label);
                 self::assertStringNotContainsString('pm_named', $counts[0], "{$label}: the COUNT is untouched");
                 self::assertStringNotContainsString('is_unnamed', $counts[0], $label);

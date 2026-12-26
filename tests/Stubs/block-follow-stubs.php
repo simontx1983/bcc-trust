@@ -32,13 +32,19 @@ namespace BCC\Trust\Tests\Unit {
         /** @var list<string> "active:passive" unfollows that return false (M2) */
         public static array $failUnfollows = [];
 
+        /** @var array<int, int> member => the page they own */
+        public static array $pages = [];
+
+        /** @var list<int> pages put in the queue that counts their numbers again */
+        public static array $pagesToSync = [];
+
         /** @var list<array{string, array<string, mixed>}> Logger::error calls */
         public static array $errors = [];
 
         public static function reset(): void
         {
             self::$blocks = self::$follows = self::$followCalls = self::$unfollowCalls = self::$metaDeleted = [];
-            self::$failReads = self::$failUnfollows = self::$errors = [];
+            self::$failReads = self::$failUnfollows = self::$errors = self::$pages = self::$pagesToSync = [];
         }
 
         public static function pair(int $a, int $b): string
@@ -109,6 +115,17 @@ namespace BCC\Trust\Core\Services {
         function get_userdata(int $id): object|false
         {
             return $id > 0 ? (object) ['ID' => $id] : false;
+        }
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
+        function do_action(string $hook, mixed ...$args): void {}
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\\wp_cache_set')) {
+        function wp_cache_set(string $key, mixed $value, string $group = '', int $ttl = 0): bool
+        {
+            return true;
         }
     }
 }
