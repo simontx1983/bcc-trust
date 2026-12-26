@@ -149,6 +149,7 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
     public function testABlankAddressRevokesNothingAndTheLinkIsStillDeleted(): void
     {
         $GLOBALS['__f521']['wallet_link_id'] = 88;
+        $GLOBALS['__f521']['wallet_address'] = '';
 
         self::assertTrue(self::linkWrite()->unlinkWallet(5, 'cosmoshub', ''));
 
