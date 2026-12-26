@@ -14,6 +14,8 @@ if (!defined('ABSPATH')) {
  *  Wallet age (max 8 pts)
  *  Transaction depth (max 7 pts)
  *  Contract deployments (max 5 pts)
+ *
+ * A wallet with no transactions brings 0.
  */
 class SignalScorer
 {
@@ -95,6 +97,11 @@ class SignalScorer
         // Exclude contract score for chains that don't support detection (e.g., Solana).
         $contract_score = $contractUnsupported ? 0.0 : self::contractScore($contract_count, $contract_age_days);
         $contract_max   = $contractUnsupported ? 0 : BCC_ONCHAIN_MAX_CONTRACT_SCORE;
+
+        // The lowest steps are above 0, but an unused wallet brings nothing.
+        if ($tx_count === 0) {
+            $age_score = $depth_score = $contract_score = 0.0;
+        }
 
         return [
             'age_days'          => $age_days,
