@@ -263,9 +263,10 @@ final class GroupsDiscoveryEndpoint
         // can render decision-grade signals. Locals, system, and user-
         // created groups have no equivalent in V1 (PeepSo group avatars
         // are V1.5; non-NFT groups have no `collection_stats`). Two
-        // Onchain repo calls, both batched. Cap-at-500 matches
-        // CANDIDATE_LIMIT above.
-        $enrichmentByGroup = $this->resolveCollectionEnrichment($orderedIds);
+        // Onchain repo calls, both batched, for the listed NFT groups only.
+        $enrichmentByGroup = $this->resolveCollectionEnrichment(
+            array_keys(self::filterContextsByKind($contexts, GroupType::Nft))
+        );
 
         // Validator/delegator communities carry `validator_stats` instead
         // of `collection_stats`. Two batched lookups (gate configs +
@@ -617,7 +618,7 @@ final class GroupsDiscoveryEndpoint
     }
 
     /**
-     * @param list<int> $groupIds
+     * @param list<int> $groupIds the listed NFT groups
      * @return array<int, array{image_url: string|null, stats: array<string, mixed>}>
      */
     private function resolveCollectionEnrichment(array $groupIds): array
@@ -626,19 +627,13 @@ final class GroupsDiscoveryEndpoint
             return [];
         }
 
-        $wantedGroups = array_flip($groupIds);
-
-        // Pull all gate configs (cap matches CANDIDATE_LIMIT). For v1 scale
-        // this is at most one SELECT + a warmed post_meta cache.
-        $configs = GatedGroupRepository::listAllGatedGroupConfigs(self::CANDIDATE_LIMIT);
+        // The settings of these groups, whatever their age or number.
+        $configs = GatedGroupRepository::findManyByGroupIds($groupIds);
 
         $collectionIdByGroup = [];
         $minBalanceByGroup   = [];
         $wantedCollectionIds = [];
         foreach ($configs as $cfg) {
-            if (!isset($wantedGroups[$cfg->groupId])) {
-                continue;
-            }
             if ($cfg->collectionId === null) {
                 continue;
             }
