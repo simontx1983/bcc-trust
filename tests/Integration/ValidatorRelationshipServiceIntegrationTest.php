@@ -13,6 +13,7 @@ use BCC\Trust\Onchain\Services\ValidatorRelationshipService as Service;
 use BCC\Trust\Onchain\Services\ValidatorStepUpService;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -81,6 +82,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     {
         global $wpdb;
         $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id IN (%d, %d)', self::OWNER, self::OTHER));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id IN (%d, %d)", self::OWNER, self::OTHER));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . StepUps::table() . '` WHERE user_id = %d', self::STAFF));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'VRS Fixture'");
@@ -202,10 +204,24 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
 
     // ── a wallet proof claims the validator (the page-claim flow) ──────
 
+    /** The wallet the proof was made with, linked and verified: claimByWallet() asks for it. */
+    private static function linkedWallet(int $userId, string $address): string
+    {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bcc_wallet_links';
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE user_id = %d AND wallet_address = %s", $userId, $address));
+        self::assertNotFalse($wpdb->insert($table, [
+            'user_id' => $userId, 'post_id' => 0, 'wallet_address' => $address, 'chain_id' => 7,
+            'wallet_type' => 'user', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]), 'fixture: wallet ' . $wpdb->last_error);
+
+        return $address;
+    }
+
     /** @return array<string, mixed> */
     private function walletClaim(int $userId): array
     {
-        return Service::claimByWallet($userId, $this->validatorId, 'cosmos1proof' . $userId, 7, self::PAGE);
+        return Service::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'cosmos1proof' . $userId), 7, self::PAGE);
     }
 
     /** @return array{status: string, method: string}|null */
@@ -270,7 +286,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     /** @return array<string, mixed> */
     private function ownerKeyClaim(int $userId): array
     {
-        return Service::claimByWallet($userId, $this->validatorId, 'OwnerKeyWallet' . $userId, 7, self::PAGE, true);
+        return Service::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'OwnerKeyWallet' . $userId), 7, self::PAGE, true);
     }
 
     /** @return list<array<string, mixed>> */
@@ -339,6 +355,109 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
         self::assertSame($claimId, $this->walletClaim(self::OWNER)['claim_id'] ?? null);
         self::assertSame('solana_identity', $this->row(self::OWNER, 'validator', $this->validatorId)['method'] ?? null);
         self::assertSame([], self::logActions());
+    }
+
+    /**
+     * An owner linked by staff proves the validator with their own wallet: the
+     * same claim becomes a wallet claim, nobody is superseded, the owner keeps
+     * their team, and staff can no longer end it.
+     */
+    #[DataProvider('walletProofs')]
+    public function testAStaffLinkedOwnerIsUpgradedInPlaceByAnyWalletProof(bool $ownerKey): void
+    {
+        global $wpdb;
+        $claimId = $this->link(self::OWNER)['link_id'];
+        self::assertNotFalse($wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'administrator', 'status' => 'active', 'verification_method' => 'staff', 'verified_by' => self::STAFF,
+            'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]));
+
+        $result = $ownerKey ? $this->ownerKeyClaim(self::OWNER) : $this->walletClaim(self::OWNER);
+
+        self::assertSame([true, $claimId, [], true], [$result['success'], $result['claim_id'], $result['superseded_user_ids'], $result['mirror_written']]);
+        $proven = ['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'];
+        self::assertSame($proven, $this->row(self::OWNER, 'validator', $this->validatorId));
+        self::assertSame($proven, $this->row(self::OWNER, 'page', self::PAGE));
+        self::assertSame('active', $this->row(self::OTHER, 'page', self::PAGE)['status'] ?? null, 'the owner did not change, so the team stays');
+        self::assertSame(['owner_linked', 'owner_linked'], self::logActions());
+        self::assertEquals(['user_id' => self::OWNER, 'method' => 'staff'], self::payload(1)['prev'] ?? null);
+
+        // From here it is a proven claim: a second proof writes nothing, staff cannot replace it.
+        self::assertSame($claimId, $this->walletClaim(self::OWNER)['claim_id'] ?? null);
+        self::assertSame(['owner_linked', 'owner_linked'], self::logActions());
+        self::assertSame('wallet_owner_present', $this->link(self::OTHER)['reason'] ?? null);
+        self::assertSame($proven, $this->row(self::OWNER, 'validator', $this->validatorId));
+    }
+
+    /** A validator with two pages: the upgrade reaches both, so the claim ends on both. */
+    public function testAnUpgradedClaimEndsOnEveryPageOfTheValidator(): void
+    {
+        global $wpdb;
+        $second = self::PAGE + 2;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => $second, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        try {
+            $claimId = $this->link(self::OWNER)['link_id'];
+            // Another member's owner row on the page itself: it stays, and only the member's own changes.
+            $wpdb->insert(ClaimRepository::table(), [
+                'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => 'cosmos1other', 'chain_id' => 7,
+                'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet',
+            ]);
+
+            $result = $this->walletClaim(self::OWNER);
+
+            self::assertSame([true, $claimId, false], [$result['success'], $result['claim_id'], $result['mirror_written']]);
+            foreach ([self::PAGE, $second] as $page) {
+                self::assertSame(['status' => 'verified', 'method' => 'wallet', 'role' => 'operator'], $this->row(self::OWNER, 'page', $page));
+            }
+            self::assertSame('cosmos1other', $wpdb->get_var($wpdb->prepare('SELECT wallet_address FROM `' . ClaimRepository::table() . "` WHERE user_id = %d AND entity_type = 'page'", self::OTHER)));
+
+            delete_option(PageOwnershipAligner::PENDING);
+            self::assertTrue(Service::endOwnerClaim($claimId, 'wallet_unlinked', 'system', null));
+
+            foreach ([self::PAGE, $second] as $page) {
+                self::assertSame('revoked', $this->row(self::OWNER, 'page', $page)['status'] ?? null);
+                self::assertTrue(ClaimRepository::userHadRevokedOwnerRowOnPage(self::OWNER, $page), 'the aligner may take the page off them');
+            }
+            self::assertEqualsCanonicalizing([self::PAGE, $second], PageOwnershipAligner::pending());
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", $second));
+        }
+    }
+
+    /** A page row the member holds through another claim, or another member's row, is not this claim's to change. */
+    public function testAnUpgradeLeavesAPageRowOfAnotherClaim(): void
+    {
+        global $wpdb;
+        $second = self::PAGE + 2;
+        $third  = self::PAGE + 3;
+        $this->link(self::OWNER);
+        foreach ([$second, $third] as $page) {
+            $wpdb->insert($wpdb->postmeta, ['post_id' => $page, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        }
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => $third, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_by' => self::STAFF,
+        ]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OWNER, 'entity_type' => 'page', 'entity_id' => $second, 'wallet_address' => 'cosmos1elsewhere', 'chain_id' => 9,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'wallet',
+        ]);
+        try {
+            self::assertTrue($this->walletClaim(self::OWNER)['success']);
+
+            self::assertSame('cosmos1elsewhere', $wpdb->get_var($wpdb->prepare('SELECT wallet_address FROM `' . ClaimRepository::table() . "` WHERE user_id = %d AND entity_type = 'page' AND entity_id = %d", self::OWNER, $second)));
+            self::assertNull($this->row(self::OWNER, 'page', $third));
+            self::assertSame('staff', $this->row(self::OTHER, 'page', $third)['method'] ?? null);
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id IN (%d, %d) AND meta_key = '_bcc_onchain_validator_id'", $second, $third));
+        }
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function walletProofs(): array
+    {
+        return ['a wallet' => [false], 'the owner key' => [true]];
     }
 
     /** R3: two wallet proofs of the same kind never replace each other (until A4). */
@@ -448,7 +567,7 @@ final class ValidatorRelationshipServiceIntegrationTest extends TestCase
     /** Security #881 belt: a page that is not bound to the validator is never mirrored. */
     public function testAWalletClaimNeverMirrorsAnUnboundPage(): void
     {
-        $result = Service::claimByWallet(self::OWNER, $this->validatorId, 'cosmos1proof', 7, self::PAGE + 50);
+        $result = Service::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'cosmos1proof'), 7, self::PAGE + 50);
 
         self::assertSame([true, false], [$result['success'], $result['mirror_written']]);
         self::assertSame('verified', $this->row(self::OWNER, 'validator', $this->validatorId)['status'] ?? null);

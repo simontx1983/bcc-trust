@@ -436,6 +436,14 @@ class UserLifecycleService
         [$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id());
         \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
         \BCC\Trust\Onchain\Repositories\WalletRepository::deleteForUser($userId);
+        // ⛔ NOT a duplicate of the purge above. A claim that is being written
+        // locks its wallet link, so the delete of the links waits for it: a
+        // claim written after the first purge is there by now, and only this
+        // one ends it. The first has to stay too, because a revoke finds some
+        // pages through the wallet link. Not covered: such a page, when its
+        // claim is only found here, and a claim that needs no wallet link
+        // (a staff approval) and is written after this line.
+        \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
 
         // Wallet signals: delegate to onchain-signals via contract.
         \BCC\Trust\Core\Repositories\WalletSignalRepository::deleteForUser($userId);
