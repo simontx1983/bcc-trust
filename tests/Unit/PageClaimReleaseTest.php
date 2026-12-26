@@ -148,6 +148,18 @@ final class PageClaimReleaseTest extends TestCase
         $swapped = self::audits('page_owner_swapped');
         self::assertCount(1, $swapped);
         self::assertSame(['old_owner' => self::OLD, 'new_owner' => self::NEW, 'owner_row' => true, 'score_rows_moved' => 1], $swapped[0][2]);
+        self::assertSame([[self::PAGE, self::NEW]], $GLOBALS['__bcc_drain']['ended'], 'the new owner\'s own watch, and those of members in a block with them');
+    }
+
+    /** The page has moved: a watch that could not be removed is reported and undoes nothing. */
+    public function testASwapStandsWhenTheWatchesCouldNotBeEnded(): void
+    {
+        $GLOBALS['__bcc_drain']['fail_delete'] = true;
+
+        self::assertTrue($this->integration()->swapClaimedPageOwner(self::PAGE, self::OLD, self::NEW));
+
+        self::assertSame(self::NEW, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
+        self::assertSame(['page_id' => self::PAGE, 'owner_id' => self::NEW], $GLOBALS['__bcc_drain']['errors'][0]['ctx']);
     }
 
     public function testASwapNeverLiftsABanOnEitherUser(): void
@@ -164,6 +176,7 @@ final class PageClaimReleaseTest extends TestCase
         $GLOBALS['__bcc_drain']['page_members'][self::PAGE][self::OLD] = ['member_owner', 'banned'];
         self::assertFalse($this->integration()->swapClaimedPageOwner(self::PAGE, self::OLD, self::NEW));
         self::assertSame(['member_owner', 'banned'], $GLOBALS['__bcc_drain']['page_members'][self::PAGE][self::OLD], 'the old owner\'s ban is never lifted either');
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'the page did not move, no watch ends');
     }
 
     public function testASwapOnlyMovesTheAuthorFromTheOldOwner(): void
@@ -174,6 +187,7 @@ final class PageClaimReleaseTest extends TestCase
         self::assertSame(777, $GLOBALS['__bcc_drain']['post_author'][self::PAGE], 'compare-and-set: never overwritten');
         self::assertSame([], self::audits('page_owner_swapped'));
         self::assertSame([], $GLOBALS['__bcc_drain']['page_counts']);
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'no new owner, no watch ends');
     }
 
     public function testAFailedDemotionOrUnreadableStatusLeavesThePageAsIs(): void
@@ -460,6 +474,7 @@ final class PageClaimReleaseTest extends TestCase
 
         self::assertArrayNotHasKey(self::PAGE, $GLOBALS['__bcc_drain']['score_owner']);
         self::assertSame([], self::audits('page_owner_changed'));
+        self::assertSame([[self::PAGE, self::NEW]], $GLOBALS['__bcc_drain']['ended'], 'the watches do not depend on a score row');
     }
 
     public function testAnOwnerToOwnerChangeTransfersTheCount(): void
@@ -482,6 +497,7 @@ final class PageClaimReleaseTest extends TestCase
         self::assertSame(0, $GLOBALS['__bcc_drain']['score_owner'][self::PAGE]);
         self::assertSame([[self::OLD, self::PAGE]], $GLOBALS['__bcc_drain']['page_count_drops']);
         self::assertSame([], $GLOBALS['__bcc_drain']['page_counts'], 'nobody gains a page');
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'without a new owner every watch stays');
     }
 
     public function testAFirstEverClaimMovesNoScoreRow(): void

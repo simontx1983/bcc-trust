@@ -563,6 +563,7 @@ class PeepSoIntegration
                 ]);
             }
             AuditLogger::log('page_owner_swapped', $pageId, $meta, 'page');
+            self::endWatchesAgainstOwner($pageId, $toUserId);
 
             return true;
         } catch (\Throwable $e) {
@@ -691,7 +692,7 @@ class PeepSoIntegration
     {
         $deleted = Plugin::instance()->pageFollowRepository()->deleteForNewOwner($pageId, $ownerId);
         if ($deleted === false) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] page claim: the watches the new owner ends were NOT removed', [
+            \BCC\Core\Log\Logger::error('[bcc-trust] page owner: the watches the new owner ends were NOT removed', [
                 'page_id'  => $pageId,
                 'owner_id' => $ownerId,
             ]);
@@ -751,6 +752,9 @@ class PeepSoIntegration
         $oldOwner = $this->scoreRepo->getPageOwnerId($pageId);
         if ($oldOwner === $newOwnerId) {
             return;
+        }
+        if ($newOwnerId > 0) {
+            self::endWatchesAgainstOwner($pageId, $newOwnerId);
         }
         // Old owner 0 is a RELEASED page's row (owner-0), which still moves;
         // no row at all has nothing to move.

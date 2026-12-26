@@ -266,5 +266,6 @@ final class CardWatchersProfileGateTest extends TestCase
         $GLOBALS['__bcc_profile_access']['is_admin'] = true;
         self::assertNotNull(self::watchers('validator', self::VIEWER));
         self::assertSame([self::PAGE], $this->watcherReads(), 'an admin');
+        self::assertStringNotContainsString('usr_profile_acc', implode("\n", $this->db->queries), 'an admin sees every watcher');
     }
 }

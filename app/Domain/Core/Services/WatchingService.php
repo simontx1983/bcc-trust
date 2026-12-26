@@ -1031,7 +1031,8 @@ final class WatchingService
     /**
      * The block's other half: `$watcherId` stops watching the pages that
      * `$ownerId` runs. Like the follows, a failure is logged and never fails
-     * the block.
+     * the block. One batch (PageFollowRepository::DELETE_BATCH) covers it:
+     * more would take one member watching over 200 pages of one owner.
      */
     private function endWatchesOfPagesOf(int $watcherId, int $ownerId): int
     {
