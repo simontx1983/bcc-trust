@@ -29,6 +29,10 @@ if (!defined('ABSPATH')) {
  *                                      until it is listed here)
  *   - POST /me/findings/:id/appeal     appeal the finding
  *   - /me/notification-prefs, /me/privacy
+ *   - /me/profile-prefs, /me/messages-prefs, and the visibility of one
+ *     profile field: who sees them and who may write to them. They hold
+ *     choices only, no text; the field's text is gated. The mentor
+ *     switch on /me/profile-prefs is no privacy setting and is refused there
  *   - DELETE /me/push-subscriptions/:id   unsubscribe (subscribing is a write)
  *   - /me/blocks, /me/blocks/:id       block / unblock (safety)
  *   - /me/account/password             password change (user decision)
@@ -85,6 +89,14 @@ final class SuspendedWriteGate
         '/auth/resend-verification',
     ];
 
+    /** Settings a suspended member may still change: choices about themselves, no text. */
+    private const PREFS_ALLOWED = [
+        '/me/notification-prefs',
+        '/me/privacy',
+        '/me/profile-prefs',
+        '/me/messages-prefs',
+    ];
+
     /** Account-identity writes, named apart from the rest; the answers are the same. */
     private const ACCOUNT_PATHS = [
         '/me/account/email',
@@ -134,6 +146,15 @@ final class SuspendedWriteGate
             return null;
         }
 
+        return self::refusalFor($userId);
+    }
+
+    /**
+     * The refusal for one member's write, or null when it may go on. For a
+     * route that stays open but has a field that does not.
+     */
+    public static function refusalFor(int $userId): ?\WP_REST_Response
+    {
         // Admin bypass OFF, as at every write gate (F-109).
         $state = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
 
@@ -204,7 +225,9 @@ final class SuspendedWriteGate
         if ($method === 'POST' && preg_match('#^/me/findings/\d+/appeal$#', $path) === 1) {
             return self::ALLOW;
         }
-        if ($path === '/me/notification-prefs' || $path === '/me/privacy') {
+        if (in_array($path, self::PREFS_ALLOWED, true)
+            || preg_match('#^/me/profile/fields/[a-z0-9_-]+/visibility$#', $path) === 1
+        ) {
             return self::ALLOW;
         }
         if ($method === 'DELETE' && preg_match('#^/me/push-subscriptions/\d+$#', $path) === 1) {
