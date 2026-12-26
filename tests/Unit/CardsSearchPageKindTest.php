@@ -131,6 +131,22 @@ final class CardsSearchPageKindTest extends TestCase
         self::assertSame(['Cosmos Builder'], array_column($this->items(['q' => 'cosmos', 'kind' => 'project']), 'name'));
     }
 
+    /** bcc-search's chain name is passed on; null when it sends none, or a bcc-search that has no such field. */
+    public function testAValidatorsChainIsPassedOn(): void
+    {
+        $GLOBALS['__bcc_cspk']['pages'] = [
+            21 => ['name' => 'Acme', 'type' => 'validator', 'category' => null, 'chain' => 'Cosmos Hub'],
+            22 => ['name' => 'Acme', 'type' => 'validator', 'category' => null, 'chain' => null],
+            23 => ['name' => 'Acme', 'type' => 'validator', 'category' => null, 'chain' => ''],
+            24 => ['name' => 'Acme', 'type' => 'validator', 'category' => null],
+        ];
+
+        self::assertSame(
+            [21 => 'Cosmos Hub', 22 => null, 23 => null, 24 => null],
+            array_column($this->items(['q' => 'acme', 'kind' => 'validator']), 'chain_name', 'id')
+        );
+    }
+
     /**
      * @param array<string, string> $params
      * @return list<array<string, mixed>>

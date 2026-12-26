@@ -1608,6 +1608,13 @@ add_filter('bcc.resolve.chain_read', function ($service = null) {
     return new \BCC\Trust\Onchain\Services\ChainReadService();
 });
 
+add_filter('bcc.resolve.validator_chain_read', function ($service = null) {
+    if ($service instanceof \BCC\Core\Contracts\ValidatorChainReadInterface) {
+        return $service;
+    }
+    return new \BCC\Trust\Onchain\Services\ValidatorChainReadService();
+});
+
 /*
 |--------------------------------------------------------------------------
 | PRE-WARM SERVICELOCATOR CACHE (before ServiceLocator::freeze)
@@ -1626,6 +1633,11 @@ add_filter('bcc.resolve.chain_read', function ($service = null) {
 \BCC\Core\ServiceLocator::resolveOnchainDataRead();
 \BCC\Core\ServiceLocator::resolveChainRead();
 \BCC\Core\ServiceLocator::resolveRecalcQueueRead();
+// An older bcc-core has neither the contract nor its resolver: search results
+// then carry no chain name.
+if (interface_exists(\BCC\Core\Contracts\ValidatorChainReadInterface::class)) {
+    \BCC\Core\ServiceLocator::resolveValidatorChainRead();
+}
 
 /*
 |--------------------------------------------------------------------------
