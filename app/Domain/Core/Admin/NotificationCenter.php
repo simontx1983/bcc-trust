@@ -136,6 +136,9 @@ final class NotificationCenter
         if ($item = self::checkStaleChains()) {
             $items[] = $item;
         }
+        if ($item = DisputeScheduler::waitingForStaffNotification()) {
+            $items[] = $item;
+        }
         if ($item = DisputeScheduler::adjudicationDownNotification()) {
             $items[] = $item;
         }

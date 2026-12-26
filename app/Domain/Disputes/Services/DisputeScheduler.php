@@ -6,6 +6,7 @@ use BCC\Core\Contracts\DisputeAdjudicationInterface;
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\Services\DisputeResolver;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Core\Log\Logger as CoreLogger;
@@ -18,6 +19,9 @@ class DisputeScheduler
 {
     const EVENT_AUTO_RESOLVE  = 'bcc_disputes_auto_resolve';
     const EVENT_RECONCILE     = 'bcc_disputes_reconcile_orphans';
+
+    /** Cached count for waitingForStaffNotification(); cleared on every move and decision. */
+    public const WAITING_CACHE_KEY = 'bcc_disputes_waiting_for_staff';
 
     public static function schedule(): void
     {
@@ -40,6 +44,8 @@ class DisputeScheduler
     {
         add_action(self::EVENT_AUTO_RESOLVE, [__CLASS__, 'auto_resolve_expired']);
         add_action(self::EVENT_RECONCILE, [__CLASS__, 'reconcileOrphanedDisputes']);
+        add_action(DisputeDecisionService::CARRY_OUT_HOOK, [__CLASS__, 'handleCarryOut'], 10, 1);
+        // Jobs queued before staff confirmed results. Nothing queues it any more.
         add_action('bcc_disputes_async_resolve', [__CLASS__, 'handleAsyncResolve'], 10, 6);
 
         // Admin health checks.
@@ -83,15 +89,26 @@ class DisputeScheduler
     }
 
     /**
-     * Async handler: resolve a single dispute outside the cron loop.
+     * Async handler: carry out one staff decision. The id is all it gets;
+     * DisputeResolver reads the rest from the database.
      *
-     * Action Scheduler may re-dispatch stored args from a prior release
-     * whose shape we no longer control. Silent `(int)` coercion on
-     * null / array / malformed payloads would quietly pass dispute_id=0
-     * to DisputeResolver::handle(), which then logs
-     * `resolve_race_skipped` forever (WHERE status='reviewing' AND id=0
-     * never matches) with no operator-visible alarm. Validate strictly
-     * up-front and surface malformed rows as a distinct log event.
+     * @param int|string $decision_id
+     */
+    public static function handleCarryOut($decision_id): void
+    {
+        $decisionId = self::validatePositiveIntArg($decision_id);
+        if ($decisionId === null) {
+            CoreLogger::error('[bcc-disputes] carry_out_malformed_args', ['decision_id' => $decision_id]);
+            return;
+        }
+
+        (new DisputeResolver())->carryOut($decisionId);
+    }
+
+    /**
+     * A job from before staff confirmed results. The result it carries is not
+     * used: if the vote is closed, the dispute goes to staff, and otherwise
+     * members go on voting.
      *
      * @param int|string $dispute_id
      * @param int|string $vote_id
@@ -102,44 +119,12 @@ class DisputeScheduler
      */
     public static function handleAsyncResolve($dispute_id, $vote_id, $page_id, $voter_id, $reporter_id, $outcome): void
     {
-        $disputeIdInt  = self::validatePositiveIntArg($dispute_id);
-        $voteIdInt     = self::validatePositiveIntArg($vote_id);
-        $pageIdInt     = self::validatePositiveIntArg($page_id);
-        $voterIdInt    = self::validatePositiveIntArg($voter_id);
-        $reporterIdInt = self::validatePositiveIntArg($reporter_id);
+        $disputeId = self::validatePositiveIntArg($dispute_id);
+        CoreLogger::warning('[bcc-disputes] old_resolve_job_not_carried_out', ['dispute_id' => $dispute_id]);
 
-        // outcome must be one of the three enum strings the resolver
-        // understands. Everything else is a malformed job.
-        $outcomeStr = is_string($outcome) ? $outcome : '';
-        $validOutcomes = ['accepted', 'rejected', 'timeout_no_quorum'];
-
-        if ($disputeIdInt === null
-            || $voteIdInt === null
-            || $pageIdInt === null
-            || $voterIdInt === null
-            || $reporterIdInt === null
-            || !in_array($outcomeStr, $validOutcomes, true)
-        ) {
-            CoreLogger::error('[bcc-disputes] async_resolve_malformed_args', [
-                'dispute_id'  => $dispute_id,
-                'vote_id'     => $vote_id,
-                'page_id'     => $page_id,
-                'voter_id'    => $voter_id,
-                'reporter_id' => $reporter_id,
-                'outcome'     => $outcome,
-            ]);
-            return;
+        if ($disputeId !== null) {
+            DisputesPlugin::instance()->disputeVoteService()->reconcileReviewingDispute($disputeId);
         }
-
-        (new DisputeResolver())->handle(
-            $disputeIdInt,
-            $voteIdInt,
-            $pageIdInt,
-            $voterIdInt,
-            $reporterIdInt,
-            $outcomeStr,
-            null
-        );
     }
 
     /**
@@ -167,8 +152,8 @@ class DisputeScheduler
      * Daily backstop for the poll→dispute seam (Rank Phase 6): for every
      * dispute stuck in 'reviewing' past the grace period, reconcile it
      * against its poll — self-heal a missing poll, skip an open one
-     * (the hourly engine sweep owns closing), re-drive the outcome of a
-     * closed one whose close hook or async job was lost.
+     * (the hourly engine sweep owns closing), hand a closed one whose close
+     * hook was lost to staff. It never decides a dispute.
      */
     public static function auto_resolve_expired(): void
     {
@@ -302,11 +287,11 @@ class DisputeScheduler
     }
 
     /**
-     * Reconciliation cron: find disputes that were committed as resolved
-     * but whose adjudication never completed (split-brain state).
+     * Reconciliation cron: finish staff decisions that got stuck. It only
+     * ever acts on a stored decision, under the id of whoever made it.
      *
-     * These are disputes where:
-     *   - status is 'accepted' or 'rejected' (committed)
+     * The ones that started are disputes where:
+     *   - a staff decision exists and the status is its result
      *   - adjudication_status is 'pending' or 'failed' (never completed)
      *   - resolved_at is > 2 minutes ago (grace period for in-flight)
      *   - reopen_count < 3 (circuit breaker)
@@ -369,7 +354,21 @@ class DisputeScheduler
         // PHASE A.5: Alert admins if adjudication has been unavailable for >1 hour.
         self::checkAdjudicationHealth();
 
-        // PHASE B: Retry orphaned adjudications (committed but never completed).
+        // PHASE A.6: Results from before staff confirmed them.
+        // PHASE A.7: Staff decisions whose job was lost.
+        // A failed read in one of them must not keep the others from running.
+        foreach ([[UnfinishedResultRepair::class, 'run'], [self::class, 'startLostDecisions']] as $phase) {
+            try {
+                $phase();
+            } catch (\Throwable $e) {
+                CoreLogger::error('[bcc-disputes] reconcile_phase_failed', [
+                    'phase' => $phase[0] . '::' . $phase[1],
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        // PHASE B: Retry staff decisions whose carrying out never completed.
         $orphans = DisputeRepository::getOrphanedDisputes(10);
 
         if (empty($orphans)) {
@@ -401,86 +400,22 @@ class DisputeScheduler
                 'reopen_count' => $dispute->reopen_count,
             ]);
 
-            // Orphans are accepted/rejected only — both are decisive
-            // outcomes (a poll close that met quorum+majority, or an
-            // explicit admin decision), so the reporter-penalty gate is
-            // always armed here. timeout_no_quorum never reaches this
-            // path (its executeAdjudication early-return marks it
-            // completed on the spot).
-            $quorumMet = true;
-
-            try {
-                $success = $resolver->executeAdjudication(
-                    $disputeId,
-                    (int) $dispute->vote_id,
-                    (int) $dispute->page_id,
-                    (int) $dispute->voter_id,
-                    (int) $dispute->reporter_id,
-                    $dispute->status,
-                    0, // system actor
-                    $quorumMet
-                );
-            } catch (\Throwable $e) {
-                CoreLogger::error('[bcc-disputes] reconcile_exception', [
-                    'dispute_id' => $disputeId,
-                    'error'      => $e->getMessage(),
-                ]);
-                $success = false;
-            }
+            $success = $resolver->adjudicate(
+                $disputeId,
+                $dispute->vote_id,
+                $dispute->page_id,
+                $dispute->voter_id,
+                $dispute->reporter_id,
+                $dispute->status,
+                $dispute->decided_by,
+                $dispute->apply_penalty
+            );
 
             if ($success) {
-                // Write status BEFORE firing side-effects. If this fails,
-                // the dispute stays 'failed' and the next reconcile tick
-                // retries — but the penalty hook will NOT have fired yet,
-                // preventing double-penalty on retry.
-                DisputeRepository::setAdjudicationStatus($disputeId, 'completed');
-
-                // Verify the status write actually took effect before
-                // firing irreversible side-effects (penalty hook, emails).
-                // Uses the dedicated uncached repository method — NOT
-                // getDisputeById() which is cached and omits this column.
-                $adjStatus = DisputeRepository::getAdjudicationStatus($disputeId);
-                if ($adjStatus !== 'completed') {
-                    CoreLogger::error('[bcc-disputes] reconcile_status_write_failed', [
-                        'dispute_id' => $disputeId,
-                        'actual_status' => $adjStatus,
-                    ]);
-                    // Do NOT fire penalty or notification — next tick will retry.
-                    continue;
+                // Not finished = the status didn't stick; the next tick repeats it.
+                if ($resolver->complete($disputeId, $dispute->reporter_id, $dispute->voter_id, $dispute->status)) {
+                    CoreLogger::info('[bcc-disputes] reconcile_success', ['dispute_id' => $disputeId]);
                 }
-
-                // §D5 outcome-match backfill deleted (Rank Phase 6, D-7):
-                // participation credit retired with the panel.
-
-                // Reporter penalty is now applied inside the trust-engine
-                // adjudicator's own transaction (see executeAdjudication →
-                // rejectVoteDispute). The deprecated
-                // `bcc.trust.dispute_rejected_penalty` action has been removed
-                // — firing it here would double-apply.
-
-                $emailOk = false;
-                try {
-                    $emailOk = DisputeNotificationService::enqueueAsync(
-                        'bcc_disputes_email_reporter_result',
-                        [$disputeId, (int) $dispute->reporter_id, $dispute->status]
-                    );
-                } catch (\Throwable $e) {
-                    CoreLogger::error('[bcc-disputes] reconcile_email_enqueue_failed', [
-                        'dispute_id'  => $disputeId,
-                        'reporter_id' => (int) $dispute->reporter_id,
-                        'error'       => $e->getMessage(),
-                    ]);
-                }
-                if (!$emailOk) {
-                    CoreLogger::error('[bcc-disputes] reconcile_email_enqueue_soft_failed', [
-                        'dispute_id'  => $disputeId,
-                        'reporter_id' => (int) $dispute->reporter_id,
-                    ]);
-                }
-
-                CoreLogger::info('[bcc-disputes] reconcile_success', [
-                    'dispute_id' => $disputeId,
-                ]);
             } else {
                 // Atomic: set status='failed' AND reopen_count+=1 in one
                 // UPDATE. The two-write split (setAdjudicationStatus then
@@ -505,6 +440,15 @@ class DisputeScheduler
                     'reopen_count' => (int) $dispute->reopen_count + 1,
                 ]);
             }
+        }
+    }
+
+    /** Decisions stored more than 2 minutes ago whose dispute still waits. */
+    public static function startLostDecisions(): void
+    {
+        $resolver = new DisputeResolver();
+        foreach (DisputeDecisionRepository::listNotStarted(gmdate('Y-m-d H:i:s', time() - 120), 10) as $decisionId) {
+            $resolver->carryOut($decisionId);
         }
     }
 
@@ -559,7 +503,7 @@ class DisputeScheduler
      * Reconcile reporter-result emails that were never delivered.
      *
      * Grace period (180s) gives the original async enqueue from
-     * DisputeResolver::handle time to fire. Batch size is bounded
+     * DisputeResolver::complete time to fire. Batch size is bounded
      * to keep each reconcile tick under the 5-minute cron interval.
      * emailReporterResult claims resolved_notified_at atomically BEFORE
      * calling wp_mail (and clears it on failure), and stamps
@@ -672,7 +616,7 @@ class DisputeScheduler
     /**
      * Show an admin notice if WP-Cron is disabled and the auto-resolve
      * cron hasn't fired recently. Without a system cron replacement,
-     * disputes will never auto-resolve and reconciliation won't run.
+     * disputes whose vote closed can get stuck and reconciliation won't run.
      */
     public static function warnIfCronDisabled(): void
     {
@@ -693,29 +637,74 @@ class DisputeScheduler
         echo wp_kses_post(
             '<div class="notice notice-warning"><p>'
             . '<strong>BCC Disputes:</strong> '
-            . 'DISABLE_WP_CRON is enabled but the dispute auto-resolve cron has not fired in over 48 hours. '
-            . 'Please configure a system cron (<code>wp-cron.php</code>) to ensure disputes are auto-resolved and reconciliation runs.'
+            . 'DISABLE_WP_CRON is enabled but the daily dispute cron has not fired in over 48 hours. '
+            . 'Please configure a system cron (<code>wp-cron.php</code>) so that closed votes reach staff and reconciliation runs.'
             . '</p></div>'
         );
     }
 
     /**
-     * NotificationCenter contributor — returns the permanent-orphans item
-     * when disputes have exhausted all reconciliation retries, null
-     * when healthy. 30-min transient cache to avoid extra queries on
-     * every admin page load.
+     * NotificationCenter contributor — disputes that wait for a staff
+     * decision: how many, and since when the oldest. Stays until none waits.
+     * Cached for 5 minutes, and cleared whenever a dispute starts to wait or
+     * is decided.
      *
-     * Previously emitted as a direct admin_notices banner; routed through
-     * NotificationCenter as of the two-engineer audit follow-up.
+     * A count that can't be read is shown as that, never as "nothing waits".
+     *
+     * @return array{id:string,source:string,level:string,message:string,link:string}|null
+     */
+    public static function waitingForStaffNotification(): ?array
+    {
+        $item = [
+            'id'      => 'disputes.waiting_for_staff',
+            'source'  => 'BCC Disputes',
+            'level'   => 'warning',
+            'message' => 'The number of disputes that wait for a staff decision could not be read.',
+            'link'    => admin_url('admin.php?page=bcc-disputes&dispute_status=awaiting_staff'),
+        ];
+
+        $waiting = get_transient(self::WAITING_CACHE_KEY);
+        if (!is_array($waiting)) {
+            try {
+                $waiting = DisputeRepository::waitingForStaff();
+            } catch (\Throwable) {
+                return $item;
+            }
+            set_transient(self::WAITING_CACHE_KEY, $waiting, 5 * MINUTE_IN_SECONDS);
+        }
+
+        $count = (int) ($waiting['count'] ?? 0);
+        if ($count === 0) {
+            return null;
+        }
+
+        $since           = isset($waiting['oldest_at']) ? strtotime($waiting['oldest_at'] . ' UTC') : false;
+        $item['message'] = sprintf(
+            $count === 1 ? '%d dispute needs a staff decision.' : '%d disputes need a staff decision.',
+            $count
+        ) . ($since !== false ? sprintf(' The oldest has been waiting for %s.', human_time_diff($since)) : '');
+
+        return $item;
+    }
+
+    /**
+     * NotificationCenter contributor — returns an item when disputes that
+     * were decided are still not finished an hour later (also after the last
+     * retry), null when healthy. 30-min transient cache to avoid extra
+     * queries on every admin page load.
      *
      * @return array{id:string,source:string,level:string,message:string,link:string}|null
      */
     public static function permanentOrphansNotification(): ?array
     {
-        $cacheKey = 'bcc_disputes_permanent_orphan_count';
+        $cacheKey = 'bcc_disputes_not_carried_out_count';
         $count    = get_transient($cacheKey);
         if ($count === false) {
-            $count = DisputeRepository::countPermanentOrphans();
+            try {
+                $count = DisputeRepository::countNotCarriedOut(HOUR_IN_SECONDS);
+            } catch (\Throwable) {
+                return null; // Logged by the read; asked again on the next page.
+            }
             set_transient($cacheKey, $count, 30 * MINUTE_IN_SECONDS);
         }
 
@@ -730,8 +719,8 @@ class DisputeScheduler
             'source'  => 'BCC Disputes',
             'level'   => 'error',
             'message' => sprintf(
-                '%d dispute(s) have failed adjudication 3+ times and are permanently stuck. '
-                . 'Trust scores for these disputes are NOT applied.',
+                '%d dispute(s) were decided, but the decision is not carried out yet. '
+                . 'It is tried again by itself up to 10 times. The details are in the bcc-trust log.',
                 (int) $count
             ),
             'link'    => $link,

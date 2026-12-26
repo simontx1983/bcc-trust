@@ -336,6 +336,39 @@ class BallotRepository
     }
 
     /**
+     * Which of $userIds ever cast a ballot on this subject, in any of its
+     * polls. Withdrawn and superseded ballots count: they voted. For the
+     * check that nobody decides a dispute they voted on.
+     *
+     * FAIL-CLOSED: a failed read THROWS, never "none of them".
+     *
+     * @param list<int> $userIds
+     * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function votersAmongOrFail(string $pollType, string $subjectType, int $subjectId, array $userIds): array
+    {
+        if ($userIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $polls        = TableRegistry::polls();
+        $placeholders = implode(',', array_fill(0, count($userIds), '%d'));
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT DISTINCT b.voter_user_id FROM {$this->table} b
+              INNER JOIN {$polls} p ON p.id = b.poll_id
+              WHERE p.poll_type = %s AND p.subject_type = %s AND p.subject_id = %d
+                AND b.voter_user_id IN ({$placeholders})
+              LIMIT %d",
+            ...array_merge([$pollType, $subjectType, $subjectId], $userIds, [count($userIds)])
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) ($row->voter_user_id ?? 0), $rows);
+    }
+
+    /**
      * Persist the close-time evaluation audit for one ballot: which
      * cluster findings applied, the post-cap weight actually counted,
      * and whether the ballot counted toward the quorum headcount.

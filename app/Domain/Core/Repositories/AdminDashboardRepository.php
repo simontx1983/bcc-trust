@@ -2332,7 +2332,7 @@ class AdminDashboardRepository
 
     /**
      * Dispute-flow health rollup: windowed status counts + the
-     * inconclusive rate (`timeout_no_quorum / resolved`). Renamed from
+     * "no decision" rate (`timeout_no_quorum / resolved`). Renamed from
      * ecosystemPanelDuty at the panel retirement (Rank Phase 6, D-7) —
      * the panel-spread metrics died with the panel columns.
      *
@@ -2369,6 +2369,7 @@ class AdminDashboardRepository
 
         $statusCounts = [
             'reviewing'         => 0,
+            'awaiting_staff'    => 0,
             'accepted'          => 0,
             'rejected'          => 0,
             'timeout_no_quorum' => 0,

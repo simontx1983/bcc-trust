@@ -16,6 +16,8 @@ use BCC\Trust\Core\Services\TrustScoreService;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\Services\VoteService;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -217,7 +219,20 @@ final class VoteReversalAppliedWeightIntegrationTest extends TestCase
 
     public function testAcceptingADisputeOnAClampedVoteReversesOnlyWhatItApplied(): void
     {
-        $this->castClampedUpvote();
+        // Only a downvote can be disputed, so the bystander's weight is on
+        // the negative side here.
+        $wpdb   = $GLOBALS['wpdb'];
+        $scores = $wpdb->prefix . 'bcc_trust_page_scores';
+        self::assertNotFalse($wpdb->query($wpdb->prepare(
+            "UPDATE `{$scores}` SET negative_score = %f, total_score = " . TrustScoreService::formulaSql() . ' WHERE page_id = %d',
+            self::BYSTANDER,
+            $this->page
+        )), $wpdb->last_error);
+        $this->leaveBudget(0.1);
+        $this->cast(-1, 0.5);
+        self::assertEqualsWithDelta(0.1, $this->vestedWeight(), 0.0001, 'precondition: the vote was clamped to 0.1');
+        self::assertEqualsWithDelta(self::BYSTANDER + 0.1, $this->score()['negative'], 0.0001, 'precondition: +0.1 applied');
+        $this->storeAcceptedDispute(98301);
 
         // The adjudicator's post-commit synchronous recalc rebuilds the score
         // from vote rows and would mask the incremental reversal. Fail the
@@ -234,7 +249,25 @@ final class VoteReversalAppliedWeightIntegrationTest extends TestCase
         $GLOBALS['wpdb']->clearFaultInjection();
         self::assertTrue($ok, 'precondition: the dispute was applied');
         self::assertGreaterThan(0, $recalcBroken, 'precondition: the masking recalc was stopped');
-        self::assertEqualsWithDelta(self::BYSTANDER, $this->score()['positive'], 0.0001, 'the dispute removal ate the bystander\'s contribution');
+        self::assertEqualsWithDelta(self::BYSTANDER, $this->score()['negative'], 0.0001, 'the dispute removal ate the bystander\'s contribution');
+    }
+
+    /** The adjudicator carries out a stored staff decision and nothing else. */
+    private function storeAcceptedDispute(int $disputeId): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install();
+        self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
+            'id' => $disputeId, 'vote_id' => $this->voteId(), 'page_id' => $this->page, 'reporter_id' => self::OWNER,
+            'voter_id' => self::VOTER, 'status' => 'accepted', 'adjudication_status' => 'pending',
+        ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
+            'dispute_id' => $disputeId, 'decided_by' => 1, 'decided_at' => gmdate('Y-m-d H:i:s'),
+            'decision' => 'accepted', 'vote_outcome' => 'passed',
+        ]), $wpdb->last_error);
     }
 
     // ── same-direction weight change ────────────────────────────────────

@@ -8,6 +8,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\DisputeResolutionCandidateDTO;
 use BCC\Trust\Disputes\DTO\OrphanedDisputeDTO;
@@ -84,6 +85,7 @@ class DisputeRepository
         }
 
         try {
+            DisputeDecisionRepository::deleteForPage($pageId);
             $wpdb->delete($disputeTable, ['page_id' => $pageId], ['%d']);
 
             if (!DisputeRepositorySupport::commitTx('deleteForPage')) {
@@ -260,7 +262,8 @@ class DisputeRepository
     // ── Query methods ────────────────────────────────────────────────────────
 
     /**
-     * Check whether an active (reviewing) dispute already exists for a vote.
+     * Check whether an open dispute (being voted on, or waiting for staff)
+     * already exists for a vote.
      */
     public static function hasActiveDisputeForVote(int $voteId): bool
     {
@@ -268,7 +271,7 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $existing = $wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$table} WHERE vote_id = %d AND status = 'reviewing' LIMIT 1",
+            "SELECT id FROM {$table} WHERE vote_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ") LIMIT 1",
             $voteId
         ));
 
@@ -276,13 +279,13 @@ class DisputeRepository
     }
 
     /**
-     * Check whether any active (reviewing) dispute exists against this
+     * Check whether any open dispute exists against this
      * entity page. Page-scoped predicate for §J.8 `negative_signals.under_review`
      * + the V1 `DivergenceStateClassifier::STATE_DISPUTED` branch.
      *
-     * Active state per the canonical enum is `'reviewing'` only —
-     * accepted/rejected/dismissed/timeout_no_quorum are all terminal and
-     * do NOT count. Mirrors `hasActiveDisputeForVote` shape but keys on
+     * Open means DisputeStatus::OPEN_SQL (being voted on, or waiting for
+     * staff) — accepted/rejected/dismissed/timeout_no_quorum are all
+     * terminal and do NOT count. Mirrors `hasActiveDisputeForVote` shape but keys on
      * `page_id` instead of `vote_id` (votes are vote-scoped; the
      * negative-signal surface is page-scoped — a single page can carry
      * disputes across multiple votes).
@@ -297,7 +300,7 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $existing = $wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$table} WHERE page_id = %d AND status = 'reviewing' LIMIT 1",
+            "SELECT id FROM {$table} WHERE page_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ") LIMIT 1",
             $pageId
         ));
 
@@ -353,7 +356,7 @@ class DisputeRepository
     }
 
     /**
-     * Count active (reviewing) disputes against this entity page. Feeds
+     * Count open disputes against this entity page. Feeds
      * `negative_signals.unresolved_claims_count` on the §J.6 view-model.
      * Returns 0 for missing/invalid page IDs. Bounded scan via the
      * existing (page_id, status) index.
@@ -368,7 +371,7 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $raw = $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$table} WHERE page_id = %d AND status = 'reviewing' LIMIT 5000",
+            "SELECT COUNT(*) FROM {$table} WHERE page_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ") LIMIT 5000",
             $pageId
         ));
 
@@ -377,8 +380,8 @@ class DisputeRepository
 
     /**
      * Grouped variant of countActiveDisputesForPage — one bounded
-     * GROUP BY query for a whole cards-list page. Same `status =
-     * 'reviewing'` predicate as both per-page methods (verified:
+     * GROUP BY query for a whole cards-list page. Same
+     * DisputeStatus::OPEN_SQL predicate as both per-page methods (verified:
      * hasActiveDisputeForPage and countActiveDisputesForPage use the
      * identical active-state definition, so `has_active ≡ count > 0`
      * and consumers derive both signals from this single map).
@@ -390,7 +393,7 @@ class DisputeRepository
      * row per page via GROUP BY on the (page_id, status) index.
      *
      * @param list<int> $pageIds
-     * @return array<int, int> page_id => active (reviewing) dispute count.
+     * @return array<int, int> page_id => open dispute count.
      */
     public static function countActiveDisputesForPages(array $pageIds): array
     {
@@ -411,7 +414,7 @@ class DisputeRepository
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT page_id, COUNT(*) AS c FROM {$table}
-              WHERE page_id IN ({$ph}) AND status = 'reviewing'
+              WHERE page_id IN ({$ph}) AND status IN (" . DisputeStatus::OPEN_SQL . ")
               GROUP BY page_id
               LIMIT 100",
             ...array_keys($ids)
@@ -441,10 +444,13 @@ class DisputeRepository
      *
      * "Terminal" = resolved_at IS NOT NULL. The status carried back is the raw
      * column value (one of accepted / rejected / dismissed / timeout_no_quorum
-     * — never 'reviewing', whose resolved_at is NULL). The classifier maps
+     * — never an open one, whose resolved_at is NULL). The classifier maps
      * direction itself (the load-bearing `rejected` ⇒ the target's negative
-     * mark was UPHELD ⇒ a NEGATIVE outcome for whoever backed them; accepted /
-     * dismissed / timeout ⇒ the target was VINDICATED).
+     * mark was UPHELD ⇒ a NEGATIVE outcome for whoever backed them; accepted ⇒
+     * the target was VINDICATED; dismissed / timeout_no_quorum ⇒ nobody
+     * decided, so the dispute is ignored). A dispute whose downvote was
+     * already gone when the decision was carried out counts for or against
+     * nobody either, so it is left out here ({@see countsForSomeoneSql()}).
      *
      * Bounded: caller-paginated IN-list + a defensive LIMIT (a page's lifetime
      * dispute count is realistically single digits — BCC_DISPUTES_MAX_PER_PAGE
@@ -472,8 +478,9 @@ class DisputeRepository
         $ph    = implode(',', array_fill(0, count($ids), '%d'));
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT page_id, status, resolved_at FROM {$table}
-              WHERE page_id IN ({$ph}) AND resolved_at IS NOT NULL
+            "SELECT d.page_id, d.status, d.resolved_at FROM {$table} d
+              WHERE d.page_id IN ({$ph}) AND d.resolved_at IS NOT NULL
+                AND " . self::countsForSomeoneSql() . "
               LIMIT 5000",
             ...array_keys($ids)
         ));
@@ -623,7 +630,7 @@ class DisputeRepository
         // Prevents dispute-queue flooding by users with many pages.
         $activeReporterCount = self::lockedCount((string) $wpdb->prepare(
             "SELECT COUNT(*) AS n FROM {$disputeTable}
-             WHERE reporter_id = %d AND status = 'reviewing'
+             WHERE reporter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")
              FOR UPDATE",
             (int) $disputeData['reporter_id']
         ));
@@ -639,7 +646,7 @@ class DisputeRepository
         $voteId = (int) $disputeData['vote_id'];
         $existingForVote = self::runReadRow((string) $wpdb->prepare(
             "SELECT id FROM {$disputeTable}
-             WHERE vote_id = %d AND status = 'reviewing'
+             WHERE vote_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")
              LIMIT 1
              FOR UPDATE",
             $voteId
@@ -741,7 +748,22 @@ class DisputeRepository
     }
 
     /**
-     * Return vote IDs (from a given set) that have an active or accepted dispute.
+     * SQL condition on a dispute `d`: there was still a downvote to remove or
+     * keep when the staff decision was carried out. Also true for a dispute
+     * that ended before staff confirmed results, which has no decision row.
+     */
+    private static function countsForSomeoneSql(): string
+    {
+        return 'NOT EXISTS (SELECT 1 FROM ' . DisputeDecisionRepository::decisions_table()
+            . " x WHERE x.dispute_id = d.id AND x.downvote_result = '" . DisputeDecisionDTO::DOWNVOTE_GONE . "')";
+    }
+
+    /**
+     * Return vote IDs (from a given set) that have an open or accepted dispute.
+     *
+     * An accepted dispute whose downvote was already gone doesn't count: the
+     * row is used again when the member gives the downvote again, and nothing
+     * was decided about that one.
      *
      * @param int[] $voteIds
      * @return array<int, true>  vote_id => true for disputed votes.
@@ -779,10 +801,11 @@ class DisputeRepository
 
         $placeholders = implode(',', array_fill(0, count($uncached), '%d'));
         $sql = $wpdb->prepare(
-            "SELECT DISTINCT vote_id
-             FROM {$table}
-             WHERE vote_id IN ({$placeholders})
-               AND status IN ('reviewing','accepted')",
+            "SELECT DISTINCT d.vote_id
+             FROM {$table} d
+             WHERE d.vote_id IN ({$placeholders})
+               AND (d.status IN (" . DisputeStatus::OPEN_SQL . ")
+                    OR (d.status = 'accepted' AND " . self::countsForSomeoneSql() . "))",
             ...$uncached
         );
 
@@ -943,8 +966,10 @@ class DisputeRepository
      * POLARITY — read before touching this query. "Upheld" is not a status
      * value; it is DisputeStatus::REJECTED. A dispute contests a negative mark
      * against a page, so a REJECTED dispute means the contest FAILED and the
-     * negative mark STANDS — bad for the page. ACCEPTED, DISMISSED and
-     * TIMEOUT_NO_QUORUM all mean the page was vindicated. Filtering on
+     * negative mark STANDS — bad for the page. ACCEPTED means the page was
+     * vindicated; DISMISSED and TIMEOUT_NO_QUORUM mean nobody decided, which
+     * counts for or against nobody. Nor does a dispute whose downvote was
+     * already gone ({@see countsForSomeoneSql()}). Filtering on
      * 'accepted' here, or inventing an 'upheld' literal, inverts the gate and
      * blocks exactly the wrong population. Canonical statement of this
      * direction: AttestationOutcomeClassifier::disputeOutcomeFor().
@@ -974,11 +999,12 @@ class DisputeRepository
         $table = self::disputes_table();
 
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT COUNT(*) AS upheld FROM {$table}
-              WHERE page_id = %d
-                AND status = %s
-                AND resolved_at IS NOT NULL
-                AND resolved_at >= %s
+            "SELECT COUNT(*) AS upheld FROM {$table} d
+              WHERE d.page_id = %d
+                AND d.status = %s
+                AND d.resolved_at IS NOT NULL
+                AND d.resolved_at >= %s
+                AND " . self::countsForSomeoneSql() . "
               LIMIT 5000",
             $pageId,
             DisputeStatus::REJECTED,
@@ -1021,8 +1047,8 @@ class DisputeRepository
     }
 
     /**
-     * How many disputes `$userId` filed that are still open (status
-     * `reviewing`): the open subset of exactly what `GET /disputes/mine`
+     * How many disputes `$userId` filed that are still open (being voted on,
+     * or waiting for staff): the open subset of exactly what `GET /disputes/mine`
      * lists. Drives the `disputes_open` badge (`GET /me/badges`).
      *
      * TRI-STATE: NULL when the read did not run (GuardsReadFailures::runRead,
@@ -1042,9 +1068,9 @@ class DisputeRepository
 
         try {
             $rows = self::runRead((string) $wpdb->prepare(
-                "SELECT COUNT(*) AS n FROM {$table} WHERE reporter_id = %d AND status = %s",
-                $userId,
-                DisputeStatus::REVIEWING
+                "SELECT COUNT(*) AS n FROM {$table}
+                  WHERE reporter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
+                $userId
             ), __FUNCTION__, true);
         } catch (RepositoryReadFailure) {
             return null;
@@ -1492,136 +1518,253 @@ class DisputeRepository
         return $dtos;
     }
 
-    // ── Async-resolve enqueue guard ─────────────────────────────────────────
+    // ── Waiting for staff ───────────────────────────────────────────────────
 
     /**
-     * Atomically claim the right to enqueue an async resolution for a dispute.
+     * The community vote is closed: hand the dispute to staff. Moves only a
+     * dispute that is still being voted on, so a second call changes nothing.
+     * The caller has read in the database that the vote is closed.
      *
-     * Returns true ONLY when this call is the first to flip
-     * `resolution_enqueued_at` from NULL to NOW() on a still-reviewing
-     * dispute. Subsequent callers (poll-close hook vs admin
-     * force-resolve races) see the row already claimed and return
-     * false — preventing duplicate jobs in the Action Scheduler queue.
-     *
-     * The async handler remains idempotent on its own (UPDATE status
-     * ... WHERE status='reviewing' in beginResolveTransaction), so this
-     * guard is a backlog-reducer, not a correctness boundary.
+     * @return bool true only for the call that moved it
      */
-    public static function claimResolutionEnqueue(int $disputeId): bool
+    public static function moveToAwaitingStaff(int $disputeId): bool
     {
         global $wpdb;
         $table = self::disputes_table();
 
-        $result = $wpdb->query($wpdb->prepare(
+        $moved = $wpdb->query($wpdb->prepare(
             "UPDATE {$table}
-                SET resolution_enqueued_at = %s
-              WHERE id = %d
-                AND status = 'reviewing'
-                AND resolution_enqueued_at IS NULL",
+                SET status = 'awaiting_staff', awaiting_staff_at = %s, resolution_enqueued_at = NULL
+              WHERE id = %d AND status = 'reviewing'",
             gmdate('Y-m-d H:i:s'),
             $disputeId
         ));
-
-        if ($result === false) {
-            if (class_exists('\\BCC\\Core\\Log\\Logger')) {
-                \BCC\Core\Log\Logger::error('[bcc-disputes] claim_resolution_enqueue_db_error', [
-                    'dispute_id' => $disputeId,
-                    'db_error'   => $wpdb->last_error,
-                ]);
-            }
+        if ($moved === false) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] move_to_awaiting_staff_failed', [
+                'dispute_id' => $disputeId,
+                'db_error'   => (string) $wpdb->last_error,
+            ]);
+            return false;
+        }
+        if ($moved === 0) {
             return false;
         }
 
-        return $result > 0;
+        self::invalidateDispute($disputeId);
+
+        return true;
     }
 
     /**
-     * Release a resolution-enqueue claim that never produced a queued job.
+     * The dispute as it is in the database, locked until the caller's
+     * transaction ends. Never the cached copy.
      *
-     * Counterpart to claimResolutionEnqueue: when the caller wins the claim but
-     * the Action Scheduler enqueue then fails, the claim must be released or the
-     * dispute becomes un-retryable — a retry re-hits the `IS NULL` guard and
-     * 409s until the TTL auto-resolve path or a manual clear (up to the full
-     * dispute TTL, since sub-majority admin-forced disputes are ignored by
-     * retryStuckReviewingDisputes). Guarded on status='reviewing' so it can
-     * never disturb a dispute that has since progressed; safe because the caller
-     * owns the claim it just won. [audit L-B5]
+     * @throws RepositoryReadFailure when the read did not run
      */
-    public static function releaseResolutionEnqueue(int $disputeId): bool
+    public static function lockForDecision(int $disputeId): ?DisputeCoreDTO
+    {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('DisputeRepository::lockForDecision() runs only inside TransactionManager::run().');
+        }
+
+        global $wpdb;
+        $table = self::disputes_table();
+
+        $row = self::runReadRow((string) $wpdb->prepare(
+            "SELECT id, status, vote_id, page_id, voter_id, reporter_id
+             FROM {$table} WHERE id = %d LIMIT 1 FOR UPDATE",
+            $disputeId
+        ), __FUNCTION__, true);
+
+        return $row === null ? null : self::hydrateDisputeCore((array) $row);
+    }
+
+    /**
+     * The status in the database right now, or null when the dispute is gone.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function currentStatusOrFail(int $disputeId): ?string
     {
         global $wpdb;
         $table = self::disputes_table();
 
-        $result = $wpdb->query($wpdb->prepare(
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT status FROM {$table} WHERE id = %d LIMIT 1",
+            $disputeId
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * Disputes no staff member has decided yet, and since when the oldest of
+     * them waits.
+     *
+     * @return array{count: int, oldest_at: ?string}
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function waitingForStaff(): array
+    {
+        global $wpdb;
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+
+        $row = self::runReadRow(
+            "SELECT COUNT(*) AS n, MIN(d.awaiting_staff_at) AS oldest_at
+               FROM {$table} d
+               LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+              WHERE d.status = 'awaiting_staff' AND x.id IS NULL",
+            __FUNCTION__,
+            true
+        );
+
+        return [
+            'count'     => (int) ($row->n ?? 0),
+            'oldest_at' => isset($row->oldest_at) ? (string) $row->oldest_at : null,
+        ];
+    }
+
+    /**
+     * Decided disputes that are not finished $olderThanSeconds later: the
+     * job never started, or carrying it out keeps failing (also after the
+     * last retry), or a dispute from before staff confirmed results that
+     * could not be put right by itself.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function countNotCarriedOut(int $olderThanSeconds): int
+    {
+        global $wpdb;
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+        $cutoff    = gmdate('Y-m-d H:i:s', time() - max(0, $olderThanSeconds));
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(*)
+               FROM {$table} d
+               LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+              WHERE (d.status = 'awaiting_staff' AND x.decided_at < %s)
+                 OR (d.status IN ('accepted', 'rejected', 'timeout_no_quorum')
+                     AND d.adjudication_status IN ('pending', 'failed')
+                     AND d.resolved_at < %s
+                     AND (x.id IS NOT NULL OR d.status <> 'timeout_no_quorum'))",
+            $cutoff,
+            $cutoff
+        ), __FUNCTION__, true);
+    }
+
+    // ── Results from before staff confirmed them ────────────────────────────
+
+    /**
+     * Accepted / rejected disputes that were never finished and have no
+     * staff decision: the vote's result was about to be carried out by
+     * itself. The ones past the retry limit are included. Only rows from
+     * before staff confirmed results can match, so the set only shrinks.
+     *
+     * @return list<int> dispute ids, oldest first
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function listUnfinishedWithoutDecision(string $resolvedBefore, int $limit): array
+    {
+        global $wpdb;
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT d.id FROM {$table} d
+              LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+              WHERE d.status IN ('accepted', 'rejected')
+                AND d.adjudication_status IN ('pending', 'failed')
+                AND d.resolved_at < %s
+                AND x.id IS NULL
+              ORDER BY d.id ASC
+              LIMIT %d",
+            $resolvedBefore,
+            $limit
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) ($row->id ?? 0), $rows);
+    }
+
+    /**
+     * Lock one of those rows and answer its status, or null when it no longer
+     * matches.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function lockUnfinishedWithoutDecision(int $disputeId, string $resolvedBefore): ?string
+    {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('DisputeRepository::lockUnfinishedWithoutDecision() runs only inside TransactionManager::run().');
+        }
+
+        global $wpdb;
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT d.status FROM {$table} d
+              WHERE d.id = %d
+                AND d.status IN ('accepted', 'rejected')
+                AND d.adjudication_status IN ('pending', 'failed')
+                AND d.resolved_at < %s
+                AND NOT EXISTS (SELECT 1 FROM {$decisions} x WHERE x.dispute_id = d.id)
+              LIMIT 1
+              FOR UPDATE",
+            $disputeId,
+            $resolvedBefore
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * Put a result that was never carried out back to "waiting for staff",
+     * with everything the resolve path wrote cleared.
+     *
+     * @throws \RuntimeException when the row could not be written; its message
+     *         names a duplicate key when a newer dispute on the same downvote
+     *         is open
+     */
+    public static function sendBackToStaff(int $disputeId): void
+    {
+        global $wpdb;
+        $table = self::disputes_table();
+
+        $updated = $wpdb->query($wpdb->prepare(
             "UPDATE {$table}
-                SET resolution_enqueued_at = NULL
-              WHERE id = %d
-                AND status = 'reviewing'",
+                SET status = 'awaiting_staff',
+                    awaiting_staff_at = %s,
+                    resolved_at = NULL,
+                    adjudication_status = 'none',
+                    reopen_count = 0,
+                    resolution_enqueued_at = NULL
+              WHERE id = %d AND status IN ('accepted', 'rejected')",
+            gmdate('Y-m-d H:i:s'),
             $disputeId
         ));
-
-        return $result !== false;
-    }
-
-    /**
-     * Count disputes stuck between enqueue-claim and resolution.
-     *
-     * A dispute matches when:
-     *   - status = 'reviewing'                   (never left the voting phase)
-     *   - resolution_enqueued_at IS NOT NULL     (claimResolutionEnqueue fired)
-     *   - resolution_enqueued_at older than $thresholdSeconds
-     *
-     * Non-zero means the async handler never advanced the status — either
-     * Action Scheduler/wp-cron never ran the job or the handler crashed
-     * before beginResolveTransaction. Reconciliation Phase A sweeps these,
-     * but the metric surfaces the backlog directly so operators can alert
-     * before the 5-minute reconcile tick.
-     */
-    public static function countStuckAsyncResolutions(int $thresholdSeconds): int
-    {
-        global $wpdb;
-        $table = self::disputes_table();
-
-        $thresholdSeconds = max(0, $thresholdSeconds);
-
-        return (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$table}
-             WHERE status = 'reviewing'
-               AND resolution_enqueued_at IS NOT NULL
-               AND resolution_enqueued_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL %d SECOND)",
-            $thresholdSeconds
-        ));
+        if ($updated === false) {
+            throw new \RuntimeException('[bcc-disputes] the dispute could not be sent back to staff: ' . (string) $wpdb->last_error);
+        }
     }
 
     // ── Transaction methods (for DisputeResolver) ─────────────────────
 
     /**
-     * Begin an atomic dispute resolution: START TRANSACTION, UPDATE status.
+     * Begin carrying out a staff decision: START TRANSACTION, UPDATE status.
+     *
+     * The result comes from the stored decision, inside the UPDATE itself:
+     * without a decision row for this dispute, nothing can match, and the
+     * caller has no way to name a result. Only a dispute that still waits for
+     * staff moves; one that was dismissed in the meantime stays dismissed.
      *
      * The transaction is left OPEN on success — caller must call
-     * commitTransaction() or rollbackTransaction().
+     * commitTransaction().
      *
      * @return array{success: bool, affected_rows: int, db_error: ?string, race: bool}
      */
-    public static function beginResolveTransaction(int $disputeId, string $outcome): array
+    public static function beginResolveTransaction(int $disputeId, int $decisionId): array
     {
-        // Fail-fast at the DB boundary on any outcome that is not a valid
-        // terminal DisputeStatus. Every current caller validates upstream
-        // (REST enum, handleAsyncResolve whitelist, DisputeAdmin action
-        // check), but nothing prevented a future caller from persisting
-        // garbage. This assertion mirrors the hydration-side
-        // DisputeStatus::assert() calls and enforces the state-machine
-        // invariant at write time. 'reviewing' is the entry state — we
-        // only transition OUT of it here — so it is deliberately excluded.
-        DisputeStatus::assert($outcome);
-        if ($outcome === DisputeStatus::REVIEWING) {
-            throw new \LogicException(
-                "beginResolveTransaction: cannot transition to 'reviewing' (entry state only)"
-            );
-        }
-
         global $wpdb;
-        $table = self::disputes_table();
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         if (!DisputeRepositorySupport::beginTx()) {
             $startError = (string) $wpdb->last_error;
@@ -1633,9 +1776,11 @@ class DisputeRepository
         }
 
         $result = $wpdb->query($wpdb->prepare(
-            "UPDATE {$table} SET status = %s, resolved_at = %s, adjudication_status = 'pending'
-             WHERE id = %d AND status = 'reviewing'",
-            $outcome,
+            "UPDATE {$table} d
+              INNER JOIN {$decisions} x ON x.dispute_id = d.id AND x.id = %d
+                SET d.status = x.decision, d.resolved_at = %s, d.adjudication_status = 'pending'
+              WHERE d.id = %d AND d.status = 'awaiting_staff'",
+            $decisionId,
             gmdate('Y-m-d H:i:s'),
             $disputeId
         ));
@@ -1651,7 +1796,7 @@ class DisputeRepository
             return ['success' => false, 'affected_rows' => 0, 'db_error' => null, 'race' => true];
         }
 
-        // Transaction still OPEN — caller must commit or rollback.
+        // Transaction still OPEN — caller must commit.
         return ['success' => true, 'affected_rows' => $result, 'db_error' => null, 'race' => false];
     }
 
@@ -1662,20 +1807,12 @@ class DisputeRepository
      * (commit-time deadlock, serialization failure, connection drop).
      * Callers MUST treat false as write failure — the status UPDATE in
      * beginResolveTransaction will have been silently reverted, so the
-     * dispute is still 'reviewing' on disk despite the pre-commit logic
+     * dispute is still 'awaiting_staff' on disk despite the pre-commit logic
      * having "resolved" it.
      */
     public static function commitTransaction(): bool
     {
         return DisputeRepositorySupport::commitTx('resolve_commit');
-    }
-
-    /**
-     * Rollback the current open transaction.
-     */
-    public static function rollbackTransaction(): void
-    {
-        DisputeRepositorySupport::rollbackTx('resolve_rollback');
     }
 
     // ── Adjudication status tracking ──────────────────────────────────────
@@ -1773,30 +1910,28 @@ class DisputeRepository
     }
 
     /**
-     * Find disputes that are resolved but adjudication never completed.
-     * These are split-brain orphans that need reconciliation.
-     *
-     * @param int $limit Max disputes to return per batch.
-     * @return list<object>
-     */
-    /**
-     * SQL unchanged — only post-query mapping added.
+     * Staff decisions whose carrying out started but never finished: the
+     * dispute has its result, adjudication_status says pending or failed.
+     * A dispute without a decision is never returned.
      *
      * @return list<OrphanedDisputeDTO>
      */
     public static function getOrphanedDisputes(int $limit = 10): array
     {
         global $wpdb;
-        $table = self::disputes_table();
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, vote_id, page_id, reporter_id, voter_id, status, reopen_count
-             FROM {$table}
-             WHERE status IN ('accepted', 'rejected')
-               AND adjudication_status IN ('pending', 'failed')
-               AND reopen_count < %d
-               AND resolved_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE)
-             ORDER BY resolved_at ASC
+            "SELECT d.id, d.vote_id, d.page_id, d.reporter_id, d.voter_id, d.status, d.reopen_count,
+                    x.decided_by, x.apply_penalty
+             FROM {$table} d
+             INNER JOIN {$decisions} x ON x.dispute_id = d.id AND x.decision = d.status
+             WHERE d.status IN ('accepted', 'rejected', 'timeout_no_quorum')
+               AND d.adjudication_status IN ('pending', 'failed')
+               AND d.reopen_count < %d
+               AND d.resolved_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE)
+             ORDER BY d.resolved_at ASC
              LIMIT %d",
             (int) BCC_DISPUTES_MAX_REOPEN_ATTEMPTS,
             $limit
@@ -1819,6 +1954,8 @@ class DisputeRepository
                 reporter_id: RowAssert::requireDigitInt($row, 'reporter_id'),
                 status:       DisputeStatus::assert($row['status']),
                 reopen_count: RowAssert::requireDigitInt($row, 'reopen_count'),
+                decided_by:    RowAssert::requireDigitInt($row, 'decided_by'),
+                apply_penalty: RowAssert::requireDigitInt($row, 'apply_penalty') === 1,
             );
         }
         return $dtos;
@@ -1839,25 +1976,6 @@ class DisputeRepository
                AND adjudication_status IN ('pending', 'failed')
                AND reopen_count < %d
                AND resolved_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE)",
-            (int) BCC_DISPUTES_MAX_REOPEN_ATTEMPTS
-        ));
-    }
-
-    /**
-     * Count disputes that exhausted all reconciliation retries
-     * (reopen_count >= BCC_DISPUTES_MAX_REOPEN_ATTEMPTS) and will never
-     * be automatically retried. These require manual admin intervention.
-     */
-    public static function countPermanentOrphans(): int
-    {
-        global $wpdb;
-        $table = self::disputes_table();
-
-        return (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$table}
-             WHERE status IN ('accepted', 'rejected')
-               AND adjudication_status IN ('pending', 'failed')
-               AND reopen_count >= %d",
             (int) BCC_DISPUTES_MAX_REOPEN_ATTEMPTS
         ));
     }
@@ -1905,7 +2023,8 @@ class DisputeRepository
     /**
      * Remove all dispute/report traces for a deleted user, atomically.
      *
-     * - Dismisses open disputes they filed
+     * - Dismisses open disputes they filed (also ones waiting for staff; a
+     *   decision that was not carried out yet no longer can be)
      * - Dismisses open disputes filed against them
      * - Dismisses open reports filed by or against them
      *
@@ -1928,7 +2047,7 @@ class DisputeRepository
         // Collect affected dispute IDs BEFORE modifying rows so callers
         // can invalidate caches after the transaction commits.
         $reporterDisputeIds = $wpdb->get_col($wpdb->prepare(
-            "SELECT id FROM {$disputes} WHERE reporter_id = %d AND status = 'reviewing'",
+            "SELECT id FROM {$disputes} WHERE reporter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
             $userId
         ));
         // Also capture disputes filed AGAINST this user (voter_id).
@@ -1937,7 +2056,7 @@ class DisputeRepository
         // leaving the dispute as a permanent orphan. Closing here keeps
         // the adjudicator boundary clean.
         $voterDisputeIds = $wpdb->get_col($wpdb->prepare(
-            "SELECT id FROM {$disputes} WHERE voter_id = %d AND status = 'reviewing'",
+            "SELECT id FROM {$disputes} WHERE voter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
             $userId
         ));
         $affectedDisputeIds = array_values(array_unique(array_map(
@@ -1969,7 +2088,7 @@ class DisputeRepository
             // Close any open disputes filed BY this user (reporter leaving).
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$disputes} SET status = 'dismissed', resolved_at = UTC_TIMESTAMP()
-                 WHERE reporter_id = %d AND status = 'reviewing'",
+                 WHERE reporter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
                 $userId
             ));
 
@@ -1978,7 +2097,7 @@ class DisputeRepository
             // should ever call the adjudicator against a deleted user.
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$disputes} SET status = 'dismissed', resolved_at = UTC_TIMESTAMP()
-                 WHERE voter_id = %d AND status = 'reviewing'",
+                 WHERE voter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
                 $userId
             ));
 
@@ -2087,22 +2206,28 @@ class DisputeRepository
      * 'dismissed' disputes are deliberately excluded — those are cleanup events
      * triggered by user deletion, not user-visible resolutions.
      *
+     * `outcome` is the status, or DisputeResolver::OUTCOME_DOWNVOTE_GONE when
+     * there was no downvote left to remove or keep.
+     *
      * @return list<array{dispute_id:int, reporter_id:int, outcome:string}>
      */
     public static function getPendingReporterResultEmails(string $cutoff, int $limit = 20): array
     {
         global $wpdb;
-        $table = self::disputes_table();
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
 
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT id AS dispute_id, reporter_id, status AS outcome
-             FROM {$table}
-             WHERE status IN ('accepted', 'rejected', 'timeout_no_quorum')
-               AND adjudication_status = 'completed'
-               AND resolved_notified_at IS NULL
-               AND resolved_emailed_at IS NULL
-               AND resolved_at <= %s
-             ORDER BY resolved_at ASC
+            "SELECT d.id AS dispute_id, d.reporter_id,
+                    IF(x.downvote_result = 'gone', 'downvote_gone', d.status) AS outcome
+             FROM {$table} d
+             LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+             WHERE d.status IN ('accepted', 'rejected', 'timeout_no_quorum')
+               AND d.adjudication_status = 'completed'
+               AND d.resolved_notified_at IS NULL
+               AND d.resolved_emailed_at IS NULL
+               AND d.resolved_at <= %s
+             ORDER BY d.resolved_at ASC
              LIMIT %d",
             $cutoff,
             $limit
@@ -2193,6 +2318,7 @@ class DisputeRepository
             resolved_notified_at     DATETIME DEFAULT NULL,
             resolved_emailed_at      DATETIME DEFAULT NULL,
             resolution_enqueued_at  DATETIME DEFAULT NULL,
+            awaiting_staff_at        DATETIME DEFAULT NULL,
             PRIMARY KEY (id),
             INDEX idx_page   (page_id),
             INDEX idx_vote   (vote_id),
@@ -2227,6 +2353,36 @@ class DisputeRepository
         ) {$charset};
         ";
 
+        // One staff decision per dispute. Written once, never changed; the
+        // last two columns record what was really carried out.
+        // vote_active / vote_type / vote_text_hash are the downvote as staff
+        // saw it.
+        $decisions = DisputeDecisionRepository::decisions_table();
+
+        $sql .= "
+        CREATE TABLE {$decisions} (
+            id                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            dispute_id         BIGINT UNSIGNED NOT NULL,
+            decided_by         BIGINT UNSIGNED NOT NULL,
+            decided_at         DATETIME        NOT NULL,
+            decision           VARCHAR(20)     NOT NULL,
+            vote_outcome       VARCHAR(20)     NOT NULL,
+            counted_voters     INT UNSIGNED    NOT NULL DEFAULT 0,
+            weight_uphold      DECIMAL(12,4)   NOT NULL DEFAULT 0,
+            weight_reject      DECIMAL(12,4)   NOT NULL DEFAULT 0,
+            quorum_met         TINYINT UNSIGNED NOT NULL DEFAULT 0,
+            apply_penalty      TINYINT UNSIGNED NOT NULL DEFAULT 0,
+            reason             VARCHAR(1000)   NOT NULL DEFAULT '',
+            vote_active        TINYINT UNSIGNED NOT NULL DEFAULT 0,
+            vote_type          TINYINT         NOT NULL DEFAULT 0,
+            vote_text_hash     CHAR(64)        NOT NULL DEFAULT '',
+            penalty_applied_at DATETIME                 DEFAULT NULL,
+            downvote_result    VARCHAR(10)              DEFAULT NULL,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_dispute (dispute_id)
+        ) ENGINE=InnoDB {$charset};
+        ";
+
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
         // dbDelta() is most reliable with one CREATE TABLE per call.
@@ -2243,8 +2399,8 @@ class DisputeRepository
 
         // Post-install migration: add DB-level unique constraint for active disputes.
         // MySQL doesn't support partial unique indexes, so we use a generated column
-        // that is vote_id when status='reviewing' and NULL otherwise. UNIQUE indexes
-        // in MySQL ignore NULL values, so only one 'reviewing' row per vote_id is allowed.
+        // that is vote_id while the dispute is open and NULL otherwise. UNIQUE indexes
+        // in MySQL ignore NULL values, so only one open row per vote_id is allowed.
         self::migrateActiveDisputeConstraint();
 
         // Post-install migration: add admin_notified_at to user_reports for
@@ -2258,6 +2414,40 @@ class DisputeRepository
         // worker). Existing claims are stamped by the dispute_emailed_marker_v1
         // data migration, which the scheduler waits for.
         self::migrateResolvedEmailedAt();
+
+        // Post-install migration: since when a dispute waits for staff.
+        self::migrateAwaitingStaffAt();
+    }
+
+    /**
+     * Add awaiting_staff_at to an existing disputes table. Idempotent. Without
+     * the column no dispute can be handed to staff: it stays 'reviewing' and
+     * the daily backstop tries again.
+     */
+    private static function migrateAwaitingStaffAt(): void
+    {
+        global $wpdb;
+
+        $table = self::disputes_table();
+
+        $colExists = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'awaiting_staff_at'",
+            DB_NAME,
+            $table
+        ));
+
+        if ((int) $colExists > 0) {
+            return;
+        }
+
+        $wpdb->query("ALTER TABLE {$table} ADD COLUMN awaiting_staff_at DATETIME DEFAULT NULL");
+
+        if ($wpdb->last_error) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] Failed to add awaiting_staff_at column', [
+                'error' => $wpdb->last_error,
+            ]);
+        }
     }
 
     /**
@@ -2299,11 +2489,15 @@ class DisputeRepository
      * at the database level. Complements the application-level FOR UPDATE check.
      *
      * The generated column `active_vote_lock` is:
-     *   - vote_id when status = 'reviewing'  (enforces uniqueness)
-     *   - NULL    otherwise                   (ignored by UNIQUE index)
+     *   - vote_id while the dispute is open  (enforces uniqueness)
+     *   - NULL    otherwise                  (ignored by UNIQUE index)
+     *
+     * A column from before disputes waited for staff only knows 'reviewing'.
+     * It is rebuilt in one ALTER, so there is no moment without the rule, and
+     * the expression decides whether that is needed, not the column's name.
      *
      * Migration failure is SURFACED via a persistent transient so admins see a
-     * red notice until the underlying data issue (duplicate reviewing rows) is
+     * red notice until the underlying data issue (duplicate open rows) is
      * resolved. Previously the error was only logged; operators had no way to
      * know the app-layer FOR UPDATE check was their sole remaining guarantee.
      */
@@ -2313,26 +2507,39 @@ class DisputeRepository
 
         $table = self::disputes_table();
 
-        // Check if column already exists (idempotent).
-        $colExists = $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
-             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'active_vote_lock'",
-            DB_NAME,
-            $table
-        ));
+        try {
+            $expression = self::runReadVar((string) $wpdb->prepare(
+                "SELECT GENERATION_EXPRESSION AS expr FROM INFORMATION_SCHEMA.COLUMNS
+                 WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'active_vote_lock'",
+                DB_NAME,
+                $table
+            ), __FUNCTION__, true);
+            $hasKey = self::runReadVar((string) $wpdb->prepare(
+                "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.STATISTICS
+                 WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = 'uq_active_vote'",
+                DB_NAME,
+                $table
+            ), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            // Logged by the read. Unknown is not "fine": the failure marker
+            // stays as it is, and the next install pass looks again.
+            return;
+        }
 
-        if ((int) $colExists > 0) {
+        if ($expression !== null && str_contains($expression, 'awaiting_staff') && (int) $hasKey > 0) {
             // Already migrated — clear any prior failure marker.
             delete_option('bcc_disputes_constraint_missing');
             return;
         }
 
-        // Add the generated column. IF() returns vote_id for 'reviewing' rows, NULL otherwise.
-        // STORED so it can be indexed. The UNIQUE index ignores NULLs per SQL standard.
+        // IF() returns vote_id for open rows, NULL otherwise. STORED so it can
+        // be indexed. The UNIQUE index ignores NULLs per SQL standard.
+        $drop = ((int) $hasKey > 0 ? 'DROP INDEX uq_active_vote, ' : '')
+            . ($expression !== null ? 'DROP COLUMN active_vote_lock, ' : '');
         $wpdb->query(
-            "ALTER TABLE {$table}
+            "ALTER TABLE {$table} {$drop}
              ADD COLUMN active_vote_lock BIGINT UNSIGNED
-                 GENERATED ALWAYS AS (IF(status = 'reviewing', vote_id, NULL)) STORED,
+                 GENERATED ALWAYS AS (IF(status IN (" . DisputeStatus::OPEN_SQL . "), vote_id, NULL)) STORED,
              ADD UNIQUE KEY uq_active_vote (active_vote_lock)"
         );
 

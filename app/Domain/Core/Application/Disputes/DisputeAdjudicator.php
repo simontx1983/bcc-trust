@@ -12,11 +12,29 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Services\Vote\VoteJobDispatcher;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Services\DisputedDownvote;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
+/**
+ * Carries out the trust effect of a dispute: the downvote and the penalty.
+ *
+ * Both methods act only on a stored staff decision for exactly this result.
+ * They read it themselves, inside their own transaction, so a caller that
+ * got here another way changes nothing. The decision row also says whether
+ * there is a penalty.
+ *
+ * When the downvote's writer already took it back or changed it, there is
+ * nothing left to remove or keep: nothing is changed, nobody is penalised,
+ * and the dispute is finished.
+ *
+ * @phpstan-import-type VoteRow from VoteRepository
+ */
 final class DisputeAdjudicator implements DisputeAdjudicationInterface
 {
     private VoteRepository $voteRepository;
@@ -36,21 +54,47 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
         $this->claimRepository    = $claimRepository ?? new AdjudicationClaimRepository();
     }
 
-    // Claim acquire/release delegate to AdjudicationClaimRepository.
-    // See class-level docblock of that repository for the design invariant
-    // (claim() must be called inside the same TransactionManager::run()
-    // closure as the mutation it gates).
+    /**
+     * The staff decision this call may carry out. First thing in the
+     * transaction; holds the dispute row until it ends.
+     *
+     * @throws \RuntimeException when there is none, or it is about something else
+     */
+    private function decisionToCarryOut(
+        int $disputeId,
+        string $outcome,
+        int $voteId,
+        int $pageId,
+        int $penalisedId
+    ): DisputeDecisionDTO
+    {
+        $dispute  = DisputeRepository::lockForDecision($disputeId);
+        $decision = DisputeDecisionRepository::findForDispute($disputeId);
+
+        if ($dispute === null
+            || $decision === null
+            || $dispute->status !== $outcome
+            || $decision->decision !== $outcome
+            || $dispute->vote_id !== $voteId
+            || $dispute->page_id !== $pageId
+            || $penalisedId !== ($outcome === 'accepted' ? $dispute->voter_id : $dispute->reporter_id)
+        ) {
+            throw new \RuntimeException("no staff decision '{$outcome}' to carry out for this dispute");
+        }
+
+        return $decision;
+    }
 
     /**
      * Accept a dispute against a vote.
      *
      * Row-scoped: only the specific $voteId row is removed. Other
      * active votes by the same voter on the same page (different
-     * categories) are preserved — they were not reviewed by the panel.
+     * categories) are preserved — the dispute was not about them.
      *
      * The legacy 'all_on_page' opt-in (bcc.trust.dispute_accepted_vote_scope
      * filter) was removed in M1.3 — it was a product-level landmine
-     * (invalidating votes the panel never reviewed) with no live
+     * (invalidating votes nobody reviewed) with no live
      * callers.
      */
     public function acceptVoteDispute(
@@ -67,6 +111,8 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
         // explicit release needed on the exception path.
         try {
             $result = TransactionManager::run(function () use ($disputeId, $voteId, $pageId, $voterId): array {
+                $decision = $this->decisionToCarryOut($disputeId, 'accepted', $voteId, $pageId, $voterId);
+
                 // Claim INSIDE the transaction: a committed claim means a
                 // committed mutation. Two concurrent callers serialise on
                 // the wp_options UNIQUE key; the loser's INSERT IGNORE
@@ -78,15 +124,15 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                 // applied" window that let the dispute plugin fire
                 // reporter emails prematurely.
                 if (!$this->claimRepository->claim($disputeId, 'accepted')) {
-                    return ['claim_acquired' => false, 'locked_votes' => []];
+                    return ['claim_acquired' => false, 'removed' => null];
                 }
 
                 // Lock only the specific disputed row.
-                $locked = $this->voteRepository->lockOneForUpdate($voteId);
-                if (empty($locked)) {
-                    return ['claim_acquired' => true, 'locked_votes' => []];
+                $vote = DisputedDownvote::lock($this->voteRepository, $voteId);
+                if ($vote === null) {
+                    DisputeDecisionRepository::recordDownvoteResult($decision->id, DisputeDecisionDTO::DOWNVOTE_GONE);
+                    return ['claim_acquired' => true, 'removed' => null];
                 }
-                $vote = $locked[0];
 
                 // unique_voters is a per-page counter. Only decrement it when
                 // the row we're removing is this voter's LAST active vote on
@@ -94,7 +140,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                 // their remaining rows. Count BEFORE the delete excludes the
                 // row we're about to remove so the check is correct either
                 // way (row present → count excludes it; row already gone →
-                // lockOneForUpdate returned [] and we never got here).
+                // we never got here).
                 $remainingCount = $this->voteRepository->countActiveForVoterOnPage(
                     $voterId,
                     $pageId,
@@ -121,15 +167,17 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                 // commit — the vote was gone but a transient DB error
                 // could swallow the penalty, leaving the voter
                 // unpunished.
-                $this->applyFraudPenalty($voterId);
+                if ($decision->apply_penalty) {
+                    $this->userInfoRepository->incrementFraudScore($voterId, 5, 'accepted_dispute');
+                    DisputeDecisionRepository::markPenaltyApplied($decision->id);
+                }
+                DisputeDecisionRepository::recordDownvoteResult($decision->id, DisputeDecisionDTO::DOWNVOTE_REMOVED);
 
-                return ['claim_acquired' => true, 'locked_votes' => $locked];
+                return ['claim_acquired' => true, 'removed' => $vote];
             });
         } catch (\Throwable $e) {
-            // Transaction rolled back — including the claim INSERT, which is
-            // now inside the closure. No explicit claimRepository->release()
-            // needed; future reconcile retries will find wp_options empty
-            // and successfully re-claim on their next attempt.
+            // Transaction rolled back, the claim INSERT included, so a
+            // reconcile retry can claim again.
             \BCC\Core\Log\Logger::error('[bcc-trust] acceptVoteDispute transaction failed', [
                 'dispute_id' => $disputeId,
                 'vote_id'    => $voteId,
@@ -140,16 +188,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
             return false;
         }
 
-        // Narrow the mixed return type of TransactionManager::run at the
-        // boundary via defensive coercion (no @var / assert). A non-array
-        // or structurally-invalid result is treated as "claim not
-        // acquired" — the same semantics as the concurrent-winner path.
-        $claimAcquired = is_array($result) && !empty($result['claim_acquired']);
-        $lockedVotes   = (is_array($result) && isset($result['locked_votes']) && is_array($result['locked_votes']))
-            ? $result['locked_votes']
-            : [];
-
-        if (!$claimAcquired) {
+        if (!$result['claim_acquired']) {
             // Another concurrent caller committed its claim + mutation
             // before us. Treat as a successful no-op — the concurrent
             // caller's own post-commit code will fire the side-effects,
@@ -159,23 +198,16 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
             return true;
         }
 
-        if (empty($lockedVotes)) {
-            // Row already gone (pre-claim removal by another path).
-            // Release the committed claim so a future retry can reprocess —
-            // otherwise a spurious empty-lock result permanently marks
-            // the dispute adjudicated despite no mutation applying.
-            $this->claimRepository->release($disputeId);
+        /** @var VoteRow|null $removed */
+        $removed = $result['removed'];
+        if ($removed === null) {
             $this->emitResolvedEvent($disputeId, $voteId, $pageId, 'accepted', $resolvedBy);
-            return false;
+            return true;
         }
 
-        foreach ($lockedVotes as $vote) {
-            $categoryId = (int) ($vote->category_id ?? 0);
-            $this->invalidateAfterVoteRemoval($voterId, $pageId, $categoryId);
-        }
-
-        $firstCategoryId = (int) ($lockedVotes[0]->category_id ?? 0);
-        $scoreAfter = $this->scoreRepository->getByPageId($pageId, $firstCategoryId);
+        $categoryId = (int) ($removed->category_id ?? 0);
+        $this->invalidateAfterVoteRemoval($voterId, $pageId, $categoryId);
+        $scoreAfter = $this->scoreRepository->getByPageId($pageId, $categoryId);
 
         AuditLogger::removeVote($pageId, [
             'dispute_id'      => $disputeId,
@@ -183,12 +215,9 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
             'voter_id'        => $voterId,
             'actor_id'        => $resolvedBy,
             'scope'           => 'row_only',
-            'previous_vote'   => (int) $lockedVotes[0]->vote_type,
-            'previous_weight' => (float) $lockedVotes[0]->weight,
-            'categories'      => array_map(
-                static fn($vote): int => (int) ($vote->category_id ?? 0),
-                $lockedVotes
-            ),
+            'previous_vote'   => (int) $removed->vote_type,
+            'previous_weight' => (float) $removed->weight,
+            'categories'      => [$categoryId],
             'score_after'     => $scoreAfter ? $scoreAfter->getTotalScore() : null,
         ]);
 
@@ -214,6 +243,12 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
         return true;
     }
 
+    /**
+     * Reject a dispute: the downvote stays.
+     *
+     * $quorumMet is part of bcc-core's interface. The stored decision has the
+     * last word on the penalty, not this argument.
+     */
     public function rejectVoteDispute(
         int $disputeId,
         int $voteId,
@@ -222,41 +257,43 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
         int $resolvedBy,
         bool $quorumMet
     ): bool {
-        // Quorum-gated reporter penalty: ONLY when the community poll
-        // actually reached quorum. A day-90 Inconclusive close still
-        // flips the dispute to 'rejected' (vote stands) but must NOT
-        // punish the reporter for voter silence.
-        //
-        // Both the idempotency claim AND the penalty run inside a single
+        // The idempotency claim AND the penalty run inside a single
         // TransactionManager::run(): a committed claim means a committed
         // penalty. The prior layout — claim outside the tx, penalty inside —
         // let a reconcile retry arriving during a slow in-flight penalty
         // see the claim held, return true as "already done," and fire
         // reporter-result side effects before the fraud_score / reputation
         // deltas actually landed. Moving claim INSIDE closes that window.
-        $applyPenalty = $quorumMet && $reporterId > 0;
-
         try {
-            $result = TransactionManager::run(function () use ($disputeId, $reporterId, $applyPenalty): array {
+            $result = TransactionManager::run(function () use ($disputeId, $voteId, $pageId, $reporterId): array {
+                $decision = $this->decisionToCarryOut($disputeId, 'rejected', $voteId, $pageId, $reporterId);
+
                 if (!$this->claimRepository->claim($disputeId, 'rejected')) {
-                    return ['claim_acquired' => false];
+                    return ['claim_acquired' => false, 'penalised' => false];
                 }
 
-                if ($applyPenalty) {
-                    $userInfoRepo = \BCC\Trust\Core\Plugin::instance()->userInfoRepository();
+                $gone = DisputedDownvote::lock($this->voteRepository, $voteId) === null;
+                DisputeDecisionRepository::recordDownvoteResult(
+                    $decision->id,
+                    $gone ? DisputeDecisionDTO::DOWNVOTE_GONE : DisputeDecisionDTO::DOWNVOTE_KEPT
+                );
 
+                $penalised = $decision->apply_penalty && !$gone;
+                if ($penalised) {
                     // Reputation penalty (-5 points) on the reporter's
                     // self-page (Architecture A). ensureSelfPage is idempotent
                     // and applyPenalty accumulates penalty_adjustment +
                     // recomputes total_score + reputation_tier inline. Both run
                     // inside the enclosing TransactionManager::run() so the
                     // penalty commits atomically with the idempotency claim.
-                    $pageId = \BCC\Trust\Core\Plugin::instance()
+                    $selfPageId = \BCC\Trust\Core\Plugin::instance()
                         ->memberSelfPageService()
                         ->ensureSelfPage($reporterId);
-                    \BCC\Trust\Core\Plugin::instance()
-                        ->scoreRepository()
-                        ->applyPenalty($pageId, -5);
+                    // The mail names the points only when a score row
+                    // really changed, so only that is stored as "applied".
+                    if ($this->scoreRepository->applyPenalty($selfPageId, -5) > 0) {
+                        DisputeDecisionRepository::markPenaltyApplied($decision->id);
+                    }
 
                     // Fraud score increment (+5, capped at 100). Delegates to
                     // UserInfoRepository::incrementFraudScore() which issues a
@@ -266,10 +303,10 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
                     // the same reporter concurrently (both read 50, both
                     // wrote 55 — one +5 vanished). The atomic path uses
                     // InnoDB's per-row X-lock so concurrent callers serialise.
-                    $userInfoRepo->incrementFraudScore($reporterId, 5, 'dispute_rejected');
+                    $this->userInfoRepository->incrementFraudScore($reporterId, 5, 'dispute_rejected');
                 }
 
-                return ['claim_acquired' => true];
+                return ['claim_acquired' => true, 'penalised' => $penalised];
             });
         } catch (\Throwable $e) {
             // Transaction rolled back — claim INSERT rolled back with it, so
@@ -291,7 +328,7 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
             return true;
         }
 
-        if ($applyPenalty) {
+        if ($result['penalised']) {
             AuditLogger::log('dispute_rejection_penalty', 0, [
                 'reporter_id' => $reporterId,
                 'dispute_id'  => $disputeId,
@@ -304,11 +341,6 @@ final class DisputeAdjudicator implements DisputeAdjudicationInterface
         $this->emitResolvedEvent($disputeId, $voteId, $pageId, 'rejected', $resolvedBy);
 
         return true;
-    }
-
-    private function applyFraudPenalty(int $voterId): void
-    {
-        $this->userInfoRepository->incrementFraudScore($voterId, 5, 'accepted_dispute');
     }
 
     private function invalidateAfterVoteRemoval(int $voterId, int $pageId, int $categoryId): void

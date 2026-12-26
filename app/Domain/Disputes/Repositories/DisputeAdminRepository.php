@@ -5,6 +5,7 @@ namespace BCC\Trust\Disputes\Repositories;
 use BCC\Core\DTO\RowAssert;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\AdminDisputeRowDTO;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 
 if (!defined('ABSPATH')) {
@@ -58,6 +59,51 @@ class DisputeAdminRepository
             return null;
         }
         return DisputeRepositorySupport::hydrateDisputeDetail($row);
+    }
+
+    /** Since when the dispute waits for staff, or null. Display only. */
+    public static function getAwaitingStaffAt(int $disputeId): ?string
+    {
+        global $wpdb;
+        $table = DisputeRepository::disputes_table();
+
+        $since = $wpdb->get_var($wpdb->prepare(
+            "SELECT awaiting_staff_at FROM {$table} WHERE id = %d LIMIT 1",
+            $disputeId
+        ));
+
+        return is_string($since) && $since !== '' ? $since : null;
+    }
+
+    /**
+     * The other disputes about the same downvote, newest first. Display only.
+     *
+     * @return list<array{id: int, status: string, created_at: string, resolved_at: string|null, downvote_gone: bool}>
+     */
+    public static function listOtherDisputesOnVote(int $voteId, int $disputeId): array
+    {
+        global $wpdb;
+        $table     = DisputeRepository::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT d.id, d.status, d.created_at, d.resolved_at, x.downvote_result
+               FROM {$table} d
+               LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+              WHERE d.vote_id = %d AND d.id <> %d
+              ORDER BY d.id DESC
+              LIMIT 20",
+            $voteId,
+            $disputeId
+        ), ARRAY_A);
+
+        return array_map(static fn (array $row): array => [
+            'id'            => (int) $row['id'],
+            'status'        => (string) $row['status'],
+            'created_at'    => (string) $row['created_at'],
+            'resolved_at'   => $row['resolved_at'] !== null ? (string) $row['resolved_at'] : null,
+            'downvote_gone' => $row['downvote_result'] === DisputeDecisionDTO::DOWNVOTE_GONE,
+        ], is_array($rows) ? array_values($rows) : []);
     }
 
     /**

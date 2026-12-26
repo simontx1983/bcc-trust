@@ -3,26 +3,76 @@
 namespace BCC\Trust\Disputes\Services;
 
 use BCC\Core\Contracts\DisputeAdjudicationInterface;
-use BCC\Core\ServiceLocator;
-use BCC\Trust\Disputes\Repositories\DisputeRepository;
-use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Core\Log\Logger as CoreLogger;
+use BCC\Core\ServiceLocator;
+use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Security\TransactionManager;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-final class DisputeResolver
+/**
+ * Carries out a stored staff decision.
+ *
+ * It takes the decision's id and nothing else: the result, the penalty, who
+ * decided and whom it concerns are all read from the database, so a queued
+ * job can't bring its own result.
+ */
+class DisputeResolver
 {
-    public function handle(int $disputeId, int $voteId, int $pageId, int $voterId, int $reporterId, string $outcome, ?int $actorId = null): bool
+    /**
+     * The mail and push word for "its writer had already taken the downvote
+     * back or changed it". Never stored as a dispute status.
+     */
+    public const OUTCOME_DOWNVOTE_GONE = 'downvote_gone';
+
+    /**
+     * @return bool true when the dispute is finished. False leaves it for the
+     *              reconcile sweep, or means there was nothing to do (already
+     *              carried out, or dismissed in the meantime).
+     */
+    public function carryOut(int $decisionId): bool
     {
-        // Atomic status transition via repository: WHERE status = 'reviewing'
-        // prevents double-resolution under concurrent requests.
-        // Transaction is left OPEN on success — we must commit or rollback.
-        $txn = DisputeRepository::beginResolveTransaction($disputeId, $outcome);
+        try {
+            $decision = DisputeDecisionRepository::find($decisionId);
+            $dispute  = $decision !== null ? DisputeRepository::getDisputeById($decision->dispute_id) : null;
+        } catch (\Throwable $e) {
+            CoreLogger::error('[bcc-disputes] carry_out_decision_unreadable', [
+                'decision_id' => $decisionId,
+                'error'       => $e->getMessage(),
+            ]);
+            return false;
+        }
+        if ($decision === null || $dispute === null) {
+            // The page or the account was deleted, and the decision with it.
+            CoreLogger::warning('[bcc-disputes] carry_out_without_decision', ['decision_id' => $decisionId]);
+            return false;
+        }
+
+        $disputeId = $decision->dispute_id;
+        $outcome   = $decision->decision;
+
+        // Before the status moves: without the trust engine nothing could be
+        // carried out, and a waiting dispute is the better place to wait.
+        if (!ServiceLocator::hasRealService(DisputeAdjudicationInterface::class)) {
+            CoreLogger::error('[bcc-disputes] trust_adjudication_service_unavailable', [
+                'dispute_id' => $disputeId,
+                'outcome'    => $outcome,
+            ]);
+            return false;
+        }
+
+        // Moves only a dispute that waits for staff AND has this decision, so
+        // two jobs can't both go on. The transaction is left open on success.
+        $txn = DisputeRepository::beginResolveTransaction($disputeId, $decisionId);
 
         if ($txn['db_error']) {
-            CoreLogger::error('[bcc-disputes] ' .'resolve_rollback', [
+            CoreLogger::error('[bcc-disputes] resolve_rollback', [
                 'dispute_id' => $disputeId,
                 'outcome'    => $outcome,
                 'step'       => 'status_update',
@@ -30,228 +80,165 @@ final class DisputeResolver
             ]);
             return false;
         }
-
         if ($txn['race']) {
-            // Already resolved by a concurrent request — expected when
-            // the sweep and backstop race; not an error condition.
             CoreLogger::info('[bcc-disputes] resolve_race_skipped', [
                 'dispute_id' => $disputeId,
                 'outcome'    => $outcome,
             ]);
             return false;
         }
-
-        // ── Pre-commit gate: verify trust engine is available ────────────
-        try {
-            $hasRealAdjudicator = ServiceLocator::hasRealService(DisputeAdjudicationInterface::class);
-
-            if (!$hasRealAdjudicator) {
-                DisputeRepository::rollbackTransaction();
-                CoreLogger::error('[bcc-disputes] ' .'trust_adjudication_service_unavailable', [
-                    'dispute_id' => $disputeId,
-                    'outcome'    => $outcome,
-                ]);
-                return false;
-            }
-
-            // Post-panel semantics (Rank Phase 6): 'accepted' and
-            // 'rejected' are DECISIVE by construction — either the poll
-            // engine closed with quorum + majority met, or an admin
-            // force-resolved. Either way the reporter-penalty gate is
-            // armed. 'timeout_no_quorum' (the poll's inconclusive
-            // expiry) is the only no-quorum outcome and suppresses it.
-            $quorumMet = $outcome !== 'timeout_no_quorum';
-
-            // adjudication_status='pending' is already set atomically
-            // by beginResolveTransaction() in the same UPDATE statement.
-
-            // commitTransaction() now returns bool.  A false return means
-            // MySQL rolled back our status UPDATE at commit time (commit-
-            // time deadlock, serialization failure, connection drop).
-            // If we proceeded past that, the dispute would still be
-            // 'reviewing' on disk but we'd call the adjudicator and fire
-            // the reporter-result email as if it had been resolved.  Abort
-            // cleanly and let the caller retry / reconcile pick it up.
-            if (!DisputeRepository::commitTransaction()) {
-                CoreLogger::error('[bcc-disputes] resolve_commit_failed', [
-                    'dispute_id' => $disputeId,
-                    'outcome'    => $outcome,
-                ]);
-                return false;
-            }
-        } catch (\Throwable $e) {
-            DisputeRepository::rollbackTransaction();
-            CoreLogger::error('dispute_resolution_failed', [
+        // A false return means MySQL rolled the status change back at commit
+        // time: the dispute still waits, and the sweep picks it up.
+        if (!DisputeRepository::commitTransaction()) {
+            CoreLogger::error('[bcc-disputes] resolve_commit_failed', [
                 'dispute_id' => $disputeId,
                 'outcome'    => $outcome,
-                'exception'  => get_class($e),
-                'message'    => $e->getMessage(),
             ]);
             return false;
         }
 
-        // Status changed — invalidate all caches tied to this dispute.
         DisputeRepository::invalidateDispute($disputeId);
 
-        // ── Post-commit: execute adjudication ────────────────────────────
-        $actorId     = $actorId ?? get_current_user_id();
-        try {
-            $adjudicationSucceeded = $this->executeAdjudication(
-                $disputeId, $voteId, $pageId, $voterId, $reporterId, $outcome, $actorId, $quorumMet
-            );
-        } catch (\Throwable $e) {
-            // Dispute status is already committed; do not leak adjudicator
-            // exceptions to the REST layer. Mark failed and let the
-            // reconciliation cron retry.
-            CoreLogger::error('[bcc-disputes] adjudication_exception', [
-                'dispute_id' => $disputeId,
-                'outcome'    => $outcome,
-                'error'      => $e->getMessage(),
-            ]);
-            $adjudicationSucceeded = false;
-        }
+        $adjudicated = $this->adjudicate(
+            $disputeId,
+            $dispute->vote_id,
+            $dispute->page_id,
+            $dispute->voter_id,
+            $dispute->reporter_id,
+            $outcome,
+            $decision->decided_by,
+            $decision->apply_penalty
+        );
 
-        if (!$adjudicationSucceeded) {
-            // Mark as failed for reconciliation cron to pick up.
+        if (!$adjudicated) {
             DisputeRepository::setAdjudicationStatus($disputeId, 'failed');
-
-            CoreLogger::error('[bcc-disputes] ' .'trust_adjudication_failed', [
+            CoreLogger::error('[bcc-disputes] trust_adjudication_failed', [
                 'dispute_id' => $disputeId,
-                'vote_id'    => $voteId,
+                'vote_id'    => $dispute->vote_id,
                 'outcome'    => $outcome,
                 'action'     => 'marked_for_reconciliation',
             ]);
             return false;
         }
 
-        // ── Adjudication succeeded — mark completed, verify, then fire side-effects ──
-        // setAdjudicationStatus now returns bool; false means the UPDATE failed
-        // at the driver level (deadlock, connection reset). Bail without firing
-        // side-effects — reconciliation will retry.
-        if (!DisputeRepository::setAdjudicationStatus($disputeId, 'completed')) {
-            CoreLogger::error('[bcc-disputes] resolve_status_write_returned_false', [
-                'dispute_id' => $disputeId,
-            ]);
-            return false;
-        }
-
-        // Read-back guard: even when the driver reports success, replica lag
-        // or cache-layer anomalies can leave the row logically at 'pending'.
-        // Reconciliation will retry the whole adjudication — firing penalty +
-        // email here would cause double-penalty on that retry. Mirrors the
-        // guard in DisputeScheduler::doReconcile().
-        $adjStatus = DisputeRepository::getAdjudicationStatus($disputeId);
-        if ($adjStatus !== 'completed') {
-            CoreLogger::error('[bcc-disputes] resolve_status_write_failed', [
-                'dispute_id'    => $disputeId,
-                'actual_status' => $adjStatus,
-            ]);
-            return false;
-        }
-
-        // §D5 outcome-match backfill deleted (Rank Phase 6, D-7): the
-        // panel-participation credit retired with the panel — nothing
-        // writes participation rows and nothing reads accuracy marks.
-
-        // Reporter penalty is now owned by the trust-engine inside its own
-        // transaction via DisputeAdjudicationInterface::rejectVoteDispute.
-        // The prior `bcc.trust.dispute_rejected_penalty` action has been
-        // removed: executeAdjudication() passed $quorumMet through, and
-        // the adjudicator applied or skipped the penalty atomically before
-        // returning. Firing the deprecated hook here would double-apply.
-
-        // Defence-in-depth: a throw from the async-action layer (malformed args,
-        // Action Scheduler DB error) must not 500 the REST response when the
-        // dispute is already resolved on-disk. The reporter-result email will
-        // be retried by reconciliation's resolve path if never delivered.
-        $emailOk = false;
-        try {
-            $emailOk = DisputeNotificationService::enqueueAsync(
-                'bcc_disputes_email_reporter_result',
-                [$disputeId, $reporterId, $outcome]
-            );
-        } catch (\Throwable $e) {
-            CoreLogger::error('[bcc-disputes] reporter_email_enqueue_failed', [
-                'dispute_id'  => $disputeId,
-                'reporter_id' => $reporterId,
-                'error'       => $e->getMessage(),
-            ]);
-        }
-        if (!$emailOk) {
-            // resolved_notified_at stays NULL; reconciliation's resolve path
-            // or a later admin replay will re-enqueue.
-            CoreLogger::error('[bcc-disputes] reporter_email_enqueue_soft_failed', [
-                'dispute_id'  => $disputeId,
-                'reporter_id' => $reporterId,
-            ]);
-        }
-
-        // Outcome notice to the disputed voter — the other dispute party.
-        // Courtesy-only (no idempotency marker, no reconcile sweep): a
-        // lost enqueue drops the notice, never the resolution. NO tallies
-        // in the payload.
-        try {
-            DisputeNotificationService::enqueueAsync(
-                'bcc_disputes_email_voter_result',
-                [$disputeId, $voterId, $outcome]
-            );
-        } catch (\Throwable $e) {
-            CoreLogger::error('[bcc-disputes] voter_result_enqueue_failed', [
-                'dispute_id' => $disputeId,
-                'voter_id'   => $voterId,
-                'error'      => $e->getMessage(),
-            ]);
-        }
-
-        return true;
+        return $this->complete($disputeId, $dispute->reporter_id, $dispute->voter_id, $outcome);
     }
 
     /**
-     * Execute the trust-engine adjudication call.
-     *
-     * Extracted so the reconciliation cron can reuse it. $reporterId and
-     * $quorumMet are required for the reject path: the adjudicator applies
-     * the reporter fraud + reputation penalty inside its own transaction
-     * when $quorumMet is true, and skips it otherwise (preventing reviewer
-     * silence from being treated as proof of a bad-faith report).
+     * Remove or keep the downvote, and the penalty if the decision has one.
+     * Also the reconcile sweep's retry. Never throws; safe to repeat.
      */
-    public function executeAdjudication(
+    public function adjudicate(
         int $disputeId,
         int $voteId,
         int $pageId,
         int $voterId,
         int $reporterId,
         string $outcome,
-        int $actorId,
-        bool $quorumMet
+        int $decidedBy,
+        bool $applyPenalty
     ): bool {
-        // timeout_no_quorum: no trust mutation, no audit event. The status
-        // transition in beginResolveTransaction is the only on-disk effect.
-        // Returning true here marks the dispute as adjudicated-complete so
-        // the reconcile cron does not retry it — there is no work to retry.
-        if ($outcome === 'timeout_no_quorum') {
-            return true;
+        try {
+            if ($outcome === DisputeStatus::TIMEOUT_NO_QUORUM) {
+                // "No decision" changes nothing, so the trust engine isn't
+                // called: no penalty, no score change, no resolved event.
+                $this->recordDownvoteState($disputeId, $voteId);
+                return true;
+            }
+
+            $adjudicator = ServiceLocator::resolveDisputeAdjudication();
+
+            return $outcome === DisputeStatus::ACCEPTED
+                ? $adjudicator->acceptVoteDispute($disputeId, $voteId, $pageId, $voterId, $decidedBy)
+                : $adjudicator->rejectVoteDispute($disputeId, $voteId, $pageId, $reporterId, $decidedBy, $applyPenalty);
+        } catch (\Throwable $e) {
+            CoreLogger::error('[bcc-disputes] adjudication_exception', [
+                'dispute_id' => $disputeId,
+                'outcome'    => $outcome,
+                'error'      => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
+
+    /**
+     * Mark the dispute finished and tell the two people it is about.
+     *
+     * The status is written and read back BEFORE anything goes out: if it
+     * didn't stick, the sweep repeats the whole step, and the mails go then.
+     */
+    public function complete(int $disputeId, int $reporterId, int $voterId, string $outcome): bool
+    {
+        if (!DisputeRepository::setAdjudicationStatus($disputeId, 'completed')) {
+            CoreLogger::error('[bcc-disputes] resolve_status_write_returned_false', ['dispute_id' => $disputeId]);
+            return false;
+        }
+        $stored = DisputeRepository::getAdjudicationStatus($disputeId);
+        if ($stored !== 'completed') {
+            CoreLogger::error('[bcc-disputes] resolve_status_write_failed', [
+                'dispute_id'    => $disputeId,
+                'actual_status' => $stored,
+            ]);
+            return false;
         }
 
-        $adjudicator = ServiceLocator::resolveDisputeAdjudication();
+        if ($this->downvoteWasGone($disputeId)) {
+            $outcome = self::OUTCOME_DOWNVOTE_GONE;
+        }
 
-        if ($outcome === 'accepted') {
-            return $adjudicator->acceptVoteDispute(
-                $disputeId,
-                $voteId,
-                $pageId,
-                $voterId,
-                $actorId
+        // A lost reporter mail is found again by the sweep
+        // (resolved_notified_at stays NULL).
+        $this->enqueueMail('bcc_disputes_email_reporter_result', $disputeId, $reporterId, $outcome);
+
+        // Courtesy notice, no retry. Someone who took the downvote back
+        // themselves gets none: nothing was removed or kept.
+        if ($outcome !== self::OUTCOME_DOWNVOTE_GONE) {
+            $this->enqueueMail('bcc_disputes_email_voter_result', $disputeId, $voterId, $outcome);
+        }
+
+        return true;
+    }
+
+    /** For "no decision": was there still a downvote when it was carried out? */
+    private function recordDownvoteState(int $disputeId, int $voteId): void
+    {
+        TransactionManager::run(static function () use ($disputeId, $voteId): bool {
+            $decision = DisputeDecisionRepository::findForDispute($disputeId);
+            if ($decision === null) {
+                throw new \RuntimeException('the staff decision is missing');
+            }
+            $downvote = DisputedDownvote::lock(new VoteRepository(), $voteId);
+            DisputeDecisionRepository::recordDownvoteResult(
+                $decision->id,
+                $downvote === null ? DisputeDecisionDTO::DOWNVOTE_GONE : DisputeDecisionDTO::DOWNVOTE_KEPT
             );
-        }
+            return true;
+        });
+    }
 
-        return $adjudicator->rejectVoteDispute(
-            $disputeId,
-            $voteId,
-            $pageId,
-            $reporterId,
-            $actorId,
-            $quorumMet
-        );
+    /** The mail reads the decision again; unreadable here only changes the push text. */
+    private function downvoteWasGone(int $disputeId): bool
+    {
+        try {
+            return DisputeDecisionRepository::findForDispute($disputeId)?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE;
+        } catch (\Throwable) {
+            return false; // Logged by the read.
+        }
+    }
+
+    private function enqueueMail(string $hook, int $disputeId, int $userId, string $outcome): void
+    {
+        try {
+            $queued = DisputeNotificationService::enqueueAsync($hook, [$disputeId, $userId, $outcome]);
+        } catch (\Throwable $e) {
+            $queued = false;
+        }
+        if (!$queued) {
+            CoreLogger::error('[bcc-disputes] result_mail_not_queued', [
+                'hook'       => $hook,
+                'dispute_id' => $disputeId,
+                'user_id'    => $userId,
+            ]);
+        }
     }
 }
