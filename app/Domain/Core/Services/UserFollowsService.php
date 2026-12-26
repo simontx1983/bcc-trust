@@ -146,7 +146,7 @@ final class UserFollowsService
                 'pagination' => $this->pagination(
                     $offset,
                     $limit,
-                    $this->totalFor($targetId, $viewerId, $total, $relation),
+                    self::totalFor($targetId, $viewerId, $total, $relation),
                     false
                 ),
             ];
@@ -177,7 +177,7 @@ final class UserFollowsService
             'pagination' => $this->pagination(
                 $offset,
                 $limit,
-                $this->totalFor($targetId, $viewerId, $total, $relation),
+                self::totalFor($targetId, $viewerId, $total, $relation),
                 $hasMore
             ),
         ];
@@ -206,8 +206,13 @@ final class UserFollowsService
      * (that is what the other flag governs), so the rows still come back
      * and only the aggregate the member hid is withheld. `has_more` is
      * computed from the real total by the caller and is unaffected.
+     *
+     * The one rule for every list of a member's followers: a page's watchers
+     * ({@see CardWatchersService}) are its owner's followers and ask here too.
+     *
+     * @param self::RELATION_* $relation
      */
-    private function totalFor(int $targetId, int $viewerId, int $total, string $relation): int
+    public static function totalFor(int $targetId, int $viewerId, int $total, string $relation): int
     {
         // ⚠ FOLLOWERS ONLY. `follower_count_hidden` governs the count of
         // people following this member, not the count they follow — that
