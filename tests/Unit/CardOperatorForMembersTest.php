@@ -133,6 +133,7 @@ final class CardOperatorForMembersTest extends TestCase
     public function testAWithheldOperatorIsNotNamedAndTakesNoMessages(): void
     {
         foreach ([[self::VIEWER_ID, self::ALLOWED], [0, null]] as [$viewerId, $eligibility]) {
+            self::assertSame('wallet', $this->card($viewerId, $eligibility)['owner_verification']['kind'] ?? null, 'control');
             $card = $this->card($viewerId, $eligibility, [self::OPERATOR_ID => true]);
 
             self::assertSame(['destination' => 'unavailable', 'operator' => null], $card['messaging']);
@@ -140,6 +141,7 @@ final class CardOperatorForMembersTest extends TestCase
                 ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
                 $card['permissions']['can_message']
             );
+            self::assertNull($card['owner_verification']);
         }
 
         self::assertSame(
@@ -158,6 +160,7 @@ final class CardOperatorForMembersTest extends TestCase
     {
         return $this->pageListCard(self::PAGE_ID, [], $viewerId, [
             'page_operators'      => [self::PAGE_ID => ['state' => ClaimRepository::OPERATOR_RESOLVED, 'user_id' => self::OPERATOR_ID]],
+            'owner_methods'       => [self::PAGE_ID => ['wallet']],
             'withheld_operators'  => $withheld,
             'message_eligibility' => $eligibility === null ? [] : [self::PAGE_ID => $eligibility],
         ]);

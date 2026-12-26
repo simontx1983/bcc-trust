@@ -366,12 +366,6 @@ final class CardViewService
             $endorseEligibility = $this->endorsementService->getEndorseEligibility($viewerId, $pageId);
         }
 
-        // Validator messaging — server-owned destination state + the
-        // viewer's can_message permission, resolved together from ONE
-        // operator resolution so the button and the send path cannot
-        // disagree.
-        $messagingState = self::resolvePageMessagingState($kind, $pageId, $viewerId, $prefetched);
-
         // §J.6 viewer_attestation — present only for authed viewers.
         // Maps the card kind to the locked target_kind set per §J.1.
         // Always null for anon (the service returns null on viewerId<=0).
@@ -420,19 +414,36 @@ final class CardViewService
             ? ($prefetched['validator_logos'][$pageId] ?? null)
             : null;
 
-        $operatorProfile = null;
-        $ownerMethods    = [];
+        $operatorProfile  = null;
+        $ownerMethods     = [];
+        $operatorWithheld = false;
         if ($kind === 'validator') {
             if ($prefetched !== null && isset($prefetched['operator_profiles'])) {
-                $operatorProfile = $prefetched['operator_profiles'][$pageId] ?? null;
-                $ownerMethods    = $prefetched['owner_methods'][$pageId] ?? [];
+                $operatorProfile  = $prefetched['operator_profiles'][$pageId] ?? null;
+                $ownerMethods     = $prefetched['owner_methods'][$pageId] ?? [];
+                $operatorId       = $prefetched['page_operators'][$pageId]['user_id'] ?? 0;
+                $operatorWithheld = isset($prefetched['withheld_operators'][$operatorId]);
             } else {
-                $resolved        = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
-                $ownerMethods    = $resolved['methods'][$pageId] ?? [];
-                $operatorProfile = (new OperatorProfileRepository())
+                $resolved         = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
+                $ownerMethods     = $resolved['methods'][$pageId] ?? [];
+                $operatorProfile  = (new OperatorProfileRepository())
                     ->findPublicForResolvedPages($resolved['operators'])[$pageId] ?? null;
+                $operatorId       = $resolved['operators'][$pageId]['user_id'] ?? 0;
+                $operatorWithheld = ProfileAccess::suspendedAuthorsHiddenFrom([$operatorId], $viewerId) !== [];
+            }
+            // The card of a withheld operator says about them what a page
+            // with competing claims says: nothing, the badge included.
+            if ($operatorWithheld) {
+                $ownerMethods = [];
             }
         }
+
+        // Validator messaging — server-owned destination state + the
+        // viewer's can_message permission, resolved together from ONE
+        // operator resolution so the button and the send path cannot
+        // disagree.
+        $messagingState = self::resolvePageMessagingState($kind, $pageId, $viewerId, $prefetched, $operatorWithheld);
+
         $operatorProfileLogo = self::operatorProfileLogoUrl($operatorProfile);
 
         // ⛔⛔ A VALIDATOR PROFILE SHOWS THE CURRENT MONIKER.
@@ -505,8 +516,8 @@ final class CardViewService
             // Contract v1.NEXT: how the page's owner proved it, as public
             // badge copy rendered verbatim: {kind: wallet|node_key|staff,
             // label, description}. Never a method or a date. null = no badge
-            // (no owner, an ambiguous page, an unknown method, or not a
-            // validator page).
+            // (no owner, an ambiguous page, a suspended owner, an unknown
+            // method, or not a validator page).
             'owner_verification'  => OwnerVerification::fromMethods($ownerMethods)?->toApiResponse(),
             // Contract v1.NEXT: owner | administrator | representative | null.
             'viewer_page_role'    => $viewerPageRole,
@@ -2751,7 +2762,8 @@ final class CardViewService
         string $kind,
         int $pageId,
         int $viewerId,
-        ?array $prefetched
+        ?array $prefetched,
+        bool $operatorWithheld
     ): array {
         $none = [
             'messaging'   => ['destination' => 'none', 'operator' => null],
@@ -2780,10 +2792,7 @@ final class CardViewService
         if ($resolution['state'] === ClaimRepository::OPERATOR_RESOLVED && $resolution['user_id'] !== null) {
             $operatorId = $resolution['user_id'];
 
-            $withheld = ($prefetched !== null && isset($prefetched['withheld_operators']))
-                ? isset($prefetched['withheld_operators'][$operatorId])
-                : ProfileAccess::suspendedAuthorsHiddenFrom([$operatorId], $viewerId) !== [];
-            if ($withheld) {
+            if ($operatorWithheld) {
                 return [
                     'messaging'   => ['destination' => 'unavailable', 'operator' => null],
                     'can_message' => self::deny(null, 'not_applicable'),

@@ -15,6 +15,7 @@ use BCC\Trust\Core\Services\PostsService;
 use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -1571,9 +1572,9 @@ final class PagePostsIntegrationTest extends TestCase
     // ── the page of a suspended operator ───────────────────────────────
 
     /**
-     * While the operator is suspended the page stays claimed, names nobody and
-     * takes no messages: the single card, the list card and the send path give
-     * one answer. The operator and site admins keep the ordinary one, as on
+     * While the operator is suspended the page stays claimed, names nobody,
+     * shows no verification badge and takes no messages: the single card, the
+     * list card and the send path give one answer. The operator and site admins keep the ordinary one, as on
      * the profile, and it is back for everybody when the suspension ends.
      */
     public function testThePageOfASuspendedOperatorNamesNobodyUntilItEnds(): void
@@ -1590,6 +1591,7 @@ final class PagePostsIntegrationTest extends TestCase
                 self::assertSame('operator', $before[$viewerId]['messaging']['destination'], "control, viewer {$viewerId}");
                 self::assertSame($viewerId > 0, $before[$viewerId]['messaging']['operator'] !== null, "control, viewer {$viewerId}");
                 self::assertTrue($before[$viewerId]['is_claimed']);
+                self::assertSame('wallet', $before[$viewerId]['owner_verification']['kind'] ?? null, "control, viewer {$viewerId}");
             }
             $own = $this->operatorAnswers(self::OPERATOR);
             self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'control: the send path is open');
@@ -1600,7 +1602,7 @@ final class PagePostsIntegrationTest extends TestCase
                     'messaging'          => ['destination' => 'unavailable', 'operator' => null],
                     'can_message'        => ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'not_applicable'],
                     'is_claimed'         => true,
-                    'owner_verification' => $before[$viewerId]['owner_verification'],
+                    'owner_verification' => null,
                 ], $this->operatorAnswers($viewerId), "viewer {$viewerId}");
             }
             self::assertSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER));
@@ -1628,8 +1630,76 @@ final class PagePostsIntegrationTest extends TestCase
     }
 
     /**
-     * One more read for the whole list, however many operators; none while
-     * messaging is off. (The branding batch has its own.)
+     * To everybody else the card of a suspended operator is, field for field,
+     * the card the same page has while two people claim it; with messaging on
+     * and off, on the page and in a list. When the suspension ends the badge
+     * and the branding are back.
+     */
+    #[DataProvider('messagingSwitch')]
+    public function testTheCardOfASuspendedOperatorIsTheCardOfAContestedPage(int $messaging): void
+    {
+        global $wpdb;
+        update_option('bcc_validator_messaging_enabled', $messaging);
+        update_option('bcc_announcements_enabled', 1);
+        $this->insertMirrorRow(self::OPERATOR, self::PAGE_A);
+        $profiles = TableRegistry::operatorProfiles();
+        try {
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => self::OPERATOR, 'user_login' => 'user140', 'display_name' => 'User 140']));
+            self::assertNotFalse($wpdb->insert($profiles, ['user_id' => self::OPERATOR, 'brand_name' => 'Brand of the operator', 'bio' => 'Bio']), (string) $wpdb->last_error);
+
+            $before = $this->cardsOfPageA();
+            foreach ($before as $which => $card) {
+                self::assertSame('wallet', $card['owner_verification']['kind'] ?? null, "control, {$which}");
+                self::assertSame('Brand of the operator', $card['operator_profile']['brand_name'] ?? null, "control, {$which}");
+            }
+
+            $this->setSuspended(self::OPERATOR, 1);
+            $suspended = $this->cardsOfPageA();
+            $this->setSuspended(self::OPERATOR, 0);
+            self::assertSame($before, $this->cardsOfPageA(), 'back when the suspension ends');
+
+            $this->insertOperatorClaim(143, $this->validatorA);
+            self::assertSame($this->cardsOfPageA(), $suspended);
+            foreach ($suspended as $which => $card) {
+                self::assertTrue($card['is_claimed'], $which);
+                self::assertNull($card['owner_verification'], $which);
+            }
+        } finally {
+            update_option('bcc_announcements_enabled', 0);
+            $wpdb->delete($profiles, ['user_id' => self::OPERATOR]);
+            $wpdb->delete($wpdb->users, ['ID' => self::OPERATOR]);
+            $wpdb->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
+        }
+    }
+
+    /** @return array<string, array{int}> */
+    public static function messagingSwitch(): array
+    {
+        return ['messaging on' => [1], 'messaging off' => [0]];
+    }
+
+    /** PAGE_A's whole card, single and in a list, for readers who are not its operator. @return array<string, array<string, mixed>> */
+    private function cardsOfPageA(): array
+    {
+        $cards = Plugin::instance()->cardViewService();
+        $out   = [];
+        foreach ([0, self::STRANGER, self::OPERATOR_B] as $viewerId) {
+            $GLOBALS['__bcc_current_user'] = $viewerId;
+            $single = $cards->getCard('validator', 'page-a', $viewerId);
+            $list   = $cards->getPageCardForList('validator', self::PAGE_A, $viewerId, PageCardPrefetcher::primeFor([self::PAGE_A, self::PAGE_B], $viewerId));
+            self::assertIsArray($single);
+            self::assertIsArray($list);
+            $out["single, viewer {$viewerId}"] = $single;
+            $out["list, viewer {$viewerId}"]   = $list;
+        }
+
+        return $out;
+    }
+
+    /**
+     * One read for the whole list, however many operators, whatever messaging
+     * does; none for pages without an operator. (The branding batch has its
+     * own.)
      */
     public function testAListAsksOnceWhichOperatorsAreSuspended(): void
     {
@@ -1642,10 +1712,12 @@ final class PagePostsIntegrationTest extends TestCase
             return $wpdb->injectedFailures - $before;
         };
 
-        update_option('bcc_validator_messaging_enabled', 0);
-        $off = $asked();
-        update_option('bcc_validator_messaging_enabled', 1);
-        self::assertSame($off + 1, $asked());
+        foreach ([0, 1] as $messaging) {
+            update_option('bcc_validator_messaging_enabled', $messaging);
+            self::assertSame(1 + 1, $asked(), "messaging {$messaging}");
+        }
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims`");
+        self::assertSame(0, $asked(), 'no operator');
         $wpdb->failQueriesMatching = null;
     }
 

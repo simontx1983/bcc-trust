@@ -61,8 +61,8 @@ if (!defined('ABSPATH')) {
  * page_operators holds an entry for EVERY validator page, UNCLAIMED filled
  * in, whether or not validator messaging is armed (see
  * resolveValidatorOperators()).
- * withheld_operators holds the operators (by USER id) no card names to this
- * viewer; empty while validator messaging is off, when no card names any.
+ * withheld_operators holds the operators (by USER id) about whom no card says
+ * anything to this viewer: no verification badge, no handle, no messages.
  *
  * @phpstan-type PageCardPrefetchBundle array{
  *   read_models: array<int, PageReadModelRow>,
@@ -360,9 +360,22 @@ final class PageCardPrefetcher
                 ->getEndorseEligibilityForPages($viewerId, $pageIds);
         }
 
-        // Which of the resolved operators no card names to this viewer
-        // (signed-out readers included): one read for the whole grid.
-        //
+        $operatorIds = [];
+        foreach ($pageOperators as $resolution) {
+            if ($resolution['user_id'] !== null) {
+                $operatorIds[$resolution['user_id']] = true;
+            }
+        }
+
+        // Which of the resolved operators no card says anything about to
+        // this viewer (signed-out readers included): one read for the whole
+        // grid, none without an operator. NOT behind the messaging switch,
+        // because the verification badge follows it too.
+        $withheldOperators = array_fill_keys(
+            ProfileAccess::suspendedAuthorsHiddenFrom(array_keys($operatorIds), $viewerId),
+            true
+        );
+
         // Viewer-keyed messaging eligibility, keyed BACK to page ids.
         // One canMessageMany call over the distinct resolved operators
         // (sender gates resolve once, one blocked-set query, friends
@@ -376,28 +389,13 @@ final class PageCardPrefetcher
         // operator decision reads it), so without $messagingArmed a
         // signed-in grid would run the sender gates, the blocked set and
         // the friends read for a surface that is switched off.
-        $withheldOperators  = [];
         $messageEligibility = [];
-        if ($messagingArmed) {
-            $operatorIds = [];
-            foreach ($pageOperators as $resolution) {
-                if ($resolution['user_id'] !== null) {
-                    $operatorIds[$resolution['user_id']] = true;
-                }
-            }
-            if ($operatorIds !== []) {
-                $withheldOperators = array_fill_keys(
-                    ProfileAccess::suspendedAuthorsHiddenFrom(array_keys($operatorIds), $viewerId),
-                    true
-                );
-            }
-            if ($operatorIds !== [] && $viewerId > 0) {
-                $byUser = MessagesService::canMessageMany($viewerId, array_keys($operatorIds));
-                foreach ($pageOperators as $opPageId => $resolution) {
-                    $operatorId = $resolution['user_id'];
-                    if ($operatorId !== null && isset($byUser[$operatorId])) {
-                        $messageEligibility[$opPageId] = $byUser[$operatorId];
-                    }
+        if ($viewerId > 0 && $messagingArmed && $operatorIds !== []) {
+            $byUser = MessagesService::canMessageMany($viewerId, array_keys($operatorIds));
+            foreach ($pageOperators as $opPageId => $resolution) {
+                $operatorId = $resolution['user_id'];
+                if ($operatorId !== null && isset($byUser[$operatorId])) {
+                    $messageEligibility[$opPageId] = $byUser[$operatorId];
                 }
             }
         }
