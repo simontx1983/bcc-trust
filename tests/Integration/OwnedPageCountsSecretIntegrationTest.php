@@ -19,6 +19,10 @@ use PHPUnit\Framework\TestCase;
  * UserSyncRepository::getOwnedPageCountsForUsers (the card's total). The
  * directory's chip counts are per viewer in bcc-trust since #826, so
  * bcc-core's global per-type count has no reader left to cover here.
+ *
+ * Each page carries its kind twice, as our stored `_bcc_page_type` and as
+ * a PeepSo page category, so what this suite pins (which pages count) holds
+ * whichever of the two bcc-core reads.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -153,6 +157,9 @@ final class OwnedPageCountsSecretIntegrationTest extends TestCase
                 $ok = $wpdb->insert($wpdb->postmeta, ['post_id' => $pageId, 'meta_key' => 'peepso_page_privacy', 'meta_value' => $value]);
                 self::assertNotFalse($ok, (string) $wpdb->last_error);
             }
+            $kind = $category === self::CAT_VALIDATORS ? 'validator' : 'builder';
+            $ok = $wpdb->insert($wpdb->postmeta, ['post_id' => $pageId, 'meta_key' => '_bcc_page_type', 'meta_value' => $kind]);
+            self::assertNotFalse($ok, (string) $wpdb->last_error);
             $ok = $wpdb->insert($wpdb->prefix . 'peepso_page_categories', ['pm_page_id' => $pageId, 'pm_cat_id' => $category]);
             self::assertNotFalse($ok, (string) $wpdb->last_error);
             $ok = $wpdb->insert($wpdb->prefix . 'peepso_page_members', ['pm_user_id' => $owner, 'pm_page_id' => $pageId, 'pm_user_status' => 'member_owner']);
