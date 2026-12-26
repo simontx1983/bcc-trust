@@ -104,13 +104,17 @@ final class MentionSearchService
         // candidate set passed as `include`, with an EMPTY search term (its
         // own search clause is skipped when the term is empty). We pass
         // `orderby=username` for stable alphabetical results; the picker is
-        // keystroke-driven, so a predictable order matters.
+        // keystroke-driven, so a predictable order matters. Always by the
+        // current settings (see ProfileAccess::filterVisible()), and without
+        // counting a total nobody reads: one query.
         $search = new \PeepSoUserSearch(
             [
-                'number'  => $limit,
-                'orderby' => 'username',
-                'order'   => 'ASC',
-                'include' => $candidates,
+                'number'        => $limit,
+                'orderby'       => 'username',
+                'order'         => 'ASC',
+                'include'       => $candidates,
+                'cache_results' => false,
+                'count_total'   => false,
             ],
             $viewerId > 0 ? $viewerId : null,
             ''

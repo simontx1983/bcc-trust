@@ -54,13 +54,14 @@ final class FilterVisibleTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/filter-visible-stubs.php';
+        require_once __DIR__ . '/../Stubs/site-administrator-permissions-stub.php';
         $GLOBALS['__bcc_fv']        = ['visible' => [], 'admin' => false, 'constructed' => []];
         $GLOBALS['__bcc_fv_viewer'] = 0;
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_fv'], $GLOBALS['__bcc_fv_viewer']);
+        unset($GLOBALS['__bcc_fv'], $GLOBALS['__bcc_fv_viewer'], $GLOBALS['__bcc_site_admin']);
         parent::tearDown();
     }
 
@@ -185,6 +186,7 @@ final class FilterVisibleTest extends TestCase
         foreach ($this->constructed() as $call) {
             self::assertFalse($call['args']['cache_results'] ?? null);
             self::assertFalse($call['args']['count_total'] ?? null);
+            self::assertSame(['username', 'ASC'], [$call['args']['orderby'] ?? null, $call['args']['order'] ?? null], "PeepSo's default order reads every member's name");
         }
     }
 
@@ -209,7 +211,7 @@ final class FilterVisibleTest extends TestCase
     public function testAdminSeesEveryoneWithoutConsultingPeepSoSearch(): void
     {
         $GLOBALS['__bcc_fv_viewer']  = 3;
-        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
         // nothing in `visible` at all
 
         self::assertSame([1, 2, 3], ProfileAccess::filterVisible([1, 2, 3]));

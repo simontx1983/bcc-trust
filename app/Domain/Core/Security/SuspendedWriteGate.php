@@ -29,18 +29,25 @@ if (!defined('ABSPATH')) {
  *                                      until it is listed here)
  *   - POST /me/findings/:id/appeal     appeal the finding
  *   - /me/notification-prefs, /me/privacy
+ *   - /me/profile-prefs, /me/messages-prefs, and the visibility of one
+ *     profile field: who sees them and who may write to them. They hold
+ *     choices only, no text; the field's text is gated. The mentor
+ *     switch on /me/profile-prefs is no privacy setting and is refused there
  *   - DELETE /me/push-subscriptions/:id   unsubscribe (subscribing is a write)
  *   - /me/blocks, /me/blocks/:id       block / unblock (safety)
  *   - /me/account/password             password change (user decision)
  *
  * Account identity (classify() → ACCOUNT): email change and its verify
  * step, the recovery email and its verify step, linking a wallet
- * (POST /auth/wallet-link adds a sign-in identity), and DELETE /me/account. Suspended → 403 account_suspended; UNKNOWN → 503
- * (house rule F-109: an identity write denies on unknown).
+ * (POST /auth/wallet-link adds a sign-in identity), and DELETE /me/account.
  *
- * Everything else (classify() → GATE): suspended → 403 account_suspended.
- * UNKNOWN (the suspension could not be read) falls through to the route's
- * own checks, so a DB blip never fails the whole write API.
+ * Those and everything else (classify() → GATE): suspended → 403
+ * account_suspended. UNKNOWN (the suspension or the ban could not be read)
+ * → 503 "try again": a write waits until it is known who may write.
+ * bcc-core never remembers an unknown answer, so the next request reads
+ * again. A request refused so is counted
+ * (suspension_check / write_refused_unknown); the ALLOW list is never asked
+ * and keeps working.
  *
  * Anonymous requests pass (the route answers 401). GET/HEAD/OPTIONS pass.
  */
@@ -82,7 +89,15 @@ final class SuspendedWriteGate
         '/auth/resend-verification',
     ];
 
-    /** Account-identity writes: suspended → 403, unknown → 503 (F-109). */
+    /** Settings a suspended member may still change: choices about themselves, no text. */
+    private const PREFS_ALLOWED = [
+        '/me/notification-prefs',
+        '/me/privacy',
+        '/me/profile-prefs',
+        '/me/messages-prefs',
+    ];
+
+    /** Account-identity writes, named apart from the rest; the answers are the same. */
     private const ACCOUNT_PATHS = [
         '/me/account/email',
         '/me/account/email/verify',
@@ -90,6 +105,8 @@ final class SuspendedWriteGate
         '/me/account/recovery-email/verify',
         '/auth/wallet-link',
     ];
+
+    private static bool $unknownCounted = false;
 
     public static function register(): void
     {
@@ -129,13 +146,23 @@ final class SuspendedWriteGate
             return null;
         }
 
+        return self::refusalFor($userId);
+    }
+
+    /**
+     * The refusal for one member's write, or null when it may go on. For a
+     * route that stays open but has a field that does not.
+     */
+    public static function refusalFor(int $userId): ?\WP_REST_Response
+    {
         // Admin bypass OFF, as at every write gate (F-109).
         $state = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
 
         if ($state === true) {
             return ApiResponse::error('bcc_forbidden', self::MESSAGE, 403, ['reason_code' => 'account_suspended']);
         }
-        if ($state === null && $class === self::ACCOUNT) {
+        if ($state === null) {
+            self::countUnknown();
             return ApiResponse::error(
                 'bcc_unavailable',
                 'We could not confirm your account status. Please try again in a moment.',
@@ -143,6 +170,23 @@ final class SuspendedWriteGate
             );
         }
         return null;
+    }
+
+    /**
+     * Once per request, also when one request carries several writes
+     * (/batch/v1). A count that fails never changes the answer.
+     */
+    private static function countUnknown(): void
+    {
+        if (self::$unknownCounted) {
+            return;
+        }
+        self::$unknownCounted = true;
+        try {
+            \BCC\Core\Observability\DegradationMetrics::record('suspension_check', 'write_refused_unknown');
+        } catch (\Throwable) {
+            // The refusal stands; bcc-core has logged the unknown state.
+        }
     }
 
     /**
@@ -181,7 +225,9 @@ final class SuspendedWriteGate
         if ($method === 'POST' && preg_match('#^/me/findings/\d+/appeal$#', $path) === 1) {
             return self::ALLOW;
         }
-        if ($path === '/me/notification-prefs' || $path === '/me/privacy') {
+        if (in_array($path, self::PREFS_ALLOWED, true)
+            || preg_match('#^/me/profile/fields/[a-z0-9_-]+/visibility$#', $path) === 1
+        ) {
             return self::ALLOW;
         }
         if ($method === 'DELETE' && preg_match('#^/me/push-subscriptions/\d+$#', $path) === 1) {
