@@ -3,9 +3,10 @@
  * RankScheduler — cron wiring for the Rank data planes.
  *
  * DisputeScheduler pattern: idempotent schedule() via wp_next_scheduled,
- * self-healing boot() on every request, heartbeat options split into
- * last_run (entered the body) vs last_success (completed) so health
- * surfaces never mistake "ran" for "succeeded".
+ * self-healing boot() on every request. Each job writes last_run when it
+ * enters its body; its last_success is CronHealthSnapshot's heartbeat, which a
+ * failed or unfinished run withholds, so health surfaces never mistake "ran"
+ * for "succeeded".
  *
  * Hook is registered in includes/cron-hooks.php (the canonical registry
  * the drift detector, deactivation, and uninstall all consume).
@@ -17,6 +18,8 @@
 declare(strict_types=1);
 
 namespace BCC\Trust\Rank\Services;
+
+use BCC\Trust\Core\Services\CronHealthSnapshot;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -86,12 +89,13 @@ final class RankScheduler
 
     public static function runConfirmationSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_confirmation_sweep_last_run', time(), false);
 
         try {
             \BCC\Trust\Core\Plugin::instance()->apprenticeReadinessService()->runConfirmationSweep();
-            update_option('bcc_rank_confirmation_sweep_last_success', time(), false);
         } catch (\Throwable $e) {
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank confirmation sweep failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -101,12 +105,15 @@ final class RankScheduler
 
     public static function runDailyEvaluate(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_daily_evaluate_last_run', time(), false);
 
         try {
             \BCC\Trust\Core\Plugin::instance()->rankPromotionEngine()->runDailyEvaluate();
-            update_option('bcc_rank_daily_evaluate_last_success', time(), false);
+            // A continuation runs under its own hook: it stamps the daily job.
+            CronHealthSnapshot::record(self::EVENT_DAILY_EVALUATE);
         } catch (\Throwable $e) {
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank daily evaluate failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -116,12 +123,13 @@ final class RankScheduler
 
     public static function runPollCloseSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_poll_close_sweep_last_run', time(), false);
 
         try {
             \BCC\Trust\Core\Plugin::instance()->pollService()->closeDuePolls();
-            update_option('bcc_rank_poll_close_sweep_last_success', time(), false);
         } catch (\Throwable $e) {
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'poll_close_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank poll close sweep failed', [
                 'error' => $e->getMessage(),
@@ -132,12 +140,15 @@ final class RankScheduler
 
     public static function runStewardshipSweep(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_stewardship_sweep_last_run', time(), false);
 
         try {
-            \BCC\Trust\Core\Plugin::instance()->stewardshipSweepService()->run();
-            update_option('bcc_rank_stewardship_sweep_last_success', time(), false);
+            if (!\BCC\Trust\Core\Plugin::instance()->stewardshipSweepService()->run()) {
+                CronHealthSnapshot::withhold($run); // logged there
+            }
         } catch (\Throwable $e) {
+            CronHealthSnapshot::withhold($run);
             // Reuse the existing rank_scoring evidence-ingest metric — the
             // sweep's whole job is minting evidence, and reusing it avoids a
             // cross-repo bcc-core map + docs bump for a new event name.
@@ -151,12 +162,19 @@ final class RankScheduler
 
     public static function runDailyTierSnapshot(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         update_option('bcc_rank_tier_snapshot_last_run', time(), false);
 
         try {
-            \BCC\Trust\Core\Plugin::instance()->tierSnapshotService()->runDailySnapshot();
-            update_option('bcc_rank_tier_snapshot_last_success', time(), false);
+            if (\BCC\Trust\Core\Plugin::instance()->tierSnapshotService()->runDailySnapshot()) {
+                // The last part of a split day runs under the continuation
+                // hook: it stamps the daily job.
+                CronHealthSnapshot::record(self::EVENT_DAILY_TIER_SNAPSHOT);
+            } else {
+                CronHealthSnapshot::withhold($run);
+            }
         } catch (\Throwable $e) {
+            CronHealthSnapshot::withhold($run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'tier_snapshot_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank tier snapshot failed', [
                 'error' => $e->getMessage(),
