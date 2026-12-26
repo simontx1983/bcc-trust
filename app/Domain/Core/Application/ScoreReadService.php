@@ -6,6 +6,8 @@ namespace BCC\Trust\Core\Application;
 
 use BCC\Core\Contracts\ScoreReadServiceInterface;
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -117,8 +119,11 @@ final class ScoreReadService implements ScoreReadServiceInterface
     }
 
     /**
+     * `is_claim_verified` is the claim and orders results; `claim_mark_shown`
+     * says whether its mark may be shown ({@see withholdMarks()}).
+     *
      * @param int[] $pageIds
-     * @return array<int, array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, follower_count: int}>
+     * @return array<int, array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, claim_mark_shown: bool, follower_count: int}>
      */
     public function getEnrichedScoresForPageIds(array $pageIds): array
     {
@@ -157,7 +162,7 @@ final class ScoreReadService implements ScoreReadServiceInterface
      * bcc-search relevance ranking) sort consistently with the read model.
      *
      * @param int[] $pageIds
-     * @return array<int, array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, follower_count: int}>
+     * @return array<int, array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, claim_mark_shown: bool, follower_count: int}>
      */
     private function getEnrichedFromReadModel(array $pageIds): array
     {
@@ -176,6 +181,7 @@ final class ScoreReadService implements ScoreReadServiceInterface
                     'endorsement_count' => 0,
                     'is_verified'       => false,
                     'is_claim_verified' => false,
+                    'claim_mark_shown'  => false,
                     'follower_count'    => 0,
                 ];
             }
@@ -196,7 +202,38 @@ final class ScoreReadService implements ScoreReadServiceInterface
             $result[$pageId] = self::enrichRow($row);
         }
 
-        return $result;
+        return self::withholdMarks($result);
+    }
+
+    /**
+     * The mark shows only while the page's operator can be shown, as on the
+     * card (CardViewService). Judged as for a signed-out reader, because the
+     * answer is stored for every reader. The claim itself, and with it the
+     * page's place in the results, stays.
+     *
+     * At most three reads for the whole batch, none when no page carries the
+     * mark. Fails open, as {@see ProfileAccess::suspendedAuthorsHiddenFrom()}
+     * does.
+     *
+     * @template T of array{claim_mark_shown: bool}
+     * @param array<int, T> $scores
+     * @return array<int, T>
+     */
+    private static function withholdMarks(array $scores): array
+    {
+        $operators = [];
+        $marked    = array_keys(array_filter($scores, static fn (array $score): bool => $score['claim_mark_shown']));
+        foreach (ClaimRepository::resolveVerifiedOperatorForPages($marked) as $pageId => $resolution) {
+            if ($resolution['user_id'] !== null) {
+                $operators[$pageId] = $resolution['user_id'];
+            }
+        }
+        $withheld = ProfileAccess::suspendedAuthorsHiddenFrom(array_values(array_unique($operators)), 0);
+        foreach (array_keys(array_intersect($operators, $withheld)) as $pageId) {
+            $scores[$pageId]['claim_mark_shown'] = false;
+        }
+
+        return $scores;
     }
 
     /**
@@ -205,7 +242,7 @@ final class ScoreReadService implements ScoreReadServiceInterface
      * unit-testable from a plain row object (no read-model repo / singleton).
      *
      * @phpstan-param PageReadModelRowLike $row
-     * @return array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, follower_count: int}
+     * @return array{total_score: float, reputation_tier: string, ranking_score: float, endorsement_count: int, is_verified: bool, is_claim_verified: bool, claim_mark_shown: bool, follower_count: int}
      */
     public static function enrichRow(object $row): array
     {
@@ -240,6 +277,7 @@ final class ScoreReadService implements ScoreReadServiceInterface
             'endorsement_count' => $endorsementCount,
             'is_verified'       => $isVerified,
             'is_claim_verified' => $hasVerifiedClaim,
+            'claim_mark_shown'  => $hasVerifiedClaim,
             'follower_count'    => (int) $row->follower_count,
         ];
     }

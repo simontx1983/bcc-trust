@@ -116,6 +116,7 @@ trait PageListCardHarness
             // doubles) out of this harness entirely.
             'page_entities'              => [],
             'page_operators'             => [],
+            'withheld_operators'         => [],
             'page_activations'           => [],
             'message_eligibility'        => [],
             'delegator_groups'           => [],
