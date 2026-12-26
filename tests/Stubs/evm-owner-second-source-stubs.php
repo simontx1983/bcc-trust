@@ -18,6 +18,7 @@ if (!function_exists('wp_remote_post')) {
     function wp_remote_post(string $url, array $args = [])
     {
         \BccEvmWire::$requests[] = [$url, $args];
+        \BccEvmWire::$elapsed   += \BccEvmWire::$secondsPerRequest;
 
         return \BccWire::next($url);
     }
@@ -29,9 +30,15 @@ final class BccEvmWire
     /** @var list<array{0: string, 1: array<string, mixed>}> [url, args] per POST */
     public static array $requests = [];
 
+    /** Read by evm-owner-clock-stubs.php only: how long one request takes, and the time gone by. */
+    public static int $secondsPerRequest = 0;
+    public static int $elapsed           = 0;
+
     public static function reset(): void
     {
-        self::$requests = [];
+        self::$requests          = [];
+        self::$secondsPerRequest = 0;
+        self::$elapsed           = 0;
         \BccWire::reset();
     }
 

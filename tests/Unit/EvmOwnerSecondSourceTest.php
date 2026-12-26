@@ -160,6 +160,21 @@ final class EvmOwnerSecondSourceTest extends TestCase
         self::assertLessThanOrEqual(10, Second::DEADLINE);
     }
 
+    /** The deadline covers the repeat too: a slow first attempt is the only one. */
+    public function testASlowFirstAttemptLeavesNoTimeForARepeat(): void
+    {
+        require_once __DIR__ . '/../Stubs/evm-owner-clock-stubs.php';
+
+        foreach ([0 => 2, 6 => 1] as $secondsPerRequest => $asked) {
+            \BccEvmWire::reset();
+            \BccEvmWire::$secondsPerRequest = $secondsPerRequest;
+            \BccWire::$always               = ['code' => 503, 'body' => 'busy'];
+
+            self::assertSame(['ok' => false, 'reason' => 'unavailable'], Second::owner(self::chain(), self::CONTRACT));
+            self::assertCount($asked, \BccEvmWire::$requests, "{$secondsPerRequest} seconds per request");
+        }
+    }
+
     /** @return array<string, array{string}> */
     public static function sameProviderUrls(): array
     {
