@@ -22,17 +22,14 @@ if (!defined('ABSPATH')) {
 // The remaining dependencies serve chain settings, contract lookup and
 // explicit community confirmation through the existing domain services.
 use BCC\Trust\Onchain\Admin\Views\NftCapabilityEditorPanel;
+use BCC\Trust\Onchain\Admin\Views\NftCollectionListPanel;
 use BCC\Trust\Onchain\Services\NftCapabilityEditor;
 use BCC\Trust\Onchain\Services\NftDiscoveryControlPlaneSnapshot;
 use BCC\Trust\Onchain\Support\NftChainCapability;
 use BCC\Trust\Onchain\Support\NftDriverRegistry;
 use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
-use BCC\Trust\Onchain\Services\CommunityRequestService;
-use BCC\Trust\Onchain\Services\GatedGroupProvisioningService;
-use BCC\Trust\Onchain\Repositories\CollectionRepository;
+use BCC\Trust\Onchain\Services\ReviewedCollectionService;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
-use BCC\Trust\Core\Security\AuditLogger;
-use BCC\Trust\Core\Security\TransactionManager;
 
 /**
  * Admin page: NFT Discovery — the per-chain control plane.
@@ -78,6 +75,8 @@ use BCC\Trust\Core\Security\TransactionManager;
  * Changing a capability never starts work. The separate contract lookup
  * submits one identifier to the canonical intake service; collection review
  * and an explicit confirmation then request and attempt community creation.
+ * {@see NftCollectionListIntake} does the same for a pasted list, still one
+ * contract per form post.
  *
  * A consequence worth stating plainly, because an operator will meet it
  * first: both capability columns are `DEFAULT 0` with no backfill, so on a
@@ -92,6 +91,8 @@ use BCC\Trust\Core\Security\TransactionManager;
  * retired deliberately and S8 deleted its implementation outright, so there
  * is no longer a class here to name; the only sanctioned way in is
  * admin-post + capability + POST-only + a route-and-target-scoped nonce.
+ *
+ * @phpstan-import-type ChainRow from \BCC\Trust\Onchain\Repositories\ChainRepository
  */
 class NftDiscoveryPage
 {
@@ -176,6 +177,7 @@ class NftDiscoveryPage
         add_action('admin_post_' . self::ACTION_CAP_STALE_REMOVE,    [self::class, 'handle_cap_stale_remove']);
         add_action('admin_post_' . self::ACTION_ADD_COLLECTION,      [self::class, 'handle_add_collection']);
         add_action('admin_post_' . self::ACTION_CREATE_COMMUNITY,    [self::class, 'handle_create_community']);
+        NftCollectionListIntake::register_actions();
 
         // ── S4: THE SIX COSMWASM ROUTES ARE GONE, NOT FROZEN ────────────
         //
@@ -708,6 +710,10 @@ class NftDiscoveryPage
             );
             self::render_collection_preview($family);
             self::render_add_collection($family, $snapshot['chains']);
+            NftCollectionListPanel::render(
+                $family,
+                isset($_GET['bcc_nftlist']) && is_string($_GET['bcc_nftlist']) ? sanitize_key($_GET['bcc_nftlist']) : ''
+            );
             ?>
 
             <details class="bcc-help" <?php echo $selected !== null ? 'open' : ''; ?>>
@@ -1407,22 +1413,14 @@ class NftDiscoveryPage
         self::redirect_add((string) ($result['reason'] ?? ManualCollectionIntakeService::REFUSED_WRITE_FAILED));
     }
 
-    /** Remember identity and displayed metadata, never a permission to create. */
+    /** Keep the reviewed copy for this administrator, never a permission to create. */
     private static function remember_collection_preview(int $collectionId, string $family): bool
     {
-        $row = CollectionRepository::findForAdminDetail($collectionId);
-        if ($row === null || (string) ($row->chain_type ?? '') !== $family) {
+        $preview = (new ReviewedCollectionService())->snapshot($collectionId, $family);
+        if ($preview === null) {
             return false;
         }
 
-        $preview = [
-            'id' => $collectionId,
-            'family' => $family,
-            'chain' => (int) ($row->chain_id ?? 0),
-            'identifier' => (string) ($row->canonical_identifier ?? ''),
-            'name' => (string) ($row->collection_name ?? ''),
-            'image' => (string) ($row->image_url ?? ''),
-        ];
         $key = self::PREVIEW_PREFIX . get_current_user_id();
         return set_transient($key, $preview, self::PREVIEW_TTL)
             || get_transient($key) === $preview;
@@ -1432,22 +1430,8 @@ class NftDiscoveryPage
     private static function collection_preview(string $family): ?object
     {
         $preview = get_transient(self::PREVIEW_PREFIX . get_current_user_id());
-        if (!is_array($preview) || ($preview['family'] ?? null) !== $family
-            || !is_int($preview['id'] ?? null) || $preview['id'] <= 0) {
-            return null;
-        }
 
-        $row = CollectionRepository::findForAdminDetail($preview['id']);
-        if ($row === null || (int) ($row->id ?? 0) !== $preview['id']
-            || (string) ($row->chain_type ?? '') !== $family
-            || (int) ($row->chain_id ?? 0) !== ($preview['chain'] ?? null)
-            || (string) ($row->canonical_identifier ?? '') !== ($preview['identifier'] ?? null)
-            || (string) ($row->collection_name ?? '') !== ($preview['name'] ?? null)
-            || (string) ($row->image_url ?? '') !== ($preview['image'] ?? null)) {
-            return null;
-        }
-
-        return $row;
+        return is_array($preview) ? (new ReviewedCollectionService())->current($preview, $family) : null;
     }
 
     public static function handle_create_community(): void
@@ -1473,50 +1457,20 @@ class NftDiscoveryPage
 
     private static function create_reviewed_community(int $collectionId, string $family): string
     {
-        $row = self::collection_preview($family);
-        if ($row === null || (int) ($row->id ?? 0) !== $collectionId) {
-            return 'preview_expired';
+        $preview = get_transient(self::PREVIEW_PREFIX . get_current_user_id());
+        if (!is_array($preview) || ($preview['id'] ?? null) !== $collectionId) {
+            return ReviewedCollectionService::EXPIRED;
         }
 
-        $operator = get_current_user_id();
-        if (trim((string) ($row->collection_name ?? '')) === '') {
-            $rawName = $_POST['collection_name'] ?? null;
-            $name = CollectionMetadataRules::sanitizeName(is_string($rawName) ? wp_unslash($rawName) : null);
-            if ($name === null) {
-                return 'name_required';
-            }
-            TransactionManager::run(static function () use ($collectionId, $name, $operator): void {
-                if (!CollectionRepository::applyEnrichment($collectionId, ['collection_name' => $name])
-                    || AuditLogger::logChecked('admin_nftd_collection_named', $collectionId, [], 'collection', $operator) === null) {
-                    throw new \RuntimeException('Collection name could not be recorded.');
-                }
-            });
-            // A retry must review the name just saved rather than the old empty value.
-            if (!self::remember_collection_preview($collectionId, $family)) {
-                return 'preview_unavailable';
-            }
-        }
+        $rawName = $_POST['collection_name'] ?? null;
 
-        $requests = new CommunityRequestService();
-        $verified = $requests->applyVerification([$collectionId], [], $operator);
-        if (!$verified['ok']) {
-            return 'community_failed';
-        }
-        $request = $requests->request($collectionId, $operator);
-        if (!$request['ok']) {
-            return 'community_failed';
-        }
-        if ($request['status'] === 'exists') {
-            return 'community_exists';
-        }
-        $provisioned = (new GatedGroupProvisioningService())->provisionOne($collectionId);
-
-        return match ($provisioned['status']) {
-            'created' => 'community_created',
-            'exists' => 'community_exists',
-            'busy' => 'community_pending',
-            default => 'community_failed',
-        };
+        return (new ReviewedCollectionService())->createCommunity(
+            $preview,
+            $family,
+            is_string($rawName) ? wp_unslash($rawName) : null,
+            get_current_user_id(),
+            static fn (): bool => self::remember_collection_preview($collectionId, $family)
+        );
     }
 
     private static function render_collection_preview(string $family): void
@@ -1567,6 +1521,20 @@ class NftDiscoveryPage
             'family'     => self::current_family(),
             'bcc_nftadd' => $result,
         ]);
+    }
+
+    /**
+     * May this chain take a collection from an administrator? The same three
+     * answers the intake service asks for, plus a check that exists for it.
+     *
+     * @param ChainRow $chain
+     */
+    public static function takesCollections(object $chain): bool
+    {
+        return (int) $chain->is_active === 1
+            && NftChainCapability::bccNftSupportState($chain) === true
+            && NftChainCapability::manualDiscoveryState($chain) === true
+            && NftChainCapability::canTakeManualIntake($chain);
     }
 
     /**

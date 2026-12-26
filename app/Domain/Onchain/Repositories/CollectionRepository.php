@@ -1979,6 +1979,30 @@ final class CollectionRepository
 
 
     /**
+     * Does another verified collection already carry this name, on any chain?
+     *
+     * A name is display text the contract's maker chose, so this decides
+     * nothing: it is a note for the administrator who compares contracts.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function hasOtherVerifiedNamed(string $name, int $exceptId): bool
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $sql = (string) $wpdb->prepare(
+            "SELECT id FROM {$table}
+              WHERE is_verified = 1 AND collection_name = %s AND id <> %d
+              LIMIT 1",
+            $name,
+            $exceptId
+        );
+
+        return self::runReadRow($sql, __FUNCTION__, true) !== null;
+    }
+
+    /**
      * Verification map for a bounded set of contracts on one chain:
      * `strtolower(contract) => bool`. Contracts with NO collection row
      * are absent from the map — callers treat absent as unverified.
