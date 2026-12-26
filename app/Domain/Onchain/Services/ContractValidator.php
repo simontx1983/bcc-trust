@@ -68,8 +68,10 @@ final class ContractValidator
      *
      * The plan budgeted one. Three are acceptable because this path runs ONLY
      * for a single administrator-submitted collection — never from cron, page
-     * render, enumeration or any fan-out — so the cost is per deliberate human
-     * action and cannot multiply.
+     * render or enumeration. A pasted list on NFT Discovery comes through here
+     * line by line, each line its own form post, with at most
+     * {@see \BCC\Trust\Onchain\Support\CollectionListRun::MAX_LINES} lines, so
+     * one paste costs at most that many times this budget.
      *
      * ⚠⚠⚠ DO NOT LOWER THIS TO 2. The third call becomes unaffordable, the
      * probe correctly reports UNAVAILABLE rather than an implied pass, and
