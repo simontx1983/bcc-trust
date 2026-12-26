@@ -1079,6 +1079,13 @@ class ChainRefreshService
                 }
             }
 
+            // Before the titles, which follow the stored names.
+            try {
+                LeftValidatorNames::run();
+            } catch (\Throwable $e) {
+                \BCC\Core\Log\Logger::error('[Onchain] LeftValidatorNames::run failed: ' . $e->getMessage());
+            }
+
             // Titles of unclaimed pages follow the names stored above.
             try {
                 ValidatorPageTitleSync::run();
