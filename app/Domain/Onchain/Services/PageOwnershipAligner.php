@@ -108,6 +108,8 @@ final class PageOwnershipAligner
 
         if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
             self::forget($pageId);
+            // The stored page row names the owner: refresh it now that the page has the right one.
+            \BCC\Trust\Core\Services\PageReadModelSync::markDirty($pageId);
         } else {
             self::recordNotAligned($outcome);
         }

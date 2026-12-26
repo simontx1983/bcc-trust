@@ -423,6 +423,7 @@ final class ValidatorRelationshipService
             }
             if (!($done['idempotent'] ?? false)) {
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
+                    self::safely('read_model', static fn () => \BCC\Trust\Core\Services\PageReadModelSync::markDirty($page));
                     self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                 }
             }

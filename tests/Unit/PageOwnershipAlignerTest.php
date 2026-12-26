@@ -54,6 +54,32 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame([], A::pending());
     }
 
+    /** The stored page row names the owner, so it is refreshed once the page has the right one. */
+    public function testAPageIsRefreshedAfterItsOwnerIsSettled(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        A::align(self::PAGE); // promoted
+        A::align(self::PAGE); // already theirs
+        \AlignWorld::$desired    = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$hadRevoked = true;
+        A::align(self::PAGE); // swapped
+        \AlignWorld::$desired = ['state' => 'UNCLAIMED', 'user_id' => null];
+        A::align(self::PAGE); // freed
+
+        self::assertSame(['501:5', '501:5', '501:6', '501:0'], \AlignWorld::$refreshed);
+    }
+
+    public function testAPageThatCouldNotBeSettledIsNotRefreshed(): void
+    {
+        \AlignWorld::$desired            = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        \AlignWorld::$desired = null;
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$refreshed);
+    }
+
     public function testAnAuthorTheClaimsDoNotNameIsNeverOverwritten(): void
     {
         \AlignWorld::$desired           = ['state' => 'RESOLVED', 'user_id' => 5];

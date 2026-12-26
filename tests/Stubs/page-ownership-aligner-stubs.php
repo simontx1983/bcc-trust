@@ -47,6 +47,8 @@ namespace {
         public static array $calls = [];
         /** @var list<int> pages whose former authors' kept rows were deleted */
         public static array $rowsSettled = [];
+        /** @var list<string> "page:author" at the moment the page was marked for a refresh */
+        public static array $refreshed = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
         /** @var list<string> */
@@ -74,6 +76,7 @@ namespace {
             self::$options      = [];
             self::$calls        = [];
             self::$rowsSettled  = [];
+            self::$refreshed    = [];
             self::$logRows      = [];
             self::$metrics      = [];
             self::$scheduled    = [];
@@ -304,6 +307,16 @@ namespace BCC\Trust\Core {
                     return true;
                 }
             };
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Services {
+    final class PageReadModelSync
+    {
+        public static function markDirty(int $pageId): void
+        {
+            \AlignWorld::$refreshed[] = $pageId . ':' . (\AlignWorld::$author[$pageId] ?? 0);
         }
     }
 }

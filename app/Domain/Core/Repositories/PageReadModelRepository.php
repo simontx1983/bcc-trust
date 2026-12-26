@@ -19,6 +19,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\WalletSignalRepository;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -78,6 +79,7 @@ class PageReadModelRepository
     private const FAILURE_FALLBACK_READ  = 'fallback_score_read_failed';
     private const FAILURE_UPSERT         = 'read_model_upsert_failed';
     private const FAILURE_PAGE_LIST_READ = 'page_list_read_failed';
+    private const FAILURE_CLAIM_READ     = 'verified_claim_read_failed';
     private const FAILURE_OTHER          = 'sync_failed';
 
     /** @var string Explicit column list — must match schema-project.php. */
@@ -315,6 +317,47 @@ class PageReadModelRepository
     }
 
     /**
+     * Which of these pages somebody holds a verified owner claim on, whichever
+     * way the page is tied to what was claimed: through a wallet link
+     * (validators and collections) or through its own validator id.
+     *
+     * At most three queries per 100 pages, never one per page.
+     *
+     * @param list<int> $pageIds
+     * @param bool $strict true: a read that failed is thrown (a stored mark
+     *                     must not go because it could not be read);
+     *                     false: the pages it could not answer have no mark
+     * @return array<int, true> keyed by page id; a page without a claim is absent
+     * @throws RepositoryException|RepositoryReadFailure only when $strict
+     */
+    public static function pagesWithVerifiedClaim(array $pageIds, bool $strict): array
+    {
+        if ($strict) {
+            $GLOBALS['wpdb']->last_error = '';
+        }
+        $verified = ClaimRepository::getVerifiedPagesMap($pageIds);
+        if ($strict && strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
+            throw new RepositoryException(self::FAILURE_CLAIM_READ);
+        }
+
+        $missing = array_values(array_filter($pageIds, static fn (int $id): bool => !isset($verified[$id])));
+        if ($missing === []) {
+            return $verified;
+        }
+        try {
+            foreach (array_keys(ClaimRepository::ownerClaimsForPagesStrict($missing)) as $pageId) {
+                $verified[$pageId] = true;
+            }
+        } catch (RepositoryReadFailure $e) {
+            if ($strict) {
+                throw $e;
+            }
+        }
+
+        return $verified;
+    }
+
+    /**
      * Upsert a single page's read model from the current source-of-truth tables.
      *
      * Pulls trust score, votes, endorsements from bcc_trust_page_scores,
@@ -366,6 +409,11 @@ class PageReadModelRepository
         // null: could not be read, so the upsert below keeps the stored number.
         $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
 
+        // "Claim-verified": somebody holds a verified owner claim on what the
+        // page stands for. Distinct from is_verified (the owner's EMAIL).
+        // Read before the transaction, so no score lock is held meanwhile.
+        $hasVerifiedClaim = isset(self::pagesWithVerifiedClaim([$pageId], true)[$pageId]) ? 1 : 0;
+
         // Wrap the entire read-compute-write in a transaction to prevent
         // a concurrent vote/endorsement from landing between the source
         // reads and the read-model upsert, which would leave the read
@@ -373,7 +421,7 @@ class PageReadModelRepository
         // calls become SAVEPOINTs (callers inside an outer TX will not
         // silently auto-commit via raw START TRANSACTION).
         try {
-            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount) {
+            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount, $hasVerifiedClaim) {
                 global $wpdb;
 
                 $scores_table    = TableRegistry::scores();
@@ -441,16 +489,6 @@ class PageReadModelRepository
             ));
             $isVerified = $userInfo ? (int) $userInfo : 0;
         }
-
-        // ── On-chain claim-verified status ──────────────────────────────
-        // "Claim-verified" = this page has at least one verified
-        // operator/creator claim (validator or collection), resolved via
-        // the same filter ClaimRepository::getPrimaryClaimsByPageIds uses.
-        // Distinct from is_verified (owner EMAIL verification) — this is
-        // on-chain ownership. A single bounded batch call for one page.
-        $hasVerifiedClaim = \BCC\Trust\Onchain\Repositories\ClaimRepository::getPrimaryClaimsByPageIds([$pageId]) !== []
-            ? 1
-            : 0;
 
         // ── Social verification + wallet data ──────────────────────────
         $ghUsername  = null;
@@ -736,7 +774,7 @@ class PageReadModelRepository
     private static function failureReason(\Throwable $e): string
     {
         if ($e instanceof RepositoryException
-            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT], true)
+            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT, self::FAILURE_CLAIM_READ], true)
         ) {
             return $e->getMessage();
         }

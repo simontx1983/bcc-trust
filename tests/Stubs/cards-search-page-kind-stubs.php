@@ -39,7 +39,10 @@ namespace BCC\Trust\Onchain\Repositories {
     // real class, the guard would always be true and this double would
     // never be declared.
     if (!\class_exists('BCC\Trust\Onchain\Repositories\ClaimRepository', false)) {
-        /** No page carries a verified claim in this suite. */
+        /**
+         * `claimed` (optional): pages somebody owns through their own validator
+         * id. `claims_unreadable` (optional): that read fails.
+         */
         final class ClaimRepository
         {
             /**
@@ -50,6 +53,22 @@ namespace BCC\Trust\Onchain\Repositories {
             {
                 unset($pageIds);
                 return [];
+            }
+
+            /**
+             * @param list<int> $pageIds
+             * @return array<int, list<array{claim_id: int, user_id: int, verification_method: string}>>
+             */
+            public static function ownerClaimsForPagesStrict(array $pageIds): array
+            {
+                $fx = $GLOBALS['__bcc_cspk'];
+                $GLOBALS['__bcc_cspk']['claim_reads'][] = $pageIds;
+                if ($fx['claims_unreadable'] ?? false) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'gone away');
+                }
+                $claim = ['claim_id' => 1, 'user_id' => 5, 'verification_method' => 'wallet'];
+
+                return array_fill_keys(array_values(array_intersect($pageIds, $fx['claimed'] ?? [])), [$claim]);
             }
         }
     }

@@ -190,8 +190,9 @@ final class CardsSearchEndpoint
         }
 
         // Batch-resolve on-chain claim-verified status for every result
-        // page in a SINGLE bounded query (autocomplete tops out at
+        // page in at most three bounded queries (autocomplete tops out at
         // bcc-search's page cap) so per-row buildSuggestion() stays N+1-free.
+        // Not strict: a read that failed costs the mark, not the suggestions.
         $resultPageIds = [];
         foreach ($rows as $row) {
             $rowArr = is_array($row) ? $row : (array) $row;
@@ -201,7 +202,7 @@ final class CardsSearchEndpoint
             }
         }
         $claimVerifiedMap = $resultPageIds !== []
-            ? \BCC\Trust\Onchain\Repositories\ClaimRepository::getVerifiedPagesMap($resultPageIds)
+            ? \BCC\Trust\Core\Repositories\PageReadModelRepository::pagesWithVerifiedClaim($resultPageIds, false)
             : [];
 
         // Prime the WP post + post-meta object caches in ONE batch so the

@@ -124,6 +124,26 @@ final class CardsSearchPageKindTest extends TestCase
         self::assertArrayNotHasKey('kind', $GLOBALS['__bcc_cspk']['calls'][0][1]);
     }
 
+    /** One look for all pages, whatever ties the page to its validator. */
+    public function testAClaimedPageCarriesTheMark(): void
+    {
+        $GLOBALS['__bcc_cspk']['claimed'] = [11];
+
+        self::assertSame(
+            ['Cosmos Validator' => true, 'Cosmos Builder' => false, 'Cosmos NFTs' => false, 'Cosmos Legacy' => false, 'Cosmos Art' => false],
+            array_column($this->items(['q' => 'cosmos']), 'is_claim_verified', 'name')
+        );
+        self::assertCount(1, $GLOBALS['__bcc_cspk']['claim_reads']);
+    }
+
+    public function testUnreadableClaimsCostTheMarkNotTheSuggestions(): void
+    {
+        $GLOBALS['__bcc_cspk']['claimed']           = [11];
+        $GLOBALS['__bcc_cspk']['claims_unreadable'] = true;
+
+        self::assertSame(['Cosmos Validator' => false], array_column($this->items(['q' => 'cosmos', 'kind' => 'validator']), 'is_claim_verified', 'name'));
+    }
+
     public function testAPageGoneSinceTheSearchIsDropped(): void
     {
         $GLOBALS['__bcc_cspk']['gone'] = [14];

@@ -9,6 +9,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Services\PageReadModelSync;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -179,6 +180,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
     protected function tearDown(): void
     {
         $GLOBALS['wpdb']->clearFaultInjection();
+        $this->removeClaimMarkRows();
 
         parent::tearDown();
     }
@@ -672,6 +674,182 @@ final class PageReadModelSyncIntegrationTest extends TestCase
     }
 
     // ── fixtures ───────────────────────────────────────────────────────────
+
+    // ── the claim mark ─────────────────────────────────────────────────────
+
+    public function testAClaimedPageTiedByItsValidatorIdCarriesTheMarkUntilTheClaimEnds(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $claim = $this->ownerClaim('validator', $validator);
+
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['status' => 'revoked'], ['id' => $claim]);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** Control: pages tied by a wallet link, for both kinds of claim. */
+    public function testAPageTiedByAWalletLinkCarriesTheMark(): void
+    {
+        $this->ownerClaim('validator', $this->validator($this->walletLink(self::PAGE_AGGREGATE)));
+        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY)), 'creator');
+
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame('1', $this->markAfterSync(self::PAGE_CATEGORY_ONLY));
+        self::assertSame('0', $this->markAfterSync(self::PAGE_UNSCORED));
+    }
+
+    /** Only a standing owner claim marks a page. */
+    public function testNoOtherClaimMarksAPage(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator, 'operator', 601, 'pending');
+        $this->ownerClaim('validator', $validator, 'holder', 602);
+        $this->ownerClaim('page', self::PAGE_AGGREGATE, 'administrator', 603, 'active');
+
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** Two owners who disagree: somebody owns it, so it is marked. Looking is not reporting. */
+    public function testAPageWithTwoOwnersIsMarkedAndNotReported(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator, 'operator', 601);
+        $this->ownerClaim('validator', $validator, 'operator', 602);
+
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame([], $this->logLines('warning'));
+        self::assertSame([], $this->logLines('error'));
+    }
+
+    /**
+     * "Could not be read" is not "nobody owns it": the stored row stays, and
+     * the page stays queued.
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith(['UNION ALL'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(["pm\\.meta_key = '_bcc_onchain_validator_id'"])]
+    public function testAnUnreadableClaimLeavesTheRowAndTheQueueEntry(string $statement): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        $before = $this->plantSentinelRow(self::PAGE_AGGREGATE);
+        PageReadModelSync::markDirty(self::PAGE_AGGREGATE);
+        $GLOBALS['wpdb']->failQueriesMatching = '/' . $statement . '/';
+
+        self::assertNotNull($this->captureFailure(fn () => $this->repo()->syncPage(self::PAGE_AGGREGATE)));
+        PageReadModelSync::processDirtyPages();
+
+        $GLOBALS['wpdb']->clearFaultInjection();
+        self::assertSame($before, $this->fullReadModelRow(self::PAGE_AGGREGATE));
+        self::assertSame(1, $this->dirtyRowCount(self::PAGE_AGGREGATE));
+        self::assertSame([], $this->marks([self::PAGE_AGGREGATE], 'UNION ALL|_bcc_onchain_validator_id'), 'where it is not strict: no mark, no error');
+    }
+
+    public function testTheNumberOfQueriesDoesNotGrowWithThePages(): void
+    {
+        $tied = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $tied);
+        $this->ownerClaim('validator', $tied);
+        $this->ownerClaim('validator', $this->validator($this->walletLink(self::PAGE_CATEGORY_ONLY)));
+        $wpdb = $GLOBALS['wpdb'];
+
+        $wpdb->resetQueryCount();
+        self::assertSame([self::PAGE_CATEGORY_ONLY => true], $this->marks([self::PAGE_CATEGORY_ONLY]));
+        self::assertSame(1, $wpdb->queryCount, 'found by the first look');
+
+        $wpdb->resetQueryCount();
+        self::assertEqualsCanonicalizing(
+            [self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY],
+            array_keys($this->marks([self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY, ...range(990001, 990030)]))
+        );
+        self::assertSame(3, $wpdb->queryCount);
+    }
+
+    /**
+     * @param list<int> $pageIds
+     * @return array<int, true>
+     */
+    private function marks(array $pageIds, ?string $failing = null): array
+    {
+        $GLOBALS['wpdb']->failQueriesMatching = $failing === null ? null : "/{$failing}/";
+        try {
+            return PageReadModelRepository::pagesWithVerifiedClaim($pageIds, false);
+        } finally {
+            $GLOBALS['wpdb']->clearFaultInjection();
+        }
+    }
+
+    private function markAfterSync(int $pageId): ?string
+    {
+        $this->repo()->syncPage($pageId);
+
+        return $this->readModelRow($pageId)['has_verified_claim'] ?? null;
+    }
+
+    private function validator(?int $walletLinkId = null): int
+    {
+        return $this->row('bcc_onchain_validators', [
+            'wallet_link_id' => $walletLinkId, 'operator_address' => 'claimmark-' . uniqid(), 'chain_id' => 8,
+            'moniker' => 'Claimmark', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+    }
+
+    private function collection(int $walletLinkId): int
+    {
+        return $this->row('bcc_onchain_collections', [
+            'wallet_link_id' => $walletLinkId, 'contract_address' => 'claimmark-' . uniqid(), 'chain_id' => 8,
+            'collection_name' => 'Claimmark', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+    }
+
+    private function walletLink(int $pageId): int
+    {
+        return $this->row('bcc_wallet_links', [
+            'user_id' => self::OWNER_AGGREGATE, 'post_id' => $pageId, 'wallet_address' => 'claimmark-' . $pageId, 'chain_id' => 8,
+            'wallet_type' => 'validator', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    private function tie(int $pageId, int $validatorId): void
+    {
+        $this->row('postmeta', ['post_id' => $pageId, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $validatorId]);
+    }
+
+    private function ownerClaim(string $type, int $entity, string $role = 'operator', int $userId = self::OWNER_AGGREGATE, string $status = 'verified'): int
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        if ($wpdb->get_var("SELECT ID FROM `{$wpdb->users}` WHERE ID = {$userId}") === null) {
+            $this->row('users', ['ID' => $userId, 'user_login' => 'claimmark' . $userId]);
+        }
+
+        return $this->row('bcc_onchain_claims', [
+            'user_id' => $userId, 'entity_type' => $type, 'entity_id' => $entity, 'wallet_address' => 'claimmark', 'chain_id' => 8,
+            'claim_role' => $role, 'status' => $status, 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function row(string $table, array $row): int
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . $table, $row), "fixture {$table}: {$wpdb->last_error}");
+
+        return (int) $wpdb->insert_id;
+    }
+
+    private function removeClaimMarkRows(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE wallet_address = 'claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE wallet_address LIKE 'claimmark-%'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'Claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_collections` WHERE collection_name = 'Claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->users}` WHERE user_login LIKE 'claimmark%'");
+    }
 
     private function seedFixtures(): void
     {
