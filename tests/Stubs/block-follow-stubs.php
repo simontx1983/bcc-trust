@@ -32,8 +32,16 @@ namespace BCC\Trust\Tests\Unit {
         /** @var list<string> "active:passive" unfollows that return false (M2) */
         public static array $failUnfollows = [];
 
-        /** @var array<int, int> member => the page they own */
-        public static array $pages = [];
+        /** @var array<string, array<int, int>> "watcher:owner" => [row id => page id] */
+        public static array $pageWatches = [];
+
+        /** @var list<string> "watcher:owner" page-watch reads that fail */
+        public static array $failPageReads = [];
+
+        public static bool $failPageDelete = false;
+
+        /** @var list<int> page-watch rows deleted */
+        public static array $pageWatchesDeleted = [];
 
         /** @var list<int> pages put in the queue that counts their numbers again */
         public static array $pagesToSync = [];
@@ -44,7 +52,9 @@ namespace BCC\Trust\Tests\Unit {
         public static function reset(): void
         {
             self::$blocks = self::$follows = self::$followCalls = self::$unfollowCalls = self::$metaDeleted = [];
-            self::$failReads = self::$failUnfollows = self::$errors = self::$pages = self::$pagesToSync = [];
+            self::$failReads = self::$failUnfollows = self::$errors = self::$pagesToSync = [];
+            self::$pageWatches = self::$failPageReads = self::$pageWatchesDeleted = [];
+            self::$failPageDelete = false;
         }
 
         public static function pair(int $a, int $b): string

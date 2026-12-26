@@ -317,19 +317,11 @@ final class WatchingRepository
     }
 
     /**
-     * Bulk reverse-lookup: given a set of user_ids (followed users),
-     * resolve each to its peepso-page (if any) so the watchlist can
-     * surface validator / project / creator card_kinds with real
-     * post_name slugs in URLs.
+     * The published pages these members run, best first, keyed by user_id.
+     * Users with no peepso-page are absent from the map.
      *
-     * Returns EVERY candidate page per user, best first, keyed by user_id.
-     * Users with no peepso-page are absent from the map (caller falls back
-     * to 'member' kind).
-     *
-     * ⚠ The caller picks, not this method: the first candidate the VIEWER
-     * may see wins (WatchingService::pageInfoVisibleTo, PageAccess). A
-     * SECRET page the viewer is not in is skipped, so the next candidate,
-     * or none, takes its place, exactly as if that page did not exist.
+     * ⚠ Not for a watchlist: which member runs which page is not something a
+     * follow of the member tells the viewer.
      *
      * Multi-page-per-user order (LOCKED — deterministic):
      *   1. Highest-priority _bcc_page_type first — validator > builder > nft > unknown.
@@ -587,12 +579,10 @@ final class WatchingRepository
      * `uf.uf_passive_user_id`. `$like` is bcc-core's
      * UserMetaRepository::nameQueryLike(); NULL is no filter.
      *
-     * A followed member matches by what the list shows for them:
-     *   - their @handle, or their display name only where others see it
-     *     (bcc-core's shared filter, F-512: never a hidden real name);
-     *   - or the title or slug of one of their PUBLISHED, NON-SECRET pages,
-     *     the page a resolved item shows. A secret page's title is never
-     *     searched, so a search cannot reveal one.
+     * A followed member matches by what the list shows for them: their
+     * @handle, or their display name only where others see it (bcc-core's
+     * shared filter, F-512: never a hidden real name). ⚠ Not the pages they
+     * run: a match on a page's title would say who runs it.
      *
      * The caller checks that bcc-core has the filter before passing a
      * `$like` (WatchingService::getWatching()).
@@ -605,16 +595,9 @@ final class WatchingRepository
             return ['', []];
         }
 
-        global $wpdb;
-
         return [
-            ' AND (' . \BCC\Core\Repositories\UserMetaRepository::publicNameMatchSql('uf.uf_passive_user_id')
-            . " OR EXISTS (SELECT 1 FROM {$wpdb->posts} AS bcc_wq_p"
-            . ' WHERE bcc_wq_p.post_author = uf.uf_passive_user_id'
-            . " AND bcc_wq_p.post_type = 'peepso-page' AND bcc_wq_p.post_status = 'publish'"
-            . ' AND ' . \BCC\Core\Repositories\PeepSoPagePrivacy::notSecretSql('bcc_wq_p.ID')
-            . ' AND (bcc_wq_p.post_title LIKE %s OR bcc_wq_p.post_name LIKE %s)))',
-            [$like, $like, $like, $like],
+            ' AND ' . \BCC\Core\Repositories\UserMetaRepository::publicNameMatchSql('uf.uf_passive_user_id'),
+            [$like, $like],
         ];
     }
 }

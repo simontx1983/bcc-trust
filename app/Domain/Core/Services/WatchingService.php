@@ -2,25 +2,23 @@
 /**
  * Watching Service — composes the GET /bcc/v1/me/watching response.
  *
- * Per §C2: the watchlist is a UI-layer projection of PeepSo follows.
+ * Two things can be watched, and they stay apart:
+ *   - a MEMBER: a PeepSo follow plus its bcc_watch_meta details (§C2);
+ *   - a PAGE: a row in bcc_page_follows, whether or not somebody runs the
+ *     page. Watching a page never follows the person who runs it, and the
+ *     list never says who that is.
+ *
  * This service is the read-side composer plus the watch/unwatch
  * mutations.
  *
  * Scope (this file):
  *   - Read paginated watch items for a viewer
- *   - card_kind resolves to validator/project/creator when the followed
- *     user has a peepso-page (Phase 2 lookup); falls back to 'member'
- *     for member-only follows. {is_resolved=true, card_kind='member'}
- *     is a valid state for page-backed kinds outside the V1 contract
- *     (e.g., 'dao' page_type).
+ *   - card_kind is the page's kind for a watched page and 'member' for a
+ *     followed member, also when that member runs pages
  *
  * Stubs still in place:
  *   - reputation_tier_at_watch → null when no bcc_watch_meta row exists yet
  *   - watched_at         → null when no bcc_watch_meta row exists yet
- *
- * Previously stubbed, now wired (kept for changelog clarity):
- *   - card_kind         → resolved via WatchingRepository::findPageCandidatesByUserIds,
- *                         as the viewer may see it (pageInfoVisibleTo)
  *
  * Pagination: offset envelope per §1.5 (watchlist is a directory, not
  * a time-ordered feed).
@@ -45,6 +43,7 @@ use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ReputationTierMap;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -142,10 +141,9 @@ final class WatchingService
      * `$nameQuery` (structure A row 14) narrows BOTH sources, and `total`
      * counts the narrowed list. A followed member matches by @handle or by
      * display name only where others see it (bcc-core's shared filter,
-     * F-512), or by the title or slug of one of their published, non-secret
-     * pages. A followed placeholder page matches by its title or slug when
-     * it is published and not secret. A secret page's title is never
-     * searched. NULL when the deployed bcc-core has no name filter yet: the
+     * F-512); never by a page they run, which would name its owner. A watched
+     * page matches by its title or slug when it is published and not secret.
+     * A secret page's title is never searched. NULL when the deployed bcc-core has no name filter yet: the
      * caller answers 503 rather than an unfiltered list.
      *
      * @return array{
@@ -179,11 +177,10 @@ final class WatchingService
 
         // ────────────────────────────────────────────────────────────
         //  Two-source watchlist (V1.6+), paged as ONE ordered list:
-        //    1. bcc_page_follows          (pre-claim placeholder pages,
-        //       drained on claim — see PeepSoIntegration::onPageClaimed)
-        //       take positions [0, pageFollowTotal);
-        //    2. PeepSo user→user follows  (claimed pages + members) take
-        //       the positions after them.
+        //    1. bcc_page_follows          (watched pages) take positions
+        //       [0, pageFollowTotal);
+        //    2. PeepSo user→user follows  (members) take the positions
+        //       after them.
         //
         //  F-255 (user decision 2026-11-12): there is NO cap on how many
         //  things a member watches; page_size is only a page size. This
@@ -197,14 +194,17 @@ final class WatchingService
         //  more than page_size rows (which also bounds card hydration).
         //
         //  Queries: two COUNTs + at most one ranged read per source +
-        //  findPageCandidatesByUserIds + one batched page-privacy read +
-        //  bulk get_post for the page-follow rows.
+        //  one batched page-privacy read + bulk get_post for the watched
+        //  pages.
         // ────────────────────────────────────────────────────────────
         $pageFollowTotal = $this->pageFollowRepo->countByUserId($userId, $like);
         $peepsoTotal     = $this->watchingRepo->countItemsForUser($userId, $like);
         $slice           = self::sliceWatchlist($offset, $pageSize, $pageFollowTotal);
 
-        // ── Page-follows (placeholder pages, pre-claim) ──────────────
+        // ── Watched pages ────────────────────────────────────────────
+        // A page that is no longer published, or that became SECRET without
+        // the viewer in it, is left out: the row would name it. `total`
+        // still counts it, so a page of the list can be a row short.
         $pageFollowItems = [];
         if ($slice['page_follow_take'] > 0) {
             $pageFollowRows = $this->pageFollowRepo->findByUserId(
@@ -216,9 +216,10 @@ final class WatchingService
             if ($pageFollowRows !== []) {
                 $pageIds = array_map(fn($r) => (int) $r->page_id, $pageFollowRows);
                 _prime_post_caches($pageIds, false, false);
+                $isVisible = array_flip(PageAccess::visibleAmong($pageIds, $userId));
                 foreach ($pageFollowRows as $pfRow) {
-                    $post = get_post((int) $pfRow->page_id);
-                    if ($post instanceof \WP_Post && $post->post_type === 'peepso-page') {
+                    $post = ViewerWatchResolver::watchablePage((int) $pfRow->page_id);
+                    if ($post !== null && isset($isVisible[(int) $post->ID])) {
                         $pageFollowItems[] = self::buildItemFromPageFollow($pfRow, $post);
                     }
                 }
@@ -230,20 +231,7 @@ final class WatchingService
             ? $this->watchingRepo->findItemsForUser($userId, $slice['peepso_offset'], $slice['peepso_take'], $like)
             : [];
 
-        $followeeUserIds = [];
-        foreach ($rows as $row) {
-            $followeeUserIds[] = (int) $row->card_user_id;
-        }
-        $followeeUserIds = array_values(array_unique($followeeUserIds));
-        $pageInfo = $this->pageInfoVisibleTo($followeeUserIds, $userId);
-
-        $peepsoItems = [];
-        foreach ($rows as $row) {
-            $userPage = $pageInfo[(int) $row->card_user_id] ?? null;
-            $peepsoItems[] = self::buildItem($row, $userPage);
-        }
-
-        $items = array_merge($pageFollowItems, $peepsoItems);
+        $items = [...$pageFollowItems, ...array_map(self::buildItem(...), $rows)];
 
         // ────────────────────────────────────────────────────────────
         //  LOAD-BEARING FOR THE ADDITIVE CONTRACT (§4.5 / v1.76):
@@ -349,19 +337,13 @@ final class WatchingService
      *     instead, so hydrating a member card from a page row would
      *     resolve user #<post_id> — a wrong-entity leak. The premise
      *     that page rows are never 'member' is upheld three call-frames
-     *     away by watchPlaceholderPage's
-     *     `in_array($targetKind, ['validator','project','creator'])`
-     *     guard, which is the only writer of bcc_page_follows.card_kind.
+     *     away by watch(), which sends a 'member' target elsewhere and
+     *     is the only writer of bcc_page_follows.card_kind.
      *     Checking follow_source here makes that invariant local and
      *     enforced rather than assumed: a member-kind page row yields NO
      *     target and ships with card = null.
-     *     Deliberately NOT gated on `is_resolved`: {is_resolved: true,
-     *     card_kind: 'member'} is the valid "page-backed but no contract
-     *     kind" state (e.g. a dao page) and hydrates as the owner's
-     *     member card.
      *   - card_kind validator/project/creator      → page target on
-     *     `page_id` (NOT card_id — for peepso rows card_id is the user).
-     *     A null/absent page_id yields no target rather than a guess.
+     *     `page_id`. A null/absent page_id yields no target rather than a guess.
      *   - anything else                            → no target (the row
      *     still ships, with card = null).
      *
@@ -393,10 +375,8 @@ final class WatchingService
 
             if ($kind === 'member') {
                 // Defensive: only peepso rows carry a user_id in
-                // card_id. A member-kind page row (which
-                // watchPlaceholderPage's kind guard prevents from ever
-                // being written) would otherwise hydrate the member
-                // card for user #<post_id>. No target → card: null.
+                // card_id. A member-kind page row (which watch() never
+                // writes) would otherwise hydrate the member card for user #<post_id>. No target → card: null.
                 $source = isset($item['follow_source']) ? (string) $item['follow_source'] : '';
                 if ($source !== 'peepso') {
                     continue;
@@ -509,12 +489,8 @@ final class WatchingService
         // viewer's own follow and carries the follow_id they unwatch with.
         $grouped['member_ids'] = self::viewableMembers($grouped['member_ids']);
 
-        // The same for a SECRET page this viewer may not see (PageAccess):
-        // `card: null`, and its card is never built. The row stays for the
-        // same reason. (A peepso row never points at such a page:
-        // pageInfoVisibleTo already resolved it as the viewer sees it. This
-        // catches the page-follow rows, which name their page directly.)
-        $grouped = self::withoutHiddenPages($grouped, $viewerId);
+        // A SECRET page the viewer may not see has no row here at all
+        // (getWatching()), so no page target needs the same check.
 
         if ($grouped['member_ids'] === [] && $grouped['page_ids'] === []) {
             // Nothing hydratable on this page — still emit `card: null`
@@ -568,88 +544,6 @@ final class WatchingService
     }
 
     /**
-     * $grouped without the page targets this viewer may not see
-     * (PageAccess::visibleAmong: one batched read for the whole page). A
-     * dropped target's row gets `card: null` from attachBuiltCards, and the
-     * card is never built.
-     *
-     * @param array{
-     *   member_targets: array<int, int>,
-     *   page_targets: array<int, array{kind: string, page_id: int}>,
-     *   member_ids: list<int>,
-     *   page_ids: list<int>
-     * } $grouped
-     * @return array{
-     *   member_targets: array<int, int>,
-     *   page_targets: array<int, array{kind: string, page_id: int}>,
-     *   member_ids: list<int>,
-     *   page_ids: list<int>
-     * }
-     */
-    private static function withoutHiddenPages(array $grouped, int $viewerId): array
-    {
-        if ($grouped['page_ids'] === []) {
-            return $grouped;
-        }
-
-        $visible = PageAccess::visibleAmong($grouped['page_ids'], $viewerId);
-        $isVisible = array_flip($visible);
-
-        $grouped['page_ids']     = $visible;
-        $grouped['page_targets'] = array_filter(
-            $grouped['page_targets'],
-            static fn (array $target): bool => isset($isVisible[$target['page_id']])
-        );
-
-        return $grouped;
-    }
-
-    /**
-     * Each followed user's page AS THIS VIEWER MAY SEE IT: the first of the
-     * user's candidate pages (best first, WatchingRepository::
-     * findPageCandidatesByUserIds) that PageAccess lets the viewer see.
-     *
-     * A user whose only page is a SECRET one the viewer is not in is absent
-     * from the map, so their row is built as a member row, exactly like a
-     * user with no page. No page_id, slug, kind or link gives the secret page
-     * away, and a card hydrates as the member's own (profile-gated) card. A
-     * user with another page the viewer may see resolves to that one.
-     *
-     * One batched privacy read for the whole page of rows; only secret pages
-     * pay a member check.
-     *
-     * @param list<int> $userIds
-     * @return array<int, object{user_id: int|numeric-string, page_id: int|numeric-string, page_slug: string, page_type: string}>
-     */
-    private function pageInfoVisibleTo(array $userIds, int $viewerId): array
-    {
-        $candidates = $this->watchingRepo->findPageCandidatesByUserIds($userIds);
-        if ($candidates === []) {
-            return [];
-        }
-
-        $pageIds = [];
-        foreach ($candidates as $rows) {
-            foreach ($rows as $row) {
-                $pageIds[] = (int) $row->page_id;
-            }
-        }
-        $isVisible = array_flip(PageAccess::visibleAmong($pageIds, $viewerId));
-
-        $map = [];
-        foreach ($candidates as $userId => $rows) {
-            foreach ($rows as $row) {
-                if (isset($isVisible[(int) $row->page_id])) {
-                    $map[$userId] = $row;
-                    break;
-                }
-            }
-        }
-
-        return $map;
-    }
-
-    /**
      * Of $memberIds, the members the current viewer may open (§F-02), in
      * order. One profile-gate verdict each (ProfileAccess::canViewProfile:
      * the profile ladder + F-182 suspension, owner and admin exemptions),
@@ -674,14 +568,10 @@ final class WatchingService
     }
 
     /**
+     * The row of a followed MEMBER. That they run a page, and which, is not
+     * part of it.
+     *
      * @param WatchingItemRow $row
-     * @param object{user_id: int|numeric-string, page_id: int|numeric-string, page_slug: string, page_type: string}|null $pageInfo
-     *        Phase-2 page resolution. Null when the followed user has
-     *        no peepso-page (item stays 'member'); non-null with a
-     *        recognized page_type promotes the item to the matching
-     *        kind. Unrecognized page_type values stay 'member' but
-     *        with is_resolved=true (we know they have a page; we just
-     *        don't have a contract kind for it yet).
      * @return array{
      *   follow_id: int,
      *   follow_source: string,
@@ -700,7 +590,7 @@ final class WatchingService
      *   actions: array{view: array{method: string, href: string, idempotent: bool, requires_auth: bool}}
      * }
      */
-    private static function buildItem(object $row, ?object $pageInfo): array
+    private static function buildItem(object $row): array
     {
         // Handle resolution: bcc_handle preferred (per §B6); the
         // PublicIdentity fallback never exposes user_login.
@@ -709,36 +599,6 @@ final class WatchingService
         $watchedAt = $row->watched_at !== null && $row->watched_at !== ''
             ? self::toIso8601($row->watched_at)
             : null;
-
-        // ────────────────────────────────────────────────────────────
-        //  is_resolved + card_kind contract (LOCKED — do not change):
-        //
-        //    is_resolved = page-backed (we found a peepso-page for the
-        //                  followed user), regardless of whether the
-        //                  page_type is in the V1 contract.
-        //
-        //    card_kind   = mapped contract kind (validator / project /
-        //                  creator) when the page_type is recognized;
-        //                  'member' otherwise.
-        //
-        //  This means {is_resolved=true, card_kind='member'} is a
-        //  valid, intentional state — "page-backed but we don't have
-        //  a contract kind for it yet" (e.g., a 'dao' page in V1).
-        //  Frontend renders these as generic; future contract
-        //  additions can light up the kind without code changes here.
-        // ────────────────────────────────────────────────────────────
-        $cardKind   = 'member';
-        $isResolved = false;
-        $slug       = null;
-
-        if ($pageInfo !== null) {
-            $isResolved = true;
-            $resolvedKind = PageTypeMap::kindForPageType((string) $pageInfo->page_type);
-            if ($resolvedKind !== null) {
-                $cardKind = $resolvedKind;
-                $slug     = $pageInfo->page_slug !== '' ? $pageInfo->page_slug : null;
-            }
-        }
 
         // ────────────────────────────────────────────────────────────
         //  is_legacy contract (LOCKED — do not violate in UI/feed):
@@ -754,14 +614,8 @@ final class WatchingService
         // ────────────────────────────────────────────────────────────
         $isLegacy = $watchedAt === null;
 
-        // Identifier rule (locked per watching Phase-1 correction):
-        // member uses bcc_handle, page kinds use post_name (slug).
-        // Phase 2 fills $slug from page resolution; resolveCardIdentifier
-        // flips the identifier automatically — no field/shape change.
-        $identifier = self::resolveCardIdentifier($cardKind, $handle, $slug);
-
-        $cardLink   = CardUrlMap::frontendUrl($cardKind, $identifier);
-        $cardApiUrl = CardUrlMap::cardApiUrl($cardKind, $identifier);
+        $cardLink   = CardUrlMap::frontendUrl('member', $handle);
+        $cardApiUrl = CardUrlMap::cardApiUrl('member', $handle);
 
         // ────────────────────────────────────────────────────────────
         //  Renderable invariant (LOCKED): every watch item MUST carry
@@ -772,17 +626,8 @@ final class WatchingService
         //    - actions.view  (API endpoint with method/href + meta)
         //  Do not introduce a code path that elides any of these.
         //
-        //  Identifier-per-kind rule (frontend never guesses):
-        //    - card_handle   → user identity (bcc_handle); ALWAYS set
-        //    - card_slug     → routing slug (post_name); set when
-        //                      page-backed AND kind is recognized;
-        //                      null otherwise
-        //    - rule:         member → use card_handle in URLs
-        //                    validator/project/creator → use card_slug
-        //  card_id semantics (LOCKED): always the followee user_id,
-        //  even when page-backed. Do not switch to post_id later;
-        //  the frontend uses card_id as a stable React key anchored
-        //  to the underlying follow relationship, not the page.
+        //  card_id semantics (LOCKED): the followee's user_id. The
+        //  frontend uses card_id as a stable React key.
         // ────────────────────────────────────────────────────────────
         // bcc_watch_meta.tier_at_watch stores REPUTATION tier values
         // (risky/caution/neutral/trusted/elite) as of v1.57 — it previously
@@ -797,18 +642,18 @@ final class WatchingService
 
         return [
             'follow_id'           => (int) $row->follow_id,
-            // follow_source discriminates rows that came from the
-            // PeepSo user→user graph ('peepso') vs. our page-scoped
-            // pre-claim follow store ('page'). The frontend echoes
+            // follow_source tells a followed member (the PeepSo
+            // user→user graph, 'peepso') from a watched page ('page'). The frontend echoes
             // it back on DELETE /me/watching/{id} so the server routes
             // the unwatch to the right table without an ID collision.
             'follow_source'       => 'peepso',
-            'card_kind'           => $cardKind,
-            'is_resolved'         => $isResolved,
+            'card_kind'           => 'member',
+            // "Resolved to a page", which a member's row never is.
+            'is_resolved'         => false,
             'card_id'             => (int) $row->card_user_id,
             'card_handle'         => $handle,
-            'card_slug'           => $slug,
-            'page_id'             => $pageInfo !== null ? (int) $pageInfo->page_id : null,
+            'card_slug'           => null,
+            'page_id'             => null,
             'reputation_tier_at_watch'       => $tierAtWatch,
             'reputation_tier_label_at_watch' => $tierLabelAtWatch,
             'batch_id'            => $row->batch_id,
@@ -832,11 +677,9 @@ final class WatchingService
     }
 
     /**
-     * Build a watch item from a `bcc_page_follows` row + the target
-     * peepso-page post. Mirrors `buildItem` exactly except for the
-     * `follow_source` discriminator (page, not peepso) and the data
-     * sources for handle / slug / page_id. The frontend never has to
-     * know which source produced the item — fields are uniform.
+     * The row of a watched PAGE, from its `bcc_page_follows` row and the
+     * page itself. The same fields as `buildItem`. Nothing in it names the
+     * person who runs the page.
      *
      * @param object{
      *     id: numeric-string,
@@ -870,9 +713,8 @@ final class WatchingService
         $slug     = $page->post_name !== '' ? $page->post_name : null;
         $pageId   = (int) $page->ID;
 
-        $identifier = self::resolveCardIdentifier($cardKind, $slug ?? '', $slug);
-        $cardLink   = CardUrlMap::frontendUrl($cardKind, $identifier);
-        $cardApiUrl = CardUrlMap::cardApiUrl($cardKind, $identifier);
+        $cardLink   = CardUrlMap::frontendUrl($cardKind, $slug ?? '');
+        $cardApiUrl = CardUrlMap::cardApiUrl($cardKind, $slug ?? '');
 
         $tierAtWatch = $row->tier_at_watch;
         $tierLabel   = $tierAtWatch !== null && $tierAtWatch !== '' ? ReputationTierMap::toReputationTierLabel((string) $tierAtWatch) : null;
@@ -917,42 +759,34 @@ final class WatchingService
     }
 
     /**
-     * Record a follow on a system-minted placeholder page (post_author=0)
-     * via the BCC page-follows table. Idempotent — calling watch twice
-     * on the same placeholder returns status='already_watching' the second
-     * time and does NOT re-fire `bcc_card_watched`.
-     *
-     * Validates the target shape (peepso-page, publish, author=0)
-     * before writing — anything else still surfaces as
-     * `bcc_not_found` so we don't silently start following
-     * member/post/comment rows via the wrong path.
+     * Watch a page, and only the page: nobody is followed, whoever runs it.
+     * Idempotent — a second watch answers 'already_watching' and does NOT
+     * re-fire `bcc_card_watched`.
      *
      * @return array{
      *   status: 'watched'|'already_watching',
      *   item: array<string, mixed>
      * }|array{error: string, message: string}
      */
-    private function watchPlaceholderPage(int $viewerId, string $targetKind, int $targetId): array
+    private function watchPage(int $viewerId, string $targetKind, int $targetId): array
     {
-        // Page-kind only — member cards have a user, not a page.
-        if (!in_array($targetKind, ['validator', 'project', 'creator'], true)) {
+        // A SECRET page the viewer may not see answers exactly as a missing
+        // page does, before anything is written or anyone is belled.
+        $page = PageAccess::viewerMaySeeId($targetId, $viewerId)
+            ? ViewerWatchResolver::watchablePage($targetId)
+            : null;
+        if ($page === null) {
             return ['error' => 'bcc_not_found', 'message' => 'Target not found.'];
         }
 
-        $post = get_post($targetId);
-        if (!$post instanceof \WP_Post
-            || $post->post_type !== 'peepso-page'
-            || $post->post_status !== 'publish'
-            || (int) $post->post_author !== 0
-        ) {
-            // Not a placeholder page — return the same not-found shape
-            // the PeepSo path would return so callers can't probe.
-            return ['error' => 'bcc_not_found', 'message' => 'Target not found.'];
+        $ownerId = (int) $page->post_author;
+        if ($ownerId > 0) {
+            $refusal = self::refusalBetween($viewerId, $ownerId);
+            if ($refusal !== null) {
+                return $refusal;
+            }
         }
 
-        // tier_at_watch for placeholders: read from the page's read-model
-        // row when present; null otherwise. Matches the existing
-        // resolveTierForUser pattern but page-scoped.
         $tierAtWatch = $this->resolveTierForPage($targetId);
 
         $result = $this->pageFollowRepo->insertOrFind($viewerId, $targetId, $targetKind, $tierAtWatch);
@@ -973,12 +807,12 @@ final class WatchingService
 
         return [
             'status' => $result['inserted'] ? 'watched' : 'already_watching',
-            'item'   => self::buildItemFromPageFollow($row, $post),
+            'item'   => self::buildItemFromPageFollow($row, $page),
         ];
     }
 
     /**
-     * A placeholder page's current read-model reputation tier, for
+     * A page's current read-model reputation tier, for
      * tier_at_watch. Returns null when the read-model row hasn't projected
      * yet — same null semantics buildItem already handles.
      *
@@ -997,25 +831,6 @@ final class WatchingService
         return $tier;
     }
 
-    /**
-     * Pick the canonical identifier for a card_kind. The kind dictates
-     * whether the second URL segment is a bcc_handle (member) or a
-     * post_name slug (page-backed kinds).
-     *
-     * Locked structure (watching Phase-1 correction). Phase 2 supplies
-     * a non-null $slug from page resolution; Phase 1 always passes
-     * null. The match shape stays stable across phases — only the
-     * value flips.
-     */
-    private static function resolveCardIdentifier(string $kind, string $handle, ?string $slug): string
-    {
-        return match ($kind) {
-            'member'                          => $handle,
-            'validator', 'project', 'creator' => $slug ?? $handle,
-            default                           => $handle,
-        };
-    }
-
     private static function toIso8601(string $mysqlDatetime): string
     {
         if ($mysqlDatetime === '' || $mysqlDatetime === '0000-00-00 00:00:00') {
@@ -1026,8 +841,8 @@ final class WatchingService
     }
 
     // ──────────────────────────────────────────────────────────────────
-    // Mutations (watch / unwatch) — single-graph rule via
-    // PeepSoFollowWriter. NO batching here (the §C3 10-minute
+    // Mutations (watch / unwatch). A member goes through
+    // PeepSoFollowWriter, a page through bcc_page_follows. NO batching here (the §C3 10-minute
     // rolling-window aggregator owns that, see WatchBatchAggregator).
     //
     // ──────────────────────────────────────────────────────────────────
@@ -1035,10 +850,11 @@ final class WatchingService
     /**
      * Watch a card (add it to the viewer's watchlist).
      *
-     * Per §C2: watching = creating a peepso_user_followers row +
-     * writing a bcc_watch_meta sidecar. The follow itself is the
-     * source of truth; bcc_watch_meta carries the BCC-specific extras
-     * (tier_at_watch, batch_id, watched_at).
+     * A page is watched as a page ({@see watchPage()}). A member, per §C2:
+     * watching = creating a peepso_user_followers row + writing a
+     * bcc_watch_meta sidecar. The follow itself is the source of truth;
+     * bcc_watch_meta carries the BCC-specific extras (tier_at_watch,
+     * batch_id, watched_at).
      *
      * Idempotent: if the viewer is already following the resolved
      * target, returns the existing item with status='already_watching'
@@ -1059,38 +875,19 @@ final class WatchingService
             return ['error' => 'bcc_invalid_request', 'message' => 'viewer and target_id are required.'];
         }
 
-        // A SECRET page the viewer may not see answers exactly as a missing
-        // page does, before anything is written or anyone is belled.
-        if ($targetKind !== 'member' && !PageAccess::viewerMaySeeId($targetId, $viewerId)) {
+        if ($targetKind !== 'member') {
+            return $this->watchPage($viewerId, $targetKind, $targetId);
+        }
+
+        $user = get_userdata($targetId);
+        if ($user === false) {
             return ['error' => 'bcc_not_found', 'message' => 'Target not found.'];
         }
+        $followeeId = (int) $user->ID;
 
-        $followeeId = self::resolveFollowee($targetKind, $targetId);
-        if ($followeeId === 0) {
-            // Pre-claim fallback: system-minted placeholder pages have
-            // post_author=0, so the PeepSo user→user follow path can't
-            // resolve a followee. Record the follow in our own page-
-            // scoped table instead; on claim, PeepSoIntegration::on
-            // PageClaimed migrates these into real PeepSo follows.
-            return $this->watchPlaceholderPage($viewerId, $targetKind, $targetId);
-        }
-
-        if ($followeeId === $viewerId) {
-            return ['error' => 'bcc_invalid_request', 'message' => 'You cannot watch yourself.'];
-        }
-
-        // F-29: a block in EITHER direction prevents the follow. bcc-core's
-        // PeepSoFollowWriter::follow() enforces the same rule for every
-        // caller; it is checked here as well so the viewer gets a clear,
-        // generic refusal (it does not say who blocked whom) instead of an
-        // internal error. An unreadable block state is not a refusal: it is
-        // the existing failure.
-        $blocked = PeepSoBlockRepository::isMutuallyBlockedOrUnknown($viewerId, $followeeId);
-        if ($blocked === true) {
-            return ['error' => 'bcc_forbidden', 'message' => "You can't watch this account."];
-        }
-        if ($blocked === null) {
-            return ['error' => 'bcc_internal_error', 'message' => 'Failed to record follow.'];
+        $refusal = self::refusalBetween($viewerId, $followeeId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $followId = PeepSoFollowWriter::follow($viewerId, $followeeId);
@@ -1109,7 +906,6 @@ final class WatchingService
             $this->watchMetaRepo->insert($followId, $tierAtWatch, null /* batch_id — owned by WatchBatchAggregator */);
             // Canonical watch event — subscribers attach here.
             do_action('bcc_card_watched', $viewerId, $followId, $targetKind, $targetId);
-            PageReadModelSync::onWatchersChanged($followeeId);
         }
 
         $row = $this->watchingRepo->findItemByFollowId($viewerId, $followId);
@@ -1120,16 +916,9 @@ final class WatchingService
             return ['error' => 'bcc_internal_error', 'message' => 'Watch recorded but item not retrievable.'];
         }
 
-        // Resolve the followee's page info so the returned watch
-        // item carries the right card_kind / is_resolved /
-        // identifier per the locked contract — same shape as items
-        // from GET /me/watching.
-        $pageInfo = $this->pageInfoVisibleTo([(int) $row->card_user_id], $viewerId);
-        $userPage = $pageInfo[(int) $row->card_user_id] ?? null;
-
         return [
             'status' => $alreadyWatching ? 'already_watching' : 'watched',
-            'item'   => self::buildItem($row, $userPage),
+            'item'   => self::buildItem($row),
         ];
     }
 
@@ -1182,7 +971,6 @@ final class WatchingService
 
         // §C2 cascade: bcc_watch_meta does not outlive its follow.
         $this->watchMetaRepo->delete($followId);
-        PageReadModelSync::onWatchersChanged($followeeId);
 
         return ['status' => 'unwatched', 'follow_id' => $followId];
     }
@@ -1190,7 +978,8 @@ final class WatchingService
     /**
      * F-29 (user decision): a block removes follows in BOTH directions, the
      * blocker's of the blocked user and the blocked user's of the blocker,
-     * each with its bcc_watch_meta sidecar, exactly as unwatch() does.
+     * each with its bcc_watch_meta sidecar, exactly as unwatch() does. So it
+     * does with the watches of a page the other one runs.
      * Unblocking restores nothing.
      *
      * Idempotent: a direction with no follow, or one already unfollowed, is
@@ -1212,7 +1001,7 @@ final class WatchingService
         foreach ([[$userA, $userB], [$userB, $userA]] as [$active, $passive]) {
             try {
                 $followId = $this->watchingRepo->findFollowIdForPair($active, $passive);
-            } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            } catch (RepositoryReadFailure $e) {
                 \BCC\Core\Log\Logger::error('[bcc-trust] block: follow read failed, this direction was NOT removed', [
                     'active_user_id'  => $active,
                     'passive_user_id' => $passive,
@@ -1234,30 +1023,62 @@ final class WatchingService
             $removed++;
             // §C2 cascade: bcc_watch_meta does not outlive its follow.
             $this->watchMetaRepo->delete($followId);
-            PageReadModelSync::onWatchersChanged($passive);
         }
-        return $removed;
+
+        return $removed + $this->endWatchesOfPagesOf($userA, $userB) + $this->endWatchesOfPagesOf($userB, $userA);
     }
 
     /**
-     * Resolve a {target_kind, target_id} pair to the actual user_id
-     * to follow. PeepSo follows are user→user; for page-cards the
-     * follow goes to the page's post_author.
-     *
-     * Returns 0 when the target can't be resolved (post missing,
-     * wrong post_type, user missing, etc.).
+     * The block's other half: `$watcherId` stops watching the pages that
+     * `$ownerId` runs. Like the follows, a failure is logged and never fails
+     * the block. One batch (PageFollowRepository::DELETE_BATCH) covers it:
+     * more would take one member watching over 200 pages of one owner.
      */
-    private static function resolveFollowee(string $targetKind, int $targetId): int
+    private function endWatchesOfPagesOf(int $watcherId, int $ownerId): int
     {
-        if ($targetKind === 'member') {
-            $user = get_userdata($targetId);
-            return $user !== false ? (int) $user->ID : 0;
+        try {
+            $pages = $this->pageFollowRepo->findRowsOnPagesOf($watcherId, $ownerId);
+        } catch (RepositoryReadFailure) {
+            $pages = null;
+        }
+        $deleted = $pages === null ? false : $this->pageFollowRepo->deleteByIds(array_keys($pages));
+        if ($pages === null || $deleted === false) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] block: the watches of the other\'s pages were NOT removed', [
+                'watcher_id' => $watcherId,
+                'owner_id'   => $ownerId,
+            ]);
+
+            return 0;
+        }
+        array_map(PageReadModelSync::markDirty(...), array_unique($pages));
+
+        return $deleted;
+    }
+
+    /**
+     * Why `$viewerId` may not watch this member, or a page this member runs;
+     * null when they may.
+     *
+     * F-29: a block in EITHER direction prevents it. bcc-core's
+     * PeepSoFollowWriter::follow() enforces the same rule for every follow;
+     * it is asked here as well so the viewer gets a clear, generic refusal
+     * (it does not say who blocked whom) instead of an internal error, and
+     * because a page watch has no other check. An unreadable block state is
+     * not a refusal: nothing is written, and it is the existing failure.
+     *
+     * @return array{error: string, message: string}|null
+     */
+    private static function refusalBetween(int $viewerId, int $memberId): ?array
+    {
+        if ($memberId === $viewerId) {
+            return ['error' => 'bcc_invalid_request', 'message' => 'You cannot watch yourself.'];
         }
 
-        // Page kinds: target_id is a peepso-page post_id; followee =
-        // post_author. Shared with ViewerWatchResolver (F-255), so a card's
-        // viewer_is_watching always agrees with what this watch writes.
-        return ViewerWatchResolver::pageFollowee($targetId) ?? 0;
+        return match (PeepSoBlockRepository::isMutuallyBlockedOrUnknown($viewerId, $memberId)) {
+            false => null,
+            true  => ['error' => 'bcc_forbidden', 'message' => "You can't watch this account."],
+            null  => ['error' => 'bcc_internal_error', 'message' => 'Failed to record follow.'],
+        };
     }
 
     /**

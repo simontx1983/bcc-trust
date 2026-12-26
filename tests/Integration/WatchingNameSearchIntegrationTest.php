@@ -24,10 +24,9 @@ use PHPUnit\Framework\TestCase;
  *   - a followed member by @handle (or member-{id} with none), or by display
  *     name only where others see it: never a hidden real name (anything not
  *     plainly off hides it), never a name that is the login, never the login;
- *   - a followed member by the title or slug of one of their published,
- *     non-secret pages; never a secret page's title;
- *   - a followed placeholder page by its title or slug, when it is published
- *     and not secret.
+ *   - never a followed member by a page they run: that would name its owner;
+ *   - a watched page by its title or slug, when it is published and not
+ *     secret, whether or not somebody runs it.
  * `total` counts the narrowed list, and only the viewer's own list is read.
  *
  * The SQL is bcc-core's shared filter (UserMetaRepository::
@@ -92,8 +91,8 @@ final class WatchingNameSearchIntegrationTest extends TestCase
         yield '... but its handle is'               => ['zed', ['peepso:' . self::HIDDEN_NAME]];
         yield 'a login is never found'              => ['q14login3', []];
         yield '... nor a name that is the login'    => ['Q14LOGIN3', []];
-        yield 'a member found by their page title'  => ['kestrel', ['peepso:' . self::PAGE_OWNER]];
-        yield '... or its slug'                     => ['kestrel-validator', ['peepso:' . self::PAGE_OWNER]];
+        yield 'a page, never the member who runs it' => ['kestrel', ['page:' . self::OWNED_PAGE]];
+        yield '... or its slug'                     => ['kestrel-validator', ['page:' . self::OWNED_PAGE]];
         yield 'a secret page title is never found'  => ['osprey', []];
         yield 'not plainly off hides the name'      => ['maybe person', []];
         yield 'the handle fallback'                 => ['member-9314007', ['peepso:' . self::NO_HANDLE]];
@@ -125,8 +124,8 @@ final class WatchingNameSearchIntegrationTest extends TestCase
         $out = $this->service()->getWatching(self::VIEWER, 1, 50, false, '');
         self::assertIsArray($out);
 
-        self::assertSame(11, $out['pagination']['total'], 'eight members and three placeholder pages');
-        self::assertCount(11, $out['items']);
+        self::assertSame(12, $out['pagination']['total'], 'eight members and four pages');
+        self::assertCount(10, $out['items'], 'the secret page and the draft are counted and not named');
     }
 
     public function testOnlyTheViewersOwnListIsSearched(): void
@@ -218,7 +217,7 @@ final class WatchingNameSearchIntegrationTest extends TestCase
                     'post_id' => $pid, 'meta_key' => 'peepso_page_privacy', 'meta_value' => '2',
                 ]), $wpdb->last_error);
             }
-            if ($author === 0) {
+            if ($pid !== self::SECRET_PAGE) {
                 self::assertNotFalse($wpdb->insert($p . 'bcc_page_follows', [
                     'user_id' => self::VIEWER, 'page_id' => $pid, 'card_kind' => 'validator',
                     'created_at' => '2026-01-02 00:00:00',

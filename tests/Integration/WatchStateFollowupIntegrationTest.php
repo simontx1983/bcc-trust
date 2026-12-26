@@ -44,8 +44,8 @@ final class WatchStateFollowupIntegrationTest extends TestCase
     private const FOLLOWED    = 250;
     private const STRANGERS   = [9256901, 9256902, 9256903];
 
-    private const OWNED_PAGE       = 925700001; // authored by member #1
-    private const PLACEHOLDER_PAGE = 925700002; // no author, page-followed
+    private const OWNED_PAGE       = 925700001; // run by member #1, whom the viewer follows; not watched
+    private const PLACEHOLDER_PAGE = 925700002; // run by nobody, watched
 
     /** @var list<string> */
     private array $createdTables = [];
@@ -124,11 +124,11 @@ final class WatchStateFollowupIntegrationTest extends TestCase
         self::assertFalse(ViewerWatchResolver::fieldsFor($members, self::STRANGERS[0])['viewer_is_watching']);
 
         $pages = $resolver->forPages(self::VIEWER, [self::OWNED_PAGE, self::PLACEHOLDER_PAGE]);
-        self::assertSame('peepso', ViewerWatchResolver::fieldsFor($pages, self::OWNED_PAGE)['viewer_watch']['source'] ?? null);
+        self::assertFalse(ViewerWatchResolver::fieldsFor($pages, self::OWNED_PAGE)['viewer_is_watching'], 'following the person who runs it is not watching the page');
         self::assertSame('page', ViewerWatchResolver::fieldsFor($pages, self::PLACEHOLDER_PAGE)['viewer_watch']['source'] ?? null);
     }
 
-    public function testAFailedFollowReadMakesMemberAndOwnedPageCardsUnknown(): void
+    public function testAFailedFollowReadMakesMemberCardsUnknown(): void
     {
         $GLOBALS['wpdb']->failQueriesMatching = '/peepso_user_followers/';
         $resolver = $this->resolver();
@@ -143,25 +143,19 @@ final class WatchStateFollowupIntegrationTest extends TestCase
         }
 
         $pages = $resolver->forPages(self::VIEWER, [self::OWNED_PAGE, self::PLACEHOLDER_PAGE]);
-        self::assertNull(ViewerWatchResolver::fieldsFor($pages, self::OWNED_PAGE)['viewer_is_watching'], 'owned page: unknown');
-        self::assertTrue(
-            ViewerWatchResolver::fieldsFor($pages, self::PLACEHOLDER_PAGE)['viewer_is_watching'],
-            'the healthy page-follow source still answers'
-        );
+        self::assertTrue(ViewerWatchResolver::fieldsFor($pages, self::PLACEHOLDER_PAGE)['viewer_is_watching'], 'pages do not ask for follows');
         self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault must actually have fired');
     }
 
-    public function testAFailedPageFollowReadMakesPlaceholderCardsUnknown(): void
+    public function testAFailedPageReadMakesEveryPageCardUnknown(): void
     {
         $GLOBALS['wpdb']->failQueriesMatching = '/bcc_page_follows/';
 
         $pages = $this->resolver()->forPages(self::VIEWER, [self::OWNED_PAGE, self::PLACEHOLDER_PAGE]);
 
-        self::assertNull(ViewerWatchResolver::fieldsFor($pages, self::PLACEHOLDER_PAGE)['viewer_is_watching'], 'placeholder: unknown');
-        self::assertTrue(
-            ViewerWatchResolver::fieldsFor($pages, self::OWNED_PAGE)['viewer_is_watching'],
-            'the healthy follow source still answers'
-        );
+        foreach ([self::PLACEHOLDER_PAGE, self::OWNED_PAGE] as $id) {
+            self::assertNull(ViewerWatchResolver::fieldsFor($pages, $id)['viewer_is_watching'], 'unknown, never false');
+        }
         self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault must actually have fired');
     }
 

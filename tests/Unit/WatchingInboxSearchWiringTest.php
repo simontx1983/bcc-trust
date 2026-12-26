@@ -108,13 +108,12 @@ final class WatchingInboxSearchWiringTest extends TestCase
         self::assertIsArray($out);
         self::assertSame(1, $out['pagination']['total'], 'the narrowed counts');
 
-        $members = $this->preparedContaining('bcc_wq_p');
+        $members = $this->preparedContaining('bcc_nm_u');
         self::assertCount(2, $members, 'the follow list and its count');
         foreach ($members as [$sql, $args]) {
             self::assertStringContainsString('bcc_nm_u.ID = uf.uf_passive_user_id', $sql, 'the shared name filter, on the followed member');
-            self::assertStringContainsString("bcc_wq_p.post_status = 'publish'", $sql);
-            self::assertStringContainsString('NOT EXISTS (SELECT 1 FROM wp_postmeta bcc_page_priv', $sql, 'never a secret page title');
-            self::assertSame(['%ali%', '%ali%', '%ali%', '%ali%'], array_values(array_filter($args, 'is_string')));
+            self::assertStringNotContainsString('wp_posts', $sql, 'a member is never found by a page they run');
+            self::assertSame(['%ali%', '%ali%'], array_values(array_filter($args, 'is_string')));
         }
 
         $pages = $this->preparedContaining('bcc_pq');
@@ -131,7 +130,6 @@ final class WatchingInboxSearchWiringTest extends TestCase
         $out = $this->watching()->getWatching(7, 1, 20, false, '  ');
         self::assertIsArray($out);
 
-        self::assertSame([], $this->preparedContaining('bcc_wq_p'));
         self::assertSame([], $this->preparedContaining('bcc_pq'));
         self::assertSame([], $this->preparedContaining('bcc_nm_u'));
     }

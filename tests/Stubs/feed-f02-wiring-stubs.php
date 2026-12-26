@@ -172,6 +172,7 @@ namespace BCC\Core\Feed {
         public const SCOPE_GROUP     = 'group';
         public const SCOPE_GROUPS    = 'groups';
         public const MEMBER_GROUPS_CAP = 200;
+        public const WATCHED_PAGES_MAX = 5000;
 
         /**
          * Core's per-request count of author batches whose names it masked.
@@ -201,7 +202,8 @@ namespace BCC\Core\Feed {
             bool $enforcePostVisibility = false,
             ?array $onlyForGroupIds = null,
             ?array $softExcludedAuthorIds = null,
-            ?array $softExclusionExemptGroupIds = null
+            ?array $softExclusionExemptGroupIds = null,
+            ?array $watchedPageIds = null
         ): array {
             if (!empty($GLOBALS['__bcc_f02feed']['mask_authors'])) {
                 self::$authorReadFailures++;
@@ -233,6 +235,7 @@ namespace BCC\Core\Feed {
                 'onlyForGroupIds'             => $onlyForGroupIds,
                 'softExcludedAuthorIds'       => $softExcludedAuthorIds,
                 'softExclusionExemptGroupIds' => $softExclusionExemptGroupIds,
+                'watchedPageIds'              => $watchedPageIds,
             ];
 
             unset(

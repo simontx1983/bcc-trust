@@ -50,14 +50,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         }
 
         $GLOBALS['__bcc_drain'] = [
-            'rows'         => [],
-            'reads'        => 0,
-            'follows'      => 0,
-            'delete_calls' => [],
-            'deleted'      => [],
-            'by_page_id'   => 0,
-            'meta'         => [],
-            'info'         => [],
+            'ended'        => [],
             'errors'       => [],
             'warnings'     => [],
             'post_author'  => [],
@@ -145,7 +138,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         $this->integration()->onClaimFollowersDrain(self::USER, self::PAGE);
 
         self::assertSame('member_owner', $this->ownerStatus());
-        self::assertSame(1, $GLOBALS['__bcc_drain']['reads'], 'the follower drain still runs');
+        self::assertSame([[self::PAGE, self::USER]], $GLOBALS['__bcc_drain']['ended'], 'the last step still runs');
     }
 
     public function testAnExistingOwnerIsLeftAlone(): void
@@ -173,7 +166,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
 
     // ── failure is logged, never thrown ─────────────────────────────────
 
-    public function testAFailedPromotionIsLoggedAndTheDrainStillRuns(): void
+    public function testAFailedPromotionIsLoggedAndTheLastStepStillRuns(): void
     {
         $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = self::USER;
         $GLOBALS['__bcc_drain']['fail_modify']            = true;
@@ -183,7 +176,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertNotSame('member_owner', $this->ownerStatus());
         self::assertCount(1, $GLOBALS['__bcc_drain']['errors']);
         self::assertStringContainsString('member_owner', $GLOBALS['__bcc_drain']['errors'][0]['message']);
-        self::assertSame(1, $GLOBALS['__bcc_drain']['reads'], 'a failed owner write never blocks the drain');
+        self::assertSame([[self::PAGE, self::USER]], $GLOBALS['__bcc_drain']['ended'], 'a failed owner write never blocks the last step');
     }
 
     public function testAFailedJoinIsLoggedAndNothingIsPromoted(): void
