@@ -4,11 +4,12 @@
  * (`type_counts`, `VALIDATORS · 5`), counted for one viewer.
  *
  * Each chip is the number of members THIS viewer could page through under
- * that type: the owners of a published, non-secret page of the type
- * (bcc-core `PeepSoPageRepository::getUserIdsOwningPagesOfType()`) put
- * through the same `PeepSoUserSearch` privacy filter the directory list
- * itself uses (`UsersEndpoint::members()`). So a chip always equals the
- * list's `pagination.total` for `?type=<that type>` with no other filter.
+ * that type: the owners of a published, non-secret page of the type who
+ * show the pages they run ({@see self::ownersOrUnknown()}, the same set the
+ * list starts from), put through the same `PeepSoUserSearch` privacy filter
+ * the directory list itself uses (`UsersEndpoint::members()`). So a chip
+ * always equals the list's `pagination.total` for `?type=<that type>` with no
+ * other filter.
  * The chips stay independent of `q` and of the active `type` filter, so
  * they don't move while a viewer types.
  * Rationale: F-428 (private tracker).
@@ -16,7 +17,9 @@
  * ⚠ An empty owner set is 0 WITHOUT a search: `include => []` is no
  * constraint to WP_User_Query, so it would count every listable member.
  *
- * ⚠ No PeepSo, no counts (all four 0): fail closed, as the list does.
+ * ⚠ No PeepSo, no counts (all four 0): fail closed, as the list does. The
+ * same for a type whose owners' switches can't be read: its chip is 0, and
+ * those counts are not kept.
  *
  * Kept in the object cache for CACHE_TTL seconds, one entry per signed-in
  * viewer and ONE shared entry for every signed-out visitor (the signed-out
@@ -24,9 +27,9 @@
  * viewer value the search is run for, so a signed-in viewer's counts can
  * never land in the shared entry. Entries hold four numbers and no ids.
  * There is no invalidation: the events that move a count (a page published
- * or hidden, an owner change, a privacy setting, a block, a suspension)
- * reach the chips within CACHE_TTL. The chip of the type a viewer is
- * listing is kept exact by {@see self::withListedTotal()}. Object cache
+ * or hidden, an owner change, a profile switch or privacy setting, a block,
+ * a suspension) reach the chips within CACHE_TTL. The chip of the type a
+ * viewer is listing is kept exact by {@see self::withListedTotal()}. Object cache
  * only, never a transient: without a persistent object cache the entry
  * lives for one request and nothing is written to the database.
  *
@@ -59,7 +62,8 @@ final class MemberDirectoryTypeCounts
     private const CACHE_KEY_PREFIX = 'counts:v1:';
 
     /**
-     * @param \Closure(string): list<int> $ownersOf owner ids for a type
+     * @param \Closure(string): (list<int>|null) $ownersOf the members a type
+     *        may list; null when that can't be read
      * @param (\Closure(array<string, mixed>, int|null, string): object)|null $newSearch
      *        builds a `PeepSoUserSearch` (args, viewer or null, search term)
      *        and returns it; null when PeepSo is not loaded
@@ -76,12 +80,35 @@ final class MemberDirectoryTypeCounts
     ) {
     }
 
-    /** The production wiring: bcc-core's owner read, PeepSo's search, the object cache. */
+    /**
+     * The members `?type=<$type>` may list: the owners of a published,
+     * non-secret page of the type who show the pages they run. The answer is
+     * the same for every viewer, the member and administrators included, and
+     * it is applied before the search, so rows, totals and chips agree. The
+     * switch is on unless the member turned it off.
+     *
+     * NULL = the switches can't be read. List nobody then.
+     *
+     * One owner read, then the switches in batches (never one by one).
+     *
+     * @return list<int>|null
+     */
+    public static function ownersOrUnknown(string $type): ?array
+    {
+        $owners = \BCC\Core\Repositories\PeepSoPageRepository::getUserIdsOwningPagesOfType($type);
+        $hidden = ProfileSectionVisibility::switchedOffAmongOrUnknown(
+            ProfileSectionVisibility::SECTION_OPERATOR,
+            $owners
+        );
+
+        return $hidden === null ? null : array_values(array_diff($owners, $hidden));
+    }
+
+    /** The production wiring: the list's own owner set, PeepSo's search, the object cache. */
     public static function live(): self
     {
         return new self(
-            static fn (string $type): array =>
-                \BCC\Core\Repositories\PeepSoPageRepository::getUserIdsOwningPagesOfType($type),
+            self::ownersOrUnknown(...),
             class_exists('\\PeepSoUserSearch')
                 ? static fn (array $args, ?int $viewer, string $term): object =>
                     new \PeepSoUserSearch($args, $viewer, $term)
@@ -138,8 +165,13 @@ final class MemberDirectoryTypeCounts
             }
         }
 
+        $readable = true;
         foreach (self::TYPES as $type) {
             $owners = ($this->ownersOf)($type);
+            if ($owners === null) {
+                $readable = false;
+                continue;
+            }
             if ($owners === []) {
                 continue;
             }
@@ -168,7 +200,7 @@ final class MemberDirectoryTypeCounts
             $counts[$type] = is_numeric($total) ? max(0, (int) $total) : 0;
         }
 
-        if ($this->cacheSet !== null) {
+        if ($readable && $this->cacheSet !== null) {
             ($this->cacheSet)($key, $counts, self::CACHE_TTL);
         }
         return $counts;

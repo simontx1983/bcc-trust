@@ -52,6 +52,9 @@ final class MemberDirectoryTypeCountsTest extends TestCase
     /** @var list<string> */
     private array $ownerReads = [];
 
+    /** The type whose owners' switches can't be read. */
+    private string $unreadableType = '';
+
     /** @var array<string, mixed> the fake object cache, key => value */
     private array $cache = [];
 
@@ -63,9 +66,9 @@ final class MemberDirectoryTypeCountsTest extends TestCase
 
     private function counter(bool $peepso = true, bool $cached = false): MemberDirectoryTypeCounts
     {
-        $ownersOf = function (string $type): array {
+        $ownersOf = function (string $type): ?array {
             $this->ownerReads[] = $type;
-            return self::OWNERS[$type];
+            return $type === $this->unreadableType ? null : self::OWNERS[$type];
         };
 
         $newSearch = function (array $args, ?int $viewer, string $term): object {
@@ -263,6 +266,19 @@ final class MemberDirectoryTypeCountsTest extends TestCase
         self::assertSame([], $this->cacheWrites);
     }
 
+    public function testATypeWhoseOwnersCannotBeReadIsZeroAndTheCountsAreNotKept(): void
+    {
+        $this->unreadableType = 'validator';
+        $counter              = $this->counter(cached: true);
+
+        self::assertSame(['validator' => 0, 'project' => 1, 'nft' => 0, 'dao' => 0], $counter->forViewer(self::VIEWER));
+        self::assertNotContains([], array_column(array_column($this->searches, 'args'), 'include'), 'never searched without a constraint');
+        self::assertSame([], $this->cacheWrites);
+
+        $this->unreadableType = '';
+        self::assertSame(['validator' => 2, 'project' => 1, 'nft' => 0, 'dao' => 0], $counter->forViewer(self::VIEWER), 'right again at the next read');
+    }
+
     /** @return iterable<string, array{0: mixed}> */
     public static function notFourCounts(): iterable
     {
@@ -321,6 +337,13 @@ final class MemberDirectoryTypeCountsTest extends TestCase
             MemberDirectoryTypeCounts::withListedTotal($cached, 'validator', -4),
             'never negative'
         );
+    }
+
+    /** One owner set for both, so a chip and its list can't differ on who shows their pages. */
+    public function testTheListStartsFromTheSetTheChipsCount(): void
+    {
+        self::assertStringContainsString('MemberDirectoryTypeCounts::ownersOrUnknown($type) ?? []', self::membersBody());
+        self::assertStringNotContainsString('getUserIdsOwningPagesOfType', self::endpointCode());
     }
 
     /**
