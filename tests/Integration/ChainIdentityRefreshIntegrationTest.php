@@ -139,15 +139,66 @@ final class ChainIdentityRefreshIntegrationTest extends TestCase
         self::assertSame('POL', $this->get('polygon', 'native_token'));
     }
 
-    public function testItIsRegisteredAsAOneTimeMigration(): void
+    // ── Juno's text once more ───────────────────────────────────────────
+
+    /** What the step above stored for Juno before its text was corrected. */
+    private const JUNO_DECEMBER = "Juno is a blockchain where anyone can publish and use apps. People who stake its token, JUNO, vote on changes to the network. This Hall is for people who use Juno.";
+
+    public function testJunosDecemberTextIsReplacedAndOnlyJunos(): void
+    {
+        $this->put('juno', 'description', self::JUNO_DECEMBER);
+        // Another chain that happens to hold the same words is not Juno.
+        $this->put('osmosis', 'description', self::JUNO_DECEMBER);
+
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_refresh_juno_description());
+
+        $new = bcc_onchain_chain_identity_defaults()['juno'][1];
+        self::assertNotSame(self::JUNO_DECEMBER, $new);
+        self::assertSame($new, $this->get('juno', 'description'));
+        self::assertSame(self::JUNO_DECEMBER, $this->get('osmosis', 'description'));
+
+        // A second run finds nothing, whatever staff wrote in between.
+        $this->put('juno', 'description', 'Written by staff.');
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_refresh_juno_description());
+        self::assertSame('Written by staff.', $this->get('juno', 'description'));
+    }
+
+    public function testAnEditedJunoTextIsNeverOverwritten(): void
+    {
+        foreach (['Written by staff.', self::JUNO_DECEMBER . ' ', strtoupper(self::JUNO_DECEMBER), '', null] as $text) {
+            $this->put('juno', 'description', $text);
+
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_refresh_juno_description());
+
+            self::assertSame($text, $this->get('juno', 'description'));
+        }
+    }
+
+    public function testAFailedJunoWriteIsNotRecordedAsDone(): void
+    {
+        $this->put('juno', 'description', self::JUNO_DECEMBER);
+        $GLOBALS['wpdb']->failQueriesMatching = '/UPDATE .*SET description/s';
+
+        self::assertSame(BCC_TRUST_MIGRATION_INCOMPLETE, bcc_trust_refresh_juno_description());
+
+        $GLOBALS['wpdb']->clearFaultInjection();
+        self::assertSame(self::JUNO_DECEMBER, $this->get('juno', 'description'));
+    }
+
+    public function testBothStepsAreRegisteredAsOneTimeMigrationsInOrder(): void
     {
         $mine = array_values(array_filter(
             bcc_trust_pending_migrations(),
-            static fn (array $m): bool => $m['id'] === 'hall_identity_2026_12_v1'
+            static fn (array $m): bool => in_array($m['id'], ['hall_identity_2026_12_v1', 'juno_description_2026_12_v1'], true)
         ));
 
-        self::assertCount(1, $mine);
-        self::assertSame('bcc_trust_refresh_chain_identity', $mine[0]['callback']);
-        self::assertTrue(is_callable($mine[0]['callback']));
+        self::assertSame(
+            ['bcc_trust_refresh_chain_identity', 'bcc_trust_refresh_juno_description'],
+            array_column($mine, 'callback')
+        );
+        self::assertCount(2, array_unique(array_column($mine, 'done_option')), 'each step remembers itself');
+        foreach ($mine as $migration) {
+            self::assertTrue(is_callable($migration['callback']));
+        }
     }
 }
