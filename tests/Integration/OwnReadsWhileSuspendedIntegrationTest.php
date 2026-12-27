@@ -19,6 +19,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoUsersTableFixture.php';
@@ -145,9 +146,10 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
      * One request, in WordPress's order: the write gate, the route's own
      * permission check, the handler.
      *
+     * @param array<string, mixed> $query what the caller adds to the request
      * @return array{int, mixed} status, body
      */
-    private function answer(string $method, string $path, int $viewer = self::MEMBER): array
+    private function answer(string $method, string $path, int $viewer = self::MEMBER, array $query = []): array
     {
         $GLOBALS['__bcc_viewer'] = $viewer;
         $refusal = SuspendedWriteGate::decide($method, $path, $viewer);
@@ -158,7 +160,7 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
             if ($args['methods'] !== $method || preg_match('@^/' . $namespace . $route . '$@i', $path, $match) !== 1) {
                 continue;
             }
-            $request = new \WP_REST_Request(array_filter($match, 'is_string', ARRAY_FILTER_USE_KEY));
+            $request = new \WP_REST_Request(array_filter($match, 'is_string', ARRAY_FILTER_USE_KEY) + $query);
             if (!$args['permission_callback']($request)) {
                 return [$viewer > 0 ? 403 : 401, ['code' => 'rest_forbidden']];
             }
@@ -194,6 +196,8 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
             $body = (string) json_encode($answer[1]);
             self::assertStringContainsString(sprintf($mark, self::MEMBER), $body);
             self::assertStringNotContainsString((string) self::OTHER, $body, "nobody else's rows");
+            $asked = $this->answer($read[0], $read[1], self::MEMBER, ['user_id' => self::OTHER, 'member_id' => self::OTHER, 'id' => self::OTHER]);
+            self::assertSame($before, $asked, 'the member is the one signed in, whatever the request says');
         }
     }
 
@@ -215,16 +219,18 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
     #[DataProvider('connectionStarts')]
     public function testStartingAConnectionStaysClosed(string $path): void
     {
-        $this->state('suspended');
+        foreach (['suspended', 'banned'] as $state) {
+            $this->state($state);
 
-        self::assertSame(403, $this->answer('GET', $path)[0]);
-        self::assertSame('0', (string) $this->db->get_var("SELECT COUNT(*) FROM {$this->db->usermeta} WHERE user_id = " . self::MEMBER), 'nothing was started');
+            self::assertSame(403, $this->answer('GET', $path)[0], $state);
+            self::assertSame('0', (string) $this->db->get_var("SELECT COUNT(*) FROM {$this->db->usermeta} WHERE user_id = " . self::MEMBER), 'nothing was started');
+        }
     }
 
     public function testOnlyTheReadsAreOpenAndEachChangeKeepsItsOwnCheck(): void
     {
         $open = $closed = [];
-        foreach (['suspended', 'member'] as $state) {
+        foreach (['suspended', 'banned', 'member'] as $state) {
             $this->state($state);
             $GLOBALS['__bcc_viewer'] = self::MEMBER;
             foreach ($GLOBALS['__bcc_arc'] as [$namespace, $route, $args]) {
@@ -236,15 +242,16 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
                 if ($state === 'member') {
                     self::assertTrue($allowed, "control: {$name}");
                 } elseif ($allowed) {
-                    $open[] = $name;
+                    $open[$state][] = $name;
                 } else {
-                    $closed[] = $name;
+                    $closed[$state][] = $name;
                 }
             }
         }
 
-        self::assertSame(['GET bcc/v1/wallets', 'GET bcc-trust/v1/x/status', 'GET bcc-trust/v1/github/status'], $open);
-        self::assertSame([
+        $reads = ['GET bcc/v1/wallets', 'GET bcc-trust/v1/x/status', 'GET bcc-trust/v1/github/status'];
+        self::assertSame(['suspended' => $reads, 'banned' => $reads], $open);
+        $changes = [
             'DELETE bcc/v1/wallets/(?P<id>\d+)',
             'GET bcc-trust/v1/x/auth',
             'POST bcc-trust/v1/x/complete',
@@ -254,12 +261,15 @@ final class OwnReadsWhileSuspendedIntegrationTest extends TestCase
             'POST bcc-trust/v1/github/complete',
             'POST bcc-trust/v1/github/disconnect',
             'POST bcc-trust/v1/github/refresh',
-        ], $closed);
+        ];
+        self::assertSame(['suspended' => $changes, 'banned' => $changes], $closed);
     }
 
-    public function testRemovingAWalletAndDisconnectingAreRefusedAndChangeNothing(): void
+    #[TestWith(['suspended'])]
+    #[TestWith(['banned'])]
+    public function testRemovingAWalletAndDisconnectingAreRefusedAndChangeNothing(string $state): void
     {
-        $this->state('suspended');
+        $this->state($state);
         $wallet = (int) $this->db->get_var('SELECT id FROM ' . WalletRepository::table() . ' WHERE user_id = ' . self::MEMBER);
         $before = [$this->answer(...self::WALLETS), $this->answer(...self::X), $this->answer(...self::GITHUB)];
 
