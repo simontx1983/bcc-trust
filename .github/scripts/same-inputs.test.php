@@ -187,6 +187,14 @@ foreach (array_filter(BCC_CI_JOBS) as $jobName => $key) {
     $has($id, 'waits for the bcc-core commit', '    needs: [inputs, same-inputs]');
     $has($id, "never falls back to bcc-core's main", "          ref: \${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}");
 }
+// The closing jobs have no step that may be skipped, and none that refuses softly.
+foreach (['php', 'integration', 'main-result'] as $id) {
+    $job = $text[$id] ?? '';
+    $check("ci.yml: {$id}: every step runs, and a refusal is exit 1", $job !== ''
+        && preg_match_all('/^\s*(?:- )?if:/m', $job) === 1
+        && !str_contains($job, 'exit 0') && !str_contains($job, '|| true')
+        && ($id === 'main-result' || substr_count($job, 'exit 1') === 1));
+}
 $check('ci.yml: nothing is allowed to fail quietly', !str_contains($yml, 'continue-on-error'));
 $check('ci.yml: only the comparison may read other runs', substr_count($yml, 'actions: read') === 1 && !str_contains($yml, ': write'));
 
