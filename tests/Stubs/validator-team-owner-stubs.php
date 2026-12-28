@@ -7,6 +7,7 @@ namespace BCC\Trust\Onchain\Repositories {
     {
         public const OPERATOR_AMBIGUOUS = 'ambiguous';
         public const OPERATOR_RESOLVED = 'resolved';
+        public const OPERATOR_UNCLAIMED = 'unclaimed';
         public const TEAM_READ_LIMIT = 200;
 
         public static function resolveVerifiedOperatorForPageStrict(int $pageId): array

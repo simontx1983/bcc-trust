@@ -1461,7 +1461,10 @@ class UserInfoRepository {
     }
 
     /**
-     * Get distinct active user IDs from the activity log within a time window.
+     * Accounts with activity in the last $days days, by id.
+     *
+     * The activity log keeps the record of a closed account, so an id counts
+     * only while its account exists.
      *
      * @return int[]
      */
@@ -1476,10 +1479,11 @@ class UserInfoRepository {
         // successive cron runs instead of re-picking the same stable-heap
         // subset forever.
         return array_map('intval', $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT user_id FROM {$activityTable}
-             WHERE created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
-               AND user_id > %d
-             ORDER BY user_id ASC
+            "SELECT DISTINCT a.user_id FROM {$activityTable} a
+             INNER JOIN {$wpdb->users} u ON u.ID = a.user_id
+             WHERE a.created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
+               AND a.user_id > %d
+             ORDER BY a.user_id ASC
              LIMIT %d",
             $days, $afterUserId, $limit
         )));

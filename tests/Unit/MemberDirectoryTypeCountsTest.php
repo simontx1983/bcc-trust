@@ -172,7 +172,7 @@ final class MemberDirectoryTypeCountsTest extends TestCase
 
         self::assertSame(
             [
-                'args'   => ['number' => 1, 'offset' => 0, 'fields' => 'ID', 'count_total' => true, 'include' => [1, 3, 5]],
+                'args'   => ['number' => 1, 'offset' => 0, 'fields' => 'ID', 'count_total' => true, 'cache_results' => false, 'orderby' => 'username', 'order' => 'ASC', 'include' => [1, 3, 5]],
                 'viewer' => self::VIEWER,
                 'term'   => '',
             ],

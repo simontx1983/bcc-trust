@@ -146,14 +146,19 @@ final class MemberDirectoryTypeCounts
 
             // The list's own args, minus paging: one id row, and the exact
             // privacy-filtered total WP reads back through FOUND_ROWS(). The
-            // search term stays EMPTY, exactly as in members().
+            // search term stays EMPTY, exactly as in members(). WordPress
+            // keeps no result of its own, so CACHE_TTL is the whole delay.
+            // Ordered by username for speed (see ProfileAccess::filterVisible()).
             $search = ($this->newSearch)(
                 [
-                    'number'      => 1,
-                    'offset'      => 0,
-                    'fields'      => 'ID',
-                    'count_total' => true,
-                    'include'     => $owners,
+                    'number'        => 1,
+                    'offset'        => 0,
+                    'fields'        => 'ID',
+                    'count_total'   => true,
+                    'cache_results' => false,
+                    'orderby'       => 'username',
+                    'order'         => 'ASC',
+                    'include'       => $owners,
                 ],
                 $viewer > 0 ? $viewer : null,
                 ''

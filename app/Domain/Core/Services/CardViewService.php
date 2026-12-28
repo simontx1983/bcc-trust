@@ -2645,9 +2645,14 @@ final class CardViewService
      *                 competing claims exist, and no claimant identity
      *                 is ever emitted for them.
      *
+     * Who the operator is goes to signed-in members only, as the handle and
+     * nothing else; a signed-out reader gets `operator: null` beside the same
+     * destination. A refusal (messages off, a block, a suspension) shows in
+     * can_message alone: destination and handle stay as they are.
+     *
      * @param array<string, mixed>|null $prefetched
      * @return array{
-     *     messaging: array{destination: string, operator: array{handle: string, name: string}|null},
+     *     messaging: array{destination: string, operator: array{handle: string}|null},
      *     can_message: array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
      * }
      */
@@ -2691,10 +2696,7 @@ final class CardViewService
             return [
                 'messaging'   => [
                     'destination' => 'operator',
-                    // Claimer identity is already public surface (the
-                    // claim transfers page authorship and the discovery
-                    // read exposes claimer names).
-                    'operator'    => self::buildOperatorMini($operatorId),
+                    'operator'    => $viewerId > 0 ? self::buildOperatorMini($operatorId) : null,
                 ],
                 'can_message' => $perm,
             ];
@@ -2721,7 +2723,7 @@ final class CardViewService
     }
 
     /**
-     * @return array{handle: string, name: string}|null
+     * @return array{handle: string}|null
      */
     private static function buildOperatorMini(int $userId): ?array
     {
@@ -2729,12 +2731,8 @@ final class CardViewService
         if ($user === false) {
             return null;
         }
-        $identity = \BCC\Trust\Core\Support\PublicIdentity::forUser($user);
 
-        return [
-            'handle' => $identity['handle'],
-            'name'   => $identity['display_name'],
-        ];
+        return ['handle' => \BCC\Trust\Core\Support\PublicIdentity::forUser($user)['handle']];
     }
 
     /**

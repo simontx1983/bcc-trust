@@ -154,9 +154,10 @@ namespace {
         /** @param mixed $default @return mixed */
         function get_option(string $name, $default = false)
         {
-            unset($name);
+            // A suite that needs a switch on names it: ['options' => [$name => $value]].
+            $options = $GLOBALS['__bcc_ccw']['options'] ?? [];
 
-            return $default;
+            return is_array($options) && array_key_exists($name, $options) ? $options[$name] : $default;
         }
     }
 
@@ -350,6 +351,14 @@ namespace BCC\Trust\Core\Services {
                     'can_stand_behind' => $refused,
                     'can_report'       => $refused,
                 ];
+            }
+
+            /** What the real shaper answers for a viewer with no attestation here: both slots, empty. */
+            public function shapeViewerAttestationFromRows(array $rows): array
+            {
+                unset($rows);
+
+                return ['vouch' => null, 'stand_behind' => null];
             }
         }
     }

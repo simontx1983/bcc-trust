@@ -46,7 +46,8 @@ final class AttestationScoreSynthesis
      * resolved through the locked target_id invariant: a `user_profile` target
      * carries a RAW user id whose score row is its self-page (selfPageId), and
      * the row is ensured first so the bonus UPDATE has somewhere to land; every
-     * `*_card` kind carries the peepso-page id directly.
+     * `*_card` kind carries the peepso-page id directly, and its row is ensured
+     * the same way when somebody owns the page.
      */
     public function recomputeFor(string $targetKind, int $targetId): void
     {
@@ -65,6 +66,7 @@ final class AttestationScoreSynthesis
         }
 
         $bonus = $this->synthesize($targetKind, $targetId);
+        $this->scoreRepo->ensureRowForOwnedPage($pageId);
         $this->scoreRepo->applyAttestationBonus($pageId, $bonus);
 
         // endorsement_count display denorm — refreshed here so the count is
