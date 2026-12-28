@@ -90,7 +90,12 @@ final class NftHoldingsRepository
     public const STATUS_SPAM    = 2;
     public const STATUS_FAILED  = 3;
 
-    /** The largest amount the `balance` column (INT UNSIGNED) can hold. */
+    /**
+     * The largest amount the `balance` column (INT UNSIGNED) can hold. A row
+     * that stands at it says "at least this much, once", not how much is left:
+     * the reads that decide about ownership pass it over, and the provider is
+     * asked instead.
+     */
     public const MAX_BALANCE = 4294967295;
 
     /** Cache group for generation counters. */
@@ -122,6 +127,9 @@ final class NftHoldingsRepository
      * Hard-coded `metadata_status IN (0, 1)` filter — there is no
      * include-spam variant on this method by design.
      *
+     * Decides who may take a stance, so a row at MAX_BALANCE is left out: the
+     * caller then asks the provider.
+     *
      * @return list<HoldingRow>
      */
     public static function findVisibleForWallet(int $walletLinkId, int $chainId): array
@@ -141,11 +149,13 @@ final class NftHoldingsRepository
                FROM {$table}
               WHERE wallet_link_id = %d
                 AND balance > 0
+                AND balance < %d
                 AND chain_id = %d
                 AND metadata_status IN (%d, %d)
               ORDER BY indexed_at DESC
               LIMIT %d",
             $walletLinkId,
+            self::MAX_BALANCE,
             $chainId,
             self::STATUS_PENDING,
             self::STATUS_OK,
@@ -209,7 +219,8 @@ final class NftHoldingsRepository
      * Per-wallet visible-balance map for a single (chain, contract) pair.
      *
      * Used by the gate fast-path. Returns map keyed by wallet_link_id;
-     * wallets with zero matching tokens are absent from the result.
+     * wallets with zero matching tokens are absent from the result, and so
+     * is a wallet whose only rows stand at MAX_BALANCE.
      *
      * @param list<int> $walletLinkIds
      * @return array<int, int>  wallet_link_id => max balance among held tokens
@@ -280,12 +291,13 @@ final class NftHoldingsRepository
                FROM {$table}
               WHERE chain_id = %d
                 AND balance > 0
+                AND balance < %d
                 AND contract_address = %s
                 AND metadata_status IN (%d, %d)
                 AND wallet_link_id IN ({$placeholders})
               GROUP BY wallet_link_id",
             array_merge(
-                [$chainId, $contractLc, self::STATUS_PENDING, self::STATUS_OK],
+                [$chainId, self::MAX_BALANCE, $contractLc, self::STATUS_PENDING, self::STATUS_OK],
                 $clean
             )
         );

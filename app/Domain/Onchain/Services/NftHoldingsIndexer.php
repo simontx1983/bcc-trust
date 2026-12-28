@@ -117,7 +117,7 @@ final class NftHoldingsIndexer
     private const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
     /**
-     * Taken off when an ERC-1155 transfer-out has no readable amount: more
+     * Taken off when the amount of an ERC-1155 transfer-out is not known: more
      * than one batch can bring in for a key, so nothing is left of it.
      */
     private const WHOLE_BALANCE = 1_000_000 * NftHoldingsRepository::MAX_BALANCE;
@@ -369,6 +369,13 @@ final class NftHoldingsIndexer
             }
 
             if ($is1155) {
+                // An amount that reaches the column's limit is not known
+                // either: the fetcher stops counting there, so the real one
+                // can be any larger number.
+                if ($amount !== null && $amount >= NftHoldingsRepository::MAX_BALANCE) {
+                    $amount = null;
+                }
+
                 // ── An amount that is not known ──
                 // It adds nothing: a holding needs a number. Going OUT, no
                 // rest can be vouched for either, so the whole balance is

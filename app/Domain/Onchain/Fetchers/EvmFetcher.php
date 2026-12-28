@@ -828,7 +828,8 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
      * is null: not known, never a guess.
      *
      * Capped at what the holdings `balance` column (INT UNSIGNED) can hold;
-     * fungible-style contracts move far larger amounts. (Token ids go through
+     * fungible-style contracts move far larger amounts. NftHoldingsIndexer
+     * takes the limit itself for "not known". (Token ids go through
      * hexToDecimalString(): those exceed PHP's int range and stay strings.)
      */
     private static function erc1155HexAmount(mixed $value): ?int

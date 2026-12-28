@@ -300,4 +300,45 @@ final class NftHoldingsIndexerPlanTest extends TestCase
 
         self::assertSame(1, $this->plan([$event])['upserts'][0]['balance'] ?? null);
     }
+
+    // ── The amount: at the limit of the column ──────────────────────────
+
+    private const LIMIT = 4294967295; // INT UNSIGNED, written out
+
+    public function testTwoAmountsAtTheLimitAndAllOutAgainLeaveNothing(): void
+    {
+        $out = $this->plan([
+            $this->ev(['to_address' => self::A, 'amount' => self::LIMIT, 'block_number' => 100]),
+            $this->ev(['to_address' => self::A, 'amount' => self::LIMIT, 'block_number' => 101]),
+            $this->ev(['from_address' => self::A, 'to_address' => self::B, 'amount' => self::LIMIT, 'block_number' => 102]),
+        ]);
+
+        self::assertCount(1, $out['deltas'], 'the receiver gets nothing either');
+        self::assertSame(self::LINK_A, $out['deltas'][0]['wallet_link_id']);
+        self::assertLessThanOrEqual(-self::LIMIT, $out['deltas'][0]['delta'], 'whatever the row holds, nothing is left');
+        self::assertCount(1, NftHoldingsIndexer::lostHoldings($out), 'the wallet is announced for a re-check');
+    }
+
+    public function testAnAmountAtTheLimitAddsNothingAndTheKnownOnesStay(): void
+    {
+        $out = $this->plan([
+            $this->ev(['to_address' => self::A, 'amount' => self::LIMIT, 'block_number' => 100]),
+            $this->ev(['to_address' => self::A, 'amount' => 5, 'block_number' => 101]),
+            $this->ev(['from_address' => self::A, 'amount' => 2, 'block_number' => 102]),
+        ]);
+
+        self::assertCount(1, $out['deltas']);
+        self::assertSame(3, $out['deltas'][0]['delta']);
+        self::assertSame(1, $out['skipped']);
+    }
+
+    /** One below the limit is an ordinary amount, in and out. */
+    public function testTheLargestKnownAmountIsCountedExactly(): void
+    {
+        $in  = $this->plan([$this->ev(['to_address' => self::A, 'amount' => self::LIMIT - 1])]);
+        $out = $this->plan([$this->ev(['from_address' => self::A, 'amount' => self::LIMIT - 1])]);
+
+        self::assertSame(self::LIMIT - 1, $in['deltas'][0]['delta']);
+        self::assertSame(1 - self::LIMIT, $out['deltas'][0]['delta']);
+    }
 }
