@@ -7,7 +7,6 @@ use BCC\Core\ServiceLocator;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\Services\DisputeResolver;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
-use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Core\Log\Logger as CoreLogger;
 
 if (!defined('ABSPATH')) {
@@ -338,11 +337,11 @@ class DisputeScheduler
 
     private static function doReconcile(): void
     {
-        // PHASE -1: Release stuck claim-before-send markers.
+        // PHASE -1: Release stuck claim-before-send markers of the
+        // reporter-result email.
         //
-        // The three notification paths (reporter-result, reported-user,
-        // admin-report) all use the same "set notified_at before
-        // wp_mail; clear on failure via try/finally" pattern.  The
+        // It sets resolved_notified_at before wp_mail and clears it on
+        // failure via try/finally.  The
         // finally does NOT run if the worker dies mid-send (OOM-killer,
         // Action Scheduler SIGKILL at timeout, memory_limit fatal inside
         // a wp_mail hook), leaving a timestamp set that LOOKS like a
@@ -350,12 +349,19 @@ class DisputeScheduler
         // only picks up rows where the marker is NULL.
         //
         // This phase clears markers older than $stuckClaimCutoff so the
-        // later sweeps can re-enqueue.  The reporter-result path records
+        // later sweep can re-enqueue.  This path records
         // delivery separately (resolved_emailed_at), and only a claim that
         // was never settled is released, so a delivered email is not sent
         // again.  The remaining double-send window is a worker that died
         // AFTER wp_mail but BEFORE the settled stamp — one repeat, at most,
         // per such death.
+        //
+        // The two member-report emails (reported user, moderators) are NOT
+        // released here.  They have no settled marker, so a claim left by a
+        // dead worker looks exactly like a delivered email, and no sweep
+        // re-enqueues them: one whose job never ran, or died, is lost and
+        // nobody is told.  A sweep would need a settled marker first, or it
+        // would send every open report's emails again.
         self::releaseStuckClaims();
 
         // PHASE 0.5: Re-enqueue reporter-result emails that were never sent.
@@ -509,7 +515,7 @@ class DisputeScheduler
     }
 
     /**
-     * Release claim-before-send markers that look stuck.
+     * Release reporter-result claim markers that look stuck.
      *
      * See doReconcile() "PHASE -1" comment for the failure mode this
      * guards against.  The cutoff (10 minutes) is long enough to be
@@ -518,9 +524,9 @@ class DisputeScheduler
      * well under 10 minutes) and short enough that a stuck row does not
      * silently rot for the full dispute TTL.
      *
-     * Each reset method is bounded — it only touches rows whose downstream
-     * state still allows the email to be meaningfully retried — and
-     * returns the number of claims released so operators can graph it.
+     * The reset is bounded — it only touches rows whose downstream state
+     * still allows the email to be meaningfully retried — and returns the
+     * number of claims released so operators can graph it.
      */
     private static function releaseStuckClaims(): void
     {
@@ -532,12 +538,8 @@ class DisputeScheduler
         $reporterResultReleased = DisputeRepository::emailedMarkerReady()
             ? DisputeRepository::resetStuckReporterResultClaims($cutoff)
             : 0;
-        $reportedUserReleased  = UserReportRepository::resetStuckReportedUserClaims($cutoff);
-        $adminReportReleased    = UserReportRepository::resetStuckAdminReportClaims($cutoff);
 
-        $total = $reporterResultReleased + $reportedUserReleased + $adminReportReleased;
-
-        if ($total === 0) {
+        if ($reporterResultReleased === 0) {
             return;
         }
 
@@ -548,9 +550,6 @@ class DisputeScheduler
         // surface.
         CoreLogger::error('[bcc-disputes] stuck_claims_released', [
             'reporter_result_emails' => $reporterResultReleased,
-            'reported_user_emails'   => $reportedUserReleased,
-            'admin_report_emails'    => $adminReportReleased,
-            'total'                  => $total,
             'cutoff'                 => $cutoff,
         ]);
     }

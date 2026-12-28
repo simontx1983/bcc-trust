@@ -2886,4 +2886,7 @@ if (is_admin()) {
     // screen. Staff-only and never on your own account — the class docblock
     // carries the three gates.
     \BCC\Trust\Core\Admin\PublicExclusionUserField::register();
+
+    // wp-admin › Users: one word per account, the handle, two roles.
+    \BCC\Trust\Core\Admin\UsersScreen::register();
 }
