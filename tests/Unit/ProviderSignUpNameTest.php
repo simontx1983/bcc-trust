@@ -90,6 +90,7 @@ final class ProviderSignUpNameTest extends TestCase
         );
         $data = (new OAuthController())->oauthLogin($req)->get_data();
         self::assertSame('handle_required', $data['data']['status'] ?? null);
+        self::assertStringNotContainsString(self::PROVIDER_NAME, (string) json_encode($data), 'nor sent back');
 
         return (string) $data['data']['provider_token'];
     }

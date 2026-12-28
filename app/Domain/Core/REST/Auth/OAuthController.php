@@ -229,7 +229,6 @@ final class OAuthController
         $provider    = (string) $request->get_param('provider');
         $providerId  = (string) $request->get_param('provider_id');
         $email       = sanitize_email((string) $request->get_param('email'));
-        $displayName = sanitize_text_field((string) $request->get_param('display_name'));
 
         if (!in_array($provider, ['google', 'twitter', 'github'], true)) {
             return ApiResponse::error('bcc_invalid_request', 'Unsupported OAuth provider.', 400);
@@ -413,7 +412,6 @@ final class OAuthController
             'status'         => 'handle_required',
             'provider_token' => $providerToken,
             'email'          => $email,
-            'display_name'   => $displayName,
         ]);
         $response->header('Cache-Control', 'no-store');
         return $response;
