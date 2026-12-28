@@ -469,6 +469,23 @@ final class GatedGroupProvisioningService {
         }
         $canonical = $identity->canonical();
 
+        // ── Gate 3b: THE STANDARD, RE-CHECKED NOW ───────────────────────
+        // CommunityRequestService::request() refuses the same standards; this
+        // covers a request recorded earlier and a standard learned since.
+        try {
+            $standard = CollectionRepository::findTokenStandardOrThrow($chainId, $canonical);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            return ['status' => 'unavailable', 'group_id' => 0,
+                'message' => 'The collection\'s standard could not be read; no conclusion was drawn.',
+                'error' => self::ERROR_ROW_UNREADABLE, 'failure_code' => null,
+                'failure_record' => self::RECORD_NOT_APPLICABLE,
+                'failure_recorded' => false, 'audit_degraded' => false];
+        }
+        if (CommunityRequestService::isUnsupportedStandard($standard)) {
+            return $this->fail($collectionId, ProvisioningFailureCode::STANDARD_UNSUPPORTED,
+                'The collection\'s NFT standard is not supported yet.', 0);
+        }
+
         // ── THE CRITICAL SECTION, AND WHY IT STARTS HERE ────────────────
         // Every gate above creates nothing, so none of them needs the lock --
         // and holding one across a refusal would let a stream of malformed or

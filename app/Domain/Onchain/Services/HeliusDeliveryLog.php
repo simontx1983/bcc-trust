@@ -79,11 +79,17 @@ final class HeliusDeliveryLog
     public const OUTCOME_DEDUPE_FAILED = 'dedupe_failed';
 
     /**
+     * Auth passed, but the holdings write failed and was rolled back, so
+     * nothing was stored and the endpoint answered 503 for a redelivery.
+     */
+    public const OUTCOME_INGEST_FAILED = 'ingest_failed';
+
+    /**
      * Append a delivery row + LRU-trim to MAX_ENTRIES.
      *
      * Non-blocking by intent: failure to record should never break
      * the webhook handler, which answers 200 to Helius on every outcome
-     * except dedupe_failed (503, so Helius redelivers).
+     * except dedupe_failed and ingest_failed (503, so Helius redelivers).
      *
      * @param array{
      *     outcome: string,

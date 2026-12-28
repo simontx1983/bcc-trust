@@ -90,6 +90,9 @@ final class NftHoldingsRepository
     public const STATUS_SPAM    = 2;
     public const STATUS_FAILED  = 3;
 
+    /** The largest amount the `balance` column (INT UNSIGNED) can hold. */
+    public const MAX_BALANCE = 4294967295;
+
     /** Cache group for generation counters. */
     private const CACHE_GROUP = 'bcc_nft_holdings';
     private const GENERATION_KEY_PREFIX = 'gen_wallet_';
@@ -156,8 +159,9 @@ final class NftHoldingsRepository
      * whole visible index — the demand signal behind the Verify
      * Collections queue: "N linked wallets hold this collection."
      *
-     * Aggregate over the indexed chains only (EVM/SOL persistence). Cosmos
-     * has no holdings index, so its demand is not calculated at all.
+     * Counts whatever this table holds, for any chain; a chain that is not
+     * indexed here (Cosmos) has no rows and so is absent from the result.
+     * Which chains' counts mean demand is the caller's to decide.
      * Bounded by LIMIT; the caller asks for one row more than it keeps so a
      * truncated result is detectable rather than silently complete.
      *
@@ -591,7 +595,14 @@ final class NftHoldingsRepository
      * rows. The legacy per-row INSERT on Alchemy's 1000-transfer page
      * was the worst write hot-path in the indexer.
      *
+     * A failed write throws, like the ERC-1155 write in applyDeltas(): the
+     * caller's transaction rolls back and the batch is read again, instead
+     * of the checkpoint moving past rows that were never written. So that
+     * only a passing database error can do that, a value the columns cannot
+     * hold never reaches the statement (see {@see canBeStored()}).
+     *
      * @param list<array<string, mixed>> $rows
+     * @throws \RuntimeException when the write failed
      */
     public static function upsertMany(array $rows): int
     {
@@ -603,7 +614,8 @@ final class NftHoldingsRepository
         $table = self::table();
         $now   = current_time('mysql', true);
 
-        $tuples = [];
+        $tuples  = [];
+        $refused = 0;
         foreach ($rows as $r) {
             $walletLinkId = (int) ($r['wallet_link_id'] ?? 0);
             $chainId      = (int) ($r['chain_id'] ?? 0);
@@ -619,8 +631,13 @@ final class NftHoldingsRepository
                 continue;
             }
 
+            if (!self::canBeStored($contract, $tokenId, $confirmedAt)) {
+                $refused++;
+                continue;
+            }
+
             $tokenStd = isset($r['token_standard']) ? (string) $r['token_standard'] : '';
-            $balance  = max(0, (int) ($r['balance'] ?? 1));
+            $balance  = min(self::MAX_BALANCE, max(0, (int) ($r['balance'] ?? 1)));
             $status   = isset($r['metadata_status']) ? (int) $r['metadata_status'] : self::STATUS_PENDING;
             if ($status < 0 || $status > 3) {
                 $status = self::STATUS_PENDING;
@@ -633,6 +650,7 @@ final class NftHoldingsRepository
             ];
         }
 
+        self::logRefused($refused, 'upsertMany');
         if ($tuples === []) {
             return 0;
         }
@@ -686,9 +704,10 @@ final class NftHoldingsRepository
             // guarded assignments are kept first so either form stays correct.
 
             $result = $wpdb->query($wpdb->prepare($sql, ...$args));
-            if ($result !== false) {
-                $touched += count($chunk);
+            if ($result === false) {
+                throw new \RuntimeException('upsertMany holdings write failed: ' . (string) $wpdb->last_error);
             }
+            $touched += count($chunk);
         }
 
         return $touched;
@@ -717,6 +736,8 @@ final class NftHoldingsRepository
      * pruneTombstones() removes old ones; see it for the lateness bound.
      *
      * @param array{chain_id?: int, confirmed_at?: string, token_standard?: string|null} $context
+     * @throws \RuntimeException when the write failed: a holding that was not
+     *         zeroed must not look like one that needed no zeroing
      */
     public static function tombstoneByWalletAndToken(int $walletLinkId, string $contract, string $tokenId, int $atBlock, array $context = []): bool
     {
@@ -738,6 +759,10 @@ final class NftHoldingsRepository
             \BCC\Core\Log\Logger::warning('[NftHoldingsRepository] transfer-out without chain/confirmed_at refused', [
                 'wallet_link_id' => $walletLinkId,
             ]);
+            return false;
+        }
+        if (!self::canBeStored($contract, $tokenId, $confirmedAt)) {
+            self::logRefused(1, 'tombstoneByWalletAndToken');
             return false;
         }
 
@@ -774,12 +799,43 @@ final class NftHoldingsRepository
             $confirmedAt,
             $now
         ));
+        if ($affected === false) {
+            throw new \RuntimeException('tombstoneByWalletAndToken holdings write failed: ' . (string) $wpdb->last_error);
+        }
 
         // Affected rows: 1 = a fresh tombstone was INSERTed (no holding was
         // visible, so nothing was "deleted"); 2 = an existing row changed —
         // its balance went to 0 (or an existing tombstone moved forward,
         // which only costs an extra cache bump); 0 = a stale OUT, no change.
-        return is_int($affected) && $affected === 2;
+        return $affected === 2;
+    }
+
+    /**
+     * PURE. Can the table hold these three values as they are? A row it could
+     * never hold would fail, or be cut to another token's key, on every
+     * attempt; it is passed over and logged, so the rest of its batch is
+     * stored and the indexer moves on.
+     */
+    private static function canBeStored(string $contract, string $tokenId, string $confirmedAt): bool
+    {
+        if (preg_match('/^[\x20-\x7E]{1,64}$/D', $contract) !== 1
+            || preg_match('/^[\x20-\x7E]{1,128}$/D', $tokenId) !== 1
+        ) {
+            return false;
+        }
+        $at = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $confirmedAt, new \DateTimeZone('UTC'));
+
+        return $at !== false && $at->format('Y-m-d H:i:s') === $confirmedAt;
+    }
+
+    private static function logRefused(int $count, string $method): void
+    {
+        if ($count > 0) {
+            \BCC\Core\Log\Logger::error('[NftHoldingsRepository] a holding the table cannot hold was passed over', [
+                'method' => $method,
+                'count'  => $count,
+            ]);
+        }
     }
 
     /**
@@ -996,6 +1052,7 @@ final class NftHoldingsRepository
         $upserts = 0;
         $deletes = 0;
         $touched = [];
+        $refused = 0;
 
         foreach ($deltas as $d) {
             $walletLinkId = (int) ($d['wallet_link_id'] ?? 0);
@@ -1012,6 +1069,11 @@ final class NftHoldingsRepository
                 continue;
             }
 
+            if (!self::canBeStored($contract, $tokenId, $confirmedAt)) {
+                $refused++;
+                continue;
+            }
+
             $tokenStd = isset($d['token_standard']) ? (string) $d['token_standard'] : '';
             $status   = isset($d['metadata_status']) ? (int) $d['metadata_status'] : self::STATUS_PENDING;
             if ($status < 0 || $status > 3) {
@@ -1020,7 +1082,8 @@ final class NftHoldingsRepository
 
             // New-row seed: a positive delta becomes the starting balance; a
             // negative-only net clamps to 0 (then the cleanup below removes it).
-            $seedBalance = max(0, $delta);
+            // Both this and the sum below stop at the column's limit.
+            $seedBalance = min(self::MAX_BALANCE, max(0, $delta));
 
             $sql = "INSERT INTO {$table}
                     (wallet_link_id, chain_id, contract_address, token_id,
@@ -1030,7 +1093,7 @@ final class NftHoldingsRepository
                  ON DUPLICATE KEY UPDATE
                     balance = IF(
                         VALUES(last_seen_block) > last_seen_block,
-                        GREATEST(0, CAST(balance AS SIGNED) + %d),
+                        LEAST(%d, GREATEST(0, CAST(balance AS SIGNED) + %d)),
                         balance
                     ),
                     metadata_status = CASE
@@ -1046,7 +1109,7 @@ final class NftHoldingsRepository
                 $walletLinkId, $chainId, $contract, $tokenId,
                 $tokenStd, $seedBalance, $status, $block,
                 $confirmedAt, $now,
-                $delta, self::STATUS_PENDING
+                self::MAX_BALANCE, $delta, self::STATUS_PENDING
             ));
             // Fail loud, not silent: a failed balance write must roll the batch
             // back (ingestBatch's try/catch) rather than leave the checkpoint
@@ -1075,6 +1138,7 @@ final class NftHoldingsRepository
             }
             $touched[$walletLinkId] = true;
         }
+        self::logRefused($refused, 'applyDeltas');
 
         return [
             'upserts' => $upserts,

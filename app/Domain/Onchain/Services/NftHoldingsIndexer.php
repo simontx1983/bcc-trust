@@ -117,6 +117,12 @@ final class NftHoldingsIndexer
     private const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
     /**
+     * Taken off when an ERC-1155 transfer-out has no readable amount: more
+     * than one batch can bring in for a key, so nothing is left of it.
+     */
+    private const WHOLE_BALANCE = 1_000_000 * NftHoldingsRepository::MAX_BALANCE;
+
+    /**
      * Ingest a batch of confirmed transfer events.
      *
      * @param int                 $chainId The chain these events belong to. Used as a
@@ -352,11 +358,28 @@ final class NftHoldingsIndexer
             $order = [$blkNum, $seq];
 
             $tokenStd = isset($e['token_standard']) && is_string($e['token_standard']) ? $e['token_standard'] : null;
-            $amount   = max(1, (int) ($e['amount'] ?? 1));
+            $amount   = self::readAmount($e['amount'] ?? null);
             $collName = isset($e['collection_name']) && is_string($e['collection_name']) ? $e['collection_name'] : null;
             $is1155   = $tokenStd !== null && stripos($tokenStd, '1155') !== false;
 
+            // Nothing moved, so nothing is added, removed or re-dated.
+            if ($amount === 0) {
+                $skipped++;
+                continue;
+            }
+
             if ($is1155) {
+                // ── An amount that is not known ──
+                // It adds nothing: a holding needs a number. Going OUT, no
+                // rest can be vouched for either, so the whole balance is
+                // taken off (the repository stops at zero). A zero in this
+                // index is not a verdict: HoldingsService asks the provider
+                // then, and lostHoldings() announces the wallet for it.
+                if ($amount === null && $fromLinkId === 0) {
+                    $skipped++;
+                    continue;
+                }
+
                 // ── ERC-1155: accumulate a signed running-balance delta ──
                 // OUT leg decrements the sender; IN leg increments the
                 // receiver. A partial transfer-out therefore nets to a
@@ -364,11 +387,11 @@ final class NftHoldingsIndexer
                 if ($fromLinkId > 0) {
                     self::accumulateDelta(
                         $deltaMap, $fromLinkId, $chainId, $contract, $tokenId,
-                        $tokenStd, -$amount, NftHoldingsRepository::STATUS_PENDING,
+                        $tokenStd, -($amount ?? self::WHOLE_BALANCE), NftHoldingsRepository::STATUS_PENDING,
                         $blkNum, $confAt, $order, $collName, false
                     );
                 }
-                if ($toLinkId > 0) {
+                if ($toLinkId > 0 && $amount !== null) {
                     $spam   = $isSpam($contract, $collName);
                     $status = $spam ? NftHoldingsRepository::STATUS_SPAM : NftHoldingsRepository::STATUS_PENDING;
                     self::accumulateDelta(
@@ -422,7 +445,8 @@ final class NftHoldingsIndexer
                     'contract_address' => $contract,
                     'token_id'         => $tokenId,
                     'token_standard'   => $tokenStd,
-                    'balance'          => $amount,
+                    // One token of its own: 1 when the event names no amount.
+                    'balance'          => $amount ?? 1,
                     'metadata_status'  => $status,
                     'last_seen_block'  => $blkNum,
                     'confirmed_at'     => $confAt,
@@ -483,6 +507,15 @@ final class NftHoldingsIndexer
             'skipped'       => $skipped,
             'spam_filtered' => $spamFiltered,
         ];
+    }
+
+    /**
+     * The amount of a transfer event: a whole number from zero up, or null
+     * when the event does not carry one that can be read.
+     */
+    private static function readAmount(mixed $amount): ?int
+    {
+        return is_int($amount) && $amount >= 0 ? $amount : null;
     }
 
     /**

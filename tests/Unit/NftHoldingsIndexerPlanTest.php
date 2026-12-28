@@ -200,4 +200,104 @@ final class NftHoldingsIndexerPlanTest extends TestCase
         self::assertSame(3, $out['skipped']);
         self::assertSame([], $out['deltas']);
     }
+
+    // ── The amount: zero, and unreadable ────────────────────────────────
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function legs(): array
+    {
+        return [
+            'in'        => [['to_address' => self::A]],
+            'out'       => [['from_address' => self::A]],
+            'both'      => [['from_address' => self::A, 'to_address' => self::B]],
+            'to itself' => [['from_address' => self::A, 'to_address' => self::A]],
+        ];
+    }
+
+    /** @param array<string, mixed> $leg */
+    #[\PHPUnit\Framework\Attributes\DataProvider('legs')]
+    public function testAnAmountOfZeroChangesNothing(array $leg): void
+    {
+        foreach (['ERC-1155', 'ERC-721', null] as $standard) {
+            $out = $this->plan([$this->ev($leg + ['amount' => 0, 'token_standard' => $standard])]);
+
+            self::assertSame([], $out['upserts']);
+            self::assertSame([], $out['deletes']);
+            self::assertSame([], $out['deltas']);
+            self::assertSame(1, $out['skipped']);
+        }
+    }
+
+    /** Neither the sum nor the block of the real transfer is touched. */
+    public function testAnAmountOfZeroNextToARealTransferLeavesItAlone(): void
+    {
+        $out = $this->plan([
+            $this->ev(['to_address' => self::A, 'amount' => 3, 'block_number' => 100]),
+            $this->ev(['to_address' => self::A, 'amount' => 0, 'block_number' => 105]),
+            $this->ev(['from_address' => self::A, 'amount' => 0, 'block_number' => 106]),
+        ]);
+
+        self::assertCount(1, $out['deltas']);
+        self::assertSame(3, $out['deltas'][0]['delta']);
+        self::assertSame(100, $out['deltas'][0]['last_seen_block']);
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function unreadableAmounts(): array
+    {
+        return [
+            'null'     => [['amount' => null]],
+            'negative' => [['amount' => -1]],
+            'text'     => [['amount' => 'x']],
+            'float'    => [['amount' => 1.5]],
+        ];
+    }
+
+    /** @param array<string, mixed> $amount */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreadableAmounts')]
+    public function testAnUnreadable1155AmountAddsNothing(array $amount): void
+    {
+        $out = $this->plan([$this->ev(['to_address' => self::A] + $amount)]);
+
+        self::assertSame([], $out['deltas']);
+        self::assertSame(1, $out['skipped']);
+    }
+
+    public function testAMissing1155AmountAddsNothing(): void
+    {
+        $event = $this->ev(['to_address' => self::A]);
+        unset($event['amount']);
+
+        self::assertSame([], $this->plan([$event])['deltas']);
+    }
+
+    /**
+     * How many left is not known, so none is assumed to remain: the row goes
+     * to zero, and a zero is re-checked with the provider, never believed.
+     *
+     * @param array<string, mixed> $amount
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreadableAmounts')]
+    public function testAnUnreadable1155AmountGoingOutTakesTheWholeHolding(array $amount): void
+    {
+        $out = $this->plan([
+            $this->ev(['to_address' => self::A, 'amount' => 4000000000, 'block_number' => 100]),
+            $this->ev(['from_address' => self::A, 'to_address' => self::B, 'block_number' => 101] + $amount),
+        ]);
+
+        self::assertCount(1, $out['deltas'], 'the receiver gets nothing');
+        self::assertSame(self::LINK_A, $out['deltas'][0]['wallet_link_id']);
+        self::assertLessThanOrEqual(-1, $out['deltas'][0]['delta'], 'nothing is left of what came in with the same batch');
+        self::assertSame(101, $out['deltas'][0]['last_seen_block']);
+        self::assertCount(1, NftHoldingsIndexer::lostHoldings($out), 'the wallet is announced for a re-check');
+    }
+
+    /** One ERC-721 token is one token, whatever the event says about an amount. */
+    public function testA721WithoutAnAmountStaysOne(): void
+    {
+        $event = $this->ev(['to_address' => self::A, 'token_standard' => 'ERC-721', 'contract_address' => self::C721]);
+        unset($event['amount']);
+
+        self::assertSame(1, $this->plan([$event])['upserts'][0]['balance'] ?? null);
+    }
 }
