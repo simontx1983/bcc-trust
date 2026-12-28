@@ -1,6 +1,6 @@
 <?php
 /**
- * Doubles for CardWatchersProfileGateTest (F-26): the REAL
+ * Doubles for CardWatchersProfileGateTest (F-26) and HiddenWatcherNumberTest: the REAL
  * CardWatchersService::listWatchers() and the REAL ProfileAccess gate.
  *
  * Builds on profile-access-stubs.php (PeepSoUser + Permissions doubles and
