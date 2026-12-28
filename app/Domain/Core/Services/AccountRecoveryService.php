@@ -119,7 +119,7 @@ final class AccountRecoveryService
      *         a wallet-signup placeholder with no inbox (the same test the
      *         mailer and the resend route use, isUsableEmail()).
      *
-     * Own account only; it carries no address.
+     * Own account only; it carries no address. {@see ownEmail()} does.
      */
     public static function emailConfirmed(int $userId): ?bool
     {
@@ -133,6 +133,33 @@ final class AccountRecoveryService
         }
 
         return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) === '1';
+    }
+
+    /**
+     * The account's address and its emailConfirmed() state, for the member
+     * themselves only. Both are null when there is no usable address: a
+     * wallet-signup placeholder is never handed out. The whole answer is null
+     * when the account or the state could not be read, so a failed read never
+     * passes for "no email".
+     *
+     * @return array{email: string|null, email_confirmed: bool|null}|null
+     */
+    public static function ownEmail(int $userId): ?array
+    {
+        $user = $userId > 0 ? get_userdata($userId) : false;
+        if (!$user instanceof \WP_User) {
+            return null;
+        }
+
+        $email = (string) $user->user_email;
+        if (!self::isUsableEmail($email)) {
+            return ['email' => null, 'email_confirmed' => null];
+        }
+
+        $key  = \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED;
+        $read = \BCC\Core\Repositories\UserMetaRepository::firstValuesOrUnknown([$userId], [$key], true);
+
+        return $read === null ? null : ['email' => $email, 'email_confirmed' => ($read[$userId][$key] ?? '') === '1'];
     }
 
     /**

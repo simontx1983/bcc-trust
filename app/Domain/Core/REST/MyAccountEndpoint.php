@@ -2,8 +2,10 @@
 /**
  * MyAccountEndpoint — handles /bcc/v1/me/account.
  *
- * Three routes for the Account sub-tab on /settings/profile (V2 Phase 2.5):
+ * The routes for the Account sub-tab on /settings/profile (V2 Phase 2.5):
  *
+ *   GET    /me/account/email     — the member's own address and whether it is
+ *                                   confirmed; a read, so nothing to confirm
  *   PATCH  /me/account/email     — request an email change (requires current
  *                                   password); the new address is held PENDING
  *                                   and an OTP is mailed to it
@@ -13,7 +15,7 @@
  *   PATCH  /me/account/password  — change password (requires current password)
  *   DELETE /me/account           — delete account (requires current password)
  *
- * Every route requires the user's current password as a write-amplification
+ * Every change requires the user's current password as a write-amplification
  * gate, or (F-253) a fresh signature from one of their verified wallets over
  * a purpose-bound challenge (AccountCredentialCheck) - wallet-only members
  * never had a password. We do NOT rely on a session-elevation flag — every sensitive
@@ -86,6 +88,16 @@ final class MyAccountEndpoint
             self::ROUTE_NAMESPACE,
             '/me/account/email',
             [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [$instance, 'getEmail'],
+                'permission_callback' => '__return_true',
+            ]
+        );
+
+        register_rest_route(
+            self::ROUTE_NAMESPACE,
+            '/me/account/email',
+            [
                 'methods'             => WP_REST_Server::EDITABLE,
                 'callback'            => [$instance, 'patchEmail'],
                 'permission_callback' => '__return_true',
@@ -126,6 +138,39 @@ final class MyAccountEndpoint
     // ──────────────────────────────────────────────────────────────────
     // Email
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * The signed-in member's own address and whether it is confirmed. The
+     * request picks nobody: there is no parameter. What can't be read is a
+     * 503, never "no email".
+     *
+     * @param WP_REST_Request<array<string, mixed>> $request
+     */
+    public function getEmail(WP_REST_Request $request): WP_REST_Response
+    {
+        unset($request);
+
+        $userId = get_current_user_id();
+        if ($userId <= 0) {
+            return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
+        }
+        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($userId);
+        if ($suspended === true) {
+            return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403, ['reason_code' => 'account_suspended']);
+        }
+        if (!\BCC\Core\Security\Throttle::allow('account_email_read:' . $userId, 30, 60)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
+        }
+
+        $own = $suspended === null ? null : AccountRecoveryService::ownEmail($userId);
+        if ($own === null) {
+            return ApiResponse::error('bcc_unavailable', 'We couldn\'t read your email address just now. Please try again.', 503);
+        }
+
+        $resp = ApiResponse::ok($own);
+        $resp->header('Cache-Control', 'no-store');
+        return $resp;
+    }
 
     /**
      * @param WP_REST_Request<array<string, mixed>> $request
