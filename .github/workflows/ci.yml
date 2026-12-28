@@ -42,7 +42,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
           #
           # ⚠ imagick is here for ONE suite, and its absence does not fail
@@ -115,7 +115,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
           # Same extensions as php-unit, so both halves run the same PHP.
           extensions: gmp, mbstring, intl, imagick
@@ -351,7 +351,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -401,7 +401,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -456,7 +456,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, intl, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -522,7 +522,7 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none

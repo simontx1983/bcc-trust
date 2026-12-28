@@ -14,6 +14,7 @@
  * Fixture ($GLOBALS['__bcc_ccw']):
  *   covers[<user_id>] => string   what the media cache answers for a cover
  *   authors[<post_id>] => int     the page's owner; 77 when absent
+ *   attachments[<id>] => string   an uploaded picture's URL
  */
 
 declare(strict_types=1);
@@ -141,6 +142,16 @@ namespace {
             unset($postId, $size);
 
             return false;
+        }
+    }
+
+    if (!function_exists('wp_get_attachment_image_url')) {
+        /** @return string|false */
+        function wp_get_attachment_image_url(int $id, string $size = 'thumbnail')
+        {
+            unset($size);
+
+            return $GLOBALS['__bcc_ccw']['attachments'][$id] ?? false;
         }
     }
 

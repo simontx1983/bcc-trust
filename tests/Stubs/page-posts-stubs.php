@@ -106,10 +106,10 @@ namespace {
     }
 
     if (!function_exists('user_can')) {
-        // Nobody, unless a case lists site admins in $GLOBALS['__bcc_admins'].
+        /** Nobody, unless a test names site administrators. */
         function user_can($user, string $capability): bool
         {
-            return $capability === 'manage_options' && in_array((int) $user, $GLOBALS['__bcc_admins'] ?? [], true);
+            return $capability === 'manage_options' && in_array($user, $GLOBALS['__bcc_site_admins'] ?? [], true);
         }
     }
 

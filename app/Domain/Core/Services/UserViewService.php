@@ -374,13 +374,11 @@ final class UserViewService
      * still reads the (renamed) primary-Hall prefetch bucket.
      *
      * `owned_pages_by_type` carries a per-canonical-type breakdown of
-     * the user's PeepSo page ownership (validator/project/nft/dao),
-     * driven by the page-categories taxonomy. PeepSo pages are tags-not-
-     * types — a single page can carry multiple categories — so the sum
-     * across the four buckets may exceed `owned_pages_count` for a
-     * multi-categorized portfolio. Pages with no recognized category
-     * slug don't contribute to any bucket but still increment the
-     * total `owned_pages_count`.
+     * the user's PeepSo page ownership (validator/project/nft/dao).
+     * bcc-core's `PeepSoPageRepository::getOwnedPageTypeCountsForUsers()`
+     * decides what kind a page is. A page of a kind it doesn't know
+     * doesn't contribute to any bucket but still increments the total
+     * `owned_pages_count`.
      *
      * `cover_photo_url`, `verifications`, and `engagement` populate the
      * back-of-card "trust dossier" on the directory's flippable cards.
@@ -507,8 +505,7 @@ final class UserViewService
             $ownedPagesCount = UserSyncRepository::getOwnedPageCountsForUsers([$userId])[$userId] ?? 0;
         }
 
-        // Owned-pages typed breakdown — joins page-categories to
-        // canonical type slugs. Falls back to per-row resolution
+        // Owned-pages typed breakdown. Falls back to per-row resolution
         // (single-element batch) when `$prefetched` doesn't include
         // the map; non-list callers are rare enough that the extra
         // SQL is acceptable.

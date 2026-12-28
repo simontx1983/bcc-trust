@@ -416,19 +416,22 @@ final class CardViewService
 
         $operatorProfile  = null;
         $ownerMethods     = [];
+        $pageOperator     = null;
         $operatorWithheld = false;
         if ($kind === 'validator') {
             if ($prefetched !== null && isset($prefetched['operator_profiles'])) {
                 $operatorProfile  = $prefetched['operator_profiles'][$pageId] ?? null;
                 $ownerMethods     = $prefetched['owner_methods'][$pageId] ?? [];
-                $operatorId       = $prefetched['page_operators'][$pageId]['user_id'] ?? 0;
+                $pageOperator     = $prefetched['page_operators'][$pageId] ?? null;
+                $operatorId       = $pageOperator['user_id'] ?? 0;
                 $operatorWithheld = isset($prefetched['withheld_operators'][$operatorId]);
             } else {
                 $resolved         = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
                 $ownerMethods     = $resolved['methods'][$pageId] ?? [];
+                $pageOperator     = $resolved['operators'][$pageId] ?? null;
                 $operatorProfile  = (new OperatorProfileRepository())
                     ->findPublicForResolvedPages($resolved['operators'])[$pageId] ?? null;
-                $operatorId       = $resolved['operators'][$pageId]['user_id'] ?? 0;
+                $operatorId       = $pageOperator['user_id'] ?? 0;
                 $operatorWithheld = ProfileAccess::suspendedAuthorsHiddenFrom([$operatorId], $viewerId) !== [];
             }
             // The card of a withheld operator says about them what a page
@@ -444,6 +447,13 @@ final class CardViewService
         // disagree.
         $messagingState = self::resolvePageMessagingState($kind, $pageId, $viewerId, $prefetched, $operatorWithheld);
 
+        // The badge follows the page's owner. The offer of a stronger proof
+        // below does not: it is the claimant's own, on any page.
+        $shownMethods = $ownerMethods;
+        if (!self::claimantMaySpeakForPage((int) $post->post_author, $pageOperator['user_id'] ?? null)) {
+            $operatorProfile = null;
+            $shownMethods    = [];
+        }
         $operatorProfileLogo = self::operatorProfileLogoUrl($operatorProfile);
 
         // ⛔⛔ A VALIDATOR PROFILE SHOWS THE CURRENT MONIKER.
@@ -472,7 +482,13 @@ final class CardViewService
             $name = self::preferMoniker($moniker, $name);
         }
 
-        $claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);
+        $claimTarget = self::resolveClaimTarget(
+            $kind,
+            $pageId,
+            $isClaimed,
+            $validatorRows,
+            self::ownerMayStillProve($viewerId, $pageOperator, $ownerMethods)
+        );
 
         $card = [
             'id'                  => $pageId,
@@ -486,7 +502,8 @@ final class CardViewService
             'cover_photo_url'     => self::resolvePageCoverUrl($post),
             // Validator community branding is separate from chain identity
             // and from the frozen post title/slug. Unclaimed and ambiguous
-            // pages receive null rather than another operator's profile.
+            // pages, and a page that belongs to somebody other than the
+            // claimant, receive null rather than another operator's profile.
             'operator_profile'   => self::shapeOperatorProfile($operatorProfile, $operatorProfileLogo),
             'trust_score'         => $trustScore,
             // Has anything ever moved that number? `unscored` / `scored`,
@@ -518,9 +535,9 @@ final class CardViewService
             // Contract v1.NEXT: how the page's owner proved it, as public
             // badge copy rendered verbatim: {kind: wallet|node_key|staff,
             // label, description}. Never a method or a date. null = no badge
-            // (no owner, an ambiguous page, a suspended owner, an unknown
-            // method, or not a validator page).
-            'owner_verification'  => OwnerVerification::fromMethods($ownerMethods)?->toApiResponse(),
+            // (no owner, an ambiguous page, an owner other than the claimant,
+            // a suspended owner, an unknown method, or not a validator page).
+            'owner_verification'  => OwnerVerification::fromMethods($shownMethods)?->toApiResponse(),
             // Contract v1.NEXT: owner | administrator | representative | null.
             'viewer_page_role'    => $viewerPageRole,
             // §D2 — true when the current viewer has already cast a
@@ -1779,6 +1796,10 @@ final class CardViewService
      * already claimed (no claim flow needed) or when no on-chain
      * entity backs the page (claim flow has nothing to verify).
      *
+     * One claimed page has it: the owner's own view of it, while they may
+     * still bring a stronger proof ($ownerMayProve, from
+     * {@see ownerMayStillProve()}) and the validator can be proven at all.
+     *
      * V1: validator only. Creator (NFT collection) claims layer on
      * later via the same shape — different `entity_type`, different
      * resolver. Project pages don't claim (they aggregate validators).
@@ -1798,9 +1819,9 @@ final class CardViewService
      * @phpstan-param list<ValidatorCardRow>|null $validatorRows
      * @return array{entity_type: string, entity_id: int, chain_slug: string, claimable: bool, unclaimable_reason_code: string|null, unclaimable_hint: string|null}|null
      */
-    private static function resolveClaimTarget(string $kind, int $pageId, bool $isClaimed, ?array $validatorRows = null): ?array
+    private static function resolveClaimTarget(string $kind, int $pageId, bool $isClaimed, ?array $validatorRows = null, bool $ownerMayProve = false): ?array
     {
-        if ($isClaimed || $kind !== 'validator') {
+        if (($isClaimed && !$ownerMayProve) || $kind !== 'validator') {
             return null;
         }
         $row = $validatorRows !== null
@@ -1818,6 +1839,9 @@ final class CardViewService
             (string) $row->operator_address,
             (string) ($row->vote_account ?? '')
         );
+        if ($isClaimed && !$support['claimable']) {
+            return null;
+        }
         return [
             'entity_type'             => 'validator',
             'entity_id'               => (int) $row->validator_id,
@@ -1826,6 +1850,32 @@ final class CardViewService
             'unclaimable_reason_code' => $support['reason_code'],
             'unclaimable_hint'        => $support['hint'],
         ];
+    }
+
+    /**
+     * Is the viewer this page's one verified owner, with nothing stronger
+     * than a staff link or a node key so far? Then the claim takes a wallet
+     * proof from them, by the same rule
+     * ({@see \BCC\Trust\Onchain\Services\ClaimService::upgradableByProof()}).
+     * A display flag: the claim itself decides again.
+     *
+     * @param array{state: string, user_id: int|null}|null $operator the page's resolved operator
+     * @param list<string> $ownerMethods how that owner's claims were proven
+     */
+    private static function ownerMayStillProve(int $viewerId, ?array $operator, array $ownerMethods): bool
+    {
+        if ($viewerId <= 0 || $ownerMethods === [] || $operator === null
+            || $operator['state'] !== ClaimRepository::OPERATOR_RESOLVED || $operator['user_id'] !== $viewerId
+        ) {
+            return false;
+        }
+        foreach ($ownerMethods as $method) {
+            if (!\BCC\Trust\Onchain\Services\ClaimService::upgradableByProof('validator', $method)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -2271,6 +2321,17 @@ final class CardViewService
     }
 
     /**
+     * Whether a page may carry its claimant's badge and profile: the page is
+     * theirs, or has no author yet (the claim was just made). On a page that
+     * belongs to somebody else the card shows neither. Who gets its messages
+     * is decided apart from this.
+     */
+    private static function claimantMaySpeakForPage(int $authorId, ?int $claimantId): bool
+    {
+        return $authorId === 0 || $authorId === $claimantId;
+    }
+
+    /**
      * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}|null $profile
      */
     private static function operatorProfileLogoUrl(?array $profile): ?string
@@ -2418,10 +2479,17 @@ final class CardViewService
         $logos    = [];
         $profiles = [];
         if ($validatorPageIds !== []) {
-            $logos    = ValidatorRepository::findLogosByPageIds($validatorPageIds);
-            $profiles = (new OperatorProfileRepository())->findPublicForResolvedPages(
-                ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)['operators']
+            $logos     = ValidatorRepository::findLogosByPageIds($validatorPageIds);
+            $operators = array_filter(
+                ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)['operators'],
+                // The posts are primed above: no query per page.
+                static fn (array $operator, int $pageId): bool => self::claimantMaySpeakForPage(
+                    (int) get_post_field('post_author', $pageId),
+                    $operator['user_id']
+                ),
+                ARRAY_FILTER_USE_BOTH
             );
+            $profiles  = (new OperatorProfileRepository())->findPublicForResolvedPages($operators);
             foreach ($profiles as $profile) {
                 $attachmentIds[] = (int) $profile['logo_attachment_id'];
             }

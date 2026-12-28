@@ -1455,6 +1455,46 @@ final class PagePostsIntegrationTest extends TestCase
         $this->assertRefusedWithoutWrites(self::STRANGER, self::PAGE_A);
     }
 
+    /**
+     * The claimant's badge and profile are on their own page, and on one with
+     * no author yet; never on a page that belongs to somebody else. The single
+     * card and the list card give the same answer.
+     */
+    public function testTheCardNamesTheClaimantOnlyWhileThePageIsTheirs(): void
+    {
+        global $wpdb;
+        $profiles = \bcc_onchain_operator_profiles_table();
+        self::assertNotFalse(
+            $wpdb->insert($profiles, ['user_id' => self::OPERATOR, 'brand_name' => 'Claimant Brand', 'bio' => 'Words']),
+            'profile fixture: ' . $wpdb->last_error
+        );
+
+        $shown = [];
+        try {
+            foreach (['no author yet' => 0, 'the claimant' => self::OPERATOR, 'somebody else' => self::STRANGER] as $who => $author) {
+                self::assertNotFalse($wpdb->update($wpdb->posts, ['post_author' => $author], ['ID' => self::PAGE_A]));
+                $cards = Plugin::instance()->cardViewService();
+                foreach ([
+                    'single' => $cards->getCard('validator', 'page-a', 0),
+                    'listed' => $cards->getPageCardForList('validator', self::PAGE_A, 0, PageCardPrefetcher::primeFor([self::PAGE_A], 0)),
+                ] as $which => $card) {
+                    self::assertIsArray($card);
+                    $shown[$who][$which] = [$card['owner_verification']['label'] ?? null, $card['operator_profile']['brand_name'] ?? null];
+                }
+            }
+        } finally {
+            $wpdb->query($wpdb->prepare("DELETE FROM `{$profiles}` WHERE user_id = %d", self::OPERATOR));
+        }
+
+        $named  = ['Wallet Verified', 'Claimant Brand'];
+        $nobody = [null, null];
+        self::assertSame([
+            'no author yet' => ['single' => $named, 'listed' => $named],
+            'the claimant'  => ['single' => $named, 'listed' => $named],
+            'somebody else' => ['single' => $nobody, 'listed' => $nobody],
+        ], $shown);
+    }
+
     public function testNonValidatorCardsHaveNoPageStream(): void
     {
         update_post_meta(self::PAGE_NOT_VAL, '_bcc_page_type', 'builder');
@@ -1616,10 +1656,10 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER));
 
             self::assertSame($own, $this->operatorAnswers(self::OPERATOR), 'the operator');
-            $GLOBALS['__bcc_admins'] = [self::STRANGER];
+            $GLOBALS['__bcc_site_admins'] = [self::STRANGER];
             self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'a site admin');
             self::assertNotSame('bcc_messaging_unavailable', $this->sendToPageA(self::STRANGER), 'a site admin sends');
-            $GLOBALS['__bcc_admins'] = [];
+            $GLOBALS['__bcc_site_admins'] = [];
 
             $this->setSuspended(self::OPERATOR, 0);
             foreach ($others as $viewerId) {
@@ -1631,7 +1671,7 @@ final class PagePostsIntegrationTest extends TestCase
             self::assertSame($before[self::STRANGER], $this->operatorAnswers(self::STRANGER), 'unreadable: as on the profile');
         } finally {
             $GLOBALS['wpdb']->failQueriesMatching = null;
-            $GLOBALS['__bcc_admins'] = [];
+            $GLOBALS['__bcc_site_admins'] = [];
             $GLOBALS['wpdb']->delete($GLOBALS['wpdb']->users, ['ID' => self::OPERATOR]);
             $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id = ' . self::OPERATOR);
         }

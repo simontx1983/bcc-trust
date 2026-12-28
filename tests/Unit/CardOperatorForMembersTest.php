@@ -41,7 +41,7 @@ final class CardOperatorForMembersTest extends TestCase
         parent::setUp();
         require_once dirname(__DIR__) . '/Stubs/card-cover-wiring-stubs.php';
 
-        $GLOBALS['__bcc_ccw'] = ['covers' => [], 'options' => ['bcc_validator_messaging_enabled' => 1]];
+        $GLOBALS['__bcc_ccw'] = ['covers' => [], 'options' => ['bcc_validator_messaging_enabled' => 1], 'authors' => [self::PAGE_ID => self::OPERATOR_ID]];
     }
 
     protected function tearDown(): void
