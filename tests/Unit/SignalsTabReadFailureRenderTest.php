@@ -86,6 +86,24 @@ final class SignalsTabReadFailureRenderTest extends TestCase
         self::assertStringNotContainsString('could not be read', $html);
     }
 
+    public function testAMemberWithStoredSignalsIsListedWithEachOfThem(): void
+    {
+        SignalsRenderWorld::$fraud['fraud_users'][0]->signals = [
+            ['type' => 'multi_account', 'description' => 'Two accounts', 'points' => 35],
+            ['type' => 'suspension_reason', 'description' => 'Copied <b>reviews</b>', 'points' => null],
+        ];
+
+        $html = $this->render('bcc_trust_render_fraud_tab');
+
+        self::assertStringContainsString('2 signals', $html);
+        self::assertStringContainsString('Multi Account', $html);
+        self::assertStringContainsString('Suspension Reason', $html);
+        self::assertStringContainsString('Copied &lt;b&gt;reviews&lt;/b&gt;', $html);
+        self::assertSame(1, preg_match_all('/\+\d+/', $html), 'no number where no points are stored');
+        self::assertStringContainsString('+35', $html);
+        self::assertStringContainsString('Investigate', $html);
+    }
+
     public function testAGenuineEmptyFraudListStillSaysNoHighRiskUsers(): void
     {
         // ⚠ THE CONTROL THAT KEEPS THE TICK HONEST. The reassuring sentence

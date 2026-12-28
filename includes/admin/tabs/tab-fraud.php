@@ -144,7 +144,7 @@ function bcc_trust_render_fraud_tab() {
                                             <?php echo esc_html( $signal['description'] ); ?>
                                         </td>
                                         <td style="padding:6px 10px;border:1px solid var(--bcc-border);text-align:center;color:var(--bcc-danger);font-weight:bold;">
-                                            +<?php echo (int) $signal['points']; ?>
+                                            <?php echo $signal['points'] === null ? '' : '+' . (int) $signal['points']; ?>
                                         </td>
                                     </tr>
                                     <?php endforeach; ?>
