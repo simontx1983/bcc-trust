@@ -2,7 +2,25 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Tests\Integration;
+namespace BCC\Trust\Core\Repositories {
+    // suspendUser() calls both unqualified; the bootstrap leaves them out on
+    // purpose. As in SuspendUserRowIntegrationTest.
+    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
+        function do_action(string $hook, ...$args): void
+        {
+            $GLOBALS['bcc_itest_suspend_actions'][] = $hook;
+        }
+    }
+    if (!function_exists(__NAMESPACE__ . '\\wp_next_scheduled')) {
+        /** @param list<mixed> $args */
+        function wp_next_scheduled(string $hook, array $args = []): bool
+        {
+            return false;
+        }
+    }
+}
+
+namespace BCC\Trust\Tests\Integration {
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AdminDashboardRepository;
@@ -386,4 +404,6 @@ final class SignalsTabReadFailureIntegrationTest extends TestCase
         self::assertTrue($data['available'], 'a total database fault cannot affect rings');
         self::assertSame(0, $GLOBALS['wpdb']->injectedFailures, 'because it issues no query at all');
     }
+}
+
 }

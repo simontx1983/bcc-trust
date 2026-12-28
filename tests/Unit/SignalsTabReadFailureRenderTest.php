@@ -104,6 +104,24 @@ final class SignalsTabReadFailureRenderTest extends TestCase
         self::assertStringContainsString('Investigate', $html);
     }
 
+    /** The same note, in the same words, as on the member's own page. */
+    public function testANameThatCostsNothingIsMarkedAsAnObservation(): void
+    {
+        SignalsRenderWorld::$fraud['fraud_users'][0]->signals = [
+            ['type' => 'in_vote_ring', 'description' => '', 'points' => null],
+            ['type' => 'uniform_voting', 'description' => '', 'points' => 0],
+            ['type' => 'vote_ring', 'description' => 'An old entry', 'points' => 20],
+            ['type' => 'multi_account', 'description' => '', 'points' => null],
+        ];
+
+        $html = (string) preg_replace('/\s+/', ' ', $this->render('bcc_trust_render_fraud_tab'));
+
+        self::assertStringContainsString('> In Vote Ring (observation, no penalty) <', $html);
+        self::assertStringContainsString('> Uniform Voting (observation, no penalty) <', $html);
+        self::assertStringContainsString('> Vote Ring <', $html, 'it did cost points when it was stored');
+        self::assertStringContainsString('> Multi Account <', $html);
+    }
+
     public function testAGenuineEmptyFraudListStillSaysNoHighRiskUsers(): void
     {
         // ⚠ THE CONTROL THAT KEEPS THE TICK HONEST. The reassuring sentence

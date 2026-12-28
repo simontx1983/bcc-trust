@@ -138,7 +138,13 @@ function bcc_trust_render_fraud_tab() {
                                     <?php foreach ( $signals as $signal ): ?>
                                     <tr>
                                         <td style="padding:6px 10px;border:1px solid var(--bcc-border);font-weight:bold;white-space:nowrap;">
-                                            <?php echo esc_html( ucwords( str_replace( '_', ' ', $signal['type'] ) ) ); ?>
+                                            <?php
+                                            echo esc_html( ucwords( str_replace( '_', ' ', $signal['type'] ) ) );
+                                            // A name that costs nothing is no finding, as in "Fraud Analysis History".
+                                            if ( ! $signal['points'] && \BCC\Trust\Core\Support\ReciprocityObservation::isNonPunitive( $signal['type'] ) ) {
+                                                echo esc_html( ' (' . \BCC\Trust\Core\Support\ReciprocityObservation::QUALIFIER . ')' );
+                                            }
+                                            ?>
                                         </td>
                                         <td style="padding:6px 10px;border:1px solid var(--bcc-border);">
                                             <?php echo esc_html( $signal['description'] ); ?>

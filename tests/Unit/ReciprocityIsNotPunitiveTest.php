@@ -288,18 +288,21 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         self::assertFalse(ReciprocityObservation::allNonPunitive(['vote_ring', 'multi_account']));
     }
 
-    // ══ the one operator surface that reads a trigger back ════════════
+    // ══ the two operator surfaces that read a trigger back ════════════
 
-    public function testTheOnlyTriggerReadBackSurfaceConsultsTheObservationList(): void
+    public function testBothTriggerReadBackSurfacesConsultTheObservationList(): void
     {
-        // `fraud_analysis.triggers` is rendered in exactly one place, and it
-        // is rendered under the heading "Fraud Analysis History", which is
-        // why an unqualified `in_vote_ring` there reads as a finding.
-        $surface = file_get_contents(self::surfacePath());
+        // `fraud_analysis.triggers` is rendered under the heading "Fraud
+        // Analysis History", and `user_info.fraud_triggers` on the Fraud tab
+        // under "Fraud signals detected:", which is why an unqualified
+        // `in_vote_ring` there reads as a finding.
+        foreach ([self::surfacePath(), dirname(self::surfacePath()) . '/tabs/tab-fraud.php'] as $path) {
+            $surface = file_get_contents($path);
 
-        self::assertIsString($surface);
-        self::assertStringContainsString('ReciprocityObservation::isNonPunitive', $surface);
-        self::assertStringContainsString('ReciprocityObservation::QUALIFIER', $surface);
+            self::assertIsString($surface);
+            self::assertStringContainsString('ReciprocityObservation::isNonPunitive', $surface, $path);
+            self::assertStringContainsString('ReciprocityObservation::QUALIFIER', $surface, $path);
+        }
     }
 
     /**
