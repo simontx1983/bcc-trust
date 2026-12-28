@@ -983,6 +983,8 @@ class PeepSoIntegration
         if (isset($this->releasingPages[$postId])) {
             return;
         }
+        // Given to somebody else by hand: what ended for the former author is settled.
+        \BCC\Trust\Onchain\Repositories\ClaimRepository::deleteRowsOfFormerAuthors($postId);
 
         $old_owner = get_post_meta($postId, '_peepso_page_owner_id', true);
         $new_owner = (int) $post->post_author;

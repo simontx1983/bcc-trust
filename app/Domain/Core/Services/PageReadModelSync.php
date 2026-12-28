@@ -8,6 +8,7 @@
  * Event sources:
  *   - bcc_trust_vote_changed       (VoteService)
  *   - bcc.trust.recalculate_score  (helpers.php / ModerationService)
+ *   - bcc_privacy_settings_changed (PrivacySettings)
  *   (attestation mutations enqueue directly via
  *   AttestationScoreSynthesis::recomputeFor → enqueueDirty)
  *
@@ -18,6 +19,8 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
+use BCC\Trust\Core\Repositories\WatchingRepository;
+use BCC\Trust\Core\Support\CountPrivacy;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -81,6 +84,7 @@ final class PageReadModelSync
         // recomputeFor → PageReadModelRepository::enqueueDirty — the legacy
         // bcc_trust_endorsement_* events no longer fire.)
         add_action('bcc_trust_vote_changed',          [self::class, 'onVoteChanged'], 20, 2);
+        add_action('bcc_privacy_settings_changed',    [self::class, 'onPrivacyChanged'], 20, 2);
 
         // ── Low-frequency events → IMMEDIATE sync ───────────────────────
         add_action('bcc.trust.recalculate_score',     [self::class, 'onScoreRecalculated'], 20, 1);
@@ -129,6 +133,30 @@ final class PageReadModelSync
     public static function onVoteChanged(int $voterId, int $pageId): void
     {
         self::markDirty($pageId);
+    }
+
+    /**
+     * Somebody started or stopped watching this member. Watching a page is
+     * watching its owner, so the number of every page they own moved.
+     */
+    public static function onWatchersChanged(int $ownerId): void
+    {
+        $pages = $ownerId > 0 ? (new WatchingRepository())->findPageCandidatesByUserIds([$ownerId]) : [];
+        foreach ($pages[$ownerId] ?? [] as $page) {
+            self::markDirty((int) $page->page_id);
+        }
+    }
+
+    /**
+     * The owner hid or showed their number of watchers.
+     *
+     * @param list<string> $changed
+     */
+    public static function onPrivacyChanged(int $userId, array $changed): void
+    {
+        if (in_array(CountPrivacy::FLAG_FOLLOWERS, $changed, true)) {
+            self::onWatchersChanged($userId);
+        }
     }
 
 

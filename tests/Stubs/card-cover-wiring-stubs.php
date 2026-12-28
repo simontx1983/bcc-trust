@@ -13,6 +13,7 @@
  *
  * Fixture ($GLOBALS['__bcc_ccw']):
  *   covers[<user_id>] => string   what the media cache answers for a cover
+ *   authors[<post_id>] => int     the page's owner; 77 when absent
  */
 
 declare(strict_types=1);
@@ -71,6 +72,7 @@ namespace {
             }
             $p = new WP_Post();
             $p->ID = $postId;
+            $p->post_author = (int) ($GLOBALS['__bcc_ccw']['authors'][$postId] ?? $p->post_author);
 
             return $p;
         }

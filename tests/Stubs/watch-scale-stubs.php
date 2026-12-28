@@ -5,6 +5,7 @@
  * The harness has real tables but no WordPress post API and no PeepSo:
  *   - WP_Post / get_post() / _prime_post_caches(): read `wp_posts` through
  *     the real $wpdb, so page resolution runs on the seeded rows;
+ *   - do_action(): nobody listens;
  *   - PeepSoUserFollower: the slice of PeepSo's class that bcc-core's
  *     PeepSoFollowWriter::unfollow() uses (load the pair, `is_follower`,
  *     `follow`, set('follow', 0)), writing the real `peepso_user_followers`
@@ -45,6 +46,12 @@ if (!function_exists('get_post')) {
         $post->post_name   = (string) $row->post_name;
 
         return $post;
+    }
+}
+
+if (!function_exists('do_action')) {
+    function do_action(string $hook, mixed ...$args): void
+    {
     }
 }
 
