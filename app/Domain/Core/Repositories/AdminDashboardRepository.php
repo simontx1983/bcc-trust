@@ -12,6 +12,7 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Security\DeviceFingerprinter;
 use BCC\Trust\Core\Support\FraudClassification;
 
 if (!defined('ABSPATH')) {
@@ -1176,6 +1177,9 @@ class AdminDashboardRepository
     /**
      * Get device fingerprints associated with an IP address.
      *
+     * The device table holds no address, only a hash, so the address is
+     * hashed the same way before the search.
+     *
      * @param string $ipBin Binary IP address.
      * @return array<string, mixed>
      */
@@ -1184,15 +1188,22 @@ class AdminDashboardRepository
         global $wpdb;
         $table = TableRegistry::fingerprints();
 
+        $ipHash = DeviceFingerprinter::storedIpHash((string) inet_ntop($ipBin));
+        if ($ipHash === null) {
+            return [];
+        }
+
+        // The highest risk by its meaning, not by the alphabet.
         return $wpdb->get_results($wpdb->prepare(
             "SELECT fingerprint, COUNT(*) AS device_count,
                     MAX(automation_score) AS max_automation,
-                    MAX(risk_level) AS risk_level, MAX(last_seen) AS last_seen
+                    ELT(MAX(FIELD(risk_level, 'low', 'medium', 'high', 'critical')), 'low', 'medium', 'high', 'critical') AS risk_level,
+                    MAX(last_seen) AS last_seen
              FROM {$table}
              WHERE ip_address = %s
              GROUP BY fingerprint
              ORDER BY last_seen DESC",
-            $ipBin
+            $ipHash
         )) ?: [];
     }
 
