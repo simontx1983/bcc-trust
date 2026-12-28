@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * What one job of a CI run is running on, as one line of its log:
  *
- *   BCC-INPUTS {"job":"unit","commit":"…","tree":"…","core":"…", …}
+ *   BCC-INPUTS {"job":"unit","base":"main","commit":"…","tree":"…","core":"…", …}
  *
  * ci.yml runs this in every test job right after PHP is set up and BEFORE the
  * first step that runs code from the pull request. same-inputs.php reads the
@@ -33,6 +33,8 @@ function bcc_ci_inputs(string $job, string $trust, string $core): array
 
     return [
         'job'        => $job,
+        // The branch the pull request goes into; empty on main itself.
+        'base'       => (string) getenv('GITHUB_BASE_REF'),
         'commit'     => bcc_ci_line(['git', '-C', $trust, 'rev-parse', 'HEAD']),
         'tree'       => bcc_ci_line(['git', '-C', $trust, 'rev-parse', 'HEAD^{tree}']),
         'core'       => bcc_ci_line(['git', '-C', $core, 'rev-parse', 'HEAD']),

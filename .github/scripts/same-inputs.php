@@ -93,6 +93,11 @@ function bcc_ci_compare(array $f): string
                 return "job \"{$name}\": {$what} was " . json_encode($note[$what] ?? null) . ', is now ' . json_encode($now[$what]);
             }
         }
+        // A run of a pull request into another branch (a trial of many together)
+        // proves nothing for main, even with the same head or the same tree.
+        if (($note['base'] ?? null) !== 'main') {
+            return "job \"{$name}\": the pull request went into " . json_encode($note['base'] ?? null) . ', not into main';
+        }
         if (($note['job'] ?? null) !== $key) {
             return "job \"{$name}\": the note belongs to another job";
         }
@@ -119,7 +124,7 @@ function bcc_ci_compare(array $f): string
  */
 function bcc_ci_notes(string $log): array
 {
-    preg_match_all('/^\x{FEFF}?\d{4}-\d\d-\d\dT[\d:.]+Z BCC-INPUTS (\{"job":"[a-z-]+","commit":"[0-9a-f]{40}","tree":"[0-9a-f]{40}","core":"[0-9a-f]{40}",.*\})\r?$/mu', $log, $m);
+    preg_match_all('/^\x{FEFF}?\d{4}-\d\d-\d\dT[\d:.]+Z BCC-INPUTS (\{"job":"[a-z-]+","base":"[^"]*","commit":"[0-9a-f]{40}","tree":"[0-9a-f]{40}","core":"[0-9a-f]{40}",.*\})\r?$/mu', $log, $m);
     $notes = [];
     foreach ($m[1] as $json) {
         $note = json_decode($json, true);

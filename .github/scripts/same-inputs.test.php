@@ -40,7 +40,7 @@ $good = [
     'notes'          => [],
 ];
 foreach (array_filter(BCC_CI_JOBS) as $name => $key) {
-    $good['notes'][$name] = [['job' => $key, 'commit' => $sha('9')] + $note];
+    $good['notes'][$name] = [['job' => $key, 'base' => 'main', 'commit' => $sha('9')] + $note];
 }
 
 $check('everything the same', bcc_ci_compare($good) === '', bcc_ci_compare($good));
@@ -76,6 +76,11 @@ foreach (array_keys(array_filter(BCC_CI_JOBS)) as $name) {
     $refuse("no note: {$name}", '0 notes', static function (&$f) use ($name) { unset($f['notes'][$name]); });
 }
 $refuse('two notes in one log', '2 notes', static function (&$f) use ($mysql) { $f['notes'][$mysql][] = $f['notes'][$mysql][0]; });
+$refuse('a green run into another branch, same head and tree', 'not into main', static function (&$f) {
+    foreach ($f['notes'] as &$notes) { $notes[0]['base'] = 'trial-base'; }
+});
+$refuse('the branch not noted', 'not into main', static function (&$f) use ($mysql) { unset($f['notes'][$mysql][0]['base']); });
+$refuse('no branch noted', 'not into main', static function (&$f) use ($mysql) { $f['notes'][$mysql][0]['base'] = ''; });
 $refuse("another job's note", 'another job', static function (&$f) use ($mysql) { $f['notes'][$mysql][0]['job'] = 'unit'; });
 foreach (['tree', 'core', 'image', 'php', 'composer'] as $what) {
     $refuse("another {$what}", "{$what} was", static function (&$f) use ($mysql, $what) { $f['notes'][$mysql][0][$what] = 'x'; });
@@ -90,7 +95,7 @@ $refuse('an extension that is gone', 'not there', static function (&$f) use ($my
 $refuse('no extensions noted', 'no PHP extensions', static function (&$f) use ($mysql) { $f['notes'][$mysql][0]['extensions'] = []; });
 
 // Reading the note from a log.
-$json = json_encode(['job' => 'unit', 'commit' => $sha('9')] + $note, JSON_UNESCAPED_SLASHES);
+$json = json_encode(['job' => 'unit', 'base' => 'main', 'commit' => $sha('9')] + $note, JSON_UNESCAPED_SLASHES);
 $line = "2026-12-28T20:05:08.2042910Z BCC-INPUTS {$json}";
 $is   = static fn (string $name, string $log, int $count) => $check($name, count(bcc_ci_notes($log)) === $count, (string) count(bcc_ci_notes($log)));
 $is('the line', "2026-12-28T20:05:08.1Z one\n{$line}\n2026-12-28T20:05:08.3Z two\n", 1);
@@ -99,7 +104,7 @@ $is('the printed command', "2026-12-28T20:05:08.2Z \e[36;1mphp note-inputs.php u
 $is('the printed script', '2026-12-28T20:05:08.2Z echo "BCC-INPUTS {$line}\n";', 0);
 $is('quoted inside another line', "2026-12-28T20:05:08.2Z a test says BCC-INPUTS {$json}\n", 0);
 $is('without a time', "BCC-INPUTS {$json}\n", 0);
-$is('short values', "2026-12-28T20:05:08.2Z BCC-INPUTS {\"job\":\"unit\",\"commit\":\"abc\",\"tree\":\"abc\",\"core\":\"abc\"}\n", 0);
+$is('short values', "2026-12-28T20:05:08.2Z BCC-INPUTS {\"job\":\"unit\",\"base\":\"main\",\"commit\":\"abc\",\"tree\":\"abc\",\"core\":\"abc\"}\n", 0);
 $is('a second line later on', "{$line}\n{$line}\n", 2);
 
 // The closing job on main.
