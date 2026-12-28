@@ -89,10 +89,11 @@ final class FeedbackService
             if ($this->feedback->has($userId, $key)) {
                 return ['received' => true];
             }
-            if (!Throttle::allow('feedback_burst', self::BURST_LIMIT, self::BURST_WINDOW, 'feedback_burst:' . $userId)) {
+            // A refused press doesn't count, so trying again never makes the wait longer.
+            if (!Throttle::allow('feedback_burst', self::BURST_LIMIT, self::BURST_WINDOW, 'feedback_burst:' . $userId, countDenied: false)) {
                 return self::tooMany(self::REASON_TOO_FAST);
             }
-            if (!Throttle::allow('feedback_daily', self::DAILY_LIMIT, self::DAILY_WINDOW, 'feedback_daily:' . $userId)) {
+            if (!Throttle::allow('feedback_daily', self::DAILY_LIMIT, self::DAILY_WINDOW, 'feedback_daily:' . $userId, countDenied: false)) {
                 return self::tooMany(self::REASON_DAILY_LIMIT);
             }
 
@@ -121,7 +122,8 @@ final class FeedbackService
 
     /**
      * Plain text as typed: one kind of line end, no control characters and no
-     * marks that turn the reading direction around. Null when it is no text.
+     * marks that turn the reading direction around. Empty when nothing in it
+     * can be seen, null when it is no text.
      */
     private static function text(#[\SensitiveParameter] mixed $typed): ?string
     {
@@ -134,7 +136,12 @@ final class FeedbackService
         $text = str_replace(["\r\n", "\r"], "\n", $typed);
         $text = (string) preg_replace('/(?![\n\t])\p{Cc}|[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $text);
 
-        return (string) preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $text);
+        if (preg_match('/[^\s\p{Z}\p{Cf}]/u', $text) !== 1) {
+            return '';
+        }
+
+        // The second half starts only where a run of blanks starts, so a long run is read once.
+        return (string) preg_replace('/^[\s\p{Z}]++|(?<![\s\p{Z}])[\s\p{Z}]++\z/u', '', $text);
     }
 
     /** One read on the claims' member index. Null = could not be read; the message is saved all the same. */
@@ -153,14 +160,9 @@ final class FeedbackService
         return ['error' => 'bcc_invalid_request', 'message' => $message];
     }
 
-    /** @return array{error: string, message: string, data?: array<string, string>} */
+    /** @return array{error: string, message: string, data: array<string, string>} */
     private static function tooMany(string $reason): array
     {
-        // The counter's store is away: that isn't the member's doing.
-        if (Throttle::isDegraded()) {
-            return ['error' => 'bcc_unavailable', 'message' => self::NOT_SAVED];
-        }
-
         return [
             'error'   => 'bcc_rate_limited',
             'message' => $reason === self::REASON_DAILY_LIMIT

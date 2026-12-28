@@ -54,7 +54,7 @@ final class FeedbackFormIntegrationTest extends TestCase
             self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $id, 'user_login' => $login]), $wpdb->last_error);
         }
         $GLOBALS['__fb'] = [
-            'user' => self::ALICE, 'limits' => [], 'used' => [], 'deny' => '', 'store_away' => false, 'queue_away' => false,
+            'user' => self::ALICE, 'limits' => [], 'used' => [], 'deny' => '', 'queue_away' => false,
             'jobs' => [], 'mail' => 'works', 'sent' => [], 'users_read' => [], 'total' => 0,
             'handles' => [self::ALICE => 'alice-handle', self::BOB => 'bob-handle'],
         ];
@@ -106,6 +106,19 @@ final class FeedbackFormIntegrationTest extends TestCase
     {
         global $wpdb;
         self::assertNotFalse($wpdb->update(TableRegistry::feedback(), $change, ['id' => $id]));
+    }
+
+    /** The daily run, then the jobs it queued. */
+    private static function runDaily(): void
+    {
+        $GLOBALS['__fb']['jobs'] = [];
+        $sent = $GLOBALS['__fb']['sent'];
+        FeedbackMailer::runDaily();
+        self::assertSame($sent, $GLOBALS['__fb']['sent'], 'the daily run itself sends no mail');
+        foreach ($GLOBALS['__fb']['jobs'] as [$hook, $args]) {
+            self::assertSame(FeedbackMailer::HOOK, $hook);
+            FeedbackMailer::run(...$args);
+        }
     }
 
     private static function utc(int $secondsAgo): string
@@ -204,6 +217,8 @@ final class FeedbackFormIntegrationTest extends TestCase
         self::assertSame('feedback_too_fast', $fourth->data['error']['data']['reason_code']);
         self::assertCount(3, self::rows());
         self::assertSame([3, 600, 'feedback_burst:' . self::ALICE], $GLOBALS['__fb']['limits']['feedback_burst']);
+        self::send(5);
+        self::assertSame(3, $GLOBALS['__fb']['used']['feedback_burst:' . self::ALICE], 'trying again never makes the wait longer');
 
         $GLOBALS['__fb']['user'] = self::BOB;
         self::assertSame(201, self::send(4)->status);
@@ -222,6 +237,7 @@ final class FeedbackFormIntegrationTest extends TestCase
         self::assertSame('feedback_daily_limit', $next->data['error']['data']['reason_code']);
         self::assertSame([10, 86400, 'feedback_daily:' . self::ALICE], $GLOBALS['__fb']['limits']['feedback_daily']);
         self::assertCount(10, self::rows());
+        self::assertSame(10, $GLOBALS['__fb']['used']['feedback_daily:' . self::ALICE]);
     }
 
     public function testTheLimitOfAllOwnWritesCountsToo(): void
@@ -231,16 +247,6 @@ final class FeedbackFormIntegrationTest extends TestCase
         self::assertSame(429, self::send()->status);
         self::assertSame([], self::rows());
         self::assertSame([120, 60, 'me_write:' . self::ALICE], $GLOBALS['__fb']['limits']['me_write']);
-    }
-
-    public function testACounterThatIsAwayIsNotTheMembersDoing(): void
-    {
-        $GLOBALS['__fb']['store_away'] = true;
-        $answer = self::send();
-
-        self::assertSame(503, $answer->status);
-        self::assertSame('bcc_unavailable', $answer->data['error']['code']);
-        self::assertSame([], self::rows());
     }
 
     public function testSignedOutIsRefused(): void
@@ -260,6 +266,7 @@ final class FeedbackFormIntegrationTest extends TestCase
         yield 'kind is a list'     => ['kind', ['ugly']];
         yield 'no message'         => ['message', null];
         yield 'only blanks'        => ['message', " \u{A0}\n\t "];
+        yield 'nothing to see'     => ['message', " \u{200B}\u{2060}\n\u{FEFF}"];
         yield 'message too long'   => ['message', str_repeat('ä', 2001)];
         yield 'message is a list'  => ['message', ['My words']];
         yield 'not UTF-8'          => ['message', "My words \xC3\x28"];
@@ -388,7 +395,7 @@ final class FeedbackFormIntegrationTest extends TestCase
         self::send(2);
         $wpdb->delete($wpdb->users, ['ID' => self::ALICE]);
         FeedbackMailer::run((int) self::rows()[0]->id);
-        FeedbackMailer::runDaily();
+        self::runDaily();
         self::assertSame([], $GLOBALS['__fb']['sent'], 'also when the row is still there');
     }
 
@@ -411,7 +418,7 @@ final class FeedbackFormIntegrationTest extends TestCase
         self::assertTextNotLogged();
 
         $GLOBALS['__fb']['mail'] = 'works';
-        FeedbackMailer::runDaily();
+        self::runDaily();
         self::assertCount(1, $GLOBALS['__fb']['sent']);
         self::assertNotNull(self::rows()[0]->mailed_at);
     }
@@ -434,7 +441,7 @@ final class FeedbackFormIntegrationTest extends TestCase
         $rows = self::rows();
         self::set(['sent_at' => self::utc(3 * DAY_IN_SECONDS + 60)], (int) $rows[0]->id);
         self::set(['sent_at' => self::utc(3 * DAY_IN_SECONDS - 60)], (int) $rows[1]->id);
-        FeedbackMailer::runDaily();
+        self::runDaily();
 
         self::assertCount(20, $GLOBALS['__fb']['sent']);
         $rows = self::rows();

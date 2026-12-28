@@ -8,8 +8,8 @@
  *
  * - The address is a setting of the staff page. Without one, nothing is sent.
  * - No name, handle, number or address of the member is in the mail.
- * - At most PER_DAY mails in 24 hours. What is left, or failed, goes with the
- *   daily job, for RETRY_DAYS. After that it stands only in the staff list.
+ * - At most PER_DAY mails in 24 hours. What is left, or failed, is queued again
+ *   once a day, for RETRY_DAYS. After that it stands only in the staff list.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -42,7 +42,7 @@ final class FeedbackMailer
 
     public const PER_DAY    = 50;
     public const RETRY_DAYS = 3;
-    /** Mails one daily run sends at most. */
+    /** Mails one daily run queues at most. */
     public const RETRY_BATCH = 20;
 
     private const FAILURE_EVENT = 'feedback_email_send_failed';
@@ -75,7 +75,7 @@ final class FeedbackMailer
         (new self(new FeedbackRepository()))->send($id);
     }
 
-    /** Part of the daily clean-up hook: mails that failed or did not fit. */
+    /** Part of the daily clean-up hook: queues mails that failed or did not fit. The clean-ups behind it never wait for a mail server. */
     public static function runDaily(): void
     {
         (new self(new FeedbackRepository()))->retry();
@@ -123,7 +123,7 @@ final class FeedbackMailer
             return;
         }
         foreach ($ids as $id) {
-            $this->send($id);
+            $this->queue($id);
         }
     }
 

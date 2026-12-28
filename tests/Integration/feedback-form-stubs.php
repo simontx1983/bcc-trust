@@ -15,19 +15,18 @@ namespace BCC\Core\Security {
         public static function allow(string $action, int $limit = 10, int $window = 60, ?string $key = null, bool $countDenied = true): bool
         {
             $GLOBALS['__fb']['limits'][$action] = [$limit, $window, $key];
-            if ($GLOBALS['__fb']['store_away'] || $GLOBALS['__fb']['deny'] === $action) {
+            if ($GLOBALS['__fb']['deny'] === $action) {
                 return false;
             }
             ($GLOBALS['__fb']['meanwhile'][$action] ?? static fn () => null)();
             $bucket = (string) $key;
-            $GLOBALS['__fb']['used'][$bucket] = ($GLOBALS['__fb']['used'][$bucket] ?? 0) + 1;
+            $used    = ($GLOBALS['__fb']['used'][$bucket] ?? 0) + 1;
+            $allowed = $used <= $limit;
+            if ($allowed || $countDenied) {
+                $GLOBALS['__fb']['used'][$bucket] = $used;
+            }
 
-            return $GLOBALS['__fb']['used'][$bucket] <= $limit;
-        }
-
-        public static function isDegraded(): bool
-        {
-            return $GLOBALS['__fb']['store_away'];
+            return $allowed;
         }
     }
 }
