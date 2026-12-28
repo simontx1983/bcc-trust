@@ -29,6 +29,8 @@ if (!defined('ABSPATH')) {
  *   one operator    the operator             nothing
  *   one operator    somebody else            released first, then the operator gets it
  *   one operator    nobody                   the operator gets it
+ *   one operator    the operator, but only   finished: PeepSo's owner field and
+ *                   on one of the two books  the owner's row both name them
  *   two operators, or a read failed          nothing, and it is counted
  *
  * OWNER RULING (2026-12-26): while nobody operates the page the group stays,
@@ -43,6 +45,10 @@ if (!defined('ABSPATH')) {
  *    first; the verified claim is the gate for that write.
  *  - A ban in the group is not lifted, and a suspended operator gets nothing:
  *    the group waits without an owner.
+ *  - Two owners on the group's own books (a former operator among them or not):
+ *    this class doesn't choose. The group is counted as misaligned and waits
+ *    until staff make all but one of them an ordinary member in PeepSo's
+ *    member list of the group; the next run goes on from there.
  *  - The writes are bcc-core's (releaseOwner(), join(), appointOwner()), which
  *    hold the locks and look again before they write.
  *  - Cron only, like the page's aligner, which is its one caller.
@@ -178,8 +184,9 @@ final class DelegatorGroupOwnerAligner
      */
     private static function isRight(array $group, int $operatorId): bool
     {
-        // An owner row without the owner field is an appointment that stopped halfway.
-        return self::named($group) === ($operatorId > 0 ? [$operatorId] : [])
+        // Both books have to name them. Only the row is an appointment that
+        // stopped halfway; only the field is a release that did.
+        return array_values(array_unique($group['living_rows'])) === ($operatorId > 0 ? [$operatorId] : [])
             && $group['owner_id'] === ($operatorId > 0 ? $operatorId : null);
     }
 
@@ -193,7 +200,9 @@ final class DelegatorGroupOwnerAligner
         if (count($named) > 1) {
             return self::notAligned('more than one owner', $pageId, $groupId, $operatorId);
         }
-        if ($named !== [] && $named !== [$operatorId]) {
+        // The operator's own name in the owner field, without their row, is
+        // taken away first too: appointOwner() answers CONFLICT to it.
+        if ($named !== [] && ($named !== [$operatorId] || $group['owner_id'] !== null)) {
             $outcome = PeepSoGroupWriter::releaseOwner($groupId, $named[0]);
             if ($outcome !== PeepSoGroupWriter::OUTCOME_DONE && !self::ownedBy($groupId, 0)) {
                 return self::notAligned('the release answered ' . $outcome, $pageId, $groupId, $operatorId);

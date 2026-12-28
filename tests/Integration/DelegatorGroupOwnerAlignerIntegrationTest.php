@@ -137,6 +137,9 @@ final class DelegatorGroupOwnerAlignerIntegrationTest extends TestCase
             'only the owner field is left'       => [[], self::FORMER, [self::FORMER => 'member'] + $member, 'aligned', 0, [self::FORMER => 'member'] + $member, [$released]],
             'only the owner row is left'         => [[], 0, [self::FORMER => 'member_owner'] + $member, 'aligned', 0, [self::FORMER => 'member'] + $member, [$released]],
             'an appointment stopped halfway'     => [[self::OPERATOR], 0, [self::OPERATOR => 'member_owner'] + $member, 'aligned', self::OPERATOR, [self::OPERATOR => 'member_owner'] + $member, [$appoint]],
+            'the field names a mere member'      => [[self::OPERATOR], self::OPERATOR, [self::OPERATOR => 'member'] + $member, 'aligned', self::OPERATOR, [self::OPERATOR => 'member_owner'] + $member, [$released, $appoint]],
+            'the field names a banned member'    => [[self::OPERATOR], self::OPERATOR, [self::OPERATOR => 'banned'] + $member, 'misaligned', 0, [self::OPERATOR => 'banned'] + $member, [$released, 'delegator_group_owner_banned']],
+            'the field names somebody outside'   => [[self::OPERATOR], self::OPERATOR, $member, 'aligned', self::OPERATOR, [self::OPERATOR => 'member_owner'] + $member, [$released, $appoint]],
             'two operators'                      => [[self::OPERATOR, self::RIVAL], self::FORMER, [self::FORMER => 'member_owner'] + $member, 'unknown', self::FORMER, [self::FORMER => 'member_owner'] + $member, []],
             'two owners'                         => [[self::OPERATOR], self::FORMER, [self::FORMER => 'member_owner', self::RIVAL => 'member_owner'] + $member, 'misaligned', self::FORMER, [self::FORMER => 'member_owner', self::RIVAL => 'member_owner'] + $member, []],
         ];
