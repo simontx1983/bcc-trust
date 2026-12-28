@@ -300,7 +300,6 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([], get_option(self::OPTION, []), 'and no retry is left for it');
     }
 
-    /** The points come from the member, not from who the page's owner cache names. */
     /** A wallet or a claim went away: the smaller bonus reaches the other pages too. */
     public function testALowerBonusReachesTheOwnersOtherPages(): void
     {
@@ -312,6 +311,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
     }
 
+    /** The points come from the member, not from who the page's owner cache names. */
     public function testAPageJustTakenOverGetsTheSameBonus(): void
     {
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
@@ -364,7 +364,6 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([], get_option(self::OPTION, []));
     }
 
-    /** A list that can't be read is not "no other pages". */
     /** A stored score that does not add up can't be loaded: that page waits, the others go on. */
     public function testAPageWhoseScoreDoesNotAddUpIsQueuedAndTheOthersAreWritten(): void
     {
@@ -389,6 +388,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([$this->self], array_keys(get_option(self::OPTION, [])));
     }
 
+    /** A list that can't be read is not "no other pages". */
     public function testAnUnreadableListOfPagesIsTriedAgain(): void
     {
         global $wpdb;
