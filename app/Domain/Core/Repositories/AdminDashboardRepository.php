@@ -571,6 +571,9 @@ class AdminDashboardRepository
     /**
      * Get recent activity/audit log entries.
      *
+     * `details` is the stored `meta` as it is: AuditMeta masked and shortened
+     * it when it was written, and it is at most 4 KB a row.
+     *
      * @return array<string, mixed> Activity data.
      */
     public function getActivityData(): array
@@ -584,7 +587,7 @@ class AdminDashboardRepository
         $this->readFailed = false;
 
         $activity = $wpdb->get_results($wpdb->prepare(
-            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, u.display_name as user_name
+            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, a.meta AS details, u.display_name as user_name
              FROM {$auditTable} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID
              ORDER BY a.created_at DESC
@@ -1562,7 +1565,7 @@ class AdminDashboardRepository
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT a.id, a.user_id, a.action, a.target_id, a.target_type,
-                    a.ip_address, a.created_at,
+                    a.ip_address, a.created_at, a.meta AS details,
                     u.display_name AS user_name
              FROM {$table} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID
