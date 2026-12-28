@@ -475,6 +475,47 @@ final class WalletRepository
     }
 
     /**
+     * Is this wallet still linked to the member, and verified? Asked inside
+     * the transaction that is about to write a claim on it.
+     *
+     * The read LOCKS the link row until that transaction ends, so a removal
+     * of the wallet waits for the claim. The removal's clean-up runs after
+     * it and then finds the claim. A removal that came first is seen here.
+     *
+     * Ask this BEFORE locking any claim row: link row first, claim rows
+     * second, on every path.
+     *
+     * LOCK IN SHARE MODE, not FOR SHARE: production runs MariaDB, which does
+     * not know the latter.
+     *
+     * @throws RepositoryReadFailure
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function lockVerifiedLinkOrThrow(int $userId, int $chainId, string $walletAddress): bool
+    {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('WalletRepository::lockVerifiedLinkOrThrow() must run inside a TransactionManager transaction');
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT id FROM {$table}
+                  WHERE user_id = %d AND chain_id = %d AND wallet_address = %s AND verified_at IS NOT NULL
+                  LIMIT 1
+                  LOCK IN SHARE MODE",
+                $userId,
+                $chainId,
+                $walletAddress
+            ),
+            __FUNCTION__,
+            true
+        ) !== null;
+    }
+
+    /**
      * Count how many wallets a user has on a specific chain.
      *
      * Used to decide whether a newly linked wallet should be set as primary
