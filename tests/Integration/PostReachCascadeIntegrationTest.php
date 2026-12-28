@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/FeedActivityFixture.php';
+require_once __DIR__ . '/repository-hooks-stub.php';
 
 /**
  * F-324 — the reach cascade, and the id discipline around it.
