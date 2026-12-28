@@ -229,7 +229,6 @@ final class OAuthController
         $provider    = (string) $request->get_param('provider');
         $providerId  = (string) $request->get_param('provider_id');
         $email       = sanitize_email((string) $request->get_param('email'));
-        $displayName = sanitize_text_field((string) $request->get_param('display_name'));
 
         if (!in_array($provider, ['google', 'twitter', 'github'], true)) {
             return ApiResponse::error('bcc_invalid_request', 'Unsupported OAuth provider.', 400);
@@ -407,14 +406,12 @@ final class OAuthController
             // Carried server-side so oauth-complete never has to infer it
             // from the email's presence.
             'email_verified' => $emailVerifiedByProvider,
-            'display_name'   => $displayName,
         ]);
 
         $response = ApiResponse::ok([
             'status'         => 'handle_required',
             'provider_token' => $providerToken,
             'email'          => $email,
-            'display_name'   => $displayName,
         ]);
         $response->header('Cache-Control', 'no-store');
         return $response;
@@ -617,9 +614,9 @@ final class OAuthController
         $providerId = (string) ($data['provider_id'] ?? '');
         $email      = (string) ($data['email'] ?? '');
 
-        if ($displayName === '') {
-            $displayName = AuthSupport::sanitizePublicDisplayName((string) ($data['display_name'] ?? ''));
-        }
+        // A name left empty is the handle, as in the wallet and password
+        // sign-ups. The form never shows the provider's name, so it is not
+        // used, and /auth/oauth does not keep it.
         if ($displayName === '') {
             $displayName = $handle;
         }
