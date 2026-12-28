@@ -1243,6 +1243,17 @@ final class Plugin
         );
     }
 
+    private ?Services\Feed\RemovedReviewThread $removedReviewThread = null;
+    public function removedReviewThread(): Services\Feed\RemovedReviewThread
+    {
+        return $this->removedReviewThread ??= new Services\Feed\RemovedReviewThread(
+            $this->voteRepository(),
+            $this->peepSoActivityWriter(),
+            $this->hiddenActivityRepository(),
+            new Repositories\ReviewReplyRepository()
+        );
+    }
+
     /** §D6 PR-A — bridges WP's transition_post_status into BCC events for blog posts. */
     private ?Services\Feed\BlogStatusTransitionHandler $blogStatusTransitionHandler = null;
     public function blogStatusTransitionHandler(): Services\Feed\BlogStatusTransitionHandler
@@ -2234,6 +2245,10 @@ final class Plugin
                 \BCC\Core\Observability\DegradationMetrics::record('validator_messaging', 'schedule_failed');
             }
         }, 30, 5);
+
+        // A member who removes their own review starts fresh when they write
+        // again. Runs before the writer below (priority 9, the writer is 10).
+        Services\Feed\RemovedReviewThread::registerHooks(fn (): Services\Feed\RemovedReviewThread => $this->removedReviewThread());
 
         add_action('bcc_review_published', function (int $authorId, int $pageId, int $voteId, string $explanation): void {
             try {

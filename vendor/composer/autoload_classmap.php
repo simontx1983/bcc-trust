@@ -300,6 +300,7 @@ return array(
     'BCC\\Trust\\Core\\Services\\Feed\\PageClaimBodyHydrator' => $baseDir . '/app/Domain/Core/Services/Feed/PageClaimBodyHydrator.php',
     'BCC\\Trust\\Core\\Services\\Feed\\PhotoBodyHydrator' => $baseDir . '/app/Domain/Core/Services/Feed/PhotoBodyHydrator.php',
     'BCC\\Trust\\Core\\Services\\Feed\\PostEngagementRepostSource' => $baseDir . '/app/Domain/Core/Services/Feed/PostEngagementRepostSource.php',
+    'BCC\\Trust\\Core\\Services\\Feed\\RemovedReviewThread' => $baseDir . '/app/Domain/Core/Services/Feed/RemovedReviewThread.php',
     'BCC\\Trust\\Core\\Services\\Feed\\RepostAffordanceResolver' => $baseDir . '/app/Domain/Core/Services/Feed/RepostAffordanceResolver.php',
     'BCC\\Trust\\Core\\Services\\Feed\\RepostEngagementSource' => $baseDir . '/app/Domain/Core/Services/Feed/RepostEngagementSource.php',
     'BCC\\Trust\\Core\\Services\\Feed\\RepostReadSide' => $baseDir . '/app/Domain/Core/Services/Feed/RepostReadSide.php',

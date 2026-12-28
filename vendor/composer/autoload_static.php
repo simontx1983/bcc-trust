@@ -456,6 +456,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Services\\Feed\\PageClaimBodyHydrator' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/PageClaimBodyHydrator.php',
         'BCC\\Trust\\Core\\Services\\Feed\\PhotoBodyHydrator' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/PhotoBodyHydrator.php',
         'BCC\\Trust\\Core\\Services\\Feed\\PostEngagementRepostSource' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/PostEngagementRepostSource.php',
+        'BCC\\Trust\\Core\\Services\\Feed\\RemovedReviewThread' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/RemovedReviewThread.php',
         'BCC\\Trust\\Core\\Services\\Feed\\RepostAffordanceResolver' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/RepostAffordanceResolver.php',
         'BCC\\Trust\\Core\\Services\\Feed\\RepostEngagementSource' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/RepostEngagementSource.php',
         'BCC\\Trust\\Core\\Services\\Feed\\RepostReadSide' => __DIR__ . '/../..' . '/app/Domain/Core/Services/Feed/RepostReadSide.php',

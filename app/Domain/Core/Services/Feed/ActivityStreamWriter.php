@@ -139,6 +139,40 @@ final class ActivityStreamWriter
         return $this->activityWriter->insert($actorUserId, $ownerUserId, $moduleId, $wpPostId);
     }
 
+    /**
+     * The backing posts of one event, newest first, by the identity
+     * createBackingPost() writes. A post in the trash is not among them.
+     *
+     * @return list<int>
+     */
+    public static function backingPostIds(int $authorId, string $moduleId, int $sidecarId, int $limit): array
+    {
+        $ids = get_posts([
+            'post_type'        => 'peepso-post',
+            'post_status'      => 'any',
+            'author'           => $authorId,
+            'posts_per_page'   => $limit,
+            'fields'           => 'ids',
+            'no_found_rows'    => true,
+            'suppress_filters' => true,
+            'meta_query'       => [
+                'relation' => 'AND',
+                [
+                    'key'     => self::META_MODULE,
+                    'value'   => $moduleId,
+                    'compare' => '=',
+                ],
+                [
+                    'key'     => self::META_SIDECAR,
+                    'value'   => (string) $sidecarId,
+                    'compare' => '=',
+                ],
+            ],
+        ]);
+
+        return array_map('intval', array_values($ids));
+    }
+
     private function createBackingPost(
         int $authorId,
         string $moduleId,
@@ -172,34 +206,13 @@ final class ActivityStreamWriter
         // different events must never collapse because their titles matched.
         // Distinct events differ in sidecar (or module), so they still get
         // their own post.
-        $existing = get_posts([
-            'post_type'        => 'peepso-post',
-            'post_status'      => 'any',
-            'author'           => $authorId,
-            'posts_per_page'   => 1,
-            'fields'           => 'ids',
-            'no_found_rows'    => true,
-            'suppress_filters' => true,
-            'meta_query'       => [
-                'relation' => 'AND',
-                [
-                    'key'     => self::META_MODULE,
-                    'value'   => $moduleId,
-                    'compare' => '=',
-                ],
-                [
-                    'key'     => self::META_SIDECAR,
-                    'value'   => (string) $sidecarId,
-                    'compare' => '=',
-                ],
-            ],
-        ]);
+        $existing = self::backingPostIds($authorId, $moduleId, $sidecarId, 1);
 
-        if (is_array($existing) && $existing !== []) {
+        if ($existing !== []) {
             // Same event, already recorded. Return the existing post so the
             // caller's findActIdForExternal() lookup resolves the activity
             // row that already points at it, instead of inserting a second.
-            return (int) $existing[0];
+            return $existing[0];
         }
 
         // ⚠⚠ F-361 — PINNED, because this is a BARE wp_insert_post().
