@@ -31,6 +31,8 @@ final class CardNamesItsOwnerTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // First, so its option store answers what the chain facts of a row read.
+        require_once dirname(__DIR__) . '/Stubs/breaker-real-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/card-cover-wiring-stubs.php';
     }
 
@@ -78,16 +80,46 @@ final class CardNamesItsOwnerTest extends TestCase
         self::assertNull($card['operator_profile']);
     }
 
+    /** The badge goes, the offer of a stronger proof stays: it is the claimant's own, on any page. */
+    #[DataProvider('authorsOfAClaimedPage')]
+    public function testTheClaimantMayStillProveThePageWithTheirWallet(int $author, bool $badge): void
+    {
+        $claimed = ['state' => 'RESOLVED', 'user_id' => self::CLAIMANT];
+        $card    = $this->card($author, $claimed, ['staff'], self::CLAIMANT);
+
+        self::assertSame($badge, $card['owner_verification'] !== null);
+        self::assertSame(47, $card['claim_target']['entity_id'] ?? null);
+        self::assertTrue($card['permissions']['can_claim']['allowed']);
+
+        self::assertNull($this->card($author, $claimed, ['staff'], self::OTHER)['claim_target'], 'nobody else');
+        self::assertNull($this->card($author, $claimed, ['wallet'], self::CLAIMANT)['claim_target'], 'nothing stronger left');
+    }
+
+    /** @return iterable<string, array{int, bool}> author, whether the badge shows */
+    public static function authorsOfAClaimedPage(): iterable
+    {
+        yield 'their own page'       => [self::CLAIMANT, true];
+        yield 'somebody else\'s page' => [self::OTHER, false];
+    }
+
     /**
      * @param array{state: string, user_id: int|null} $operator
      * @param list<string> $methods
      * @return array<string, mixed>
      */
-    private function card(int $author, array $operator, array $methods): array
+    private function card(int $author, array $operator, array $methods, int $viewerId = 0): array
     {
         $GLOBALS['__bcc_ccw'] = ['covers' => [], 'authors' => [self::PAGE => $author], 'attachments' => [55 => self::LOGO]];
 
-        return $this->pageListCard(self::PAGE, [], 0, [
+        $rows = $viewerId === 0 ? [] : [(object) [
+            'validator_id' => '47', 'chain_id' => '3', 'chain_slug' => 'cosmoshub', 'chain_name' => 'Cosmos Hub', 'chain_type' => 'cosmos',
+            'operator_address' => 'cosmosvaloper1abc', 'vote_account' => null, 'status' => 'active', 'commission_rate' => null, 'voting_power_rank' => null,
+            'total_stake' => null, 'self_stake' => null, 'delegator_count' => null, 'jailed_count' => null, 'native_token' => null, 'logo_url' => null, 'moniker' => 'Validator One',
+            'uptime_30d' => null, 'uptime_at' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
+            'fetched_at' => '2026-12-16 12:00:00', 'last_indexed_at' => '2026-12-16 12:00:00',
+        ]];
+
+        return $this->pageListCard(self::PAGE, $rows, $viewerId, [
             'claimed_pages'     => [self::PAGE => true],
             'page_operators'    => [self::PAGE => $operator],
             'owner_methods'     => $methods === [] ? [] : [self::PAGE => $methods],
