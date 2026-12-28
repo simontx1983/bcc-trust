@@ -30,7 +30,7 @@
  *   - profile_visibility     → `peepso_users.usr_profile_acc` column (custom
  *                               PeepSo table). Read via
  *                               `PeepSoUser::get_profile_accessibility()`,
- *                               write via `update_peepso_user(['usr_profile_acc'])`.
+ *                               write via `UserSyncRepository::writeProfileAccess()`.
  *                               This is the column PeepSo's own user-search
  *                               joins against, so writing through here keeps
  *                               search and feed gating coherent.
@@ -149,6 +149,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Feed\PostVisibilityLevel;
 use BCC\Core\PeepSo\DefaultPostAudience;
+use BCC\Trust\Core\Repositories\UserSyncRepository;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Security\SuspendedWriteGate;
 use BCC\Trust\Core\Support\ApiResponse;
@@ -554,19 +555,14 @@ final class MyProfilePrefsEndpoint
         // is unchanged. The first failed write stops the sequence and the
         // request answers 500 with `data.saved`, the fields that DID persist,
         // so the client never reports "saved" for a partial write.
+        // `profile_visibility` has a repository write of its own, which says
+        // itself whether the database took it.
         /** @var list<string> $saved request field names already persisted */
         $saved = [];
 
         if ($profileAcc !== null) {
-            $err       = null;
             $accBefore = null;
-            $ok        = self::checkedWrite(static function () use ($userId, $profileAcc, &$err, &$accBefore): void {
-                $err = self::writeProfileAccessibility($userId, $profileAcc, $accBefore);
-            });
-            if ($err instanceof WP_REST_Response) {
-                return $err;
-            }
-            if (!$ok) {
+            if (!self::writeProfileAccessibility($userId, $profileAcc, $accBefore)) {
                 return self::writeFailed($userId, 'profile_visibility', $saved);
             }
             $saved[] = 'profile_visibility';
@@ -870,19 +866,24 @@ final class MyProfilePrefsEndpoint
         );
     }
 
-    /** @param int|null $before set to the stored level before this write */
-    private static function writeProfileAccessibility(int $userId, int $accInt, ?int &$before = null): ?WP_REST_Response
+    /**
+     * Phase 1 has checked that PeepSo is there.
+     *
+     * @param int|null $before set to the stored level before this write
+     * @return bool whether it was saved
+     */
+    private static function writeProfileAccessibility(int $userId, int $accInt, ?int &$before = null): bool
     {
-        if (!class_exists('\\PeepSoUser')) {
-            return self::peepsoUnavailable();
+        $user   = \PeepSoUser::get_instance($userId);
+        $before = isset($user->peepso_user['usr_profile_acc']) ? (int) $user->peepso_user['usr_profile_acc'] : null;
+        if (!UserSyncRepository::writeProfileAccess($userId, $accInt)) {
+            return false;
         }
-        $user = \PeepSoUser::get_instance($userId);
-        $row = $user->get_peepso_user();
-        $before = isset($row['usr_profile_acc']) ? (int) $row['usr_profile_acc'] : null;
-        $row['usr_profile_acc'] = $accInt;
-        $user->update_peepso_user($row);
+        // PeepSo keeps this object for the rest of the request, and the answer
+        // to this one reads the level from it.
+        $user->peepso_user['usr_profile_acc'] = $accInt;
 
-        return null;
+        return true;
     }
 
     /**

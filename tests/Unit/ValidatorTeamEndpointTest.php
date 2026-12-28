@@ -20,7 +20,7 @@ final class ValidatorTeamEndpointTest extends TestCase
         require_once __DIR__ . '/../Stubs/validator-team-endpoint-stubs.php';
         require_once __DIR__ . '/../../app/Domain/Core/REST/ValidatorTeamEndpoint.php';
         $GLOBALS['team_endpoint'] = ['actor' => 7, 'routes' => [], 'starts' => [], 'writes' => [], 'reads' => [],
-            'page_calls' => [], 'page_failure' => null, 'authorization_calls' => [], 'member_allowed' => true, 'binding_calls' => [],
+            'page_calls' => [], 'page_failure' => null, 'authorization_calls' => [], 'member_allowed' => true, 'leaving_calls' => [], 'leaving_allowed' => true, 'binding_calls' => [],
             'scope_calls' => [], 'management_allowed' => true, 'target_allowed' => true,
             'rate_calls' => [], 'rate_ok' => true, 'fail_after_write' => false,
             'member' => ['membership_id' => 40, 'page_id' => 10, 'user_id' => 22, 'role' => 'administrator'],
@@ -142,6 +142,24 @@ final class ValidatorTeamEndpointTest extends TestCase
         }
         self::assertSame([], $GLOBALS['team_endpoint']['starts']);
         self::assertSame([], $GLOBALS['team_endpoint']['writes']);
+    }
+
+    /** Leaving asks its own question: a member without a place (nobody owns the page) can still go. */
+    public function testLeavingNeedsNoPlaceButStillThePageAndTheMembership(): void
+    {
+        $endpoint = new ValidatorTeamEndpoint();
+        $GLOBALS['team_endpoint']['member_allowed'] = false;
+        self::assertSame(['left' => true], $endpoint->leave($this->request())->get_data()['data']);
+        self::assertSame([[7, 10]], $GLOBALS['team_endpoint']['page_calls']);
+        self::assertSame([[7, 10]], $GLOBALS['team_endpoint']['leaving_calls']);
+        self::assertSame([], $GLOBALS['team_endpoint']['authorization_calls']);
+        $this->assertError($endpoint->visibility($this->request(['show_publicly' => false])), 403, 'bcc_forbidden');
+
+        $GLOBALS['team_endpoint']['leaving_allowed'] = false;
+        $this->assertError($endpoint->leave($this->request()), 403, 'bcc_forbidden');
+        $GLOBALS['team_endpoint']['page_failure'] = 'hidden';
+        $this->assertError($endpoint->leave($this->request()), 404, 'bcc_not_found');
+        self::assertCount(1, $GLOBALS['team_endpoint']['writes'], 'only the first request reached the writer');
     }
 
     public function testOwnInviteScopeCannotBeOverriddenByCallerAndDeclineHasExactResult(): void

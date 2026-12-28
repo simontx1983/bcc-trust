@@ -205,7 +205,7 @@ final class PageOwnershipAligner
         }
 
         if ($author === 0) {
-            return self::OUTCOME_NOOP;
+            return ValidatorRelationshipService::endTeamOfUnownedPage($pageId) ? self::OUTCOME_NOOP : self::OUTCOME_UNKNOWN;
         }
         try {
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
@@ -213,6 +213,10 @@ final class PageOwnershipAligner
             }
             $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
+            return self::OUTCOME_UNKNOWN;
+        }
+        // Nobody owns the page, so it has no team.
+        if (!ValidatorRelationshipService::endTeamOfUnownedPage($pageId)) {
             return self::OUTCOME_UNKNOWN;
         }
         if (!$departed) {

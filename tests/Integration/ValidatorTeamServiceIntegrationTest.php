@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\REST\ValidatorTeamEndpoint;
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Services\ValidatorTeamReadService;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository as StepUps;
+use BCC\Trust\Onchain\Services\ClaimReverifySweepService;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use BCC\Trust\Onchain\Services\PageTeamSettings;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
@@ -687,8 +690,9 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['added_in_error', ['role' => 'administrator', 'status' => 'invited']], [self::log()[1]['payload']['reason'], self::log()[1]['payload']['prev']]);
     }
 
-    public function testStaffManageAnUnownedPagesTeamOnlyWithTheirOwnBoundPassword(): void
+    public function testStaffManageAStaffOwnedPagesTeamOnlyWithTheirOwnBoundPassword(): void
     {
+        $this->seedOwner(self::OWNER, 'staff');
         self::assertFalse(Team::teamLockedForStaff(self::PAGE));
 
         self::assertSame(self::refusal('step_up_invalid', 403), Team::addByStaff(self::STAFF, self::PAGE, self::REP, 'representative', self::password(self::OWNER, Team::ACTION_ADD, self::REP, 'representative'), ''));
@@ -867,6 +871,352 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
 
         self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
         self::assertSame(['owner_linked'], array_column(self::log(), 'action'));
+    }
+
+    // ── a team ends with its page's last owner ──────────────────────────
+
+    /** A code-confirmed staff step-up, as the owner tools need one. */
+    private static function ownerStepUp(string $action, int $targetUserId): string
+    {
+        if (!defined('BCC_ENCRYPTION_KEY')) {
+            define('BCC_ENCRYPTION_KEY', 'team-service-test-key');
+        }
+        $id = bin2hex(random_bytes(16));
+        StepUps::create([
+            'id' => $id, 'user_id' => self::STAFF, 'action' => $action, 'page_id' => self::PAGE,
+            'target_user_id' => $targetUserId, 'role' => 'owner',
+            'code_hash' => \BCC\Trust\Onchain\Services\ValidatorStepUpService::codeHash($id, '424242'),
+            'created_at' => gmdate('Y-m-d H:i:s'), 'expires_at' => gmdate('Y-m-d H:i:s', time() + 600), 'resend_after' => null,
+        ]);
+
+        return $id;
+    }
+
+    private function ownerClaimId(int $userId): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            'SELECT id FROM `' . ClaimRepository::table() . "` WHERE user_id = %d AND entity_type = 'validator' AND entity_id = %d",
+            $userId,
+            $this->validatorId
+        ));
+    }
+
+    /** An active administrator, an invite of theirs, and an expired invite. */
+    private static function seedTeam(): void
+    {
+        self::seedMember(self::ADMIN, 'administrator');
+        self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::ADMIN);
+        self::seedMember(self::CAP_BASE, 'representative', 'invited', true, -60);
+    }
+
+    /** @return list<string|null> the statuses of seedTeam()'s rows */
+    private static function teamStatuses(): array
+    {
+        return [self::row(self::ADMIN)['status'] ?? null, self::row(self::REP)['status'] ?? null, self::row(self::CAP_BASE)['status'] ?? null];
+    }
+
+    private function assertTeamEnded(string $lastAction): void
+    {
+        self::assertSame(['revoked', 'revoked', 'invited'], self::teamStatuses(), 'members and open invites; an expired one can never be accepted');
+        $log = self::log();
+        self::assertSame(['team_member_removed', 'team_member_removed', $lastAction], array_column($log, 'action'));
+        foreach ([[$log[0], self::ADMIN], [$log[1], self::REP]] as [$row, $member]) {
+            self::assertSame(['system', null, $member, 'owner_left', self::OWNER], [$row['actor_kind'], $row['actor'], $row['subject'], $row['payload']['reason'] ?? null, $row['payload']['former_owner_user_id'] ?? null]);
+        }
+        self::assertSame(
+            [['removed', self::ADMIN, 'system'], ['removed', self::REP, 'system']],
+            array_map(static fn (array $h): array => [$h[1], $h[3], $h[5]], self::teamHooks())
+        );
+        self::assertSame(2, self::audited('validator_team_removed'));
+        self::assertSame((int) Log::rowsAfter(2, 1)[0]->seq, RelationshipLogAnchor::get()['seq'] ?? null, 'the anchor follows the last row');
+    }
+
+    /** The wallet unlink, the weekly check, an account deletion and the break-glass all end a claim here. */
+    public function testTheTeamEndsWhenTheOwnersClaimEnds(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+
+        self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+        $this->assertTeamEnded('owner_revoked');
+    }
+
+    public function testTheTeamEndsWhenStaffRevokeTheOwner(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        self::seedTeam();
+
+        self::assertSame(['ok' => true], ValidatorRelationshipService::revokeOwnerByStaff(self::STAFF, self::PAGE, $this->ownerClaimId(self::OWNER), 'owner_requested', '', self::ownerStepUp('revoke_owner', self::OWNER), '424242'));
+
+        $this->assertTeamEnded('owner_revoked');
+    }
+
+    public function testTheTeamEndsWhenStaffCancelTheLink(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        self::seedTeam();
+
+        self::assertSame(['ok' => true], ValidatorRelationshipService::cancelLinkByStaff(self::STAFF, self::PAGE, $this->ownerClaimId(self::OWNER), '', self::ownerStepUp('cancel_link', self::OWNER), '424242'));
+
+        $this->assertTeamEnded('owner_link_cancelled');
+    }
+
+    /**
+     * The weekly check ends a claim, and with it the team, only on a definite
+     * answer. A read that failed answers nothing: claim and team stay.
+     */
+    public function testTheWeeklyCheckEndsATeamOnlyOnADefiniteAnswer(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->update(ClaimRepository::table(), ['chain_id' => $chainId], ['user_id' => self::OWNER]);
+        $sweep = new class ($this->ownerClaimId(self::OWNER)) extends ClaimReverifySweepService {
+            public function __construct(private int $claimId) {}
+            public function enforcing(): bool { return true; }
+            protected function acquireLock(): bool { return true; }
+            protected function releaseLock(): void {}
+            protected function readCursor(): int { return $this->claimId - 1; }
+            protected function clearCursor(): void {}
+            protected function listClaims(int $afterId, int $limit): array { return parent::listClaims($afterId, 1); }
+            protected function writeCursor(int $claimId): void {}
+            protected function scheduleContinuation(): void {}
+            protected function now(): int { static $n = 0; return $n++ * 3600; } // one claim per tick
+            protected function notify(int $userId, int $claimId, string $entityName, string $reason): void {}
+            protected function logStats(array $stats): void {}
+        };
+
+        $wpdb->failQueriesMatching = '/^\s*SELECT .*bcc_wallet_links/s';
+        $failed = $sweep->sweep();
+        self::assertGreaterThan(0, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame([1, 0, ['error' => 1]], [$failed['checked'], $failed['revoked'], $failed['skipped_reasons']]);
+        self::assertSame(self::OWNER, ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['user_id']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertSame([], self::log());
+
+        // Read well: the claim's wallet is no longer linked to its member.
+        self::assertSame([1, 1], [($done = $sweep->sweep())['checked'], $done['revoked']]);
+        $this->assertTeamEnded('owner_revoked');
+    }
+
+    /** The claim and the team end together or not at all. */
+    public function testATeamThatCannotBeEndedKeepsTheClaim(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+        foreach (["/^\\s*UPDATE .*'revoked'.*administrator/s", "/^\\s*SELECT .*'administrator'.*'active'/s"] as $fails) {
+            $wpdb->failQueriesMatching = $fails;
+            try {
+                ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER);
+                self::fail($fails . ': must not count as done');
+            } catch (\RuntimeException) {
+            }
+            self::assertGreaterThan(0, $wpdb->injectedFailures, $fails);
+            $wpdb->clearFaultInjection();
+            self::assertSame(self::OWNER, ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['user_id'], $fails);
+            self::assertSame(['active', 'invited', 'invited'], self::teamStatuses(), $fails);
+            self::assertSame([], self::log(), $fails);
+        }
+    }
+
+    /** A second validator bound to the page, owned by $owner. */
+    private function seedSecondValidator(int $owner): void
+    {
+        global $wpdb;
+        if (!function_exists('get_current_user_id')) {
+            // The resolver audits a page reading as contested; this process only.
+            eval('function get_current_user_id(): int { return 0; }');
+        }
+        $chainId = (int) $wpdb->get_var($wpdb->prepare("SELECT chain_id FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE id = %d", $this->validatorId));
+        $wpdb->insert($wpdb->prefix . 'bcc_onchain_validators', [
+            'wallet_link_id' => null, 'operator_address' => 'cosmosvaloper1team' . uniqid(), 'chain_id' => $chainId,
+            'moniker' => 'Team Fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+        $second = (int) $wpdb->insert_id;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $second]);
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => $owner, 'entity_type' => 'validator', 'entity_id' => $second, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    /** It ends with the LAST owner: whoever still holds the page's other validator, the team stays. */
+    public function testAPageSomebodyStillOwnsKeepsItsTeam(): void
+    {
+        foreach ([self::OWNER, self::OTHER] as $stillThere) {
+            $this->seedOwner(self::OWNER, 'wallet');
+            $this->seedSecondValidator($stillThere);
+            self::seedTeam();
+
+            self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+            self::assertSame(['state' => 'RESOLVED', 'user_id' => $stillThere], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+            self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+            self::assertSame(['owner_revoked'], array_column(self::log(), 'action'));
+            $this->tearDown();
+            $this->setUp();
+        }
+    }
+
+    /** The same when staff end the link: another owner is still there. */
+    public function testAStaffEndKeepsTheTeamWhileSomebodyElseOwnsThePage(): void
+    {
+        foreach (['revoke_owner', 'cancel_link'] as $action) {
+            $this->seedOwner(self::OWNER, 'staff');
+            $this->seedSecondValidator(self::OTHER);
+            self::seedTeam();
+            $link   = $this->ownerClaimId(self::OWNER);
+            $stepUp = self::ownerStepUp($action, self::OWNER);
+
+            self::assertSame(['ok' => true], $action === 'cancel_link'
+                ? ValidatorRelationshipService::cancelLinkByStaff(self::STAFF, self::PAGE, $link, '', $stepUp, '424242')
+                : ValidatorRelationshipService::revokeOwnerByStaff(self::STAFF, self::PAGE, $link, 'owner_requested', '', $stepUp, '424242'), $action);
+
+            self::assertSame(['state' => 'RESOLVED', 'user_id' => self::OTHER], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE));
+            self::assertSame(['active', 'invited', 'invited'], self::teamStatuses(), $action);
+            $this->tearDown();
+            $this->setUp();
+        }
+    }
+
+    /** Owners who disagree are still owners. Nobody joins meanwhile, and a member can go. */
+    public function testATeamStaysWhileTheOwnersWhoAreLeftDisagree(): void
+    {
+        $this->seedOwner(self::OWNER, 'staff');
+        $this->seedSecondValidator(self::OTHER);
+        $this->seedSecondValidator(self::CAP_BASE + 1);
+        self::seedTeam();
+
+        self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+        self::assertSame('AMBIGUOUS', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE), 'the repair job has nothing to end');
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+
+        $target = self::CAP_BASE + 2;
+        self::assertSame(self::refusal('ownership_unresolved', 409), Team::addByStaff(self::STAFF, self::PAGE, $target, 'representative', self::password(self::STAFF, Team::ACTION_ADD, $target, 'representative'), ''));
+        self::assertNull(self::row($target));
+
+        ValidatorTeamReadService::authorizeLeaving(self::ADMIN, self::PAGE);
+        self::assertTrue(Team::leave(self::ADMIN, self::PAGE)['ok']);
+    }
+
+    /** No claim names an owner, but somebody's owner row on the page is verified: not a page nobody owns. */
+    public function testAVerifiedOwnerRowOnThePageKeepsTheTeam(): void
+    {
+        global $wpdb;
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedTeam();
+        $wpdb->insert(ClaimRepository::table(), [
+            'user_id' => self::OTHER, 'entity_type' => 'page', 'entity_id' => self::PAGE, 'wallet_address' => '', 'chain_id' => 0,
+            'claim_role' => 'operator', 'status' => 'verified', 'verification_method' => 'staff', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+
+        self::assertTrue(ValidatorRelationshipService::endOwnerClaim($this->ownerClaimId(self::OWNER), 'wallet_unlinked', 'member', self::OWNER));
+
+        self::assertSame('UNCLAIMED', ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE)['state']);
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+    }
+
+    /** A new owner linked by staff starts with no team, as after a wallet proof; their own team row became the owner row. */
+    public function testAStaffLinkClearsATeamStillOnThePage(): void
+    {
+        self::seedTeam();
+
+        $linked = ValidatorRelationshipService::linkOwnerByStaff(self::STAFF, self::PAGE, self::REP, 'website', 'Confirmed on the operator site.', 'https://operator.example/proof', self::ownerStepUp('link_owner', self::REP), '424242');
+
+        self::assertTrue($linked['ok']);
+        self::assertSame(['revoked', 'verified', 'invited'], self::teamStatuses());
+        $log = self::log();
+        self::assertSame(['team_member_removed', 'owner_linked', 'team_member_removed'], array_column($log, 'action'));
+        self::assertSame([self::ADMIN, 'owner_changed', self::REP], [$log[0]['subject'], $log[0]['payload']['reason'] ?? null, $log[0]['payload']['new_owner_user_id'] ?? null]);
+        self::assertSame([self::REP, 'became_owner'], [$log[2]['subject'], $log[2]['payload']['reason'] ?? null]);
+        self::assertSame([[self::PAGE, self::ADMIN]], array_map(static fn (array $h): array => [$h[2], $h[3]], self::teamHooks()));
+    }
+
+    /** A left-over team row holds no place, but its member can always go, through the route the website uses. */
+    public function testAMemberLeavesAPageNobodyOwnsThroughTheRoute(): void
+    {
+        global $wpdb;
+        require_once dirname(__DIR__) . '/Stubs/team-leave-route-stubs.php';
+        $GLOBALS['__bcc_viewer'] = self::REP;
+        $request                 = new \WP_REST_Request(['pageId' => (string) self::PAGE], ['show_publicly' => false]);
+        $endpoint                = new ValidatorTeamEndpoint();
+        $wpdb->insert($wpdb->posts, ['ID' => self::PAGE, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => 0, 'post_title' => 'Team Fixture', 'post_name' => 'team-fixture']);
+        try {
+            self::seedMember(self::REP, 'representative');
+            self::assertSame(403, $endpoint->visibility($request)->get_status(), 'control: the row holds no place');
+
+            $GLOBALS['__bcc_ineligible_targets'] = [self::REP];
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'a suspended member changes nothing');
+            self::assertSame('active', self::row(self::REP)['status'] ?? null);
+            $GLOBALS['__bcc_ineligible_targets'] = [];
+
+            $left = $endpoint->leave($request);
+            self::assertSame([200, ['left' => true]], [$left->get_status(), $left->get_data()['data']]);
+            self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+            self::assertSame('left', self::log()[0]['payload']['reason'] ?? null);
+
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'nobody of the team any more');
+            self::seedMember(self::OTHER, 'representative', 'invited');
+            $GLOBALS['__bcc_viewer'] = self::OTHER;
+            self::assertSame(403, $endpoint->leave($request)->get_status(), 'an invitation is declined, not left');
+        } finally {
+            $wpdb->delete($wpdb->posts, ['ID' => self::PAGE]);
+        }
+    }
+
+    /** Nobody owns the page: a team row left there gives no power, and nobody joins. Going is always possible. */
+    public function testAPageWithoutAnOwnerTakesNoTeamAction(): void
+    {
+        self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::STAFF, true);
+        $invite = self::seedMember(self::REP, 'representative', 'invited', true, 86400, self::STAFF, true);
+
+        self::assertNull(Team::placeOnPage(self::ADMIN, self::PAGE)['role']);
+        self::assertSame(self::refusal('forbidden', 403), Team::inviteByMember(self::ADMIN, self::PAGE, self::OTHER, 'representative', null));
+        self::assertSame(self::refusal('forbidden', 403), Team::removeByMember(self::ADMIN, self::PAGE, $invite, null));
+        self::assertSame(self::refusal('ownership_unresolved', 409), Team::accept(self::REP, $invite));
+        self::assertSame(self::refusal('ownership_unresolved', 409), Team::addByStaff(self::STAFF, self::PAGE, self::OTHER, 'representative', self::password(self::STAFF, Team::ACTION_ADD, self::OTHER, 'representative'), ''));
+        self::assertNull(self::row(self::OTHER));
+        self::assertSame([], self::log());
+
+        self::assertTrue(Team::decline(self::REP, $invite)['ok']);
+        self::assertTrue(Team::leave(self::ADMIN, self::PAGE)['ok']);
+        $left = self::seedMember(self::OTHER, 'representative');
+        self::assertTrue(Team::removeByStaff(self::STAFF, self::PAGE, $left, 'added_in_error', '', self::password(self::STAFF, Team::ACTION_REMOVE, self::OTHER, 'representative'))['ok']);
+    }
+
+    /** The repair job's step: a team left on a page nobody owns, and only there. */
+    public function testTheRepairJobEndsATeamLeftBehind(): void
+    {
+        global $wpdb;
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE), 'no team: nothing to do');
+        self::seedTeam();
+
+        $wpdb->failQueriesMatching = '/^\\s*SELECT .*' . ClaimRepository::table() . '/s';
+        self::assertFalse(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE), 'can not be read: try again later');
+        $wpdb->clearFaultInjection();
+        self::assertSame(['active', 'invited', 'invited'], self::teamStatuses());
+
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
+        self::assertSame(['revoked', 'revoked', 'invited'], self::teamStatuses());
+        self::assertSame(['owner_left', 'owner_left'], array_map(static fn (array $r): mixed => $r['payload']['reason'] ?? null, self::log()));
+        self::assertCount(2, self::teamHooks());
+        self::assertSame((int) Log::rowsAfter(1, 1)[0]->seq, RelationshipLogAnchor::get()['seq'] ?? null, 'the anchor follows the last row');
+
+        $this->seedOwner(self::OWNER, 'wallet');
+        self::seedMember(self::OTHER, 'representative');
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
+        self::assertSame('active', self::row(self::OTHER)['status'] ?? null, 'somebody owns it');
     }
 
     // ── more rows than one read (review of #948) ────────────────────────

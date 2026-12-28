@@ -141,6 +141,25 @@ final class VerifiedFilterIntegrationTest extends TestCase
         self::assertSame(0, $data['pagination']['total']);
     }
 
+    /** The same viewer reads the directory again after a member closed or opened their profile. */
+    public function testAMemberWhoChangesTheirVisibilityIsListedAndCountedSoAtTheNextRead(): void
+    {
+        $GLOBALS['__bcc_pg']['viewer'] = self::ADMIN;
+        $read = function (): array {
+            $data = $this->members('x');
+
+            return [self::ids($data), $data['pagination']['total']];
+        };
+
+        self::assertSame([[self::SHOWN, self::NEVER_SET], 2], $read());
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::SHOWN]);
+        self::assertSame([[self::NEVER_SET], 1], $read());
+
+        $GLOBALS['__bcc_fv']['visible'][self::SHOWN] = true;
+        self::assertSame([[self::SHOWN, self::NEVER_SET], 2], $read());
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
 
     /** @return array<string, mixed> the 200's data */
