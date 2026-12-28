@@ -351,6 +351,49 @@ final class LoginHandleRotationIntegrationTest extends TestCase
         }
     }
 
+    public function testAFailedStaffCopyIsRepairedByTheNextRun(): void
+    {
+        global $wpdb;
+        $info = TableRegistry::userInfo();
+        $wpdb->query("DELETE FROM `{$info}`");
+
+        try {
+            self::user(6, 'erin', 'erin', 'erin-x');
+            self::assertNotFalse($wpdb->insert($info, [
+                'user_id' => 6, 'user_login' => 'erin', 'user_email' => 'erin@example.test', 'display_name' => 'erin',
+            ]));
+
+            $wpdb->failQueriesMatching = '/^\s*UPDATE\s+`?' . $info . '`?\s/i';
+            self::assertSame(BCC_TRUST_MIGRATION_INCOMPLETE, bcc_trust_backfill_display_name_placeholders());
+            self::assertSame(1, $wpdb->injectedFailures);
+            $wpdb->clearFaultInjection();
+
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_backfill_display_name_placeholders());
+            self::assertSame('erin-x', (string) $wpdb->get_var("SELECT display_name FROM `{$info}` WHERE user_id = 6"));
+            self::assertSame('erin-x', (string) $wpdb->get_var("SELECT display_name FROM {$wpdb->users} WHERE ID = 6"));
+        } finally {
+            $wpdb->clearFaultInjection();
+            $wpdb->query("DELETE FROM `{$info}`");
+        }
+    }
+
+    public function testAMissingStaffTableDoesNotStopTheCleanUp(): void
+    {
+        global $wpdb;
+        self::user(6, 'erin', 'erin', 'erin-x');
+
+        $info = TableRegistry::userInfo();
+        $wpdb->failQueriesMatching  = '/^\s*UPDATE\s+`?' . $info . '`?\s/i';
+        $wpdb->injectedErrorMessage = "Table 'bcc_test.{$info}' doesn't exist";
+        try {
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_backfill_display_name_placeholders());
+            self::assertSame(1, $wpdb->injectedFailures);
+        } finally {
+            $wpdb->clearFaultInjection();
+        }
+        self::assertSame('erin-x', (string) $wpdb->get_var("SELECT display_name FROM {$wpdb->users} WHERE ID = 6"));
+    }
+
     // ── F-280: retire the original handle of a pre-fix rename ───────────
 
     public function testARenamedMembersOriginalHandleIsRetired(): void
