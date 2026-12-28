@@ -68,12 +68,8 @@ class CronService
             $patternRepo->deleteExpired();
         }
 
-        // Fraud score time decay — reduce by 1/day for non-suspended users idle 30+ days.
-        // Respects peak_fraud_score: score can never decay below 50% of peak.
-        $userInfoRepo = Plugin::instance()->userInfoRepository();
-        if ($userInfoRepo->tableExists()) {
-            $userInfoRepo->applyDailyFraudDecay();
-        }
+        // Fraud scores come down day by day once the reason is gone.
+        (new FraudScoreDecay(Plugin::instance()->userInfoRepository()))->runDaily();
 
         // Archive old activity logs (90+ days) to archive table.
         Plugin::instance()->userLifecycleService()->archiveActivity();
