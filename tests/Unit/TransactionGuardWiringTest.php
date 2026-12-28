@@ -65,6 +65,7 @@ final class TransactionGuardWiringTest extends TestCase
         'app/Domain/Onchain/Repositories/ClaimRepository.php'               => ['revokeInTransaction', 'writeRelationshipClaim', 'teamRoleOnPageForUpdate', 'assertInRunTransaction'],
         'app/Domain/Onchain/Repositories/GateIdentityRepairRepository.php'  => ['requireTransaction'],
         'app/Domain/Onchain/Repositories/HallOwnershipRepairRepository.php' => ['assertInTransaction'],
+        'app/Domain/Onchain/Repositories/WalletRepository.php'              => ['lockVerifiedLinkOrThrow'],
     ];
 
     /**

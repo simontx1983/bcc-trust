@@ -464,12 +464,13 @@ final class PagesEndpoint
         // Only a page-owning role (operator, creator) is a page claim. A
         // verified row in any other role goes through the wallet match
         // below, like a first claim. Rationale: F-604 (private tracker).
-        // A Solana node-key claim goes on to the match too: an owner-key
-        // proof upgrades it in place (rev 3.13 R4), and any other outcome
-        // comes back as ClaimService::ERROR_ALREADY_VERIFIED, answered here.
+        // A Solana node-key claim and a claim linked by staff go on to the
+        // match too: a stronger proof upgrades them in place, and any other
+        // outcome comes back as ClaimService::ERROR_ALREADY_VERIFIED,
+        // answered here.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
         if ($existing !== null && (string) $existing->status === 'verified'
-            && !ClaimService::upgradableToOwnerKey($existing->verification_method)
+            && !ClaimService::upgradableByProof($entityType, $existing->verification_method)
         ) {
             return self::alreadyVerifiedResponse($existing, $pageId, $entityType, $entityId, $userId);
         }
@@ -482,7 +483,7 @@ final class PagesEndpoint
         $result = ClaimService::claim($userId, $entityType, $entityId, $pageId);
 
         if (!$result['success']) {
-            // A node-key owner who proved no owner key: the answer a verified
+            // An owner who brought no stronger proof: the answer a verified
             // owner always gets.
             if (($result['error'] ?? '') === ClaimService::ERROR_ALREADY_VERIFIED) {
                 $held = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);

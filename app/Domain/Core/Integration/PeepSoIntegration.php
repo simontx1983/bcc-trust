@@ -157,6 +157,15 @@ class PeepSoIntegration
      *
      * Hooked at priority 20 so BonusService::applyClaimBonus (10) has
      * already run and read scoreRepo state under the pre-claim author.
+     *
+     * The claim is read again right before anything here is written: it is
+     * committed before this runs, and the wallet behind it can be removed in
+     * between. Without a claim, or when it can't be read, nothing changes
+     * hands and the page stays as it is.
+     *
+     * And once more after the writes: a removal that finished in the middle
+     * found a page that wasn't theirs yet and released nothing. A claim that
+     * is gone by then frees the page here, through releaseClaimedPage().
      */
     public function onPageClaimed(int $userId, int $pageId): void
     {
@@ -196,9 +205,18 @@ class PeepSoIntegration
             } else {
                 // F-299: already this user's page — make sure the PeepSo
                 // owner row exists too (idempotent; heals pre-F-299 claims).
-                self::ensurePageOwnerMembership($pageId, $userId);
+                if (self::claimStillStands($userId, $pageId) === true) {
+                    self::ensurePageOwnerMembership($pageId, $userId);
+                    if (self::claimStillStands($userId, $pageId) === false) {
+                        $this->releaseClaimedPage($pageId, $userId);
+                    }
+                }
             }
 
+            return;
+        }
+
+        if (self::claimStillStands($userId, $pageId) !== true) {
             return;
         }
 
@@ -252,11 +270,47 @@ class PeepSoIntegration
         // logged: the claim itself is already recorded.
         self::ensurePageOwnerMembership($pageId, $userId);
 
+        // Definitely gone, not "couldn't be read": the claim stood when the
+        // writes above began.
+        if (self::claimStillStands($userId, $pageId) === false) {
+            $this->releaseClaimedPage($pageId, $userId);
+            return;
+        }
+
         // Whoever watched the page keeps watching the page, and follows
         // nobody by it. ⚠ This is the LAST step and the transfer above is
         // the FIRST; a failed delete is retried through
         // `bcc_page_claim_followers_drain`, see onClaimFollowersDrain().
         self::endWatchesAgainstOwner($pageId, $userId);
+    }
+
+    /**
+     * Does the claim behind this hand-over still stand? False when it is
+     * gone, null when that could not be read; both are logged.
+     *
+     * @phpstan-impure two looks in one request can answer differently
+     */
+    private static function claimStillStands(int $userId, int $pageId): ?bool
+    {
+        try {
+            if (\BCC\Trust\Onchain\Repositories\ClaimRepository::userOwnsPageThroughClaim($userId, $pageId)) {
+                return true;
+            }
+            \BCC\Core\Log\Logger::warning('[bcc-trust] onPageClaimed: the claim is gone - the page is not theirs', [
+                'page_id' => $pageId,
+                'user_id' => $userId,
+            ]);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] onPageClaimed: the claim could not be read - page left as it is', [
+                'page_id' => $pageId,
+                'user_id' => $userId,
+                'error'   => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        return false;
     }
 
     /**
