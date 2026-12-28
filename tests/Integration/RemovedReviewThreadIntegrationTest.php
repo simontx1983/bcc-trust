@@ -229,6 +229,7 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
     public function testAWrongMemberOrPageEndsNothing(): void
     {
         $review = $this->review();
+        $answer = $this->answer($review['vote']);
         $this->daysPass();
         (new VoteRepository())->delete(self::AUTHOR, self::PAGE);
         $this->thread->onVoteRemoved(self::OTHER, self::PAGE);
@@ -236,6 +237,21 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         $this->saveVote(self::AUTHOR, self::PAGE);
         $this->thread->onReviewPublished(self::OTHER, self::PAGE, $review['vote']);
         $this->thread->onReviewPublished(self::AUTHOR, self::PAGE_2, $review['vote']);
+
+        self::assertSame(['publish', 'publish'], $this->statuses($review['post'], $answer));
+    }
+
+    /** An older page can hold one row per category: a new one is no news about the other. */
+    public function testAnotherRowOfTheSameMemberOnTheSamePageDoesNotCount(): void
+    {
+        global $wpdb;
+        $review = $this->review();
+        $this->daysPass();
+        self::assertNotFalse($wpdb->insert(TableRegistry::votes(), [
+            'voter_user_id' => self::AUTHOR, 'page_id' => self::PAGE, 'category_id' => 7, 'vote_type' => 1, 'weight' => 1, 'status' => 1, 'created_at' => current_time('mysql'),
+        ]), $wpdb->last_error);
+
+        $this->announce(self::AUTHOR, self::PAGE, $review['vote']);
 
         self::assertSame(['publish'], $this->statuses($review['post']));
     }
@@ -252,6 +268,11 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
             $this->thread->onVoteRemoved(self::AUTHOR, self::PAGE);
             self::assertSame(['publish', 'publish'], $this->statuses($review['post'], $answer), "status {$status}");
         }
+
+        // Also when it happens between saving the review and telling the feed.
+        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET post_date = post_date - INTERVAL 9 DAY WHERE ID IN (%d, %d)", $review['post'], $answer));
+        $this->thread->onReviewPublished(self::AUTHOR, self::PAGE, $review['vote']);
+        self::assertSame(['publish', 'publish'], $this->statuses($review['post'], $answer));
     }
 
     public function testAReviewHiddenByModerationComesBackHidden(): void
@@ -358,10 +379,12 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         $vote = $this->saveVote(self::AUTHOR, self::PAGE);
         self::assertSame($vote, $this->saveVote(self::AUTHOR, self::PAGE));
         $this->announce(self::AUTHOR, self::PAGE, $vote);
-        $new = $this->live(self::AUTHOR, $vote);
+        $new    = $this->live(self::AUTHOR, $vote);
+        $answer = $this->answer($vote);
         $this->announce(self::AUTHOR, self::PAGE, $vote);
 
         self::assertSame($new, $this->live(self::AUTHOR, $vote));
+        self::assertSame(['publish'], $this->statuses($answer), 'an answer to the new review stays too');
         self::assertNotSame($first['post'], $new['post']);
     }
 
@@ -408,7 +431,7 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         self::assertSame([2, 3], [$removedArgs, $publishedArgs]);
 
         $plugin = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Plugin.php');
-        self::assertSame(1, substr_count($plugin, 'RemovedReviewThread::registerHooks('));
+        self::assertSame(1, preg_match_all('/^\s*Services\\\\Feed\\\\RemovedReviewThread::registerHooks\(/m', $plugin));
         self::assertSame(1, preg_match('/->handleReviewPublished\((?:(?!add_action).)*?\}, (\d+), 4\);/s', $plugin, $writer));
         self::assertGreaterThan(9, (int) $writer[1]);
 

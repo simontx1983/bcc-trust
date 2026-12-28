@@ -90,17 +90,12 @@ final class RemovedReviewThread
     {
         $posts = [];
         foreach ($this->votes->findRowsOfMemberOnPage($voterId, $pageId) as $row) {
-            if ($row['status'] === self::REMOVED_BY_MEMBER) {
-                $posts[$row['id']] = self::postsOf($voterId, $row['id']);
-            }
-        }
-        if ($posts === []) {
-            return;
+            $posts[$row['id']] = self::postsOf($voterId, $row['id']);
         }
 
-        // The status is read again AFTER the posts were looked up. A member who
-        // wrote again in between has an active row, and one of these posts may
-        // already be the new review's.
+        // The status counts as it is AFTER the posts were looked up. A member
+        // who wrote again in between has an active row, and one of these posts
+        // may already be the new review's.
         foreach ($this->votes->findRowsOfMemberOnPage($voterId, $pageId) as $row) {
             if ($row['status'] === self::REMOVED_BY_MEMBER && isset($posts[$row['id']])) {
                 $this->end($voterId, $row['id'], $posts[$row['id']], null);
