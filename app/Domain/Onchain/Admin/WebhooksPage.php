@@ -273,7 +273,7 @@ final class WebhooksPage
             HeliusDeliveryLog::OUTCOME_NO_CHAIN    => AdminUi::badge('no_chain',    AdminUi::WARN),
             // Nothing ingested; Helius was asked to redeliver (503).
             HeliusDeliveryLog::OUTCOME_DEDUPE_FAILED => AdminUi::badge('dedupe_failed', AdminUi::BAD),
-            HeliusDeliveryLog::OUTCOME_INGEST_FAILED => AdminUi::badge('failed, resend asked', AdminUi::BAD),
+            HeliusDeliveryLog::OUTCOME_INGEST_FAILED => AdminUi::badge('failed, resend requested', AdminUi::BAD),
             default                                => AdminUi::badge($outcome,     AdminUi::MUTED),
         };
     }

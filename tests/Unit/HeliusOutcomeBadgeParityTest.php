@@ -60,7 +60,7 @@ final class HeliusOutcomeBadgeParityTest extends TestCase
             'outcomeBadge'
         );
         self::assertMatchesRegularExpression(
-            "/HeliusDeliveryLog::OUTCOME_INGEST_FAILED\s*=>\s*AdminUi::badge\('failed, resend asked',\s*AdminUi::BAD\)/",
+            "/HeliusDeliveryLog::OUTCOME_INGEST_FAILED\s*=>\s*AdminUi::badge\('failed, resend requested',\s*AdminUi::BAD\)/",
             $badge
         );
     }
