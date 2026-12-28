@@ -165,6 +165,7 @@ return array(
     'BCC\\Trust\\Core\\Repositories\\DeviceFingerprintRepository' => $baseDir . '/app/Domain/Core/Repositories/DeviceFingerprintRepository.php',
     'BCC\\Trust\\Core\\Repositories\\DigestSendLedgerRepository' => $baseDir . '/app/Domain/Core/Repositories/DigestSendLedgerRepository.php',
     'BCC\\Trust\\Core\\Repositories\\EdgeRepository' => $baseDir . '/app/Domain/Core/Repositories/EdgeRepository.php',
+    'BCC\\Trust\\Core\\Repositories\\FeedbackRepository' => $baseDir . '/app/Domain/Core/Repositories/FeedbackRepository.php',
     'BCC\\Trust\\Core\\Repositories\\FraudAnalysisRepository' => $baseDir . '/app/Domain/Core/Repositories/FraudAnalysisRepository.php',
     'BCC\\Trust\\Core\\Repositories\\GifRepository' => $baseDir . '/app/Domain/Core/Repositories/GifRepository.php',
     'BCC\\Trust\\Core\\Repositories\\GitHubRepository' => $baseDir . '/app/Domain/Core/Repositories/GitHubRepository.php',
