@@ -1,0 +1,171 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Trust\Core\Tests\Unit;
+
+use BCC\Trust\Core\REST\MyProfileEndpoint;
+use BCC\Trust\Tests\Support\CoreSibling;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * DELETE /me/profile/avatar: the address of a removed picture is dropped
+ * from the media cache at once, and a removal that did not happen is not
+ * answered as a success.
+ *
+ * PeepSo's delete_avatar() deletes the files and keeps `peepso_avatar_hash`,
+ * so none of the member fields that clear bcc-core's PeepSoMediaCache change.
+ * It also reports nothing when a file stays. The PeepSoUser double below
+ * works on real files in a temp folder, and the cache class is the real one.
+ *
+ * A success goes on to build the profile view-model, which needs far more of
+ * WordPress than this harness has, so `null` here means "got past the
+ * removal without an error answer".
+ */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class RemovedAvatarForgetsItsAddressTest extends TestCase
+{
+    private const USER = 7;
+
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        require_once __DIR__ . '/../Stubs/suspension-gate-stubs.php';
+        require_once CoreSibling::require('src/PeepSo/PeepSoMediaCache.php');
+        eval(<<<'PHP'
+            namespace BCC\Core\Log {
+                final class Logger
+                {
+                    public static function error(string $message, array $context = []): void
+                    {
+                        $GLOBALS['__av']['errors'][] = [$message, $context];
+                    }
+                }
+            }
+            namespace {
+                function wp_cache_delete($key, string $group = ''): bool
+                {
+                    $GLOBALS['__av']['cache_deleted'][] = "$group|$key";
+                    return true;
+                }
+                final class PeepSoUser
+                {
+                    public static function get_instance(int $id): self { return new self(); }
+                    public function get_image_dir(): string { return $GLOBALS['__av']['dir']; }
+                    public function delete_avatar(): void
+                    {
+                        if ($GLOBALS['__av']['mode'] === 'throws') {
+                            throw new \RuntimeException('simulated');
+                        }
+                        foreach (glob($this->get_image_dir() . '*avatar*.jpg') ?: [] as $file) {
+                            if ($GLOBALS['__av']['mode'] !== basename($file)) {
+                                unlink($file);
+                            }
+                        }
+                    }
+                }
+            }
+            PHP);
+        $this->dir = sys_get_temp_dir() . '/bcc-avatar-' . bin2hex(random_bytes(6)) . '/';
+        mkdir($this->dir);
+        $GLOBALS['__av'] = ['dir' => $this->dir, 'mode' => 'ok', 'errors' => [], 'cache_deleted' => []];
+        $GLOBALS['__bcc_susp_fixture'] = ['user_id' => self::USER, 'user_meta' => []];
+        // The view-model stops at its first query.
+        $GLOBALS['wpdb'] = new class {
+            public string $prefix = 'wp_';
+
+            /** @param array<int, mixed> $args */
+            public function __call(string $name, array $args): never
+            {
+                throw new \RuntimeException('no database in unit tests');
+            }
+        };
+    }
+
+    protected function tearDown(): void
+    {
+        array_map('unlink', glob($this->dir . '*') ?: []);
+        rmdir($this->dir);
+        parent::tearDown();
+    }
+
+    private function picture(string $hash): void
+    {
+        $prefix = $hash === '' ? '' : $hash . '-';
+        foreach (['avatar.jpg', 'avatar-full.jpg', 'avatar-orig.jpg'] as $name) {
+            file_put_contents($this->dir . $prefix . $name, 'x');
+        }
+        $GLOBALS['__bcc_susp_fixture']['user_meta'][self::USER]['peepso_avatar_hash'] = $hash;
+    }
+
+    private static function remove(): ?\WP_REST_Response
+    {
+        try {
+            $res = (new MyProfileEndpoint())->deleteAvatar(new \WP_REST_Request());
+        } catch (\Throwable $e) {
+            return null; // reached the view-model
+        }
+        return $res;
+    }
+
+    private static function assertAddressForgotten(): void
+    {
+        self::assertContains('bcc_core:user_media|avatar:' . self::USER, $GLOBALS['__av']['cache_deleted']);
+    }
+
+    public function testARemovedPictureIsForgottenAtOnce(): void
+    {
+        $this->picture('abc123');
+
+        self::assertNull(self::remove(), 'no error answer');
+        self::assertSame([], glob($this->dir . '*'));
+        self::assertAddressForgotten();
+        self::assertSame([], $GLOBALS['__av']['errors']);
+    }
+
+    public function testAMemberWithoutAPictureIsNotAnError(): void
+    {
+        self::assertNull(self::remove());
+        self::assertAddressForgotten();
+    }
+
+    /** @return iterable<string, array{string, string}> hash, the file that stays */
+    public static function filesThatStay(): iterable
+    {
+        yield 'the full size'            => ['abc123', 'abc123-avatar-full.jpg'];
+        yield 'the small one'            => ['abc123', 'abc123-avatar.jpg'];
+        yield 'the original'             => ['abc123', 'abc123-avatar-orig.jpg'];
+        yield 'a picture without a hash' => ['', 'avatar-full.jpg'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('filesThatStay')]
+    public function testAFileThatStaysIsAnError(string $hash, string $stays): void
+    {
+        $this->picture($hash);
+        $GLOBALS['__av']['mode'] = $stays;
+
+        self::assertRefused(self::remove());
+    }
+
+    public function testAnExceptionIsAnError(): void
+    {
+        $this->picture('abc123');
+        $GLOBALS['__av']['mode'] = 'throws';
+
+        self::assertRefused(self::remove());
+    }
+
+    private static function assertRefused(?\WP_REST_Response $res): void
+    {
+        self::assertNotNull($res, 'a removal that did not happen is not a success');
+        self::assertSame(500, $res->get_status());
+        self::assertSame('bcc_internal_error', $res->get_data()['error']['code'] ?? null);
+        self::assertCount(1, $GLOBALS['__av']['errors'], 'logged once, as an error');
+        self::assertAddressForgotten();
+    }
+}

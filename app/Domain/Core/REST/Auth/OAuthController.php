@@ -407,7 +407,6 @@ final class OAuthController
             // Carried server-side so oauth-complete never has to infer it
             // from the email's presence.
             'email_verified' => $emailVerifiedByProvider,
-            'display_name'   => $displayName,
         ]);
 
         $response = ApiResponse::ok([
@@ -617,9 +616,9 @@ final class OAuthController
         $providerId = (string) ($data['provider_id'] ?? '');
         $email      = (string) ($data['email'] ?? '');
 
-        if ($displayName === '') {
-            $displayName = AuthSupport::sanitizePublicDisplayName((string) ($data['display_name'] ?? ''));
-        }
+        // A name left empty is the handle, as in the wallet and password
+        // sign-ups. The form never shows the provider's name, so it is not
+        // used, and /auth/oauth does not keep it.
         if ($displayName === '') {
             $displayName = $handle;
         }

@@ -34,3 +34,62 @@ if (!function_exists('bcc_trust_flush_object_cache_for_display_names')) {
         return BCC_TRUST_MIGRATION_COMPLETE;
     }
 }
+
+if (!function_exists('bcc_trust_forget_cached_member_rows')) {
+
+    /**
+     * One-off (2026-12-28): drop the cached copy of every member's wp_users
+     * row, so get_userdata() reads the stored display_name again.
+     *
+     * While PeepSo's `use_name_everywhere` was on, WordPress could cache a
+     * row carrying PeepSo's computed name, and that entry has no expiry.
+     * PeepSoNameParts now holds the option at 0; this removes what was
+     * cached before.
+     *
+     * Only the `users` entries, never wp_cache_flush(): the cache is shared.
+     * One bounded query and one multi-delete per batch, ids ascending.
+     *
+     * Status contract: option not held yet (old code still being replaced)
+     * → WAITING; DB error → INCOMPLETE; batch cap → MORE; all ids done →
+     * COMPLETE.
+     */
+    function bcc_trust_forget_cached_member_rows(): string
+    {
+        global $wpdb;
+
+        $batchSize    = 500;
+        $maxBatches   = 20;
+        $cursorOption = 'bcc_trust_forget_member_rows_cursor';
+
+        // Clearing before the option is held would only let the computed
+        // names be cached again.
+        if ((int) apply_filters('peepso_filter_get_option_use_name_everywhere', 1) !== 0) {
+            return BCC_TRUST_MIGRATION_WAITING;
+        }
+
+        $cursor = (int) get_option($cursorOption, 0);
+        for ($i = 0; $i < $maxBatches; $i++) {
+            $ids = $wpdb->get_col($wpdb->prepare(
+                "SELECT ID FROM {$wpdb->users} WHERE ID > %d ORDER BY ID ASC LIMIT %d",
+                $cursor,
+                $batchSize
+            ));
+            if ($wpdb->last_error !== '') {
+                return BCC_TRUST_MIGRATION_INCOMPLETE;
+            }
+
+            $ids = array_map('intval', $ids);
+            if ($ids !== []) {
+                wp_cache_delete_multiple($ids, 'users');
+                $cursor = (int) end($ids);
+                update_option($cursorOption, $cursor, false);
+            }
+            if (count($ids) < $batchSize) {
+                delete_option($cursorOption);
+                return BCC_TRUST_MIGRATION_COMPLETE;
+            }
+        }
+
+        return BCC_TRUST_MIGRATION_MORE;
+    }
+}
