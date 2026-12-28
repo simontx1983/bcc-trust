@@ -236,6 +236,7 @@ if (!class_exists('PeepSoUser')) {
         public function get_cover(int $size = 0): string { return ''; }
         public function move_avatar_file(string $src_file, bool $delete = false): void {}
         public function finalize_move_avatar_file(bool $add_to_stream = true): void {}
+        public function get_image_dir(): string { return ''; }
         public function delete_avatar(): void {}
         public function move_cover_file(string $src_file, bool $add_to_stream = true): void {}
         public function delete_cover_photo(string $cover_hash = ''): bool { return false; }
