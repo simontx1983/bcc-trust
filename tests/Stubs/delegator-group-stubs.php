@@ -177,24 +177,26 @@ namespace {
             {
             }
 
-            public function member_join(): void
+            public function member_join(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
+
+                return $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
                     'gm_group_id'    => $this->groupId,
                     'gm_user_id'     => $this->userId,
                     'gm_user_status' => 'member',
-                ]);
+                ]) !== false;
             }
 
-            public function member_leave(): void
+            public function member_leave(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->query($wpdb->prepare(
+
+                return $wpdb->query($wpdb->prepare(
                     "DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id = %d AND gm_user_id = %d",
                     $this->groupId,
                     $this->userId
-                ));
+                )) !== false;
             }
         }
     }
@@ -206,8 +208,14 @@ namespace {
             {
             }
 
-            public function update_members_count(): void
+            public function update_members_count(): int
             {
+                $wpdb = $GLOBALS['wpdb'];
+
+                return (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id = %d AND gm_user_status LIKE 'member%%'",
+                    $this->groupId
+                ));
             }
         }
     }
