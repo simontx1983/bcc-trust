@@ -186,29 +186,18 @@ final class OnchainAdminChainAjaxTest extends TestCase
 
     // ── 8. Bounds unchanged ─────────────────────────────────────────────────
 
-    public function testValidatorRefreshStillDefersEnrichmentToCronRatherThanInlining(): void
+    public function testValidatorRefreshLeavesEnrichmentToTheHourlyRunAndSaysSo(): void
     {
         \BccAdminTestState::$validNonceAction = self::NONCE;
 
         $this->invoke([ChainsPage::class, 'ajax_refresh']);
-        $this->assertStringContainsString('Enrichment scheduled.', \BccAjaxRecorder::first()->message());
 
-        // Enrichment stays a scheduled single event — inlining 500 sequential
-        // API calls in an AJAX request is the timeout the original code
-        // deliberately avoided.
-        $scheduled = \BCC\Core\Cron\AsyncDispatcher::$scheduled;
-        $this->assertCount(1, $scheduled);
-        $this->assertSame('bcc_refresh_validators', $scheduled[0]['hook']);
-    }
-
-    public function testValidatorRefreshDoesNotDoubleScheduleEnrichment(): void
-    {
-        \BccAdminTestState::$validNonceAction = self::NONCE;
-        $GLOBALS['bcc_test_next_scheduled'] = time() + 60;
-
-        $this->invoke([ChainsPage::class, 'ajax_refresh']);
-        $this->assertStringContainsString('Enrichment already scheduled.', \BccAjaxRecorder::first()->message());
-
+        // Not inline (500 sequential API calls in one AJAX request time out),
+        // and no extra run either: the hourly job is always scheduled.
+        $this->assertStringContainsString(
+            'Enrichment follows in the hourly run.',
+            \BccAjaxRecorder::first()->message()
+        );
         $this->assertSame([], \BCC\Core\Cron\AsyncDispatcher::$scheduled);
     }
 
