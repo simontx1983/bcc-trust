@@ -55,7 +55,6 @@ define('BCC_TRUST_MULTI_ACCOUNT_LIMIT', 5);
 define('BCC_TRUST_MULTI_ACCOUNT_WINDOW', 1);
 define('BCC_TRUST_UNIFORM_VOTE_THRESHOLD', 0.9);
 define('BCC_TRUST_UNIFORM_VOTE_MIN', 10);
-define('BCC_TRUST_VOTE_CHANGE_LIMIT', 5);
 
 // Fan-in pre-gate window (F-105, user decision): a young account (< 30 days)
 // is refused when the page has had the fan-in threshold (15, filterable via

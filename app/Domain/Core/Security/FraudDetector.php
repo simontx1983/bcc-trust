@@ -151,16 +151,6 @@ class FraudDetector {
     }
 
     /**
-     * Detect rapid vote changes (flip-flopping)
-     */
-    public static function detectVoteChanging(int $userId, int $minutes = 30): bool {
-
-        $changes = self::voteRepo()->countVoteChanges($userId, $minutes);
-
-        return $changes > BCC_TRUST_VOTE_CHANGE_LIMIT;
-    }
-
-    /**
      * ======================================================
      * ENHANCED FRAUD DETECTION USING CONFIG CONSTANTS
      * ======================================================
@@ -288,17 +278,6 @@ class FraudDetector {
                 'points'      => 0,
                 'punitive'    => false,
                 'description' => 'Mutual vote-exchange relationship with another member (observation only — adds no fraud points)',
-            ];
-        }
-
-        if (self::detectVoteChanging($userId)) {
-            $results['triggers'][] = 'vote_changing';
-            $results['score'] += 15;
-            $results['details']['vote_changing'] = true;
-            $results['signals'][] = [
-                'type'        => 'vote_changing',
-                'points'      => 15,
-                'description' => 'Repeatedly changed votes on the same pages (flip-flopping)',
             ];
         }
 
