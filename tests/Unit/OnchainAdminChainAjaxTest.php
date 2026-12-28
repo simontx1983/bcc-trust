@@ -195,7 +195,7 @@ final class OnchainAdminChainAjaxTest extends TestCase
         // Not inline (500 sequential API calls in one AJAX request time out),
         // and no extra run either: the hourly job is always scheduled.
         $this->assertStringContainsString(
-            'Enrichment follows in the hourly run.',
+            'Enrichment runs hourly and reads each validator when it is due.',
             \BccAjaxRecorder::first()->message()
         );
         $this->assertSame([], \BCC\Core\Cron\AsyncDispatcher::$scheduled);

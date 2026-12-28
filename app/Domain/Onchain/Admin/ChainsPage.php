@@ -219,8 +219,8 @@ class ChainsPage
             // Per-validator enrichment is handled by the hourly EnrichmentScheduler
             // cron (`bcc_refresh_validators`, which ChainRefreshService keeps
             // scheduled), not inline during admin refresh. Running 500 sequential
-            // API calls in a single AJAX request guarantees a PHP timeout. Staff
-            // who can't wait have "Enrichment only" on this page.
+            // API calls in a single AJAX request guarantees a PHP timeout. Each run
+            // reads only validators that are due, and a refresh makes none due.
             $stats['enriched'] = 0;
 
             AdminActionSupport::audit(
@@ -236,7 +236,7 @@ class ChainsPage
 
             wp_send_json_success([
                 'message' => sprintf(
-                    '%s: %d indexed (%d new, %d updated). Enrichment follows in the hourly run.',
+                    '%s: %d indexed (%d new, %d updated). Enrichment runs hourly and reads each validator when it is due.',
                     $chain->name,
                     $stats['total'],
                     $stats['new'],
