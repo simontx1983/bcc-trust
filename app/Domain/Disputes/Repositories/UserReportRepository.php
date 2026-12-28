@@ -397,6 +397,9 @@ class UserReportRepository
     }
 
     // ── Notification idempotency ───────────────────────────────────────────
+    //
+    // A set marker means "claimed": sent, or the worker died while sending.
+    // Nothing tells the two apart, so nothing may clear one by its age.
 
     /**
      * Atomically claim the right to send the reported-user email.
@@ -473,60 +476,5 @@ class UserReportRepository
         ));
 
         return $affected > 0;
-    }
-
-    /**
-     * Reset stuck reported-user notification claims
-     * (user_reports.notified_at — the email sent to the user being
-     * reported telling them a report was filed).
-     *
-     * Guard: report is still 'open'.  Reviewed/dismissed reports are
-     * terminal and resetting their claim would email a user about a
-     * report that is no longer actionable.
-     *
-     * @return int Number of stuck claims released (0 on driver error).
-     */
-    public static function resetStuckReportedUserClaims(string $cutoff): int
-    {
-        global $wpdb;
-        $table = self::user_reports_table();
-
-        $affected = $wpdb->query($wpdb->prepare(
-            "UPDATE {$table}
-             SET notified_at = NULL
-             WHERE notified_at IS NOT NULL
-               AND notified_at < %s
-               AND status = 'open'",
-            $cutoff
-        ));
-
-        return $affected === false ? 0 : (int) $affected;
-    }
-
-    /**
-     * Reset stuck admin-report notification claims
-     * (user_reports.admin_notified_at — the email sent to moderators
-     * when a new report arrives).
-     *
-     * Guard: report is still 'open'.  Same reasoning as
-     * resetStuckReportedUserClaims.
-     *
-     * @return int Number of stuck claims released (0 on driver error).
-     */
-    public static function resetStuckAdminReportClaims(string $cutoff): int
-    {
-        global $wpdb;
-        $table = self::user_reports_table();
-
-        $affected = $wpdb->query($wpdb->prepare(
-            "UPDATE {$table}
-             SET admin_notified_at = NULL
-             WHERE admin_notified_at IS NOT NULL
-               AND admin_notified_at < %s
-               AND status = 'open'",
-            $cutoff
-        ));
-
-        return $affected === false ? 0 : (int) $affected;
     }
 }

@@ -5,6 +5,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Media\MemberFolders;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\FeedbackRepository;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
@@ -66,6 +67,7 @@ class UserLifecycleService
         // deleted account at 20, and the watch details are found through them.
         add_action('deleted_user', [$this, 'onUserDeletedWatchDetails'], 10);
         add_action('deleted_user', [$this, 'onUserDeletedPageWatches'], 10);
+        add_action('deleted_user', [$this, 'onUserDeletedFeedback']);
 
         // JWT revocation on credential change outside the BCC REST
         // endpoints (audit H-2 residual). WP core reset_password() fires
@@ -472,6 +474,19 @@ class UserLifecycleService
         unset($this->pendingDeleteHandles[$userId]);
         if ($handle !== '') {
             EdgeCache::purgeUrl(rest_url('bcc/v1/users/' . rawurlencode($handle)));
+        }
+    }
+
+    /**
+     * WP `deleted_user`: what the member told the team goes too.
+     *
+     * If that fails it is logged, and the daily clean-up deletes the rows:
+     * it takes every row whose member has no account.
+     */
+    public function onUserDeletedFeedback(int $userId): void
+    {
+        if (!(new FeedbackRepository())->deleteForMember($userId)) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] a deleted member\'s feedback was not removed', ['user_id' => $userId]);
         }
     }
 
