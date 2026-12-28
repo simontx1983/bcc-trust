@@ -322,8 +322,8 @@ final class MyAccountEndpoint
         // New-password checks BEFORE the credential check (F-253): they
         // reveal nothing, and a too-short password must not burn a signed
         // wallet challenge.
-        $newPassword = $request->get_param('password');
-        if (!is_string($newPassword) || $newPassword === '') {
+        $newPassword = \BCC\Trust\Core\REST\Auth\AuthSupport::typedPassword($request->get_param('password'));
+        if ($newPassword === '') {
             return ApiResponse::error('bcc_invalid_request', 'Field `password` is required.', 422);
         }
         if (strlen($newPassword) < self::PASSWORD_MIN_LENGTH) {

@@ -42,6 +42,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Core\Crypto\WalletChallenge;
 use BCC\Core\Crypto\WalletVerifier;
 use BCC\Core\Wallet\WalletIdentityService;
+use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
@@ -140,7 +141,9 @@ final class AccountCredentialCheck
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        if (!wp_check_password($current, $user->user_pass, $user->ID)) {
+        // Only spaces is no password, whatever is stored.
+        $current = AuthSupport::typedPassword($current);
+        if ($current === '' || !wp_check_password($current, $user->user_pass, $user->ID)) {
             return ApiResponse::error(
                 'bcc_invalid_request',
                 'Current password is incorrect.',
