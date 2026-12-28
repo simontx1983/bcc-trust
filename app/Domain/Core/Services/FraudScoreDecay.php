@@ -8,7 +8,8 @@
  * stands and reaches 0 once none is left. From BCC_TRUST_FRAUD_HIGH on, only staff can lower a score.
  *
  * Everything unclear leaves the score as it is: a failed read, a score that
- * changed since it was read, a day that could not be recorded.
+ * changed since it was read, a day that could not be recorded, a member who
+ * is suspended or banned.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -31,6 +32,9 @@ final class FraudScoreDecay
      * `day` is the last day (UTC) this ran, `after` the last member of a run
      * that ended before everybody was done, else 0. The next day goes on
      * there. So a member can miss a day, but never comes down twice in one.
+     *
+     * Both are saved BEFORE a member's turn: a run that dies keeps its place,
+     * and a member it dies on doesn't hold up the ones behind.
      */
     public const OPTION = 'bcc_trust_fraud_decay';
 
@@ -73,12 +77,24 @@ final class FraudScoreDecay
                 break;
             }
 
+            // Suspended by us or banned in PeepSo; null = could not be read.
+            $suspended = $this->userInfo->suspendedAmongOrUnknown(array_keys($scores));
+            if ($suspended === null) {
+                Logger::error('[bcc-trust] fraud decay stopped: the suspended members could not be read', []);
+                break;
+            }
+            $suspended = array_flip($suspended);
+
             foreach ($scores as $userId => $score) {
                 if (time() >= $deadline) {
                     break 2;
                 }
+                $after = $userId;
+                if (isset($suspended[$userId])) {
+                    continue;
+                }
+                update_option(self::OPTION, ['day' => $today, 'after' => $after], false);
                 $lowered += $this->lowerIfTheReasonIsGone($userId, $score) ? 1 : 0;
-                $after    = $userId;
             }
 
             if (count($scores) < self::BATCH) {

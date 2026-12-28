@@ -19,6 +19,16 @@ namespace BCC\Trust\Core\Security {
     }
 }
 
+namespace BCC\Trust\Core\Services {
+    // The daily run records its day with this. A test can let it fail.
+    if (!function_exists(__NAMESPACE__ . '\\update_option')) {
+        function update_option(string $key, mixed $value, mixed $autoload = null): bool
+        {
+            return empty($GLOBALS['__decay_no_options']) && \update_option($key, $value, $autoload);
+        }
+    }
+}
+
 namespace BCC\Trust\Core\Services\Admin {
     // The two staff buttons write who pressed them, and answer on the page.
     foreach ([
@@ -46,6 +56,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
+
 /**
  * Below BCC_TRUST_FRAUD_HIGH a fraud score comes down by one point a day once
  * its reason is gone. From there on only staff can lower it.
@@ -59,6 +71,8 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class FraudScoreDecayIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const FIRST  = 970701;
     private const SECOND = 970702;
     private const CLOSED = 970703; // a record without an account
@@ -71,6 +85,8 @@ final class FraudScoreDecayIntegrationTest extends TestCase
         $GLOBALS['wpdb']->clearFaultInjection();
         $GLOBALS['__bcc_test_object_cache'] = [];
         $GLOBALS['__decay_registered']      = [];
+        $GLOBALS['__decay_no_options']      = false;
+        $this->ensurePeepSoUsersTable();
         $this->purge();
         // Rows of other files must not take part.
         $GLOBALS['wpdb']->query('UPDATE `' . TableRegistry::userInfo() . '` SET fraud_score = 0 WHERE NOT user_id ' . self::RANGE);
@@ -85,6 +101,7 @@ final class FraudScoreDecayIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->dropPeepSoUsersTable();
         delete_option(self::CURSOR);
     }
 
@@ -93,6 +110,7 @@ final class FraudScoreDecayIntegrationTest extends TestCase
         global $wpdb;
         delete_option(FraudScoreDecay::OPTION);
         $wpdb->query("DELETE FROM {$wpdb->users} WHERE ID " . self::RANGE);
+        $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id " . self::RANGE);
         foreach ([TableRegistry::activity(), TableRegistry::fraudAnalysis(), TableRegistry::userInfo(), TableRegistry::patterns()] as $table) {
             $wpdb->query("DELETE FROM `{$table}` WHERE user_id " . self::RANGE);
         }
@@ -246,6 +264,98 @@ final class FraudScoreDecayIntegrationTest extends TestCase
         self::assertSame(0, $this->nextDay());
         self::assertSame([30, 30], [$this->score(self::FIRST), $this->score(self::CLOSED)]);
         self::assertFalse((new UserInfoRepository())->lowerFraudScore(self::FIRST, 30, 29), 'suspended after being listed');
+    }
+
+    /** A ban in PeepSo counts as a suspension. */
+    public function testABannedMemberStaysAndTheOthersComeDown(): void
+    {
+        global $wpdb;
+        $this->member(self::FIRST, 30);
+        $this->member(self::SECOND, 30);
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_users', ['usr_id' => self::FIRST, 'usr_role' => 'ban']), $wpdb->last_error);
+
+        self::assertSame(1, $this->nextDay());
+        self::assertSame([30, 29], [$this->score(self::FIRST), $this->score(self::SECOND)]);
+
+        $wpdb->update($wpdb->prefix . 'peepso_users', ['usr_role' => 'member'], ['usr_id' => self::FIRST]);
+        self::assertSame(2, $this->nextDay(), 'control: the ban was the reason');
+    }
+
+    public function testNobodyComesDownWhileTheBansCannotBeRead(): void
+    {
+        $this->member(self::FIRST, 30);
+        $this->member(self::SECOND, 30);
+        update_option(FraudScoreDecay::OPTION, ['day' => '2020-01-01', 'after' => self::FIRST], false);
+
+        $GLOBALS['wpdb']->failQueriesMatching = '/peepso_users/';
+        self::assertSame(0, $this->nextDay());
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        self::assertSame(30, $this->score(self::SECOND));
+        self::assertSame(self::FIRST, get_option(FraudScoreDecay::OPTION)['after'], 'the place is kept');
+        self::assertSame(1, $this->nextDay(), 'control: the next day goes on there');
+        self::assertSame([30, 29], [$this->score(self::FIRST), $this->score(self::SECOND)]);
+    }
+
+    /** The day and the place are on record before a member's turn, so a run that dies there is neither repeated nor stuck. */
+    public function testARunThatDiesIsNotRepeatedAndTheNextDayGoesOnBehindTheMember(): void
+    {
+        $this->member(self::FIRST, 30);
+        $this->member(self::SECOND, 30);
+        $seen = new class extends UserInfoRepository {
+            /** @var array<int, mixed> what is on record at the moment a score moves */
+            public array $record = [];
+            public function getDecayCandidates(int $afterUserId, int $limit): array
+            {
+                $this->record[0] = get_option(FraudScoreDecay::OPTION);
+                return parent::getDecayCandidates($afterUserId, $limit);
+            }
+            public function lowerFraudScore(int $userId, int $judgedScore, int $newScore): bool
+            {
+                $this->record[$userId] = get_option(FraudScoreDecay::OPTION);
+                return parent::lowerFraudScore($userId, $judgedScore, $newScore);
+            }
+        };
+
+        self::assertSame(2, $this->nextDay($seen));
+        $today = gmdate('Y-m-d');
+        self::assertSame([
+            0            => ['day' => $today, 'after' => 0],
+            self::FIRST  => ['day' => $today, 'after' => self::FIRST],
+            self::SECOND => ['day' => $today, 'after' => self::SECOND],
+        ], $seen->record);
+
+        // The run died on the first member: this is what it left behind.
+        update_option(FraudScoreDecay::OPTION, $seen->record[self::FIRST], false);
+        self::assertSame(0, (new FraudScoreDecay(new UserInfoRepository()))->runDaily(), 'not again on the same day');
+        self::assertSame(1, $this->nextDay());
+        self::assertSame([29, 28], [$this->score(self::FIRST), $this->score(self::SECOND)]);
+    }
+
+    public function testNoScoreMovesWhenTheDayCannotBeRecorded(): void
+    {
+        $this->member(self::FIRST, 30);
+
+        $GLOBALS['__decay_no_options'] = true;
+        self::assertSame(0, (new FraudScoreDecay(new UserInfoRepository()))->runDaily());
+        self::assertSame(30, $this->score(self::FIRST));
+
+        $GLOBALS['__decay_no_options'] = false;
+        self::assertSame(1, (new FraudScoreDecay(new UserInfoRepository()))->runDaily(), 'control');
+    }
+
+    /** A check that is still remembered from earlier does not decide. */
+    public function testTheMemberIsCheckedAfresh(): void
+    {
+        $GLOBALS['__decay_registered'][self::FIRST] = gmdate('Y-m-d H:i:s', time() - 5 * 86400);
+        $this->member(self::FIRST, 10);
+        self::assertSame(10, FraudDetector::analyzeFraud(self::FIRST)['score']);
+        $GLOBALS['__decay_registered'][self::FIRST] = '2020-01-01 00:00:00';
+        self::assertSame(10, FraudDetector::analyzeFraud(self::FIRST)['score'], 'control: the old check is remembered');
+
+        self::assertSame(1, (new FraudScoreDecay(new UserInfoRepository()))->runDaily());
+        self::assertSame(9, $this->score(self::FIRST));
     }
 
     public function testAFailedReadLowersNothing(): void
