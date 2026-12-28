@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Support\UserSlugResolver;
 use PHPUnit\Framework\Attributes\Group;
@@ -21,6 +22,7 @@ use PHPUnit\Framework\TestCase;
  *   the login, else member-{id}. Idempotent (a second run finds nothing).
  * - display_name_placeholders_v3: display_name = user_login is rewritten
  *   to the handle, and to 'Member <id>' when the handle is the login.
+ *   The copy of the name in the user_info table follows.
  * - retire_renamed_original_handles_v1 (F-280): a member whose login is
  *   u_<X> but whose handle is no longer X gets X recorded as retired,
  *   unless someone else holds or retired X, or X is not a valid handle.
@@ -318,6 +320,35 @@ final class LoginHandleRotationIntegrationTest extends TestCase
 
         global $wpdb;
         self::assertSame('Member 8', (string) $wpdb->get_var("SELECT display_name FROM {$wpdb->users} WHERE ID = 8"));
+    }
+
+    public function testTheStaffCopyOfTheNameFollows(): void
+    {
+        global $wpdb;
+        $info = TableRegistry::userInfo();
+        $wpdb->query("DELETE FROM `{$info}`");
+
+        try {
+            self::user(6, 'erin', 'erin', 'erin-x');       // rewritten to the handle
+            self::user(7, 'frank', 'Frank Lee', 'frank');  // a chosen name: stays
+            self::user(8, 'gina', 'gina', null);           // no handle: Member <id>
+            foreach ([6 => 'erin', 7 => 'Frank Lee', 8 => 'gina'] as $id => $name) {
+                self::assertNotFalse($wpdb->insert($info, [
+                    'user_id' => $id, 'user_login' => 'login-' . $id,
+                    'user_email' => $id . '@example.test', 'display_name' => $name,
+                ]));
+            }
+
+            self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_trust_backfill_display_name_placeholders());
+
+            $copies = [];
+            foreach ($wpdb->get_results("SELECT user_id, display_name FROM `{$info}` ORDER BY user_id") ?? [] as $r) {
+                $copies[(int) $r->user_id] = (string) $r->display_name;
+            }
+            self::assertSame([6 => 'erin-x', 7 => 'Frank Lee', 8 => 'Member 8'], $copies);
+        } finally {
+            $wpdb->query("DELETE FROM `{$info}`");
+        }
     }
 
     // ── F-280: retire the original handle of a pre-fix rename ───────────
