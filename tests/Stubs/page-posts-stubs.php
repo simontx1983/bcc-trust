@@ -207,6 +207,15 @@ namespace {
         }
     }
 
+    if (!function_exists('delete_post_thumbnail')) {
+        function delete_post_thumbnail($post): bool
+        {
+            $GLOBALS['__bcc_thumbnail_removed'][] = (int) $post;
+
+            return true;
+        }
+    }
+
     if (!function_exists('get_userdata')) {
         function get_userdata(int $userId)
         {
