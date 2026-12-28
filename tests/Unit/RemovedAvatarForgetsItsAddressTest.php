@@ -53,6 +53,10 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
                     $GLOBALS['__av']['cache_deleted'][] = "$group|$key";
                     return true;
                 }
+                function do_action(string $hook, ...$args): void
+                {
+                    $GLOBALS['__av']['cache_deleted'][] = $hook . '|' . implode(',', $args);
+                }
                 final class PeepSoUser
                 {
                     public static function get_instance(int $id): self { return new self(); }
@@ -115,7 +119,10 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
 
     private static function assertAddressForgotten(): void
     {
-        self::assertContains('bcc_core:user_media|avatar:' . self::USER, $GLOBALS['__av']['cache_deleted']);
+        $done = $GLOBALS['__av']['cache_deleted'];
+        self::assertContains('bcc_core:user_media|avatar:' . self::USER, $done);
+        // Pages that hold a copy are told after that, so a rebuild reads the default picture.
+        self::assertSame('bcc_avatar_removed|' . self::USER, end($done));
     }
 
     public function testARemovedPictureIsForgottenAtOnce(): void

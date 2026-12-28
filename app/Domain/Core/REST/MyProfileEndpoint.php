@@ -384,6 +384,7 @@ final class MyProfileEndpoint
         // its usual hooks. Clear it here, also after a failure: part of the
         // files may be gone.
         PeepSoMediaCache::bust($userId);
+        do_action('bcc_avatar_removed', $userId);
 
         if ($failure !== null) {
             \BCC\Core\Log\Logger::error('[MyProfileEndpoint] avatar delete failed', [
