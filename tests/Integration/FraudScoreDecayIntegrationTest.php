@@ -213,6 +213,7 @@ final class FraudScoreDecayIntegrationTest extends TestCase
     public function testAScoreThatMovedInBetweenIsLeftAlone(): void
     {
         $this->member(self::FIRST, BCC_TRUST_FRAUD_HIGH - 1);
+        $this->member(self::SECOND, 30);
         $racing = new class extends UserInfoRepository {
             public function lowerFraudScore(int $userId, int $judgedScore, int $newScore): bool
             {
@@ -223,6 +224,7 @@ final class FraudScoreDecayIntegrationTest extends TestCase
 
         self::assertSame(0, $this->nextDay($racing));
         self::assertSame(BCC_TRUST_FRAUD_HIGH, $this->score(self::FIRST));
+        self::assertSame(31, $this->score(self::SECOND), 'also far below the threshold');
     }
 
     public function testTheWriteItselfRefusesAScoreFromTheThresholdOn(): void
@@ -304,6 +306,9 @@ final class FraudScoreDecayIntegrationTest extends TestCase
         $this->member(self::SECOND, BCC_TRUST_FRAUD_HIGH - 1);
 
         self::assertSame([self::SECOND => BCC_TRUST_FRAUD_HIGH - 1], (new UserInfoRepository())->getDecayCandidates(self::FIRST - 1, 10));
+
+        $GLOBALS['wpdb']->update(TableRegistry::userInfo(), ['is_suspended' => 1], ['user_id' => self::SECOND]);
+        self::assertSame([], (new UserInfoRepository())->getDecayCandidates(self::FIRST - 1, 10), 'nor a suspended member');
     }
 
     /** The risk level that staff see belongs to the new score. */
