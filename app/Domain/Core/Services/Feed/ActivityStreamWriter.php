@@ -72,6 +72,8 @@ final class ActivityStreamWriter
     private const META_MODULE  = '_bcc_activity_module';
     /** post_meta key — id of the BCC sidecar row this activity points at. */
     private const META_SIDECAR = '_bcc_activity_sidecar_id';
+    /** post_meta key — the sidecar id of a post that was ended, see {@see releaseSidecar()}. */
+    private const META_ENDED_SIDECAR = '_bcc_ended_sidecar_id';
 
     /**
      * ⚠ The announcement repository is OPTIONAL and last, so every existing
@@ -171,6 +173,21 @@ final class ActivityStreamWriter
         ]);
 
         return array_map('intval', array_values($ids));
+    }
+
+    /**
+     * A post that was ended no longer stands for its sidecar row, because the
+     * row is used again: what happens to the post from now on says nothing
+     * about the row. The number stays under a key of its own, so the post can
+     * be connected again by hand.
+     *
+     * @return bool whether the post is released
+     */
+    public static function releaseSidecar(int $postId): bool
+    {
+        update_post_meta($postId, self::META_ENDED_SIDECAR, (int) get_post_meta($postId, self::META_SIDECAR, true));
+
+        return delete_post_meta($postId, self::META_SIDECAR);
     }
 
     private function createBackingPost(

@@ -10,6 +10,10 @@
  * trash, then `bcc_post_deleted`. Comments and reactions are not touched
  * themselves. They hang off the post and can't be reached without it.
  *
+ * An ended post gives up the review's number
+ * ({@see ActivityStreamWriter::releaseSidecar()}). A staff decision about it,
+ * on a report that is still open, then can't reach the next review.
+ *
  * Left exactly as they are:
  *   - a review that staff or a dispute removed (another status on the row);
  *   - a review hidden by moderation, now or possibly: the post is what the
@@ -171,6 +175,13 @@ final class RemovedReviewThread
         // Pinned like every post write here: a trash updates the post, and
         // other plugins read the member's request when a post is updated.
         if (PeepSoAddPostGuard::pinOnly([], static fn () => wp_trash_post($postId)) instanceof \WP_Post) {
+            if (!ActivityStreamWriter::releaseSidecar($postId)) {
+                Logger::error('[RemovedReviewThread] an ended post still has the number of its review', [
+                    'vote_id' => $voteId,
+                    'post_id' => $postId,
+                ]);
+            }
+
             return true;
         }
         if (get_post_status($postId) !== 'trash') {

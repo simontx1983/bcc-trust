@@ -20,6 +20,7 @@ use BCC\Trust\Core\Services\Feed\RemovedReviewThread;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\ModerationQueueService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -70,6 +71,7 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         $this->purge();
         $GLOBALS['__bcc_test_actions'] = [];
         $GLOBALS['__rrt_no_trash']     = [];
+        $GLOBALS['__rrt_no_release']   = [];
 
         $this->writer = new ActivityStreamWriter(new WatchBatchRepository(), new PeepSoActivityWriter());
         $this->thread = new RemovedReviewThread(new VoteRepository(), new PeepSoActivityWriter(), new HiddenActivityRepository(), new ReviewReplyRepository());
@@ -441,7 +443,9 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         $removed(self::AUTHOR, self::PAGE);
         self::assertSame(['trash'], $this->statuses($first['post']));
 
+        // Connected again by hand.
         $GLOBALS['wpdb']->update($GLOBALS['wpdb']->posts, ['post_status' => 'publish'], ['ID' => $first['post']]);
+        update_post_meta($first['post'], '_bcc_activity_sidecar_id', $first['vote']);
         $published(self::AUTHOR, self::PAGE, $this->saveVote(self::AUTHOR, self::PAGE));
         self::assertSame(['trash'], $this->statuses($first['post']));
     }
@@ -480,5 +484,71 @@ final class RemovedReviewThreadIntegrationTest extends TestCase
         self::assertSame([], $rows(ModerationQueueService::STATUS_PENDING));
         self::assertTrue($queue->resolve($ids[1], ModerationQueueService::ACTION_RESTORE, self::STAFF)['ok'] ?? false);
         self::assertSame(['trash'], $this->statuses($review['post']), 'no button brings the removed review back');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function moments(): iterable
+    {
+        yield 'after the next review was written'  => [true];
+        yield 'before the next review was written' => [false];
+    }
+
+    /** What staff decide about the removed review is not about the next one. */
+    #[DataProvider('moments')]
+    public function testHidingTheRemovedReviewLeavesTheNextOneAlone(bool $writtenFirst): void
+    {
+        $first   = $this->review();
+        $answer  = $this->answer($first['vote']);
+        $reports = new ContentReportRepository();
+        $hidden  = new HiddenActivityRepository();
+        $queue   = new ModerationQueueService($reports, $hidden, new PostShortcodeRepository(), new GifRepository());
+        $report  = $reports->create(self::OTHER, 'feed_item', $first['act'], 'spam', 'Please look.');
+        $this->daysPass();
+        $this->remove();
+
+        $second = $writtenFirst ? $this->review() : null;
+        self::assertTrue($queue->resolve($report, ModerationQueueService::ACTION_HIDE, self::STAFF)['ok'] ?? false);
+        self::assertTrue($hidden->exists($first['act']), 'control');
+        self::assertNull((new VoteRepository())->findReviewVoteByActivity($first['act']), 'no page to work out again');
+        $second ??= $this->review();
+
+        self::assertSame($first['vote'], $second['vote'], 'control: the row is used again');
+        self::assertSame([true, 1, false, ['publish']], $this->shown($second));
+
+        // Hiding the next review itself still works.
+        $this->hide($second['act']);
+        self::assertSame([false, 0, true, ['publish']], $this->shown($second));
+
+        // For the way back by hand.
+        self::assertSame([$first['vote'], $first['vote']], [(int) get_post_meta($first['post'], '_bcc_ended_sidecar_id', true), (int) get_post_meta($answer, '_bcc_ended_sidecar_id', true)]);
+    }
+
+    public function testANumberThatCannotBeTakenOffIsLogged(): void
+    {
+        $review = $this->review();
+        $GLOBALS['__rrt_no_release'] = [$review['post']];
+        \BCC\Core\Log\Logger::reset();
+
+        $this->remove();
+
+        self::assertSame(['trash'], $this->statuses($review['post']));
+        self::assertCount(1, $this->deletedEvents());
+        self::assertContains('error', array_column(\BCC\Core\Log\Logger::$lines, 'level'));
+    }
+
+    /**
+     * @param array{vote: int, post: int, act: int} $review
+     * @return array{bool, int, bool, list<string>} in the page's list, counted for its score, hidden in the feed, its post
+     */
+    private function shown(array $review): array
+    {
+        $votes = new VoteRepository();
+
+        return [
+            $votes->findReviewForReply($review['vote']) !== null,
+            (int) $votes->getVoteAggregatesForPage(self::PAGE)->vote_count,
+            (new HiddenActivityRepository())->exists($review['act']),
+            $this->statuses($review['post']),
+        ];
     }
 }

@@ -114,6 +114,16 @@ if (!function_exists('get_post')) {
         return $post;
     }
 
+    function delete_post_meta(int $postId, string $key): bool
+    {
+        global $wpdb;
+        if (in_array($postId, $GLOBALS['__rrt_no_release'] ?? [], true)) {
+            return false;
+        }
+
+        return (int) $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s", $postId, $key)) > 0;
+    }
+
     /** @param array<string, mixed> $args @return list<object> */
     function get_users(array $args): array
     {
