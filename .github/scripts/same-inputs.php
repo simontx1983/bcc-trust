@@ -7,8 +7,9 @@ declare(strict_types=1);
  * pull request? Runs on main after a push; see the job `same-inputs` in ci.yml.
  *
  *   answer=same       every point below holds: main doesn't repeat the tests
- *   answer=different  a point doesn't hold or can't be shown: the full run
- *   (exit code 2)     GitHub gave no answer: the run ends red, nothing deploys
+ *   answer=different  a point doesn't hold, or can't be shown (GitHub gives no
+ *                     answer, a log is gone): the full run
+ *   (no answer)       this script itself broke: the run ends red, nothing deploys
  *
  * The proof must not be something the tested code can write. So it is read from
  * GitHub's own records and job logs, never from a file or artifact, and a pull
@@ -188,6 +189,11 @@ function bcc_ci_gather(string $trust, string $core, string $before): array
     return $facts;
 }
 
+/** Something that would prove it can't be read. Not a fault of ours: the full run. */
+final class BccCiNoProof extends RuntimeException
+{
+}
+
 /** @return ($log is true ? string|null : array<string, mixed>) */
 function bcc_ci_github(string $path, bool $log = false): array|string|null
 {
@@ -210,7 +216,7 @@ function bcc_ci_github(string $path, bool $log = false): array|string|null
         }
         sleep($try);
     }
-    throw new RuntimeException("GitHub gave no answer for {$path}: {$said}");
+    throw new BccCiNoProof('GitHub gave no answer for ' . strtok($path, '?') . ': ' . trim($said));
 }
 
 if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __FILE__) {
@@ -218,9 +224,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
     try {
         $facts  = bcc_ci_gather($trust, $core, $before);
         $reason = bcc_ci_compare($facts);
-    } catch (Throwable $e) {
-        fwrite(STDERR, '::error::No comparison possible, so nothing is proven: ' . $e->getMessage() . "\n");
-        exit(2);
+    } catch (BccCiNoProof $e) {
+        $reason = $e->getMessage();
     }
 
     if ($reason === '') {

@@ -153,6 +153,43 @@ $all    = array_values(array_diff(array_keys($name), ['main-result']));
 sort($listed);
 sort($all);
 $check('ci.yml: the closing job waits for every other job', $all !== [] && $listed === $all, implode(' | ', array_diff($all, $listed)));
+// The conditions themselves. A required check that is skipped counts as passed at
+// GitHub, so each of these lines, changed a little, could let untested code pass.
+$has = static function (string $id, string $what, string $line) use (&$text, $check): void {
+    $check("ci.yml: {$id}: {$what}", substr_count("\n" . ($text[$id] ?? ''), "\n{$line}\n") === 1);
+};
+$run      = "(github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}";
+$required = [
+    'php'         => ['PHP — PHPStan L8 · PHPUnit · guardrails', 'same-inputs, php-unit, php-static',
+        '          if [ "$UNIT" != "success" ] || [ "$STATIC" != "success" ]; then',
+        ['UNIT' => 'php-unit', 'STATIC' => 'php-static']],
+    'integration' => ['PHP integration (MySQL)', 'same-inputs, integration-mysql',
+        '          [ "$MYSQL" = "success" ] || { echo "::error::It must end in success. See that job."; exit 1; }',
+        ['MYSQL' => 'integration-mysql']],
+];
+foreach ($required as $id => [$jobName, $waitsFor, $must, $env]) {
+    $has($id, 'carries the required name', "    name: {$jobName}");
+    $has($id, 'always runs on a pull request', "    if: \${{ always() && {$run}");
+    $has($id, 'waits for its tests', "    needs: [{$waitsFor}]");
+    $has($id, 'accepts only success', $must);
+    foreach ($env as $variable => $from) {
+        $has($id, "reads the result of {$from}", "          {$variable}: \${{ needs.{$from}.result }}");
+    }
+}
+$has('main-result', 'always runs on main', "    if: \${{ always() && github.event_name != 'pull_request' }}");
+$has('main-result', 'reads all results', '          NEEDS: ${{ toJSON(needs) }}');
+$has('main-result', 'reads the answer', '          ANSWER: ${{ needs.same-inputs.outputs.answer }}');
+$has('main-result', 'decides with its script', '        run: php .github/scripts/main-result.php');
+$has('same-inputs', 'compares only on a push to main', "    if: github.event_name == 'push'");
+foreach (array_filter(BCC_CI_JOBS) as $jobName => $key) {
+    $id = (string) array_search($jobName, $name, true);
+    $has($id, 'runs on a pull request, whatever happened before it', "    if: \${{ !cancelled() && {$run}");
+    $has($id, 'waits for the bcc-core commit', '    needs: [inputs, same-inputs]');
+    $has($id, "never falls back to bcc-core's main", "          ref: \${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}");
+}
+$check('ci.yml: nothing is allowed to fail quietly', !str_contains($yml, 'continue-on-error'));
+$check('ci.yml: only the comparison may read other runs', substr_count($yml, 'actions: read') === 1 && !str_contains($yml, ': write'));
+
 foreach (array_filter(BCC_CI_JOBS) as $jobName => $key) {
     $job  = $text[(string) array_search($jobName, $name, true)] ?? '';
     $noteAt    = strpos($job, "note-inputs.php\" {$key} ");

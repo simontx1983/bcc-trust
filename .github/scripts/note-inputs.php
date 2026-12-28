@@ -27,7 +27,11 @@ function bcc_ci_inputs(string $job, string $trust, string $core): array
         // GMP), which its version does not.
         ob_start();
         (new ReflectionExtension($name))->info();
-        $extensions[$name] = (phpversion($name) ?: '-') . ' ' . substr(hash('sha256', (string) ob_get_clean()), 0, 12);
+        $info = (string) ob_get_clean();
+        // These two describe the moment, not the machine: who else is loaded,
+        // and how full the cache is. Their version is enough.
+        $extensions[$name] = (phpversion($name) ?: '-')
+            . (in_array($name, ['mysqlnd', 'Zend OPcache'], true) ? '' : ' ' . substr(hash('sha256', $info), 0, 12));
     }
     ksort($extensions);
 
