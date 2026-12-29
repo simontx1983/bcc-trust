@@ -68,13 +68,6 @@ class CronService
             $patternRepo->deleteExpired();
         }
 
-        // Fraud score time decay — reduce by 1/day for non-suspended users idle 30+ days.
-        // Respects peak_fraud_score: score can never decay below 50% of peak.
-        $userInfoRepo = Plugin::instance()->userInfoRepository();
-        if ($userInfoRepo->tableExists()) {
-            $userInfoRepo->applyDailyFraudDecay();
-        }
-
         // Archive old activity logs (90+ days) to archive table.
         Plugin::instance()->userLifecycleService()->archiveActivity();
 
@@ -91,6 +84,10 @@ class CronService
         // GitHub / X link flow: drop expired states and parked results (an
         // abandoned flow must not leave an encrypted token in user meta).
         (new OAuthLinkState())->purgeExpired();
+
+        // Fraud scores come down day by day once the reason is gone. Last,
+        // because it is the longest step: the ones above don't wait for it.
+        (new FraudScoreDecay(Plugin::instance()->userInfoRepository()))->runDaily();
         } finally {
             $this->releaseLock('bcc_cron_cleanup_lock');
         }
@@ -1172,8 +1169,9 @@ class CronService
                 // Without this, only wallets verified through the Core domain's
                 // REST path would have scoring rows.
                 if ($chain && $address) {
-                    $existing = WalletSignalRepository::getForUserChain((int) $userId, $chain);
-                    if (!$existing) {
+                    // Only a row whose wallet the member has now counts: one
+                    // left behind by a removed wallet is not this one's.
+                    if (!isset(WalletSignalRepository::getAllForUser((int) $userId)[$chain])) {
                         WalletSignalRepository::upsert(
                             (int) $userId,
                             $chain,
@@ -1191,12 +1189,12 @@ class CronService
             }
         }, 5, 3);
 
-        // When a wallet is disconnected via the onchain-signals UI,
-        // zero the scoring row so trust scores update immediately.
-        add_action('bcc_wallet_disconnected', function ($userId, $chain) {
-            WalletSignalRepository::disconnect((int) $userId, $chain);
+        // The removed wallet's own row is deleted by
+        // BonusService::handleWalletDisconnect(). The member's other wallets
+        // on that chain keep theirs untouched.
+        add_action('bcc_wallet_disconnected', function ($userId) {
             PageDataLoader::bustForUser((int) $userId);
-        }, 10, 2);
+        }, 10, 1);
 
         add_action('save_post', function ($postId, $post) {
             if (in_array($post->post_type, ['peepso-page', 'post', 'page'], true)) {

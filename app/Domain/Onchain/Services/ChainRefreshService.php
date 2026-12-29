@@ -907,7 +907,7 @@ class ChainRefreshService
                             // ⚠ AN EXACT ALLOWLIST, NOT JUST THE CHAIN ID. A healthy
                             // chain proves the FETCH was good; it does not prove any
                             // particular stored row is still in the set. Eligibility
-                            // reads `wallet_link_id IS NULL` + no page meta and never
+                            // reads "has no page yet" and never
                             // consults currency, and `status` cannot stand in for it:
                             // measured 2026-11-02, 149 of 693 staging candidates were
                             // absent from their chain's latest complete fetch and all
@@ -1201,7 +1201,7 @@ class ChainRefreshService
      * to "every pageless row this chain owns", which is what makes a page a
      * durable identity rather than a statement about current set membership.
      * findMissingPlaceholderPage() still scopes by $chainId and still excludes
-     * rows that have a page, are claimed, or sit on a chain with no
+     * rows that have a page, may have one, or sit on a chain with no
      * bcc_chains row — and it has never had a `status` predicate, so an
      * `inactive` validator is eligible by construction once the fetch-scoped
      * allowlist is lifted.

@@ -63,7 +63,10 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 <tr><th>Roles</th>        <td><?php echo esc_html( implode( ', ', $user->roles ) ); ?></td></tr>
                 <tr><th>Last Active</th>  <td><?php echo $user_info->usr_last_activity ? esc_html( $user_info->usr_last_activity ) : '—'; ?></td></tr>
                 <tr><th>Verified</th>     <td><?php echo $user_info->is_verified ? '<span style="color:var(--bcc-success);">✓ Yes</span>' : '✗ No'; ?></td></tr>
-                <tr><th>Account</th>      <td><?php echo $account['html']; ?></td></tr>
+                <tr><th>Account</th>      <td>
+                    <?php echo $account['html']; ?>
+                    <?php bcc_trust_render_lift_ban( (int) $user_id, $account['ban'], (bool) $user_info->is_suspended ); ?>
+                </td></tr>
                 <tr><th>Sign-in name</th> <td><?php echo esc_html( $user->user_login ); ?> <small>Internal. It never changes.</small></td></tr>
             </table>
         </div>
@@ -167,8 +170,6 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                 onclick="return confirm('Suspend this user?');">Suspend User</button>
                     <?php endif; ?>
                 </form>
-
-                <?php bcc_trust_render_lift_ban( (int) $user_id, $account['ban'], (bool) $user_info->is_suspended ); ?>
 
                 <!-- Clear votes -->
                 <form method="post">
@@ -350,6 +351,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 <tbody>
                     <?php foreach ( $fraud_history as $fa ):
                         $triggers = $fa->triggers ? json_decode( $fa->triggers, true ) : [];
+                        $details  = $fa->details ? json_decode( $fa->details, true ) : [];
                     ?>
                         <tr>
                             <td><?php echo esc_html( $fa->analyzed_at ); ?></td>
@@ -366,7 +368,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                 $parts = [];
                                 foreach ( $shown as $trigger ) {
                                     $trigger = (string) $trigger;
-                                    $parts[] = \BCC\Trust\Core\Support\ReciprocityObservation::isNonPunitive( $trigger )
+                                    $parts[] = \BCC\Trust\Core\Support\ReciprocityObservation::wasNonPunitive( $trigger, $details )
                                         ? $trigger . ' (' . \BCC\Trust\Core\Support\ReciprocityObservation::QUALIFIER . ')'
                                         : $trigger;
                                 }
@@ -553,7 +555,8 @@ function bcc_trust_render_user_moderation( $user_id ) {
 }
 
 /**
- * The "Lift ban" button, for as long as a ban is stored.
+ * The "Lift ban" button, for as long as a ban is stored. It stands with
+ * the account's standing, where staff read that the member is banned.
  *
  * @param array{end: int|null, over: bool}|null $ban from MemberBanRepository::storedBan()
  */
@@ -562,7 +565,7 @@ function bcc_trust_render_lift_ban( int $user_id, ?array $ban, bool $suspended )
         return;
     }
     ?>
-    <form method="post" style="display:inline-flex;align-items:center;gap:6px;">
+    <form method="post" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;">
         <?php wp_nonce_field( 'bcc_trust_moderation' ); ?>
         <input type="hidden" name="user_id" value="<?php echo $user_id; ?>">
         <button name="lift_ban" class="button button-primary">Lift ban</button>

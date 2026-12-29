@@ -30,6 +30,7 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/wallet-disconnect-revoke-stubs.php';
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Cron/AsyncDispatcher.php');
         $GLOBALS['__f521'] = ['calls' => [], 'revoke_throws' => false, 'chain_id' => 7, 'current_user' => 0, 'initiator' => ['system', null], 'initiator_reads' => [], 'actors' => []];
     }
 
@@ -149,6 +150,7 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
     public function testABlankAddressRevokesNothingAndTheLinkIsStillDeleted(): void
     {
         $GLOBALS['__f521']['wallet_link_id'] = 88;
+        $GLOBALS['__f521']['wallet_address'] = '';
 
         self::assertTrue(self::linkWrite()->unlinkWallet(5, 'cosmoshub', ''));
 

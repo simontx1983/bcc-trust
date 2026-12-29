@@ -189,6 +189,36 @@ final class ClaimRevokeAllTest extends TestCase
         self::assertNotContains('claims_purged_without_revoke', array_column(\ClaimRevokeWorld::$audits, 0));
     }
 
+    /**
+     * onUserDelete() purges before AND after the wallet links go. The second
+     * one ends a claim that was written in between, and frees its page.
+     */
+    public function testAClaimWrittenBetweenTheTwoPurgesIsEndedAndItsPageFreed(): void
+    {
+        ClaimService::purgeForDeletedUser(5, 'member', 5);
+        self::assertSame([], \ClaimRevokeWorld::$released, 'nothing there yet');
+
+        \ClaimRevokeWorld::$userClaimIds = [41];
+        ClaimService::purgeForDeletedUser(5, 'member', 5);
+
+        self::assertSame([41], \ClaimRevokeWorld::$revokeCalls);
+        self::assertSame(['account_deleted'], self::auditedReasons());
+        self::assertSame([[77, 5]], \ClaimRevokeWorld::$released);
+        self::assertSame([5, 5], \ClaimRevokeWorld::$deletedFor);
+    }
+
+    public function testASecondPurgeWithNothingLeftPutsNothingOnTheRecord(): void
+    {
+        \ClaimRevokeWorld::$userClaimIds = [41];
+        ClaimService::purgeForDeletedUser(5, 'member', 5);
+        $before = [\ClaimRevokeWorld::$audits, \ClaimRevokeWorld::$revokeCalls, \ClaimRevokeWorld::$released, \ClaimRevokeWorld::$actions];
+
+        \ClaimRevokeWorld::$userClaimIds = [];
+        ClaimService::purgeForDeletedUser(5, 'member', 5);
+
+        self::assertSame($before, [\ClaimRevokeWorld::$audits, \ClaimRevokeWorld::$revokeCalls, \ClaimRevokeWorld::$released, \ClaimRevokeWorld::$actions]);
+    }
+
     public function testABatchRevokesAtMostTheBatchThroughTheAuditedPath(): void
     {
         \ClaimRevokeWorld::$userClaimIds = [41, 42, 43];
@@ -222,7 +252,12 @@ final class ClaimRevokeAllTest extends TestCase
     public function testClaimsArePurgedOnlyThroughTheRevokeFirstPath(): void
     {
         $body = GateOrder::body(GateOrder::code('app/Domain/Core/Services/UserLifecycleService.php'), 'onUserDelete');
-        self::assertSame(1, substr_count($body, 'ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId)'));
+        $purge = 'ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId)';
+        $links = 'WalletRepository::deleteForUser($userId)';
+        self::assertSame(2, substr_count($body, $purge), 'before and after the links go, with the same initiator');
+        self::assertSame(1, substr_count($body, $links));
+        self::assertLessThan(strpos($body, $links), strpos($body, $purge));
+        self::assertGreaterThan(strpos($body, $links), strrpos($body, $purge));
         self::assertSame(1, substr_count($body, '[$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id())'), 'C1b-2: the initiator is read once, at the boundary');
 
         $root  = dirname(__DIR__, 2);

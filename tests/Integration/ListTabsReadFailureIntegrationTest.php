@@ -334,4 +334,25 @@ final class ListTabsReadFailureIntegrationTest extends TestCase
         self::assertSame([], $rows, 'the contract is unchanged');
         self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'and the read really did fail');
     }
+
+    // ── The Details column
+    // ═══════════════════════════════════════════════════════════════════
+
+    public function testBothActivityListsBringTheStoredDetails(): void
+    {
+        $stored = \BCC\Trust\Core\Security\AuditMeta::encode(['group_id' => 77, 'via' => 'rest'])['json'];
+        self::assertIsString($stored);
+        $wpdb = $GLOBALS['wpdb'];
+        $p    = $wpdb->prefix;
+        $wpdb->query($wpdb->prepare("UPDATE `{$p}bcc_trust_activity` SET meta = %s", $stored));
+
+        self::assertSame($stored, $this->repo->getActivityData()['activity'][0]->details);
+        self::assertSame($stored, $this->repo->getAdminOnlyActivity(10)[0]->details);
+    }
+
+    public function testAnEntryWithoutDetailsHasNone(): void
+    {
+        self::assertNull($this->repo->getActivityData()['activity'][0]->details);
+        self::assertNull($this->repo->getAdminOnlyActivity(10)[0]->details);
+    }
 }

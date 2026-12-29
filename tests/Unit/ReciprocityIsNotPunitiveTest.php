@@ -267,11 +267,12 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         // ⚠ `uniform_voting` was on this list and has been REMOVED, because
         // it is now an observation too — see
         // FanInIsObservationalTest's sibling, UniformVotingIsObservationalTest.
-        // The other eight are unchanged and still carry points.
+        // `very_low_trust` followed: see LoyalMembersGetNoFraudPointsTest.
+        // The other six are unchanged and still carry points.
         foreach ([
             'multi_account', 'shared_device_4_users',
-            'rapid_voting', 'vote_changing', 'critical_behavior',
-            'very_low_trust', 'brand_new_account', 'unverified_email',
+            'rapid_voting', 'critical_behavior',
+            'brand_new_account', 'unverified_email',
         ] as $trigger) {
             self::assertFalse(
                 ReciprocityObservation::isNonPunitive($trigger),
@@ -298,7 +299,7 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         $surface = file_get_contents(self::surfacePath());
 
         self::assertIsString($surface);
-        self::assertStringContainsString('ReciprocityObservation::isNonPunitive', $surface);
+        self::assertStringContainsString('ReciprocityObservation::wasNonPunitive( $trigger, $details )', $surface);
         self::assertStringContainsString('ReciprocityObservation::QUALIFIER', $surface);
     }
 
