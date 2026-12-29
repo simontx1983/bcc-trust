@@ -7,6 +7,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
+use BCC\Trust\Core\Support\PushPayload;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -84,6 +85,19 @@ final class NotificationOpensItsSubjectTest extends TestCase
     public function testAReviewOfAPageStillOpensThatPage(): void
     {
         self::assertSame('/v/anvil-node', self::linkOf(NotificationType::REVIEW, self::PAGE, self::REVIEWER));
+    }
+
+    /** One place builds the address for the bell and for the push. */
+    public function testThePushForAReviewOpensWhatItsBellOpens(): void
+    {
+        $profile = MemberSelfPageService::selfPageId(self::READER);
+
+        foreach ([[self::PAGE, '/v/anvil-node'], [$profile, '/u/nine/reviews'], [641, '/'], [0, '/']] as [$pageId, $link]) {
+            foreach ([1, 3] as $count) {
+                self::assertSame($link, PushPayload::forReview($count, ['actor_handle' => 'seven', 'page_id' => $pageId])['url']);
+            }
+            self::assertSame($link, self::linkOf(NotificationType::REVIEW, $pageId, self::REVIEWER));
+        }
     }
 
     public function testALiveHoldersCommunityOpensThatCommunity(): void

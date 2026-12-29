@@ -447,11 +447,7 @@ final class NotificationViewService
             // to link `/?focus=<act_id>`, which no frontend route reads, so
             // every one of them dead-ended on the Floor.
             NotificationType::REACTION    => $actId > 0 ? '/post/' . $actId : '/',
-            // A member's own profile has no wp_post: the bell opens the
-            // reviews of that member, who is the reader.
-            NotificationType::REVIEW      => MemberSelfPageService::isSelfPage($externalId)
-                ? self::memberReviewsLink(MemberSelfPageService::ownerOfSelfPage($externalId))
-                : self::resolvePageLink($externalId),
+            NotificationType::REVIEW      => self::reviewLink($externalId),
             // F-345: a member self-page has no wp_post; the replier IS that
             // member, so the bell opens their profile.
             NotificationType::REVIEW_REPLY => \BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($externalId) && $actorHandle !== ''
@@ -580,6 +576,18 @@ final class NotificationViewService
         return $slug !== ''
             ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl(\BCC\Trust\Core\ValueObjects\GroupType::Hall->value, $slug)
             : \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
+    }
+
+    /**
+     * What a new review opens, for the bell and for its push: the reviewed
+     * page. A member's own profile has no wp_post, so there it is the
+     * reviews of that member, who is the reader.
+     */
+    public static function reviewLink(int $pageId): string
+    {
+        return MemberSelfPageService::isSelfPage($pageId)
+            ? self::memberReviewsLink(MemberSelfPageService::ownerOfSelfPage($pageId))
+            : self::resolvePageLink($pageId);
     }
 
     /** The reviews of a member, on their profile. */
