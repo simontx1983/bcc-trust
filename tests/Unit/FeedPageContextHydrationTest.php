@@ -316,6 +316,28 @@ namespace BCC\Trust\Core\Tests\Unit {
             self::assertNull($this->hydrate([['external_id' => 1]])[0]['page_context'], 'an item without an author');
         }
 
+        // ── announcements (module 205) ──────────────────────────────────
+
+        /** An announcement has no mark: it belongs to its page, and the same rule decides about the line. */
+        public function testAnAnnouncementsLineNamesThePageItBelongsTo(): void
+        {
+            $notice              = \bcc_spl_post(5001, self::AUTHOR, 'bcc_announcement');
+            $notice->post_parent = 700;
+            $GLOBALS['__bcc_spl']['posts'][5001] = $notice;
+            $card = fn (int $authorId, bool $isOperator): array => [[
+                'post_kind'   => 'announcement',
+                'external_id' => 5001,
+                'author'      => ['id' => $authorId, 'is_operator' => $isOperator],
+            ]];
+
+            self::assertSame('Operator of Page Seven', $this->hydrate($card(self::AUTHOR, true))[0]['page_context']['label'] ?? null);
+            self::assertNull($this->hydrate($card(self::AUTHOR, false))[0]['page_context'], 'no operator any more');
+            self::assertNull($this->hydrate($card(10, true))[0]['page_context'], 'an operator of another page');
+
+            unset($GLOBALS['__bcc_spl']['posts'][5001]);
+            self::assertNull($this->hydrate($card(self::AUTHOR, true))[0]['page_context'], 'the announcement is gone');
+        }
+
         // ── SECRET pages (PageAccess) ───────────────────────────────────
 
         public function testASecretPagesLabelReadsAsNullLikeAnUnpublishedPage(): void

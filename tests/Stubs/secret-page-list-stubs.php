@@ -43,6 +43,7 @@ namespace {
             public string $post_name = '';
             public string $post_title = '';
             public int $post_author = 0;
+            public int $post_parent = 0;
         }
     }
 

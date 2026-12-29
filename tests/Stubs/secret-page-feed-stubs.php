@@ -36,6 +36,7 @@
  *   reads    => list<string>        "method:cursor" per ActivityFeedService read
  *   cache    => array<string, mixed> the object cache
  *   errors   => list<string>        the error lines logged
+ *   switch   => mixed               the stored announcements switch (default: on)
  */
 
 declare(strict_types=1);
@@ -139,6 +140,20 @@ namespace {
             }
 
             return $rows;
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Announcements {
+    // AnnouncementFeature calls this unqualified, so PHP resolves it here first.
+    if (!function_exists(__NAMESPACE__ . '\\get_option')) {
+        /**
+         * @param mixed $default
+         * @return mixed
+         */
+        function get_option(string $key, $default = false)
+        {
+            return $key === AnnouncementFeature::OPTION ? ($GLOBALS['__bcc_spf']['switch'] ?? '1') : $default;
         }
     }
 }
