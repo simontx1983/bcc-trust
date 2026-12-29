@@ -6,11 +6,11 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Core\Application\TrustReadService;
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\AttestationException;
 use BCC\Trust\Core\Services\CardViewService;
-use BCC\Trust\Core\Support\TableRegistry;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -122,6 +122,8 @@ final class CardListRankReadsIntegrationTest extends TestCase
     private function queriesFor(int $viewer, int $count): int
     {
         global $wpdb;
+        // A page's owner is looked up once per page and process, a cost of its own: done before the count.
+        $this->cards($viewer, 50);
         $this->newRequest();
         $this->cards($viewer, 0);
         $wpdb->resetQueryCount();
@@ -135,9 +137,6 @@ final class CardListRankReadsIntegrationTest extends TestCase
         foreach ([self::NEW_MEMBER, self::APPRENTICE] as $viewer) {
             $one   = $this->queriesFor($viewer, 1);
             $fifty = $this->queriesFor($viewer, 50);
-            if (getenv('BCC_SHOW_COUNTS') !== false) {
-                fwrite(STDERR, "\nviewer {$viewer}: 1 card {$one}, 50 cards {$fifty}\n");
-            }
             self::assertGreaterThan(0, $one, 'control: the reads are counted');
             self::assertSame($one, $fifty);
         }
