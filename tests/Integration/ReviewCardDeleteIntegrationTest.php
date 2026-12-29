@@ -492,8 +492,8 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         self::assertCount(1, $this->reports($review['act']));
     }
 
-    /** Nobody earns anything for a report they upheld themselves. */
-    public function testAReportOnesOwnDecisionUpheldCountsForNobody(): void
+    /** Only the report that Delete itself added earns nothing. */
+    public function testTheReportThatDeleteAddsCountsForNobody(): void
     {
         $reports = new ContentReportRepository();
         $since   = '2000-01-01 00:00:00';
@@ -506,9 +506,12 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         $this->delete($other['act'], self::STAFF);
         self::assertSame(1, $reports->countUpheldByReporterSince(self::OWNER, $since), 'control: a member who reported is counted');
 
-        // Closed by a time before the resolver was kept.
-        $GLOBALS['wpdb']->query("UPDATE {$GLOBALS['wpdb']->prefix}bcc_content_reports SET resolved_by = NULL WHERE reporter_user_id = " . self::OWNER);
-        self::assertSame(1, $reports->countUpheldByReporterSince(self::OWNER, $since));
+        $own   = $this->review(972105);
+        $filed = $this->report($own['act'], self::STAFF);
+        self::assertTrue(Plugin::instance()->moderationQueueService()->resolve($filed, ModerationQueueService::ACTION_HIDE, self::STAFF)['ok'] ?? false);
+        self::assertSame(1, $reports->countUpheldByReporterSince(self::STAFF, $since), 'a report they filed themselves counts as before');
+        $GLOBALS['wpdb']->query($GLOBALS['wpdb']->prepare("UPDATE {$GLOBALS['wpdb']->prefix}bcc_content_reports SET comment = NULL WHERE id = %d", $filed));
+        self::assertSame(1, $reports->countUpheldByReporterSince(self::STAFF, $since), 'also without a comment');
     }
 
     /** The listener as Plugin.php registers it, cut out of its boot method. */
@@ -549,10 +552,12 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         $member = $this->report($review['act'], self::OTHER);
         $own    = $this->report($review['act'], self::STAFF);
         $listener($review['act'], self::STAFF, $member, [$own]);
-        self::assertSame([[self::OTHER, 'report_upheld', $member]], $credits);
+        self::assertSame([[self::OTHER, 'report_upheld', $member], [self::STAFF, 'report_upheld', $own]], $credits);
 
-        $listener($review['act'], self::STAFF, $own, []);
-        self::assertCount(1, $credits);
+        $added = (new ContentReportRepository())->create(972105, 'feed_item', $review['act'], 'other', ContentReportRepository::STAFF_DELETE_COMMENT);
+        self::assertGreaterThan(0, $added);
+        $listener($review['act'], self::STAFF, $added, []);
+        self::assertCount(2, $credits);
     }
 
     // ── a card in the trash ─────────────────────────────────────────────

@@ -28,6 +28,14 @@ final class ContentReportRepository
     use GuardsReadFailures;
 
     /**
+     * The comment of the report that a staff member's Delete on a review's
+     * card adds in their own name, so that Restore has a report to hang on.
+     * Staff see it in the reports list. Such a report earns nothing: nobody
+     * reported anything.
+     */
+    public const STAFF_DELETE_COMMENT = 'Deleted from its card in the feed.';
+
+    /**
      * Insert a new report row. Returns the inserted id, or 0 when the
      * UNIQUE constraint blocked a duplicate (reporter already filed a
      * report for this target).
@@ -123,9 +131,9 @@ final class ContentReportRepository
      * MySQL DATETIME boundary. A contribution-recovery signal ("reporting
      * scams"). Only upheld reports count — dismissed (status = 2) and
      * still-pending (status = 0) reports earn nothing, so spam/false
-     * reporting can't farm recovery. A report the reporter upheld
-     * themselves (staff only) earns nothing either: nobody else judged it.
-     * Aggregate COUNT — bounded.
+     * reporting can't farm recovery. Nor does a report that a staff member's
+     * Delete added ({@see self::STAFF_DELETE_COMMENT}). Aggregate COUNT —
+     * bounded.
      */
     public function countUpheldByReporterSince(int $reporterUserId, string $sinceMysql): int
     {
@@ -139,9 +147,10 @@ final class ContentReportRepository
             "SELECT COUNT(*) FROM {$table}
               WHERE reporter_user_id = %d
                 AND status           = 1
-                AND (resolved_by IS NULL OR resolved_by <> reporter_user_id)
+                AND (comment IS NULL OR comment <> %s)
                 AND created_at      >= %s",
             $reporterUserId,
+            self::STAFF_DELETE_COMMENT,
             $sinceMysql
         ));
     }

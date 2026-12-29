@@ -2476,16 +2476,16 @@ final class Plugin
         // report row. Moderation undo reverses the evidence (§14.1).
         // F-306: a hide upholds every pending report on the target, so each
         // of those reporters is credited too ($upheldIds, the siblings).
-        // Nobody earns it for a report they upheld themselves.
+        // A report that a staff member's Delete added earns nothing.
         add_action('bcc_content_hidden_by_admin', function ($targetId, $resolverUserId, $reportId, $upheldIds = []) use ($rankIngest): void {
             $ids = array_unique(array_merge([(int) $reportId], array_map('intval', (array) $upheldIds)));
-            $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids, $resolverUserId): void {
+            $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids): void {
                 foreach ($ids as $id) {
                     if ($id <= 0) {
                         continue;
                     }
                     $report = $this->contentReportRepository()->findById($id);
-                    if ($report !== null && (int) $report->reporter_user_id !== (int) $resolverUserId) {
+                    if ($report !== null && $report->comment !== \BCC\Trust\Core\Repositories\ContentReportRepository::STAFF_DELETE_COMMENT) {
                         $i->ingest((int) $report->reporter_user_id, 'report_upheld', $id);
                     }
                 }

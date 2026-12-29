@@ -33,6 +33,7 @@ use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
+use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
@@ -57,9 +58,6 @@ final class PostsService
     /** votes.status of a review: its member removed it, or it stands. */
     private const REVIEW_REMOVED_BY_MEMBER = 0;
     private const REVIEW_ACTIVE            = 1;
-
-    /** Staff see this in the reports list. */
-    private const STAFF_DELETE_COMMENT = 'Deleted from its card in the feed.';
 
     /**
      * Per-post visibility values (group-scoped posts only). Controls
@@ -1002,7 +1000,7 @@ final class PostsService
         $reports = Plugin::instance()->contentReportRepository();
         $id      = $reports->listIdsForTargetByStatus($kind, $actId, ModerationQueueService::STATUS_PENDING, 1)[0] ?? 0;
         $id      = $id ?: $reports->idOfReporter($staffId, $kind, $actId);
-        $id      = $id ?: $reports->create($staffId, $kind, $actId, 'other', self::STAFF_DELETE_COMMENT);
+        $id      = $id ?: $reports->create($staffId, $kind, $actId, 'other', ContentReportRepository::STAFF_DELETE_COMMENT);
         $hidden  = Plugin::instance()->moderationQueueService()->resolve($id, ModerationQueueService::ACTION_HIDE, $staffId);
         if (isset($hidden['error'])) {
             Logger::error('[PostsService] deletePost could not hide a review', ['act_id' => $actId, 'error' => $hidden['error']]);
