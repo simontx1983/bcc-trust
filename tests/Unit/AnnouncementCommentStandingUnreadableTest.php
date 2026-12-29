@@ -78,7 +78,7 @@ final class AnnouncementCommentStandingUnreadableTest extends TestCase
         self::assertSame(Caps::STANDING_UNREADABLE_HINT, $result['message'] ?? null);
     }
 
-    public function testAStandingBelowNeutralIsStillTheForbiddenSuspendedRefusal(): void
+    public function testAStandingBelowNeutralIsForbiddenAndSaysWhatHelps(): void
     {
         $GLOBALS['__bcc_viewer_standing'] = self::standing(known: true);
 
@@ -86,7 +86,8 @@ final class AnnouncementCommentStandingUnreadableTest extends TestCase
 
         self::assertSame(403, $result['status'] ?? null);
         self::assertSame(AnnouncementCommentService::ERR_FORBIDDEN, $result['code'] ?? null);
-        self::assertSame(Caps::REASON_SUSPENDED, $result['reason'] ?? null);
+        self::assertSame(Caps::REASON_BELOW_NEUTRAL, $result['reason'] ?? null);
+        self::assertSame('Reach Neutral standing to comment.', $result['message'] ?? null);
     }
 
     /** @return array<string, bool|int> */

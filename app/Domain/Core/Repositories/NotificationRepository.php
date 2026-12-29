@@ -214,6 +214,40 @@ final class NotificationRepository
     }
 
     /**
+     * Is there an unread bell of this type about this subject
+     * (`not_external_id`) that the member can still see? One from a member on
+     * the other side of a block doesn't count: the list leaves it out, so
+     * nobody could ever read it, and it would silence the subject for good.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when a read did not run
+     */
+    public function hasUnreadAbout(int $userId, string $type, int $externalId): bool
+    {
+        if ($userId <= 0 || $externalId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = $this->table();
+        [$blockedSql, $blockedIds] = self::blockedActorClause($userId);
+
+        $sql = "SELECT `not_id` FROM `{$table}`"
+            . " WHERE `not_user_id` = %d"
+            . " AND `not_module_id` = %d"
+            . " AND `not_read` = 0"
+            . " AND `not_type` = %s"
+            . " AND `not_external_id` = %d"
+            . $blockedSql
+            . " LIMIT 1";
+        $wpdb->last_error = '';
+        $id = $wpdb->get_var($wpdb->prepare($sql, $userId, BCC_NOTIFICATION_MODULE_ID, $type, $externalId, ...$blockedIds));
+        if (strlen((string) $wpdb->last_error) > 0) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'unread bell read failed');
+        }
+
+        return $id !== null;
+    }
+
+    /**
      * Mark a specific BCC notification read. Returns true when one
      * row was updated, false otherwise (already read, wrong owner,
      * non-BCC row). The user_id check is the auth gate — a viewer

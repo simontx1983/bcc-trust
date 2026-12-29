@@ -3166,6 +3166,11 @@ final class Plugin
             );
         }, 31, 4);
 
+        // A comment under an announcement tells the page's operator of today.
+        add_action('bcc_announcement_comment_created', function (int $commenterId, int $announcementId, int $pageId): void {
+            $this->notificationDispatcher()->onAnnouncementComment($commenterId, $announcementId, $pageId);
+        }, 30, 3);
+
         // §I1 V2 — primary-Hall post fan-out. Second bcc_post_created
         // subscriber at priority 31 so it runs AFTER the mention
         // dispatcher (priority 30). Pre-gates the post on
