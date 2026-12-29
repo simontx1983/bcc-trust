@@ -630,7 +630,7 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         (new VoteRepository())->delete(self::AUTHOR, $this->page);
         $this->reset();
 
-        $wpdb->failQueriesMatching = '/SELECT DISTINCT a\.act_external_id/';
+        $wpdb->failQueriesMatching = '/SELECT DISTINCT p\.ID/';
         $vote = $this->save();
         self::assertGreaterThan(0, $wpdb->injectedFailures);
         $wpdb->clearFaultInjection();
@@ -639,6 +639,70 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         self::assertTrue($this->hasLoggedAnError());
 
         self::assertSame($review, $this->review());
+    }
+
+    /** @return iterable<string, array{bool, string}> */
+    public static function lookups(): iterable
+    {
+        foreach (['standing' => false, 'in the trash' => true] as $where => $trashed) {
+            yield "the mark, {$where}"      => [$trashed, '/SELECT DISTINCT p\.ID/'];
+            yield "the feed post, {$where}" => [$trashed, '/SELECT p\.ID FROM/'];
+        }
+    }
+
+    /** Whichever read fails: no second post, which would have no mark. */
+    #[DataProvider('lookups')]
+    public function testAHiddenReviewNeverGetsASecondFeedPost(bool $trashed, string $read): void
+    {
+        global $wpdb;
+        $review = $this->review();
+        $this->hide($review['act']);
+        if ($trashed) {
+            self::assertNotFalse(wp_trash_post($review['post']));
+        }
+
+        $wpdb->failQueriesMatching = $read;
+        $this->save();
+        self::assertGreaterThan(0, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+
+        self::assertSame([(string) $review['post']], $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_author = " . self::AUTHOR));
+        self::assertSame($review, $this->review());
+        self::assertSame([false, 0, true, 'publish'], $this->shown($review));
+    }
+
+    /** Its post stands without a mark, next to an older one in the trash that has one. */
+    public function testAReviewWhosePostIsNotHiddenKeepsIt(): void
+    {
+        global $wpdb;
+        $old = $this->review();
+        $this->hide($old['act']);
+        $wpdb->update($wpdb->postmeta, ['meta_value' => '0'], ['post_id' => $old['post'], 'meta_key' => '_bcc_activity_sidecar_id']);
+        $new = $this->review();
+        $wpdb->update($wpdb->postmeta, ['meta_value' => (string) $old['vote']], ['post_id' => $old['post'], 'meta_key' => '_bcc_activity_sidecar_id']);
+        self::assertNotFalse(wp_trash_post($old['post']));
+
+        self::assertSame($new, $this->review());
+        self::assertSame('trash', get_post_status($old['post']));
+    }
+
+    /** The mark of another member's review, or of another kind of post, says nothing about this one. */
+    public function testOnlyTheMarkOnThisReviewsPostCounts(): void
+    {
+        global $wpdb;
+        $review = $this->review();
+        $other  = $this->review(self::OTHER);
+        $this->hide($other['act']);
+        $wpdb->insert($wpdb->posts, ['post_type' => 'peepso-post', 'post_author' => self::AUTHOR, 'post_status' => 'publish']);
+        $post = (int) $wpdb->insert_id;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => $post, 'meta_key' => '_bcc_activity_sidecar_id', 'meta_value' => (string) $review['vote']]);
+        $wpdb->insert(PeepSoActivitiesTable::name(), ['act_module_id' => 203, 'act_external_id' => $post, 'act_owner_id' => self::AUTHOR]);
+        $this->hide((int) $wpdb->insert_id);
+        $hidden = new HiddenActivityRepository();
+
+        self::assertSame([], $hidden->hiddenPostsOf(self::AUTHOR, 'review', $review['vote']));
+        self::assertSame([$other['post']], $hidden->hiddenPostsOf(self::OTHER, 'review', $other['vote']));
+        self::assertSame([], $hidden->hiddenPostsOf(self::AUTHOR, 'review', $other['vote']));
     }
 
     public function testACardThatCannotBeBroughtBackIsNotReplacedByANewOne(): void

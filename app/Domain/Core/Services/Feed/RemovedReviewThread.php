@@ -132,11 +132,12 @@ final class RemovedReviewThread
      */
     private function end(int $authorId, int $voteId, array $postIds, ?string $before): void
     {
-        $deleted = ActivityStreamWriter::backingPostIds($authorId, 'review', $voteId, self::MAX_POSTS, 'trash');
-        if ($this->hidden->hiddenPostsAmong('review', $deleted) !== []) {
-            Logger::info('[RemovedReviewThread] left as it is', ['vote_id' => $voteId, 'post_ids' => $deleted]);
+        // null (the read failed) can't mean "not hidden".
+        if ($this->hidden->hiddenPostsOf($authorId, 'review', $voteId) !== []) {
+            Logger::info('[RemovedReviewThread] left as it is', ['vote_id' => $voteId]);
             return;
         }
+        $deleted = ActivityStreamWriter::backingPostIds($authorId, 'review', $voteId, self::MAX_POSTS, 'trash');
 
         $reviews = [];
         foreach ($postIds as $postId) {

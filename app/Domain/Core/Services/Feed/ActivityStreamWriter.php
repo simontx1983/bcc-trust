@@ -76,9 +76,6 @@ final class ActivityStreamWriter
     /** post_meta key — the sidecar id of a post that was ended, see {@see releaseSidecar()}. */
     private const META_ENDED_SIDECAR = '_bcc_ended_sidecar_id';
 
-    /** A review has one deleted post; more only after several saves and deletes. */
-    private const MAX_DELETED = 10;
-
     /**
      * ⚠ The announcement repository is OPTIONAL and last, so every existing
      * two-argument construction (Plugin::activityStreamWriter and the unit
@@ -563,7 +560,7 @@ final class ActivityStreamWriter
         if ($authorId <= 0 || $voteId <= 0) {
             return;
         }
-        if (!$this->bringBackHiddenReview($authorId, $voteId)) {
+        if (!$this->needsFeedPost($authorId, $voteId)) {
             return;
         }
 
@@ -599,26 +596,37 @@ final class ActivityStreamWriter
     }
 
     /**
-     * A hidden review stays hidden, also when its feed post was deleted: the
-     * mark hangs on that post, so the review gets that same post back. A new
-     * one would stand in the feed without the mark.
+     * Whether a feed post has to be made or found for this review.
      *
-     * @return bool false when the review can't have a feed post now. The next
-     *              save of the review makes up for it.
+     * A hidden review stays hidden: the mark hangs on its post, and a new one
+     * would stand in the feed without it. So a hidden review keeps the post it
+     * has, and gets the same post back when it was deleted. When that can't be
+     * read, no post is made; the next save of the review makes up for it.
      */
-    private function bringBackHiddenReview(int $authorId, int $voteId): bool
+    private function needsFeedPost(int $authorId, int $voteId): bool
     {
-        $deleted = self::backingPostIds($authorId, 'review', $voteId, self::MAX_DELETED, 'trash');
-        $hidden  = $this->hidden->hiddenPostsAmong('review', $deleted);
+        $hidden = $this->hidden->hiddenPostsOf($authorId, 'review', $voteId);
         if ($hidden === null) {
-            Logger::error('[ActivityStreamWriter] no feed post for a review: could not read whether an earlier one is hidden', ['vote_id' => $voteId]);
+            Logger::error('[ActivityStreamWriter] no feed post for a review: could not read whether it is hidden', ['vote_id' => $voteId]);
             return false;
         }
-        if ($hidden === [] || self::backingPostIds($authorId, 'review', $voteId, 1) !== []) {
+        if ($hidden === []) {
             return true;
         }
 
-        $postId = max($hidden);
+        $postId = self::backingPostIds($authorId, 'review', $voteId, 1)[0] ?? $hidden[0];
+        if (!in_array($postId, $hidden, true)) {
+            return true;
+        }
+        if (get_post_status($postId) === 'trash') {
+            $this->bringBack($postId, $voteId);
+        }
+
+        return false;
+    }
+
+    private function bringBack(int $postId, int $voteId): void
+    {
         // WordPress gives a post back as a draft unless it is told otherwise.
         $status = static fn (): string => 'publish';
         add_filter('wp_untrash_post_status', $status);
@@ -633,10 +641,7 @@ final class ActivityStreamWriter
                 'vote_id' => $voteId,
                 'post_id' => $postId,
             ]);
-            return false;
         }
-
-        return true;
     }
 
     /**
