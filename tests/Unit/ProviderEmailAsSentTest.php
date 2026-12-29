@@ -173,4 +173,16 @@ final class ProviderEmailAsSentTest extends TestCase
         self::assertSame('', $stored['email'] ?? null);
         self::assertFalse($stored['email_verified'] ?? null);
     }
+
+    #[DataProvider('otherAddresses')]
+    public function testAMemberWhoSignsInWithThisProviderNeedsNoAddress(string $provider, mixed $email): void
+    {
+        self::member('me@example.com');
+        $GLOBALS['__bcc_ph']['meta'][self::MEMBER][AuthSupport::META_OAUTH_PREFIX . $provider] = '4242';
+
+        $data = self::signIn($provider, $email);
+
+        self::assertSame(self::MEMBER, $data['user_id'] ?? null);
+        self::assertNotEmpty($data['token'] ?? null);
+    }
 }
