@@ -59,8 +59,11 @@ use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
+use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -444,7 +447,11 @@ final class NotificationViewService
             // to link `/?focus=<act_id>`, which no frontend route reads, so
             // every one of them dead-ended on the Floor.
             NotificationType::REACTION    => $actId > 0 ? '/post/' . $actId : '/',
-            NotificationType::REVIEW      => self::resolvePageLink($externalId),
+            // A member's own profile has no wp_post: the bell opens the
+            // reviews of that member, who is the reader.
+            NotificationType::REVIEW      => MemberSelfPageService::isSelfPage($externalId)
+                ? self::memberReviewsLink(MemberSelfPageService::ownerOfSelfPage($externalId))
+                : self::resolvePageLink($externalId),
             // F-345: a member self-page has no wp_post; the replier IS that
             // member, so the bell opens their profile.
             NotificationType::REVIEW_REPLY => \BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($externalId) && $actorHandle !== ''
@@ -511,6 +518,13 @@ final class NotificationViewService
             NotificationType::GROUP_JOIN_APPROVED,
             NotificationType::GROUP_INVITED,
             NotificationType::COMMUNITY_OWNER_APPOINTED => self::resolveCommunityLink($externalId),
+            // The group's page, or the list once it is no longer published.
+            NotificationType::HOLDER_COMMUNITY_LIVE => self::resolveCommunityLink(self::isPublished($externalId) ? $externalId : 0),
+            // The page the contract names for this event. The row's number can
+            // be a member or a page and doesn't say which.
+            NotificationType::DIVERGENCE_STATE_WARNING => '/me/reliability',
+            // The page the badge was on: claiming again starts there.
+            NotificationType::CLAIM_BADGE_REMOVED => self::resolveClaimLink($externalId),
             // F-307: a taken-down notice 404s for everyone but its owner's
             // manage view, so neither notice deep-links to it.
             NotificationType::ANNOUNCEMENT_HIDDEN   => '/',
@@ -566,6 +580,43 @@ final class NotificationViewService
         return $slug !== ''
             ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl(\BCC\Trust\Core\ValueObjects\GroupType::Hall->value, $slug)
             : \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
+    }
+
+    /** The reviews of a member, on their profile. */
+    private static function memberReviewsLink(int $userId): string
+    {
+        $handle = self::actorHandle($userId);
+
+        return $handle !== '' ? CardUrlMap::frontendUrl('member', $handle) . '/reviews' : '/';
+    }
+
+    /**
+     * The page of the validator or collection a claim was for. The claim is
+     * read whatever its status: this bell is about one that ended. A page
+     * that is no longer published gets no link.
+     */
+    private static function resolveClaimLink(int $claimId): string
+    {
+        try {
+            $claim = ClaimRepository::claimEntityStrict($claimId);
+            $pages = $claim !== null ? ClaimRepository::boundPagesFor($claim['entity_type'], $claim['entity_id']) : [];
+        } catch (RepositoryReadFailure) {
+            // The repository logged it. A bell keeps its text without a link.
+            return '/';
+        }
+
+        foreach ($pages as $pageId) {
+            if (self::isPublished($pageId)) {
+                return self::resolvePageLink($pageId);
+            }
+        }
+
+        return '/';
+    }
+
+    private static function isPublished(int $postId): bool
+    {
+        return $postId > 0 && get_post_status($postId) === 'publish';
     }
 
     private static function resolvePageLink(int $pageId): string
