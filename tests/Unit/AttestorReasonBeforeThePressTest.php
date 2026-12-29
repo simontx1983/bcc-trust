@@ -127,7 +127,11 @@ final class AttestorReasonBeforeThePressTest extends TestCase
     /** @return array<string, array{0: string}> */
     public static function unreadable(): array
     {
-        return ['the rank' => ['rankUnreadable'], 'the suspension' => ['suspensionUnreadable']];
+        return [
+            'the rank'       => ['rankUnreadable'],
+            'the suspension' => ['suspensionUnreadable'],
+            'the standing'   => ['tierUnreadable'],
+        ];
     }
 
     #[DataProvider('unreadable')]
@@ -144,6 +148,7 @@ final class AttestorReasonBeforeThePressTest extends TestCase
 
             $refusal = self::castRefusal($svc, $kind);
             self::assertSame([AttestationException::CODE_UNAVAILABLE, 503], [$refusal->errorCode, $refusal->status], $kind);
+            self::assertSame(['unlock_hint' => self::NOT_CHECKED], $refusal->data, $kind);
         }
         self::assertSame(self::NOT_CHECKED, self::endorseGate($svc)['unlock_hint'] ?? null);
     }

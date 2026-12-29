@@ -65,6 +65,7 @@ use Throwable;
 
 final class AttestationService
 {
+    private const STANDING_NOT_CHECKED = 'Your standing could not be checked right now. Please try again.';
 
     /**
      * Reputation tiers that satisfy the Dispute gate per §J.1
@@ -321,7 +322,7 @@ final class AttestationService
         // not presented as "below Neutral" either: the hint says so.
         $viewerTier = $this->reputationRepo->getTierOrUnknown($viewerUserId);
         if ($viewerTier === null) {
-            $unknown = ['allowed' => false, 'unlock_hint' => 'Your standing could not be checked right now. Please try again.'];
+            $unknown = ['allowed' => false, 'unlock_hint' => self::STANDING_NOT_CHECKED];
             return [
                 'can_vouch'        => $unknown,
                 'can_stand_behind' => $unknown,
@@ -336,7 +337,7 @@ final class AttestationService
         $locked  = $refusal === null ? null : [
             'allowed'     => false,
             'unlock_hint' => $refusal === false
-                ? 'Your standing could not be checked right now. Please try again.'
+                ? self::STANDING_NOT_CHECKED
                 : $refusal,
         ];
 
@@ -1118,11 +1119,7 @@ final class AttestationService
         // be read is unavailable, never the neutral baseline.
         $tier = $this->reputationRepo->getTierOrUnknown($attestorUserId);
         if ($tier === null) {
-            throw new AttestationException(
-                AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
-                503
-            );
+            throw self::standingNotChecked();
         }
         $baseline  = self::standBehindBaselineFor($tier);
         $graduated = $this->resolveGraduatedSlots($attestorUserId); // §J.1 (Slice 4)
@@ -1930,11 +1927,7 @@ final class AttestationService
         // never the neutral default and never "Reach Neutral" either.
         $attestorTier = $this->reputationRepo->getTierOrUnknown($attestorUserId);
         if ($attestorTier === null) {
-            throw new AttestationException(
-                AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
-                503
-            );
+            throw self::standingNotChecked();
         }
         if (!in_array($attestorTier, UserViewService::GOOD_STANDING_TIERS, true)) {
             $verb = $kind === 'vouch'
@@ -2016,6 +2009,17 @@ final class AttestationService
             : null;
     }
 
+    /** The attestor's suspension, rank or standing could not be read: retryable, worded as on the button. */
+    private static function standingNotChecked(): AttestationException
+    {
+        return new AttestationException(
+            AttestationException::CODE_UNAVAILABLE,
+            self::STANDING_NOT_CHECKED,
+            503,
+            ['unlock_hint' => self::STANDING_NOT_CHECKED]
+        );
+    }
+
     /**
      * {@see self::attestorRefusal()} for a write, read fresh every time. One
      * that could not be read is a retryable 503, never an admit.
@@ -2026,11 +2030,7 @@ final class AttestationService
     {
         $refusal = self::attestorRefusal($attestorUserId);
         if ($refusal === false) {
-            throw new AttestationException(
-                AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
-                503
-            );
+            throw self::standingNotChecked();
         }
         if ($refusal !== null) {
             throw new AttestationException(
