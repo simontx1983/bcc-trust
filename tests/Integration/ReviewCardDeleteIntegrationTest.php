@@ -24,6 +24,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoActivitiesTable.php';
@@ -609,12 +610,16 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
         self::assertSame(0, ActivityStreamWriter::sidecarOf($first['post']));
     }
 
-    /** An edit of a review that stands is no removal. */
-    public function testAnEditAfterTheCardWasDeletedLeavesTheOldCard(): void
+    /** An edit of a review that stands is no removal, on the day it was written or later. */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testAnEditAfterTheCardWasDeletedLeavesTheOldCard(bool $later): void
     {
         $first = $this->review();
         self::assertNotFalse(wp_trash_post($first['post']));
-        $this->daysPass();
+        if ($later) {
+            $this->daysPass();
+        }
 
         self::assertNotSame($first['post'], $this->review()['post']);
         self::assertSame($first['vote'], ActivityStreamWriter::sidecarOf($first['post']));
@@ -684,6 +689,10 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
 
         self::assertSame($new, $this->review());
         self::assertSame('trash', get_post_status($old['post']));
+
+        // And it is repaired like any other review's: here its feed row is gone.
+        $wpdb->delete(PeepSoActivitiesTable::name(), ['act_id' => $new['act']]);
+        self::assertSame($new['post'], $this->review()['post']);
     }
 
     /** The mark of another member's review, or of another kind of post, says nothing about this one. */
