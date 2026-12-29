@@ -434,11 +434,15 @@ final class OAuthController
      * POST /auth/oauth-complete — finish OAuth signup by choosing a handle.
      *
      * Consumes the provider_token issued by /auth/oauth, creates a BCC account
-     * (email pre-verified, random password), links the OAuth provider ID in user
-     * meta, and returns a full JWT.
+     * (random password), links the OAuth provider ID in user meta, and returns
+     * a full JWT.
      *
      * If /auth/oauth didn't capture an email for this provider (Twitter), the
      * `email` param is required here — /signup/complete-profile collects it.
+     * An address the provider did not confirm belongs to nobody until its code
+     * or link comes back: it waits (PendingEmailService::
+     * META_PENDING_SIGNUP_EMAIL), and the account carries a stand-in address
+     * meanwhile, as after a wallet sign-up.
      *
      * Validation errors (invalid handle, handle taken, invalid/missing email,
      * email taken) leave the provider_token intact so the user can correct and
@@ -699,20 +703,34 @@ final class OAuthController
                 }
             }
 
+            $accountEmail = $email;
+            $waiting      = [];
+            if (!$emailProviderVerified) {
+                // wp_insert_user() only sees the stand-in address, so whether
+                // the typed one is in use is asked here.
+                if (email_exists($email) !== false) {
+                    return self::taken('An account with that email already exists.', 'email_taken', false);
+                }
+                $accountEmail = AuthSupport::newPlaceholderEmail();
+                $waiting      = [\BCC\Trust\Core\Services\PendingEmailService::META_PENDING_SIGNUP_EMAIL => $email];
+            }
+
             $login    = AuthSupport::deriveLogin($handle);
             $password = wp_generate_password(64, true, true);
 
             $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
                 'user_login'   => $login,
-                'user_email'   => $email,
+                'user_email'   => $accountEmail,
                 'user_pass'    => $password,
                 'display_name' => $displayName,
                 'role'         => 'subscriber',
                 // Core saves meta_input BEFORE firing user_register, so the
                 // handle-assignment hook in Plugin.php sees the chosen handle
-                // and leaves it alone.
+                // and leaves it alone. The waiting address is stored here too:
+                // there is never an account without it.
                 'meta_input'   => [
                     HandleService::META_HANDLE => $handle,
+                    ...$waiting,
                 ],
             ], false); // the password above is random and never shown
 
