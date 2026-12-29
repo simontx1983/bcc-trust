@@ -444,4 +444,79 @@ final class CommunityRequestServiceTest extends TestCase
         self::assertSame(0, \BCC\Trust\Core\Security\TransactionManager::$runs);
         self::assertSame([], \BCC\Trust\Core\Security\AuditLogger::$rows);
     }
+
+    // ── The standard: a community needs one we can check at the door ────
+
+    private function seedStandard(?string $standard): void
+    {
+        $this->seedEligible();
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$rows[self::CID]->token_standard = $standard;
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function unsupportedStandards(): array
+    {
+        return ['stored form' => ['ERC-1155'], 'provider form' => ['ERC1155'], 'lower case' => ['erc-1155']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unsupportedStandards')]
+    public function testAnErc1155CollectionCannotGetACommunity(string $standard): void
+    {
+        $this->seedStandard($standard);
+
+        $result = $this->service->request(self::CID, self::OPERATOR);
+
+        self::assertFalse($result['ok']);
+        self::assertSame('refused', $result['status']);
+        self::assertSame(
+            \BCC\Trust\Onchain\Services\ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD,
+            $result['reason'],
+            'the same reason, and so the same sentence, as adding by hand'
+        );
+        self::assertSame('none', $this->state(), 'no intent may be recorded');
+        self::assertSame([], \BCC\Trust\Core\Security\AuditLogger::$rows);
+    }
+
+    /** Retrying a failed one is this same method, so it is refused as well. */
+    public function testAFailedErc1155RequestCannotBeRetried(): void
+    {
+        $this->seedStandard('ERC-1155');
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$provisioning[self::CID] = [
+            'state' => ProvisioningState::FAILED,
+            'at'    => '2026-09-01 00:00:00',
+            'by'    => self::OPERATOR,
+            'code'  => 'group_create_failed',
+        ];
+
+        self::assertFalse($this->service->request(self::CID, self::OPERATOR)['ok']);
+        self::assertSame(ProvisioningState::FAILED, $this->state());
+    }
+
+    /** @return array<string, array{0: string|null}> */
+    public static function allowedStandards(): array
+    {
+        return ['ERC-721' => ['ERC-721'], 'CW-721' => ['CW-721'], 'not known' => [null], 'empty' => ['']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('allowedStandards')]
+    public function testEveryOtherStandardIsAcceptedAsBefore(?string $standard): void
+    {
+        $this->seedStandard($standard);
+
+        self::assertSame('requested', $this->service->request(self::CID, self::OPERATOR)['status']);
+        self::assertSame(ProvisioningState::REQUESTED, $this->state());
+    }
+
+    /** "Could not read it" is not "not known": nothing is recorded. */
+    public function testAnUnreadableStandardIsUnavailableNotAccepted(): void
+    {
+        $this->seedStandard('ERC-721');
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$standardReadFails = true;
+
+        $result = $this->service->request(self::CID, self::OPERATOR);
+
+        self::assertFalse($result['ok']);
+        self::assertSame(CommunityRequestService::REFUSED_UNAVAILABLE, $result['reason']);
+        self::assertSame('none', $this->state());
+    }
 }

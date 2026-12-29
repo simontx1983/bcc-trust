@@ -114,6 +114,8 @@ return [
         // otherwise report a one-shot as permanently MISSING. Carries no
         // args, so wp_clear_scheduled_hook() alone clears it.
         'bcc_trust_digest_run_now',
+        // The mail for one feedback message. Fire-once, with the entry's number.
+        'bcc_feedback_mail',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.
