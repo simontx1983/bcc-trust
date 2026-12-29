@@ -89,12 +89,11 @@ final class PageCountsStopAtZeroIntegrationTest extends TestCase
     #[DataProvider('endorsements')]
     public function testTakingAnEndorsementAway(int $before, int $after): void
     {
-        global $wpdb;
-        $this->seed(['endorsement_count' => $before]);
-        $wpdb->last_error = '';
+        $this->seed(['endorsement_count' => $before, 'last_calculated_at' => '2020-01-01 00:00:00']);
 
         (new ScoreRepository())->decrementEndorsementCount($this->page);
 
-        self::assertSame(['', $after], [(string) $wpdb->last_error, $this->read('endorsement_count')]);
+        // The year tells that the write ran: at none, a refused one leaves the same count.
+        self::assertSame([$after, 1], [$this->read('endorsement_count'), $this->read('YEAR(last_calculated_at) > 2020')]);
     }
 }
