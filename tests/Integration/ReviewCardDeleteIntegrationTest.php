@@ -439,14 +439,17 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
                 : self::assertTrue(Plugin::instance()->moderationQueueService()->resolve($first, ModerationQueueService::ACTION_HIDE, self::STAFF)['ok'] ?? false);
 
             self::assertSame([[self::OWNER, 1, 'spam', 'Please look.'], [972105, 1, 'spam', 'Please look.']], $this->reports($review['act']), 'both upheld, and no third');
-            $names  = [$review['act'] => 'the review', $first => 'the first report', $second => 'the second report'];
+            // The target comes first in each of them, then the staff member, then the reports.
             $told[] = array_map(
-                static fn (array $f): array => [$f[0], array_map(static fn (mixed $a): mixed => is_array($a) ? array_map(static fn (int $i): string => $names[$i], $a) : ($names[$a] ?? $a), $f[1])],
+                static fn (array $f): array => [$f[0], $f[1][0] === $review['act'], $f[1][1] ?? null, ($f[1][2] ?? $first) === $first, ($f[1][3] ?? [$second]) === [$second]],
                 $GLOBALS['__bcc_test_actions']
             );
         }
 
-        self::assertNotSame([], $told[0]);
+        self::assertSame([
+            ['bcc_trust_activity_visibility_changed', true, null, true, true],
+            ['bcc_content_hidden_by_admin', true, self::STAFF, true, true],
+        ], $told[0]);
         self::assertSame($told[0], $told[1]);
     }
 
