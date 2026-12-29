@@ -175,6 +175,8 @@ final class MyGroupsFeedIntegrationTest extends TestCase
      */
     public function testEachPostSaysWhatTheReactionRoutesWouldAnswer(): void
     {
+        require_once __DIR__ . '/interaction-gate-post-type-stub.php';
+
         $feed = Plugin::instance()->feedRankingService();
         $hint = 'Join to comment and react.';
 
