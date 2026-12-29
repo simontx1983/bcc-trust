@@ -623,7 +623,8 @@ jobs:
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
-    timeout-minutes: 20
+    # The slowest good runs take 17 minutes (December 2026).
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: app/public/wp-content/plugins/bcc-trust
