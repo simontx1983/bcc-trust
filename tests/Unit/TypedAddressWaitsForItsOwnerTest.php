@@ -9,6 +9,7 @@ use BCC\Trust\Core\REST\Auth\EmailVerificationController;
 use BCC\Trust\Core\REST\Auth\OAuthController;
 use BCC\Trust\Core\REST\Auth\PasswordAuthController;
 use BCC\Trust\Core\Services\AccountRecoveryService;
+use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Services\PendingEmailService;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -24,7 +25,8 @@ use PHPUnit\Framework\TestCase;
  *   - whoever confirms it first has it, and the other is told it is taken;
  *   - signed in, a member's code and "Resend" are about their OWN account
  *     first, however many others wait for the same address;
- *   - guessing codes for one inbox stays on one budget, signed in or not.
+ *   - guessing codes for one inbox stays on one budget, signed in or not;
+ *   - an account from before keeps its sign-in, handle and address.
  *
  * Against the REAL controllers, over handle-rename-identity-stubs.php +
  * account-prehijack-stubs.php (an in-memory WordPress).
@@ -307,6 +309,83 @@ final class TypedAddressWaitsForItsOwnerTest extends TestCase
         self::assertSame(200, $res->get_status());
         self::assertCount($before, $GLOBALS['__bcc_ph']['mail']);
         self::assertSame([], $GLOBALS['__bcc_ph']['reset_keys']);
+    }
+
+    // ── an account from before the typed address waited ─────────────────
+
+    /** Signed up with X long ago: the typed address is on the account, and its code was never entered. */
+    private static function xMemberFromBefore(bool $passwordRecord): int
+    {
+        $GLOBALS['__bcc_ph']['users'][501] = [
+            'email' => self::TYPED, 'login' => AuthSupport::deriveLogin('birdie'), 'display' => 'Birdie', 'registered' => time() - 90 * 86400,
+        ];
+        $GLOBALS['__bcc_ph']['meta'][501] = [
+            HandleService::META_HANDLE                  => 'birdie',
+            AuthSupport::META_EMAIL_VERIFIED            => '0',
+            AuthSupport::META_OAUTH_PREFIX . 'twitter'  => 'x-501',
+        ] + ($passwordRecord ? [AccountRecoveryService::META_HAS_PASSWORD => '0'] : []);
+
+        return 501;
+    }
+
+    /** @param array<string, mixed> $params @return array<string, mixed> */
+    private static function providerSignIn(array $params): array
+    {
+        $req   = new \WP_REST_Request($params + ['display_name' => 'B']);
+        $ts    = (string) time();
+        $nonce = bin2hex(random_bytes(8));
+        $req->set_header('x-bcc-oauth-timestamp', $ts);
+        $req->set_header('x-bcc-oauth-nonce', $nonce);
+        $req->set_header('x-bcc-oauth-signature', hash_hmac('sha256', $ts . "\n" . $nonce . "\n" . $req->get_body(), (string) BCC_OAUTH_BRIDGE_SECRET));
+
+        return (new OAuthController())->oauthLogin($req)->get_data()['data'];
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function passwordRecords(): iterable
+    {
+        yield 'with a password record'    => [true];
+        yield 'without a password record' => [false];
+    }
+
+    #[DataProvider('passwordRecords')]
+    public function testAnAccountFromBeforeKeepsItsSignInHandleAndAddress(bool $passwordRecord): void
+    {
+        $id     = self::xMemberFromBefore($passwordRecord);
+        $user   = $GLOBALS['__bcc_ph']['users'][$id];
+        $signIn = self::providerSignIn(['provider' => 'twitter', 'provider_id' => 'x-501']);
+
+        self::assertSame([$id, 'birdie'], [$signIn['user_id'], $signIn['handle']]);
+
+        // Nobody else gets the address or the handle, whichever way they sign up.
+        self::assertSame(409, self::passwordSignup('someone', self::TYPED));
+        self::assertSame(409, self::passwordSignup('birdie', 'free@example.test'));
+        self::assertSame(409, self::providerSignup('another')->get_status());
+        self::assertSame(409, self::providerSignup('third', '', ['provider' => 'google', 'email' => self::TYPED, 'email_verified' => true])->get_status());
+        self::assertSame('handle_required', self::providerSignIn([
+            'provider' => 'google', 'provider_id' => 'g-1', 'email' => self::TYPED, 'email_verified' => true,
+        ])['status'], 'not signed in as this member');
+
+        self::assertSame([$id => $user], $GLOBALS['__bcc_ph']['users']);
+        self::assertFalse(AccountRecoveryService::emailConfirmed($id));
+        self::assertSame([], $GLOBALS['__bcc_ph']['mail'], 'nothing is sent by itself');
+    }
+
+    #[DataProvider('waysToConfirm')]
+    public function testAnAccountFromBeforeCanStillConfirmItsAddress(string $way): void
+    {
+        $id = self::xMemberFromBefore(true);
+        self::assertSame(1, self::resend($way === 'code-in' ? $id : 0));
+        [$code, $link] = self::lastMail();
+
+        self::assertSame('ok', match ($way) {
+            'code-in'  => self::verify(['email' => self::TYPED, 'code' => $code], $id),
+            'code-out' => self::verify(['email' => self::TYPED, 'code' => $code]),
+            default    => self::verify(['token' => $link]),
+        });
+
+        self::assertSame([$id], self::confirmedOwners());
+        self::assertTrue(AccountRecoveryService::emailConfirmed($id));
     }
 
     // ── the honest member ───────────────────────────────────────────────
