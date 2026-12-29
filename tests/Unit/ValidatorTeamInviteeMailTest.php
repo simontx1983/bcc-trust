@@ -24,9 +24,9 @@ final class ValidatorTeamInviteeMailTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $GLOBALS['invitee_mail'] = ['sent' => [], 'metrics' => [], 'mail_ok' => true, 'hidden' => [], 'login_names' => [], 'allowed' => [], 'calls' => [], 'logs' => [], 'no_email' => [], 'names' => [], 'released' => []];
+        $GLOBALS['invitee_mail'] = ['sent' => [], 'metrics' => [], 'mail_ok' => true, 'hidden' => [], 'login_names' => [], 'allowed' => [], 'calls' => [], 'logs' => [], 'no_email' => [], 'stand_in' => [], 'names' => [], 'released' => []];
         eval('class WP_User { public int $ID = 0; public string $user_login = ""; public string $display_name = ""; public string $user_email = ""; }');
-        eval('function get_userdata(int $id) { $u = new WP_User(); $u->ID = $id; $u->user_login = "private-login-" . $id; $u->display_name = $GLOBALS["invitee_mail"]["names"][$id] ?? (in_array($id, $GLOBALS["invitee_mail"]["login_names"], true) ? $u->user_login : "Member " . $id); $u->user_email = in_array($id, $GLOBALS["invitee_mail"]["no_email"], true) ? "" : "member" . $id . "@example.test"; return $u; }');
+        eval('function get_userdata(int $id) { $u = new WP_User(); $u->ID = $id; $u->user_login = "private-login-" . $id; $u->display_name = $GLOBALS["invitee_mail"]["names"][$id] ?? (in_array($id, $GLOBALS["invitee_mail"]["login_names"], true) ? $u->user_login : "Member " . $id); $u->user_email = in_array($id, $GLOBALS["invitee_mail"]["no_email"], true) ? "" : (in_array($id, $GLOBALS["invitee_mail"]["stand_in"], true) ? "wallet-" . $id . "@noreply.bcc.local" : "member" . $id . "@example.test"); return $u; }');
         eval('function get_user_meta(int $id, string $key, bool $single = false): string { return "person-" . $id; }');
         eval('function get_the_title(int $id): string { return $GLOBALS["invitee_mail"]["title"] ?? "Example &amp; Co Validator"; }');
         eval('function get_bloginfo(string $key = ""): string { return "BCC"; }');
@@ -95,6 +95,9 @@ final class ValidatorTeamInviteeMailTest extends TestCase
         AccountSecurityMailer::validatorTeamInvitee(0, self::INVITEE, 2, 'member', 'representative', 100);
         AccountSecurityMailer::validatorTeamInvitee(self::PAGE, 0, 2, 'member', 'representative', 100);
         $GLOBALS['invitee_mail']['no_email'] = [self::INVITEE];
+        AccountSecurityMailer::validatorTeamInvitee(self::PAGE, self::INVITEE, 2, 'member', 'representative', 100);
+        $GLOBALS['invitee_mail']['no_email'] = [];
+        $GLOBALS['invitee_mail']['stand_in'] = [self::INVITEE];
         AccountSecurityMailer::validatorTeamInvitee(self::PAGE, self::INVITEE, 2, 'member', 'representative', 100);
 
         self::assertSame([], $GLOBALS['invitee_mail']['sent']);

@@ -473,14 +473,22 @@ final class MyAccountEndpoint
             require_once ABSPATH . 'wp-admin/includes/user.php';
         }
 
-        // Capture the email + display name BEFORE wp_delete_user so the
-        // side-channel security email can still be sent — after deletion
-        // the wp_users row is gone and get_userdata() returns false.
-        $deletingUser = get_userdata($userId);
-        $deletingEmail = $deletingUser instanceof \WP_User ? (string) $deletingUser->user_email : '';
-        $deletingName  = $deletingUser instanceof \WP_User ? (string) $deletingUser->display_name : '';
-
+        // The security email goes to the address on the very record that is
+        // deleted: wp_delete_user() reads the member first, deletes nothing
+        // when it can't, and hands the record to `delete_user`. So a deleted
+        // account always has its address here; a read of our own could fail
+        // where that one works.
+        $deletingEmail = '';
+        $deletingName  = '';
+        $keepRecord    = static function (int $id, mixed $reassign = null, ?\WP_User $user = null) use ($userId, &$deletingEmail, &$deletingName): void {
+            if ($id === $userId && $user !== null) {
+                $deletingEmail = (string) $user->user_email;
+                $deletingName  = (string) $user->display_name;
+            }
+        };
+        add_action('delete_user', $keepRecord, 10, 3);
         $deleted = wp_delete_user($userId);
+        remove_action('delete_user', $keepRecord, 10);
         if ($deleted !== true) {
             return ApiResponse::error(
                 'bcc_internal_error',
