@@ -305,6 +305,44 @@ final class VouchGrowthIntegrationTest extends TestCase
         self::assertSame(['done' => 0, 'failed' => BCC_ATTEST_GIVER_JOB_MAX_TARGETS, 'left' => 3], self::job()->run(self::GIVER));
     }
 
+    // ── The numbers a member sees ───────────────────────────────────────
+
+    #[DataProvider('stops')]
+    public function testTheShownNumbersLeaveAStoppedGiverOut(string $stop, string $letIn): void
+    {
+        $attestations = new AttestationRepository();
+        foreach ([0, 1] as $i) {
+            self::member(self::GIVER + $i, 400);
+            foreach (['vouch', 'stand_behind'] as $kind) {
+                self::give(self::GIVER + $i, 'validator_card', self::PAGE, $kind);
+                self::give(self::GIVER + $i, 'user_profile', self::MEMBER, $kind);
+            }
+        }
+        // One taken back, which none of these ever counts.
+        self::member(self::GIVER + 2, 400);
+        self::give(self::GIVER + 2, 'validator_card', self::PAGE);
+        self::sql('UPDATE `' . TableRegistry::trustAttestations() . '` SET revoked_at = created_at WHERE attestor_user_id = ' . (self::GIVER + 2));
+
+        $shown = static function () use ($attestations): array {
+            self::recalculate();
+
+            return [
+                $attestations->countByTarget('validator_card', self::PAGE),
+                $attestations->countActiveVouchesByTargets('user_profile', [self::MEMBER]),
+                (int) self::column('endorsement_count', self::PAGE),
+            ];
+        };
+        $all = [['vouch_count' => 2, 'stand_behind_count' => 2, 'total' => 4], [self::MEMBER => 2], 2];
+        self::assertSame($all, $shown());
+
+        self::sql($stop);
+        self::assertSame([['vouch_count' => 1, 'stand_behind_count' => 1, 'total' => 4], [self::MEMBER => 1], 1], $shown(), 'the total stays: the list has as many pages as before');
+        self::assertSame([self::MEMBER => 4], $attestations->countActiveByTargets('user_profile', [self::MEMBER]), 'what is not shown as a number stays too');
+
+        self::sql($letIn);
+        self::assertSame($all, $shown());
+    }
+
     // ── What cannot be read changes nothing ─────────────────────────────
 
     public function testAnUnreadableAnswerChangesNeitherTheScoreNorElite(): void

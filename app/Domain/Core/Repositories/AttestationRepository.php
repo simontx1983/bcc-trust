@@ -947,7 +947,7 @@ final class AttestationRepository
      * bcc_trust_endorsements read retirement: "received" now means
      * active vouches cast ON the member (target_kind='user_profile',
      * keyed by RAW user id), replacing the old endorsements-on-owned-pages
-     * join.
+     * join. The vouches of a suspended or banned giver are left out.
      *
      * Targets with zero active vouches are absent from the map —
      * consumers default with `?? 0`.
@@ -957,18 +957,19 @@ final class AttestationRepository
      */
     public function countActiveVouchesByTargets(string $targetKind, array $targetIds): array
     {
-        return $this->countByTargetsWhereRevoked($targetKind, $targetIds, false, 'vouch');
+        return $this->countByTargetsWhereRevoked($targetKind, $targetIds, false, 'vouch', true);
     }
 
     /**
      * Shared SQL for the grouped count variants above — identical shape
-     * except for the revoked_at IS NULL / IS NOT NULL predicate and the
-     * optional kind pin.
+     * except for the revoked_at IS NULL / IS NOT NULL predicate, the
+     * optional kind pin, and whether only givers who count are wanted
+     * ({@see giverCountsSql()}).
      *
      * @param list<int> $targetIds
      * @return array<int, int> target_id => count.
      */
-    private function countByTargetsWhereRevoked(string $targetKind, array $targetIds, bool $revoked, ?string $kind = null): array
+    private function countByTargetsWhereRevoked(string $targetKind, array $targetIds, bool $revoked, ?string $kind = null, bool $onlyGiversWhoCount = false): array
     {
         if (!in_array($targetKind, self::TARGET_KINDS, true)) {
             return [];
@@ -995,13 +996,14 @@ final class AttestationRepository
 
         $revokedPredicate = $revoked ? 'IS NOT NULL' : 'IS NULL';
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
-        $sql = "SELECT target_id, COUNT(*) AS c"
-            . " FROM `{$table}`"
-            . ' WHERE target_kind = %s'
-            . " AND target_id IN ({$placeholders})"
-            . " AND revoked_at {$revokedPredicate}"
-            . ($kind !== null ? ' AND kind = %s' : '')
-            . ' GROUP BY target_id'
+        $sql = "SELECT a.target_id, COUNT(*) AS c"
+            . " FROM `{$table}` a"
+            . ' WHERE a.target_kind = %s'
+            . " AND a.target_id IN ({$placeholders})"
+            . " AND a.revoked_at {$revokedPredicate}"
+            . ($kind !== null ? ' AND a.kind = %s' : '')
+            . ($onlyGiversWhoCount ? ' AND ' . self::giverCountsSql('a.attestor_user_id') : '')
+            . ' GROUP BY a.target_id'
             . ' LIMIT 100';
 
         $args = array_merge([$targetKind], array_keys($ids));
@@ -1376,6 +1378,10 @@ final class AttestationRepository
      * regardless of `include_revoked` on the list query; the summary
      * represents living evidence, not historical).
      *
+     * The two counts are what a member sees and leave out suspended and
+     * banned givers ({@see giverCountsSql()}). `total` is every active row:
+     * the pages of the list and DivergenceStateClassifier go by it.
+     *
      * @return array{vouch_count: int, stand_behind_count: int, total: int}
      */
     public function countByTarget(string $targetKind, int $targetId): array
@@ -1392,12 +1398,12 @@ final class AttestationRepository
         global $wpdb;
         $table = TableRegistry::trustAttestations();
 
-        $sql = "SELECT kind, COUNT(*) AS c"
-            . " FROM `{$table}`"
-            . ' WHERE target_kind = %s'
-            . ' AND target_id = %d'
-            . ' AND revoked_at IS NULL'
-            . ' GROUP BY kind'
+        $sql = 'SELECT a.kind, COUNT(*) AS c, SUM(CASE WHEN ' . self::giverCountsSql('a.attestor_user_id') . ' THEN 1 ELSE 0 END) AS shown'
+            . " FROM `{$table}` a"
+            . ' WHERE a.target_kind = %s'
+            . ' AND a.target_id = %d'
+            . ' AND a.revoked_at IS NULL'
+            . ' GROUP BY a.kind'
             . ' LIMIT 10';
 
         /** @phpstan-ignore-next-line argument.type */
@@ -1413,18 +1419,15 @@ final class AttestationRepository
 
         $result = $empty;
         foreach ($rows as $row) {
-            if (!is_object($row) || !isset($row->kind, $row->c)) {
+            if (!is_object($row) || !isset($row->kind, $row->c, $row->shown)) {
                 continue;
             }
-            $kind  = (string) $row->kind;
-            $count = (int) $row->c;
-            if ($kind === 'vouch') {
-                $result['vouch_count'] = $count;
-            } elseif ($kind === 'stand_behind') {
-                $result['stand_behind_count'] = $count;
+            $key = ['vouch' => 'vouch_count', 'stand_behind' => 'stand_behind_count'][(string) $row->kind] ?? null;
+            if ($key !== null) {
+                $result[$key]     = (int) $row->shown;
+                $result['total'] += (int) $row->c;
             }
         }
-        $result['total'] = $result['vouch_count'] + $result['stand_behind_count'];
         return $result;
     }
 
@@ -1796,7 +1799,8 @@ final class AttestationRepository
      * endorsements-table count retirement. Sibling of {@see countByTarget}
      * (which splits per kind for one target_kind) — this collapses to one
      * COUNT because the denorm only wants the vouch total and a card page's
-     * true kind may be any of PAGE_TARGET_KINDS.
+     * true kind may be any of PAGE_TARGET_KINDS. The vouches of a suspended or
+     * banned giver ({@see giverCountsSql()}) are left out, as in the score.
      *
      * @param list<string> $targetKinds Subset of TARGET_KINDS.
      */
@@ -1821,11 +1825,12 @@ final class AttestationRepository
         $table = TableRegistry::trustAttestations();
 
         $placeholders = implode(',', array_fill(0, count($kindList), '%s'));
-        $sql = "SELECT COUNT(*) FROM `{$table}`"
-            . " WHERE target_kind IN ({$placeholders})"
-            . ' AND target_id = %d'
-            . " AND kind = 'vouch'"
-            . ' AND revoked_at IS NULL'
+        $sql = "SELECT COUNT(*) FROM `{$table}` a"
+            . " WHERE a.target_kind IN ({$placeholders})"
+            . ' AND a.target_id = %d'
+            . " AND a.kind = 'vouch'"
+            . ' AND a.revoked_at IS NULL'
+            . ' AND ' . self::giverCountsSql('a.attestor_user_id')
             . ' LIMIT 10000';
 
         /** @phpstan-ignore-next-line argument.type */
