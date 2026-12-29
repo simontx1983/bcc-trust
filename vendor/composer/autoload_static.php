@@ -321,6 +321,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Repositories\\DeviceFingerprintRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/DeviceFingerprintRepository.php',
         'BCC\\Trust\\Core\\Repositories\\DigestSendLedgerRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/DigestSendLedgerRepository.php',
         'BCC\\Trust\\Core\\Repositories\\EdgeRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/EdgeRepository.php',
+        'BCC\\Trust\\Core\\Repositories\\FeedbackRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/FeedbackRepository.php',
         'BCC\\Trust\\Core\\Repositories\\FraudAnalysisRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/FraudAnalysisRepository.php',
         'BCC\\Trust\\Core\\Repositories\\GifRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GifRepository.php',
         'BCC\\Trust\\Core\\Repositories\\GitHubRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/GitHubRepository.php',

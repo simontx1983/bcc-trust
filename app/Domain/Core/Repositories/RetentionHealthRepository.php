@@ -48,6 +48,7 @@ final class RetentionHealthRepository
             // F-618 weekly digest send ledger: TTL-pruned by the daily
             // cleanup, so a climbing count here means the sweep stalled.
             'digest_sends'    => $this->countTable(TableRegistry::digestSends()),
+            'feedback'        => $this->countTable(TableRegistry::feedback()),
         ];
     }
 
