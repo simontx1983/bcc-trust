@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\FeedEndpoint;
@@ -13,7 +14,9 @@ use BCC\Trust\Core\REST\PostsEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\PostsService;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -303,7 +306,8 @@ final class PagePostsIntegrationTest extends TestCase
         self::assertSame('v1', $response->get_data()['_meta']['version']);
     }
 
-    public function testExOperatorsEarlierPostStaysWithItsLabelButNewOnesAreRefused(): void
+    /** "Operator of …" is only there while it is true; the post itself stays. */
+    public function testAFormerOperatorsPostStaysWithoutItsLabelAndNewOnesAreRefused(): void
     {
         $actId = $this->postedActId(self::OPERATOR, self::PAGE_A);
 
@@ -316,7 +320,173 @@ final class PagePostsIntegrationTest extends TestCase
         $GLOBALS['__bcc_current_user'] = 0;
         $items = $this->feed(self::PAGE_A)->get_data()['data']['items'];
         self::assertSame('feed_' . $actId, $items[0]['id']);
-        self::assertSame('Operator of Live Moniker A', $items[0]['page_context']['label']);
+        self::assertNull($items[0]['page_context']);
+    }
+
+    /**
+     * With "Pages you run" off neither the line nor the OPERATOR mark is there,
+     * for any reader, the author included; the post stays. A switch that
+     * can't be read counts as off.
+     */
+    public function testPagesYouRunOffTakesTheMarkAndTheLineAwayForEverybody(): void
+    {
+        global $wpdb;
+        $actId   = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $readers = [0, self::STRANGER, self::OPERATOR];
+        $switch  = static function (string $value) use ($wpdb): void {
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = 'bcc_show_operator_on_profile'", self::OPERATOR));
+            self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => self::OPERATOR, 'meta_key' => 'bcc_show_operator_on_profile', 'meta_value' => $value]));
+            UserMetaRepository::forget(self::OPERATOR);
+        };
+        try {
+            foreach ($readers as $viewerId) {
+                self::assertSame([true, 'Operator of Live Moniker A'], $this->markAndLine($actId, $viewerId), "control, viewer {$viewerId}");
+            }
+
+            $switch('0');
+            foreach ($readers as $viewerId) {
+                self::assertSame([false, null], $this->markAndLine($actId, $viewerId), "off, viewer {$viewerId}");
+            }
+
+            $switch('1');
+            self::assertSame([true, 'Operator of Live Moniker A'], $this->markAndLine($actId, 0), 'on again');
+
+            UserMetaRepository::forget(self::OPERATOR);
+            $wpdb->failQueriesMatching = '/bcc_show_operator_on_profile/';
+            self::assertSame([false, null], $this->markAndLine($actId, 0), 'the switch is unreadable');
+        } finally {
+            $wpdb->failQueriesMatching = null;
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d", self::OPERATOR));
+            UserMetaRepository::forget(self::OPERATOR);
+        }
+    }
+
+    /**
+     * The mark says the author runs SOME page. The line names one, so it needs
+     * the author to be that page's one owner today.
+     */
+    public function testTheLineNeedsTheAuthorToOwnThatPage(): void
+    {
+        global $wpdb;
+        $claims  = $wpdb->prefix . 'bcc_onchain_claims';
+        $actId   = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $another = $this->bindValidator(self::PAGE_NOT_VAL, 'cosmosvaloper1ccc', 'Live Moniker C');
+        $this->insertOperatorClaim(self::OPERATOR, $another);
+        $line = [true, 'Operator of Live Moniker A'];
+        self::assertSame($line, $this->markAndLine($actId, 0), 'control: owner of both');
+
+        $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
+        self::assertSame([true, null], $this->markAndLine($actId, 0), 'two people claim the page');
+
+        $wpdb->delete($claims, ['user_id' => self::STRANGER]);
+        self::assertSame($line, $this->markAndLine($actId, 0), 'one again');
+
+        $wpdb->failQueriesMatching = '/w\.post_id AS page_id, cl\.user_id, cl\.id/';
+        self::assertSame([true, null], $this->markAndLine($actId, 0), 'the claims are unreadable');
+        $wpdb->failQueriesMatching = null;
+
+        $wpdb->delete($claims, ['user_id' => self::OPERATOR, 'entity_id' => $this->validatorA]);
+        self::assertSame([true, null], $this->markAndLine($actId, 0), 'owner of the other page only');
+
+        $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
+        self::assertSame([true, null], $this->markAndLine($actId, 0), 'somebody else owns the page');
+    }
+
+    /**
+     * The line asks for the mark first, so whoever owns a page must have it,
+     * however the claim was proven, whatever kind of page it is and however
+     * the page is tied to its validator.
+     *
+     * @param array{claim_role?: string, verification_method?: string, status?: string, entity_type?: string} $claim
+     */
+    #[DataProvider('claimsOfAnOwner')]
+    public function testWhoeverOwnsAPageHasTheMark(array $claim, bool $owner): void
+    {
+        global $wpdb;
+        $claims = $wpdb->prefix . 'bcc_onchain_claims';
+        $wpdb->query("DELETE FROM `{$claims}`");
+        self::assertSame([], ClaimRepository::getOperatorUserIdSet([self::OPERATOR]), 'control: no claim, no mark');
+
+        $this->insertOperatorClaim(self::OPERATOR, $this->validatorA);
+        if ($claim !== []) {
+            self::assertSame(1, $wpdb->update($claims, $claim, ['user_id' => self::OPERATOR]), $wpdb->last_error);
+        }
+
+        self::assertSame($owner ? [self::OPERATOR => true] : [], ClaimRepository::getOperatorUserIdSet([self::OPERATOR]));
+        if (($claim['entity_type'] ?? 'validator') === 'validator') {
+            self::assertSame(
+                $owner ? [self::OPERATOR] : [],
+                array_column(ClaimRepository::ownerClaimsForPagesStrict([self::PAGE_A])[self::PAGE_A] ?? [], 'user_id')
+            );
+        }
+    }
+
+    /** @return array<string, array{array<string, string>, bool}> */
+    public static function claimsOfAnOwner(): array
+    {
+        return [
+            'proven by wallet'        => [[], true],
+            'proven by a payment'     => [['verification_method' => 'memo_proof'], true],
+            'linked by staff'         => [['verification_method' => 'staff'], true],
+            'creator of a collection' => [['entity_type' => 'collection', 'claim_role' => 'creator'], true],
+            'ended'                   => [['status' => 'revoked'], false],
+        ];
+    }
+
+    /** Both people of a contested page have the mark; a page tied by its wallet row counts like any other. */
+    public function testOwnersOfContestedAndWalletTiedPagesHaveTheMark(): void
+    {
+        global $wpdb;
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims`");
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_wallet_links', [
+            'user_id'        => self::OPERATOR,
+            'post_id'        => self::PAGE_B,
+            'wallet_address' => 'cosmos1fixtureb',
+            'chain_id'       => $this->chainId,
+            'wallet_type'    => 'validator',
+            'verified_at'    => gmdate('Y-m-d H:i:s'),
+        ]), 'wallet fixture: ' . $wpdb->last_error);
+        $walletLink = (int) $wpdb->insert_id;
+        $validatorB = (int) get_post_meta(self::PAGE_B, '_bcc_onchain_validator_id', true);
+        $wpdb->update($wpdb->prefix . 'bcc_onchain_validators', ['wallet_link_id' => $walletLink], ['id' => $validatorB]);
+        $wpdb->delete($wpdb->postmeta, ['post_id' => self::PAGE_B, 'meta_key' => '_bcc_onchain_validator_id']);
+        $this->insertOperatorClaim(self::OPERATOR, $validatorB);
+        self::assertSame([self::OPERATOR => true], ClaimRepository::getOperatorUserIdSet([self::OPERATOR, self::STRANGER]));
+        self::assertSame([self::OPERATOR], array_column(ClaimRepository::ownerClaimsForPagesStrict([self::PAGE_B])[self::PAGE_B] ?? [], 'user_id'));
+
+        $this->insertOperatorClaim(self::OPERATOR, $this->validatorA);
+        $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
+        $marked = ClaimRepository::getOperatorUserIdSet([self::OPERATOR, self::STRANGER]);
+        ksort($marked);
+        self::assertSame([self::OPERATOR => true, self::STRANGER => true], $marked);
+    }
+
+    /**
+     * What the one post of PAGE_A says about its author, checked to be the
+     * same on the page, on the author's wall and in the hot list.
+     *
+     * @return array{mixed, mixed} the OPERATOR mark, the line
+     */
+    private function markAndLine(int $actId, int $viewerId): array
+    {
+        $GLOBALS['__bcc_current_user'] = $viewerId;
+        // The hot list's first page is stored; its renewal is not under test.
+        unset($GLOBALS['__bcc_test_object_cache']['bcc_trust:feed']);
+        $ranking = Plugin::instance()->feedRankingService();
+        $lists   = [
+            'page' => $this->feed(self::PAGE_A)->get_data()['data']['items'],
+            'wall' => $ranking->getActivityForAuthor(self::OPERATOR, $viewerId)['items'],
+            'hot'  => $ranking->getHotFeed(null, 20, $viewerId)['items'],
+        ];
+        $seen = [];
+        foreach ($lists as $where => $items) {
+            self::assertSame(['feed_' . $actId], array_column($items, 'id'), "the post stays: {$where}");
+            $seen[$where] = [$items[0]['author']['is_operator'] ?? false, $items[0]['page_context']['label'] ?? null];
+        }
+        self::assertSame($seen['page'], $seen['wall']);
+        self::assertSame($seen['page'], $seen['hot']);
+
+        return $seen['page'];
     }
 
     public function testPagePostAlsoAppearsOnTheAuthorsWallTheFloorAndThePermalink(): void
