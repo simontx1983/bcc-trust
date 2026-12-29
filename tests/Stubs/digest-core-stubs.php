@@ -8,6 +8,34 @@ declare(strict_types=1);
  * $GLOBALS['__dg_log']       list<array{string, string}> — level, message.
  */
 
+namespace {
+    if (!function_exists('is_email')) {
+        /** @return string|false */
+        function is_email(string $email)
+        {
+            return filter_var($email, FILTER_VALIDATE_EMAIL) !== false ? $email : false;
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    // The strict "does this account exist?" read. $GLOBALS['__dg_account']:
+    // true, false, or null = the read did not run. Unset: gone.
+    if (!class_exists(ClaimRepository::class, false)) {
+        final class ClaimRepository
+        {
+            public static function accountExistsStrict(int $userId): bool
+            {
+                $answer = array_key_exists('__dg_account', $GLOBALS) ? $GLOBALS['__dg_account'] : false;
+                if ($answer === null) {
+                    throw new \RuntimeException('the read did not run');
+                }
+                return $answer;
+            }
+        }
+    }
+}
+
 namespace BCC\Core\Permissions {
     if (!class_exists(Permissions::class, false)) {
         final class Permissions

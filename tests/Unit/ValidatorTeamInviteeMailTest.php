@@ -98,6 +98,7 @@ final class ValidatorTeamInviteeMailTest extends TestCase
         AccountSecurityMailer::validatorTeamInvitee(self::PAGE, self::INVITEE, 2, 'member', 'representative', 100);
 
         self::assertSame([], $GLOBALS['invitee_mail']['sent']);
+        self::assertSame([], $GLOBALS['invitee_mail']['calls'], 'a mail nobody can get uses up no slot');
     }
 
     /** ⭐ One email per invitee and page per 7 days: a re-invite inside the window is bell-only. */
