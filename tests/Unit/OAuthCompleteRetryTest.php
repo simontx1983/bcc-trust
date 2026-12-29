@@ -415,12 +415,32 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame(self::taken('That handle is already taken.', 'handle_taken'), self::refusal('alice'));
         self::assertSame(self::taken('An account with that email already exists.', 'email_taken'), self::refusal('newcomer'));
 
-        // The handle is free, but the member's sign-up login still has that name.
+        // Renamed since: the member's sign-up login still has that name.
         $GLOBALS['__bcc_ph']['meta'][901][HandleService::META_HANDLE] = 'renamed';
         self::assertSame(self::taken('That handle is already taken.', 'handle_taken'), self::refusal('alice'));
 
         self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'nothing created');
         self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN), 'the token is intact for the next try');
+    }
+
+    /** Free when asked, taken when the account is written: the answer still names the right one of the two. */
+    public function testARefusalWhileTheAccountIsWrittenNamesWhatIsTaken(): void
+    {
+        foreach ([
+            'handle_taken' => [AuthSupport::deriveLogin('newcomer'), 'somebody@example.test', 'That handle is already taken.'],
+            'email_taken'  => ['u_somebody', 'newcomer@example.test', 'An account with that email already exists.'],
+        ] as $reason => [$login, $email, $message]) {
+            $GLOBALS['__bcc_ph']['users']      = [];
+            $GLOBALS['__bcc_ph']['on_acquire'] = static function (string $key) use ($login, $email): void {
+                if (str_starts_with($key, 'bcc_address_')) {
+                    $GLOBALS['__bcc_ph']['users'][902] = ['email' => $email, 'login' => $login, 'display' => 'x'];
+                }
+            };
+
+            self::assertSame(self::taken($message, $reason), self::refusal('newcomer'));
+            self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'nothing created');
+        }
+        unset($GLOBALS['__bcc_ph']['on_acquire']);
     }
 
     /** It never says what state the account that has the address is in. */
@@ -460,7 +480,7 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame(self::taken('That handle is already taken.', null), self::refusal('alice', 'typed', 'alice@example.test'));
         self::assertSame(self::taken('An account with that email already exists.', null), self::refusal('birdie', 'typed', 'alice@example.test'));
 
-        // The handle is free, but the member's sign-up login still has that name.
+        // Renamed since: the member's sign-up login still has that name.
         $GLOBALS['__bcc_ph']['meta'][901][HandleService::META_HANDLE] = 'renamed';
         self::assertSame(self::taken('That handle is already taken.', null), self::refusal('alice', 'typed', 'free@example.test'));
     }

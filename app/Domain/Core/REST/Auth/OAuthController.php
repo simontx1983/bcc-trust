@@ -742,6 +742,9 @@ final class OAuthController
                 if ($code === 'existing_user_email') {
                     return self::taken('An account with that email already exists.', 'email_taken', $emailProviderVerified);
                 }
+                if ($code === \BCC\Trust\Core\Services\AccountRecoveryService::ADDRESS_BUSY) {
+                    return ApiResponse::error('bcc_unavailable', 'Your sign-up is still being completed. Please try again.', 503);
+                }
                 Logger::error('[bcc-trust] oauth-complete wp_insert_user failed', [
                     'code'     => $code,
                     'error'    => $userId->get_error_message(),

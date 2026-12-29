@@ -470,6 +470,23 @@ final class TypedAddressWaitsForItsOwnerTest extends TestCase
         self::assertSame(self::TYPED, self::meta($me, PendingEmailService::META_PENDING_SIGNUP_EMAIL), 'kept for the next try');
     }
 
+    /** A sign-up that meets a busy address can be sent again as it is. */
+    public function testASignUpMeetingABusyAddressSaysTryAgain(): void
+    {
+        $GLOBALS['__bcc_ph']['lock_deny'] = 'bcc_address_';
+        AuthSupport::storeOauthProviderToken('busy', ['provider' => 'google', 'provider_id' => 'g-77', 'email' => self::TYPED, 'email_verified' => true, 'display_name' => 'B']);
+
+        $provider = (new OAuthController())->oauthComplete(new \WP_REST_Request(['provider_token' => 'busy', 'handle' => 'birdie']));
+        $password = (new PasswordAuthController())->signup(new \WP_REST_Request(['email' => self::TYPED, 'password' => 'a-fresh-one-9', 'handle' => 'birdie']));
+
+        foreach ([$provider, $password] as $answer) {
+            self::assertSame(503, $answer->get_status());
+            self::assertSame('bcc_unavailable', $answer->get_data()['error']['code']);
+        }
+        self::assertSame([], $GLOBALS['__bcc_ph']['users'], 'nothing created');
+        self::assertNotNull(AuthSupport::peekOauthProviderToken('busy'), 'the token is intact for the next try');
+    }
+
     public function testEveryWriterHoldsTheSameLockAndGivesItBack(): void
     {
         $me = self::xMember('birdie');

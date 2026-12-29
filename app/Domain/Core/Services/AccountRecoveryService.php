@@ -155,6 +155,9 @@ final class AccountRecoveryService
      */
     public const META_HAS_PASSWORD = 'bcc_has_password';
 
+    /** createAccount()'s error while another request is giving the same address away. Nothing was created. */
+    public const ADDRESS_BUSY = 'bcc_address_busy';
+
     /** True while createAccount() is inside wp_insert_user(): see {@see self::isCreatingAccount()}. */
     private static bool $creatingAccount = false;
 
@@ -193,7 +196,7 @@ final class AccountRecoveryService
         return PendingEmailService::whileHoldingAddress(
             $email,
             static fn (): int|\WP_Error => self::insertAccount($userdata),
-            static fn (): \WP_Error => new \WP_Error('bcc_address_busy', 'The address is being used by another request.')
+            static fn (): \WP_Error => new \WP_Error(self::ADDRESS_BUSY, 'The address is being used by another request.')
         );
     }
 
