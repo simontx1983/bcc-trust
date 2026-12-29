@@ -523,6 +523,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Services\\ShiftLogService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/ShiftLogService.php',
         'BCC\\Trust\\Core\\Services\\StoredPictureRemovalService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/StoredPictureRemovalService.php',
         'BCC\\Trust\\Core\\Services\\SuggestionService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/SuggestionService.php',
+        'BCC\\Trust\\Core\\Services\\SuspendedGiverRecalculation' => __DIR__ . '/../..' . '/app/Domain/Core/Services/SuspendedGiverRecalculation.php',
         'BCC\\Trust\\Core\\Services\\TierUpgradeListener' => __DIR__ . '/../..' . '/app/Domain/Core/Services/TierUpgradeListener.php',
         'BCC\\Trust\\Core\\Services\\TrustScoreService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/TrustScoreService.php',
         'BCC\\Trust\\Core\\Services\\UserDisputesService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/UserDisputesService.php',
