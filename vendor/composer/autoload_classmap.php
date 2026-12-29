@@ -310,6 +310,7 @@ return array(
     'BCC\\Trust\\Core\\Services\\FlagService' => $baseDir . '/app/Domain/Core/Services/FlagService.php',
     'BCC\\Trust\\Core\\Services\\FloorLedgerService' => $baseDir . '/app/Domain/Core/Services/FloorLedgerService.php',
     'BCC\\Trust\\Core\\Services\\FraudDiscountCalculator' => $baseDir . '/app/Domain/Core/Services/FraudDiscountCalculator.php',
+    'BCC\\Trust\\Core\\Services\\FraudScoreDecay' => $baseDir . '/app/Domain/Core/Services/FraudScoreDecay.php',
     'BCC\\Trust\\Core\\Services\\GoneHandles' => $baseDir . '/app/Domain/Core/Services/GoneHandles.php',
     'BCC\\Trust\\Core\\Services\\GroupActivityHeatService' => $baseDir . '/app/Domain/Core/Services/GroupActivityHeatService.php',
     'BCC\\Trust\\Core\\Services\\GroupContextResolver' => $baseDir . '/app/Domain/Core/Services/GroupContextResolver.php',

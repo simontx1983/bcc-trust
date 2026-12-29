@@ -112,6 +112,7 @@ final class SignalsTabReadFailureRenderTest extends TestCase
             ['type' => 'uniform_voting', 'description' => '', 'points' => 0],
             ['type' => 'vote_ring', 'description' => 'An old entry', 'points' => 20],
             ['type' => 'multi_account', 'description' => '', 'points' => null],
+            ['type' => 'very_low_trust', 'description' => '', 'points' => null],
         ];
 
         $html = (string) preg_replace('/\s+/', ' ', $this->render('bcc_trust_render_fraud_tab'));
@@ -120,6 +121,7 @@ final class SignalsTabReadFailureRenderTest extends TestCase
         self::assertStringContainsString('> Uniform Voting (observation, no penalty) <', $html);
         self::assertStringContainsString('> Vote Ring <', $html, 'it did cost points when it was stored');
         self::assertStringContainsString('> Multi Account <', $html);
+        self::assertStringContainsString('> Very Low Trust <', $html, 'it may have cost points when it was stored, and nothing here says');
     }
 
     public function testAGenuineEmptyFraudListStillSaysNoHighRiskUsers(): void

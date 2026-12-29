@@ -997,7 +997,7 @@ class AdminDashboardRepository
 
         return $wpdb->get_results($wpdb->prepare(
             "SELECT id, user_id, fraud_score, risk_level, confidence,
-                    triggers, analyzed_at, expires_at
+                    triggers, details, analyzed_at, expires_at
              FROM {$table}
              WHERE user_id = %d
              ORDER BY analyzed_at DESC

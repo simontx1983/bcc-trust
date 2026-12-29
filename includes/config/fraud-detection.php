@@ -9,9 +9,38 @@ if (!defined('ABSPATH')) exit;
 // FRAUD SCORE THRESHOLDS
 // ======================================================
 define('BCC_TRUST_FRAUD_CRITICAL', 80);
+// From HIGH on a member can't review or vouch, and only staff can lower the score.
 define('BCC_TRUST_FRAUD_HIGH', 60);
 define('BCC_TRUST_FRAUD_MEDIUM', 40);
 define('BCC_TRUST_FRAUD_LOW', 20);
+
+// ======================================================
+// THE WAY DOWN
+// ======================================================
+
+// Below HIGH: how many points a score loses per day once today's check gives
+// fewer points than the stored score. Never below what that check gives.
+// 0 = scores stay. Used by FraudScoreDecay.
+define('BCC_TRUST_FRAUD_DECAY_POINTS_PER_DAY', 1);
+
+// ======================================================
+// SIGNS OF HONEST, LOYAL MEMBERS
+// 0 = staff see the sign as an observation, and it costs the member nothing.
+// ======================================================
+
+// Few reviews on the member's own pages compared with others (trust rank).
+define('BCC_TRUST_FRAUD_POINTS_VERY_LOW_RANK', 0);
+define('BCC_TRUST_FRAUD_POINTS_LOW_RANK', 0);
+
+// These four go into the behavior score (0 to 100).
+// The member gives only positive reviews.
+define('BCC_TRUST_BEHAVIOR_POINTS_ONLY_POSITIVE', 0);
+// The member and others review each other's pages.
+define('BCC_TRUST_BEHAVIOR_POINTS_MUTUAL_REVIEWS', 0);
+// The member is about equally active every week.
+define('BCC_TRUST_BEHAVIOR_POINTS_STEADY_WEEKS', 0);
+// The number of actions hardly changes from one week to the next.
+define('BCC_TRUST_BEHAVIOR_POINTS_EQUAL_WEEKS', 0);
 
 // ======================================================
 // FRAUD DISCOUNT MODEL CONSTANTS
@@ -40,10 +69,6 @@ define('BCC_TRUST_FRAUD_RANK_BOOST_THRESHOLD', 0.7);
 // Maximum penalty reduction from trust rank boost.
 define('BCC_TRUST_FRAUD_RANK_BOOST_CAP', 0.15);
 
-// Days of inactivity before daily fraud score decay begins (-1/day).
-// Used by UserInfoRepository::applyDailyFraudDecay().
-define('BCC_TRUST_FRAUD_DECAY_IDLE_DAYS', 30);
-
 // ======================================================
 // FRAUD DETECTION THRESHOLDS
 // ======================================================
@@ -55,7 +80,6 @@ define('BCC_TRUST_MULTI_ACCOUNT_LIMIT', 5);
 define('BCC_TRUST_MULTI_ACCOUNT_WINDOW', 1);
 define('BCC_TRUST_UNIFORM_VOTE_THRESHOLD', 0.9);
 define('BCC_TRUST_UNIFORM_VOTE_MIN', 10);
-define('BCC_TRUST_VOTE_CHANGE_LIMIT', 5);
 
 // Fan-in pre-gate window (F-105, user decision): a young account (< 30 days)
 // is refused when the page has had the fan-in threshold (15, filterable via

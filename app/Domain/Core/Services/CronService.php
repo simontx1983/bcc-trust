@@ -68,13 +68,6 @@ class CronService
             $patternRepo->deleteExpired();
         }
 
-        // Fraud score time decay — reduce by 1/day for non-suspended users idle 30+ days.
-        // Respects peak_fraud_score: score can never decay below 50% of peak.
-        $userInfoRepo = Plugin::instance()->userInfoRepository();
-        if ($userInfoRepo->tableExists()) {
-            $userInfoRepo->applyDailyFraudDecay();
-        }
-
         // Archive old activity logs (90+ days) to archive table.
         Plugin::instance()->userLifecycleService()->archiveActivity();
 
@@ -90,6 +83,10 @@ class CronService
         // GitHub / X link flow: drop expired states and parked results (an
         // abandoned flow must not leave an encrypted token in user meta).
         (new OAuthLinkState())->purgeExpired();
+
+        // Fraud scores come down day by day once the reason is gone. Last,
+        // because it is the longest step: the ones above don't wait for it.
+        (new FraudScoreDecay(Plugin::instance()->userInfoRepository()))->runDaily();
         } finally {
             $this->releaseLock('bcc_cron_cleanup_lock');
         }

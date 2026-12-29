@@ -154,11 +154,10 @@ class BehavioralAnalyzer {
         $details = [];
 
         foreach ($patterns as $pattern => $result) {
-            if ($result['suspicious']) {
-                $score += $result['weight'];
-                $flags = array_merge($flags, $result['reasons'] ?? []);
-            }
-            $details[$pattern] = $result;
+            // A sign whose points are 0 in the config is still a flag for staff.
+            $score += $result['weight'];
+            $flags  = array_merge($flags, $result['reasons'] ?? []);
+            $details[$pattern] = ['suspicious' => $result['weight'] > 0] + $result;
         }
 
         // Cap score at 100
@@ -224,7 +223,6 @@ class BehavioralAnalyzer {
             ];
         }
 
-        $suspicious = false;
         $weight = 0;
         $reasons = [];
         $metrics = [];
@@ -245,12 +243,10 @@ class BehavioralAnalyzer {
 
         // Extreme voting patterns using config thresholds
         if ($upvoteRatio > BCC_TRUST_BEHAVIOR_EXTREME_VOTE_RATIO) {
-            $suspicious = true;
-            $weight += 25;
+            $weight += BCC_TRUST_BEHAVIOR_POINTS_ONLY_POSITIVE;
             $reasons[] = 'extreme_upvoting';
             $metrics['extreme'] = 'up';
         } elseif ($upvoteRatio < (1 - BCC_TRUST_BEHAVIOR_EXTREME_VOTE_RATIO)) {
-            $suspicious = true;
             $weight += 25;
             $reasons[] = 'extreme_downvoting';
             $metrics['extreme'] = 'down';
@@ -276,14 +272,12 @@ class BehavioralAnalyzer {
 
             // Very regular intervals (low variance) indicate bot
             if ($variance < BCC_TRUST_BEHAVIOR_TIMING_VARIANCE && $avgInterval < 300) {
-                $suspicious = true;
                 $weight += 30;
                 $reasons[] = 'regular_timing';
             }
 
             // Extremely fast voting
             if ($avgInterval < BCC_TRUST_BEHAVIOR_RAPID_INTERVAL) {
-                $suspicious = true;
                 $weight += 35;
                 $reasons[] = 'rapid_fire_voting';
             }
@@ -302,7 +296,6 @@ class BehavioralAnalyzer {
 
         $metrics['burst_count'] = $bursts;
         if ($bursts > BCC_TRUST_BEHAVIOR_BURST_MAX) {
-            $suspicious = true;
             $weight += 20;
             $reasons[] = 'voting_bursts';
         }
@@ -316,7 +309,6 @@ class BehavioralAnalyzer {
 
         if ($uniqueWeights === 1 && count($weights) > 10) {
             // All votes have exactly the same weight - suspicious
-            $suspicious = true;
             $weight += 15;
             $reasons[] = 'uniform_weights';
         }
@@ -335,13 +327,11 @@ class BehavioralAnalyzer {
 
         $metrics['vote_changes'] = $voteChanges;
         if ($voteChanges > $totalVotes * 0.3) { // Changed more than 30% of the time
-            $suspicious = true;
             $weight += 15;
             $reasons[] = 'frequent_vote_changes';
         }
 
         return [
-            'suspicious' => $suspicious,
             'weight' => $weight,
             'reasons' => $reasons,
             'metrics' => $metrics
@@ -636,7 +626,6 @@ class BehavioralAnalyzer {
             ];
         }
 
-        $suspicious = false;
         $weight = 0;
         $reasons = [];
         $metrics = [];
@@ -655,7 +644,6 @@ class BehavioralAnalyzer {
 
         if ($maxForOwner > 10 && $uniqueOwners < 3) {
             // Voting mostly for one person's pages
-            $suspicious = true;
             $weight += 35;
             $reasons[] = 'single_owner_focus';
         }
@@ -668,8 +656,7 @@ class BehavioralAnalyzer {
         $metrics['mutual_votes'] = (int) $mutualVotes;
 
         if ($mutualVotes > $this->ringMinMutual) {
-            $suspicious = true;
-            $weight += 30;
+            $weight += BCC_TRUST_BEHAVIOR_POINTS_MUTUAL_REVIEWS;
             $reasons[] = 'reciprocal_voting';
         }
 
@@ -695,14 +682,12 @@ class BehavioralAnalyzer {
             // tiered `trusted`, and that distinction is irrelevant (and
             // misleading) to this heuristic.
             if ($avgScore > BCC_TRUST_TIER_ELITE || $avgScore < BCC_TRUST_TIER_CAUTION) {
-                $suspicious = true;
                 $weight += 15;
                 $reasons[] = 'extreme_page_focus';
             }
         }
 
         return [
-            'suspicious' => $suspicious,
             'weight' => $weight,
             'reasons' => $reasons,
             'metrics' => $metrics
@@ -735,7 +720,6 @@ class BehavioralAnalyzer {
             ];
         }
 
-        $suspicious = false;
         $weight = 0;
         $reasons = [];
         $metrics = [];
@@ -748,8 +732,7 @@ class BehavioralAnalyzer {
         $metrics['weekly_variance'] = $variance;
 
         if ($variance < BCC_TRUST_BEHAVIOR_WEEKLY_VARIANCE && count($counts) > 4) {
-            $suspicious = true;
-            $weight += 25;
+            $weight += BCC_TRUST_BEHAVIOR_POINTS_STEADY_WEEKS;
             $reasons[] = 'perfect_weekly_consistency';
         }
 
@@ -767,14 +750,12 @@ class BehavioralAnalyzer {
             $metrics['avg_weekly_change'] = $avgChange;
 
             if ($avgChange < 0.1) { // Less than 10% change week to week
-                $suspicious = true;
-                $weight += 20;
+                $weight += BCC_TRUST_BEHAVIOR_POINTS_EQUAL_WEEKS;
                 $reasons[] = 'minimal_weekly_variance';
             }
         }
 
         return [
-            'suspicious' => $suspicious,
             'weight' => $weight,
             'reasons' => $reasons,
             'metrics' => $metrics

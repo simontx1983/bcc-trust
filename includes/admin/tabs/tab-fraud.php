@@ -141,7 +141,7 @@ function bcc_trust_render_fraud_tab() {
                                             <?php
                                             echo esc_html( ucwords( str_replace( '_', ' ', $signal['type'] ) ) );
                                             // A name that costs nothing is no finding, as in "Fraud Analysis History".
-                                            if ( ! $signal['points'] && \BCC\Trust\Core\Support\ReciprocityObservation::isNonPunitive( $signal['type'] ) ) {
+                                            if ( ! $signal['points'] && \BCC\Trust\Core\Support\ReciprocityObservation::wasNonPunitive( $signal['type'], null ) ) {
                                                 echo esc_html( ' (' . \BCC\Trust\Core\Support\ReciprocityObservation::QUALIFIER . ')' );
                                             }
                                             ?>
