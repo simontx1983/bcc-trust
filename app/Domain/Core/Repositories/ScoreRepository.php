@@ -848,7 +848,8 @@ class ScoreRepository {
      *
      * Decrements the appropriate score column by $previousDelta and rebuilds
      * total_score.  GREATEST(0, …) prevents negative values from floating-point
-     * rounding errors.
+     * rounding errors. The two counts are UNSIGNED, so they are clamped
+     * before the subtraction, not after it.
      *
      * @param int   $pageId
      * @param int   $categoryId
@@ -895,13 +896,14 @@ class ScoreRepository {
                    negative_score     = GREATEST(0, negative_score + %f),
                    total_score        = {$totalScoreSql},
                    reputation_tier    = {$tierSql},
-                   vote_count         = GREATEST(0, vote_count - 1),
-                   unique_voters      = GREATEST(0, unique_voters - %d),
+                   vote_count         = GREATEST(vote_count, 1) - 1,
+                   unique_voters      = GREATEST(unique_voters, %d) - %d,
                    last_calculated_at = %s
                  WHERE page_id = %d
                    AND category_id = %d",
                 $positiveDelta,
                 $negativeDelta,
+                $uniqueDelta,
                 $uniqueDelta,
                 $now,
                 $pageId,
@@ -1449,14 +1451,15 @@ class ScoreRepository {
     }
 
     /**
-     * Decrement endorsement count atomically, clamped to zero.
+     * Decrement endorsement count atomically, clamped to zero. The column is
+     * UNSIGNED, so the clamp comes before the subtraction.
      */
     public function decrementEndorsementCount(int $pageId): void {
         global $wpdb;
         $wpdb->query(
             $wpdb->prepare(
                 "UPDATE {$this->table}
-                 SET endorsement_count = GREATEST(0, endorsement_count - 1),
+                 SET endorsement_count = GREATEST(endorsement_count, 1) - 1,
                      last_calculated_at = %s
                  WHERE page_id = %d",
                 current_time('mysql'),
