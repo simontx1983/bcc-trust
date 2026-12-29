@@ -368,6 +368,37 @@ final class WalletRepository
     }
 
     /**
+     * How many OTHER wallets could sign this member in right now: verified,
+     * and on an active chain (wallet sign-in resolves its chain through
+     * ChainRepository::resolveId(), which knows active chains only).
+     *
+     * Not getVerifiedCountsForUsers(): that is the number a profile shows,
+     * and it counts a wallet on a switched-off chain too.
+     *
+     * Returns null when the read failed, so the caller can tell "none" from
+     * "unknown".
+     */
+    public static function countOtherSignInWallets(int $userId, int $exceptWalletLinkId): ?int
+    {
+        global $wpdb;
+        $table  = self::table();
+        $chains = ChainRepository::table();
+
+        $count = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*)
+               FROM {$table} w
+               JOIN {$chains} c ON c.id = w.chain_id AND c.is_active = 1
+              WHERE w.user_id = %d
+                AND w.id <> %d
+                AND w.verified_at IS NOT NULL",
+            $userId,
+            $exceptWalletLinkId
+        ));
+
+        return $count === null || $wpdb->last_error !== '' ? null : (int) $count;
+    }
+
+    /**
      * Earliest verified-wallet timestamp across all of the user's wallets.
      *
      * Returns the MySQL datetime string (UTC) of the user's oldest verified
