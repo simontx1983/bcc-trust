@@ -56,6 +56,7 @@ use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
+use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\WatchBatchRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -75,6 +76,9 @@ final class ActivityStreamWriter
     /** post_meta key — the sidecar id of a post that was ended, see {@see releaseSidecar()}. */
     private const META_ENDED_SIDECAR = '_bcc_ended_sidecar_id';
 
+    /** A review has one deleted post; more only after several saves and deletes. */
+    private const MAX_DELETED = 10;
+
     /**
      * ⚠ The announcement repository is OPTIONAL and last, so every existing
      * two-argument construction (Plugin::activityStreamWriter and the unit
@@ -84,7 +88,8 @@ final class ActivityStreamWriter
     public function __construct(
         private readonly WatchBatchRepository $watchBatchRepo,
         private readonly PeepSoActivityWriter $activityWriter,
-        private ?AnnouncementRepository $announcementRepo = null
+        private ?AnnouncementRepository $announcementRepo = null,
+        private readonly HiddenActivityRepository $hidden = new HiddenActivityRepository()
     ) {
     }
 
@@ -143,15 +148,17 @@ final class ActivityStreamWriter
 
     /**
      * The backing posts of one event, newest first, by the identity
-     * createBackingPost() writes. A post in the trash is not among them.
+     * createBackingPost() writes. A post in the trash is not among them,
+     * unless $status asks for exactly those.
      *
+     * @param 'any'|'trash' $status
      * @return list<int>
      */
-    public static function backingPostIds(int $authorId, string $moduleId, int $sidecarId, int $limit): array
+    public static function backingPostIds(int $authorId, string $moduleId, int $sidecarId, int $limit, string $status = 'any'): array
     {
         $ids = get_posts([
             'post_type'        => 'peepso-post',
-            'post_status'      => 'any',
+            'post_status'      => $status,
             'author'           => $authorId,
             'posts_per_page'   => $limit,
             'fields'           => 'ids',
@@ -175,6 +182,12 @@ final class ActivityStreamWriter
         return array_map('intval', array_values($ids));
     }
 
+    /** The row a backing post stands for, or 0. */
+    public static function sidecarOf(int $postId): int
+    {
+        return (int) get_post_meta($postId, self::META_SIDECAR, true);
+    }
+
     /**
      * A post that was ended no longer stands for its sidecar row, because the
      * row is used again: what happens to the post from now on says nothing
@@ -185,7 +198,7 @@ final class ActivityStreamWriter
      */
     public static function releaseSidecar(int $postId): bool
     {
-        update_post_meta($postId, self::META_ENDED_SIDECAR, (int) get_post_meta($postId, self::META_SIDECAR, true));
+        update_post_meta($postId, self::META_ENDED_SIDECAR, self::sidecarOf($postId));
 
         return delete_post_meta($postId, self::META_SIDECAR);
     }
@@ -550,6 +563,9 @@ final class ActivityStreamWriter
         if ($authorId <= 0 || $voteId <= 0) {
             return;
         }
+        if (!$this->bringBackHiddenReview($authorId, $voteId)) {
+            return;
+        }
 
         $wpPostId = $this->createBackingPost($authorId, 'review', $voteId);
         if ($wpPostId === 0) {
@@ -580,6 +596,47 @@ final class ActivityStreamWriter
             'vote_id' => $voteId,
             'act_id'  => $actId,
         ]);
+    }
+
+    /**
+     * A hidden review stays hidden, also when its feed post was deleted: the
+     * mark hangs on that post, so the review gets that same post back. A new
+     * one would stand in the feed without the mark.
+     *
+     * @return bool false when the review can't have a feed post now. The next
+     *              save of the review makes up for it.
+     */
+    private function bringBackHiddenReview(int $authorId, int $voteId): bool
+    {
+        $deleted = self::backingPostIds($authorId, 'review', $voteId, self::MAX_DELETED, 'trash');
+        $hidden  = $this->hidden->hiddenPostsAmong('review', $deleted);
+        if ($hidden === null) {
+            Logger::error('[ActivityStreamWriter] no feed post for a review: could not read whether an earlier one is hidden', ['vote_id' => $voteId]);
+            return false;
+        }
+        if ($hidden === [] || self::backingPostIds($authorId, 'review', $voteId, 1) !== []) {
+            return true;
+        }
+
+        $postId = max($hidden);
+        // WordPress gives a post back as a draft unless it is told otherwise.
+        $status = static fn (): string => 'publish';
+        add_filter('wp_untrash_post_status', $status);
+        try {
+            // Pinned like every post write here: this one updates the post too.
+            PeepSoAddPostGuard::pinOnly([], static fn () => wp_untrash_post($postId));
+        } finally {
+            remove_filter('wp_untrash_post_status', $status);
+        }
+        if (get_post_status($postId) !== 'publish') {
+            Logger::error('[ActivityStreamWriter] the feed post of a hidden review could not be brought back', [
+                'vote_id' => $voteId,
+                'post_id' => $postId,
+            ]);
+            return false;
+        }
+
+        return true;
     }
 
     /**

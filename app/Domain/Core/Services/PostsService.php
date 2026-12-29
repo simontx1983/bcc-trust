@@ -33,8 +33,10 @@ use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
+use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Services\Feed\ActivityStreamWriter;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
 use BCC\Trust\Core\ValueObjects\BlogCategory;
@@ -51,6 +53,13 @@ final class PostsService
 {
     /** §D2 — status posts capped at 500 chars after trim. */
     public const STATUS_MAX_LENGTH = 500;
+
+    /** votes.status of a review: its member removed it, or it stands. */
+    private const REVIEW_REMOVED_BY_MEMBER = 0;
+    private const REVIEW_ACTIVE            = 1;
+
+    /** Staff see this in the reports list. */
+    private const STAFF_DELETE_COMMENT = 'Deleted from its card in the feed.';
 
     /**
      * Per-post visibility values (group-scoped posts only). Controls
@@ -810,6 +819,10 @@ final class PostsService
      * cleanup (comments/reactions/photos hang off the same post id and
      * simply stop being reachable through it).
      *
+     * A review's card stands for the whole review
+     * ({@see self::deleteReviewCard()}): its writer removes the review, staff
+     * hide it.
+     *
      * Kill switch: the `bcc_post_delete_enabled` option, default true.
      * Flip to false (no code change, no deploy) to pull this capability
      * entirely — every call degrades to bcc_feature_disabled regardless
@@ -882,6 +895,13 @@ final class PostsService
         }
 
         $postId  = (int) $activity->act_external_id;
+        if ((int) $activity->act_module_id === PeepSoActivityWriter::getNumericId('review')) {
+            $answer = $this->deleteReviewCard($actId, $postId, $viewerId, $isOwner);
+            if ($answer !== null) {
+                return isset($answer['error']) ? $answer : ['ok' => true, 'feed_id' => $feedId];
+            }
+        }
+
         // ⚠⚠ F-361 — PINNED, AND A TRASH IS NOT EXEMPT. `wp_trash_post()`
         // calls `wp_update_post()` in its own body, which calls
         // `wp_insert_post()`, which fires the `wp_insert_post` action,
@@ -919,6 +939,77 @@ final class PostsService
         do_action('bcc_post_deleted', $viewerId, $actId, $isOwner ? 'owner' : 'admin', $postId);
 
         return ['ok' => true, 'feed_id' => $feedId];
+    }
+
+    /**
+     * Delete on a review's card does what its menu says.
+     *
+     *   - The writer: the whole review goes, as with
+     *     `DELETE /me/reviews/:id`. Its feed post is ended by
+     *     {@see Feed\RemovedReviewThread}, which leaves a hidden one as it
+     *     is. The answer is the same for both, now and the second time.
+     *   - Staff, on somebody else's review: hidden everywhere, the same way
+     *     as Hide in the reports list, so staff can restore it there.
+     *
+     * @return array{ok: true}|array{error: string, message: string}|null
+     *         null = no review that this can remove stands behind the card (a
+     *         dispute or staff removed it already): the card is trashed like
+     *         any other post
+     */
+    private function deleteReviewCard(int $actId, int $postId, int $viewerId, bool $isOwner): ?array
+    {
+        try {
+            $review = $this->voteRepository->findReviewVoteByActivity($actId);
+            if ($review === null) {
+                return null;
+            }
+            $rows = array_column($this->voteRepository->findRowsOfMemberOnPage($review['voter_id'], $review['page_id']), 'status', 'id');
+        } catch (\RuntimeException $e) {
+            Logger::error('[PostsService] deletePost could not read the review behind a card', [
+                'act_id' => $actId,
+                'error'  => $e->getMessage(),
+            ]);
+            return ['error' => 'bcc_unavailable', 'message' => 'Could not delete this post.'];
+        }
+        $status = $rows[ActivityStreamWriter::sidecarOf($postId)] ?? null;
+
+        if (!$isOwner) {
+            return $status === self::REVIEW_ACTIVE || Plugin::instance()->hiddenActivityRepository()->exists($actId)
+                ? $this->hideReviewForStaff($actId, $viewerId)
+                : null;
+        }
+        if ($status === self::REVIEW_REMOVED_BY_MEMBER) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($status !== self::REVIEW_ACTIVE || $review['voter_id'] !== $viewerId) {
+            return null;
+        }
+        $removed = $this->removeReview($viewerId, $review['page_id']);
+
+        return isset($removed['error']) ? $removed : ['ok' => true];
+    }
+
+    /**
+     * Restore hangs on a report, so a review nobody reported gets one in the
+     * name of the staff member. It is resolved in the same step, and no
+     * member sees it.
+     *
+     * @return array{ok: true}|array{error: string, message: string}
+     */
+    private function hideReviewForStaff(int $actId, int $staffId): array
+    {
+        $kind    = ContentReportService::KIND_FEED_ITEM;
+        $reports = Plugin::instance()->contentReportRepository();
+        $id      = $reports->listIdsForTargetByStatus($kind, $actId, ModerationQueueService::STATUS_PENDING, 1)[0] ?? 0;
+        $id      = $id ?: $reports->idOfReporter($staffId, $kind, $actId);
+        $id      = $id ?: $reports->create($staffId, $kind, $actId, 'other', self::STAFF_DELETE_COMMENT);
+        $hidden  = Plugin::instance()->moderationQueueService()->resolve($id, ModerationQueueService::ACTION_HIDE, $staffId);
+        if (isset($hidden['error'])) {
+            Logger::error('[PostsService] deletePost could not hide a review', ['act_id' => $actId, 'error' => $hidden['error']]);
+            return ['error' => 'bcc_unavailable', 'message' => 'Could not delete this post.'];
+        }
+
+        return ['ok' => true];
     }
 
     /**

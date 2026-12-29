@@ -204,6 +204,48 @@ final class HiddenActivityRepository
     }
 
     /**
+     * Which of THESE posts carry a moderation mark, whatever their status:
+     * a post in the trash keeps its mark. One read from the posts to the
+     * marks, so "no activity row" and "the read failed" stay apart.
+     *
+     * Fails closed like hiddenAmong(): a failed read is NULL, never [].
+     *
+     * @param list<int> $postIds  bounded by the caller
+     * @param string    $moduleId one of PeepSoActivityWriter's names
+     * @return list<int>|null the marked posts, or null when the read failed
+     */
+    public function hiddenPostsAmong(string $moduleId, array $postIds): ?array
+    {
+        if ($postIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $table      = TableRegistry::hiddenActivities();
+        $activities = $wpdb->prefix . 'peepso_activities';
+        $ph         = implode(',', array_fill(0, count($postIds), '%d'));
+
+        $sql = $wpdb->prepare(
+            "SELECT DISTINCT a.act_external_id
+               FROM {$activities} a
+               INNER JOIN {$table} h ON h.act_id = a.act_id
+              WHERE a.act_module_id = %d
+                AND a.act_external_id IN ({$ph})
+              LIMIT %d",
+            ...array_merge([(int) PeepSoActivityWriter::getNumericId($moduleId)], $postIds, [count($postIds)])
+        );
+        if (!self::runRead($sql)) {
+            self::recordReadFailure('exists_read_failed', [
+                'post_ids' => count($postIds),
+                'db_error' => (string) $wpdb->last_error,
+            ]);
+            return null;
+        }
+
+        return array_map('intval', array_values((array) $wpdb->get_col(null)));
+    }
+
+    /**
      * Full list of hidden act_ids — what the feed pipeline merges into
      * its exclusion set. Cache-backed because every feed page fans into
      * this (5 min TTL, generation-busted on every add/remove).

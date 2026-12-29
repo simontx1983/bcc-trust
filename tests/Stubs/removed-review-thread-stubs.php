@@ -1,10 +1,12 @@
 <?php
 /**
  * WordPress' post functions on the test database's own `wp_posts`, for
- * RemovedReviewThreadIntegrationTest ONLY (it runs in separate processes).
+ * RemovedReviewThreadIntegrationTest and ReviewCardDeleteIntegrationTest ONLY
+ * (they run in separate processes).
  *
- * As in WordPress: get_posts() with status 'any' leaves the trash out, and
- * wp_trash_post() answers false for a post that is there already.
+ * As in WordPress: get_posts() with status 'any' leaves the trash out,
+ * wp_trash_post() answers false for a post that is there already, and
+ * wp_untrash_post() makes a draft unless a filter says otherwise.
  */
 
 declare(strict_types=1);
@@ -19,6 +21,41 @@ if (!class_exists('WP_Post', false)) {
         public string $post_content = '';
         public string $post_excerpt = '';
         public string $post_date = '';
+    }
+}
+
+if (!function_exists('do_action')) {
+    /** Recorded like in moderation-integration-stubs.php; run only when a suite asks for it. */
+    function do_action(string $hook, mixed ...$args): void
+    {
+        $GLOBALS['__bcc_test_actions'][] = [$hook, $args];
+        if (empty($GLOBALS['__rrt_run_hooks'])) {
+            return;
+        }
+        $listeners = $GLOBALS['__rrt_hooks'][$hook] ?? [];
+        ksort($listeners);
+        foreach (array_merge(...array_values($listeners)) as [$callback, $count]) {
+            $callback(...array_slice($args, 0, $count));
+        }
+    }
+}
+
+if (!function_exists('add_filter')) {
+    function add_filter(string $hook, callable $callback, int $priority = 10, int $args = 1): bool
+    {
+        $GLOBALS['__rrt_filters'][$hook][] = $callback;
+
+        return true;
+    }
+
+    function remove_filter(string $hook, callable $callback, int $priority = 10): bool
+    {
+        $GLOBALS['__rrt_filters'][$hook] = array_values(array_filter(
+            $GLOBALS['__rrt_filters'][$hook] ?? [],
+            static fn (callable $known): bool => $known !== $callback
+        ));
+
+        return true;
     }
 }
 
@@ -63,7 +100,7 @@ if (!function_exists('get_post')) {
             }
         }
         $ids = array_map('intval', $wpdb->get_col($wpdb->prepare(
-            "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status <> 'trash' AND p.post_author = %d" . $meta . ' ORDER BY p.post_date DESC, p.ID DESC LIMIT %d',
+            "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status " . ($args['post_status'] === 'trash' ? '=' : '<>') . " 'trash' AND p.post_author = %d" . $meta . ' ORDER BY p.post_date DESC, p.ID DESC LIMIT %d',
             $args['post_type'],
             $args['author'],
             $args['posts_per_page']
@@ -110,6 +147,22 @@ if (!function_exists('get_post')) {
             return $post === null ? null : false;
         }
         $wpdb->update($wpdb->posts, ['post_status' => 'trash'], ['ID' => $id]);
+
+        return $post;
+    }
+
+    function wp_untrash_post(int $id): WP_Post|false|null
+    {
+        global $wpdb;
+        $post = get_post($id);
+        if ($post === null || $post->post_status !== 'trash' || in_array($id, $GLOBALS['__rrt_no_untrash'] ?? [], true)) {
+            return $post === null ? null : false;
+        }
+        $status = 'draft';
+        foreach ($GLOBALS['__rrt_filters']['wp_untrash_post_status'] ?? [] as $callback) {
+            $status = $callback($status, $id, 'publish');
+        }
+        $wpdb->update($wpdb->posts, ['post_status' => $status], ['ID' => $id]);
 
         return $post;
     }

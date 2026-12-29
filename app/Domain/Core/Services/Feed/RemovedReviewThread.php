@@ -17,7 +17,9 @@
  * Left exactly as they are:
  *   - a review that staff or a dispute removed (another status on the row);
  *   - a review hidden by moderation, now or possibly: the post is what the
- *     hiding is tied to, so ending it would let a new review undo it.
+ *     hiding is tied to, so ending it would let a new review undo it. A
+ *     hidden post that was deleted keeps its number for the same reason
+ *     ({@see ActivityStreamWriter::handleReviewPublished()} brings it back).
  *
  * The member's answer never says that something was left or failed.
  *
@@ -130,6 +132,12 @@ final class RemovedReviewThread
      */
     private function end(int $authorId, int $voteId, array $postIds, ?string $before): void
     {
+        $deleted = ActivityStreamWriter::backingPostIds($authorId, 'review', $voteId, self::MAX_POSTS, 'trash');
+        if ($this->hidden->hiddenPostsAmong('review', $deleted) !== []) {
+            Logger::info('[RemovedReviewThread] left as it is', ['vote_id' => $voteId, 'post_ids' => $deleted]);
+            return;
+        }
+
         $reviews = [];
         foreach ($postIds as $postId) {
             $actId = $this->activities->findActIdForExternal('review', $postId);
@@ -141,6 +149,11 @@ final class RemovedReviewThread
             $reviews[$postId] = $actId;
         }
 
+        foreach ($deleted as $postId) {
+            if (self::isOlder($postId, $before)) {
+                self::release($postId, $voteId);
+            }
+        }
         foreach ($reviews as $postId => $actId) {
             if (self::isOlder($postId, $before) && self::trash($postId, $voteId)) {
                 do_action('bcc_post_deleted', $authorId, $actId, 'owner', $postId);
@@ -175,12 +188,7 @@ final class RemovedReviewThread
         // Pinned like every post write here: a trash updates the post, and
         // other plugins read the member's request when a post is updated.
         if (PeepSoAddPostGuard::pinOnly([], static fn () => wp_trash_post($postId)) instanceof \WP_Post) {
-            if (!ActivityStreamWriter::releaseSidecar($postId)) {
-                Logger::error('[RemovedReviewThread] an ended post still has the number of its review', [
-                    'vote_id' => $voteId,
-                    'post_id' => $postId,
-                ]);
-            }
+            self::release($postId, $voteId);
 
             return true;
         }
@@ -192,5 +200,15 @@ final class RemovedReviewThread
         }
 
         return false;
+    }
+
+    private static function release(int $postId, int $voteId): void
+    {
+        if (!ActivityStreamWriter::releaseSidecar($postId)) {
+            Logger::error('[RemovedReviewThread] an ended post still has the number of its review', [
+                'vote_id' => $voteId,
+                'post_id' => $postId,
+            ]);
+        }
     }
 }

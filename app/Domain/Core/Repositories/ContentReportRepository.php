@@ -100,12 +100,32 @@ final class ContentReportRepository
         return $count > 0;
     }
 
+    /** The report this reporter filed against this target, or 0. */
+    public function idOfReporter(int $reporterUserId, string $targetKind, int $targetId): int
+    {
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$table}
+              WHERE reporter_user_id = %d
+                AND target_kind      = %s
+                AND target_id        = %d
+              LIMIT 1",
+            $reporterUserId,
+            $targetKind,
+            $targetId
+        ));
+    }
+
     /**
      * Count UPHELD (status = 1, resolved) reports filed by a user since a
      * MySQL DATETIME boundary. A contribution-recovery signal ("reporting
      * scams"). Only upheld reports count — dismissed (status = 2) and
      * still-pending (status = 0) reports earn nothing, so spam/false
-     * reporting can't farm recovery. Aggregate COUNT — bounded.
+     * reporting can't farm recovery. A report the reporter upheld
+     * themselves (staff only) earns nothing either: nobody else judged it.
+     * Aggregate COUNT — bounded.
      */
     public function countUpheldByReporterSince(int $reporterUserId, string $sinceMysql): int
     {
@@ -119,6 +139,7 @@ final class ContentReportRepository
             "SELECT COUNT(*) FROM {$table}
               WHERE reporter_user_id = %d
                 AND status           = 1
+                AND (resolved_by IS NULL OR resolved_by <> reporter_user_id)
                 AND created_at      >= %s",
             $reporterUserId,
             $sinceMysql
