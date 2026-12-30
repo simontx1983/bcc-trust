@@ -535,6 +535,17 @@ final class OAuthController
         );
     }
 
+    /**
+     * The handle or the address is in use. `reason_code` says which of the
+     * two, and only when the provider confirmed the address: then it is the
+     * caller's own. With a typed address the answer carries no reason,
+     * neither for the address nor for the handle.
+     */
+    private static function taken(string $message, string $reason, bool $emailProviderVerified): WP_REST_Response
+    {
+        return ApiResponse::error('bcc_conflict', $message, 409, $emailProviderVerified ? ['reason_code' => $reason] : null);
+    }
+
     private static function spentProviderToken(): WP_REST_Response
     {
         return ApiResponse::error('bcc_invalid_oauth_token', 'Session expired. Please sign in again.', 400);
@@ -601,25 +612,9 @@ final class OAuthController
             return self::spentProviderToken();
         }
 
-        $handleService = Plugin::instance()->handleService();
-        $err           = $handleService->validate($handle);
-        if ($err !== null) {
-            return ApiResponse::error($err, AuthSupport::handleErrorMessage($err), 422);
-        }
-        if (!$handleService->isAvailable($handle)) {
-            return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
-        }
-
         $provider   = (string) ($data['provider'] ?? '');
         $providerId = (string) ($data['provider_id'] ?? '');
         $email      = (string) ($data['email'] ?? '');
-
-        // A name left empty is the handle, as in the wallet and password
-        // sign-ups. The form never shows the provider's name, so it is not
-        // used, and /auth/oauth does not keep it.
-        if ($displayName === '') {
-            $displayName = $handle;
-        }
 
         // '1' ONLY when the bridge explicitly said the provider verified this
         // email (stored on the provider token by oauthLogin as
@@ -633,7 +628,26 @@ final class OAuthController
         // USER-TYPED: never trusted for identity (see the email-fallback gate
         // in oauthLogin()).
         $emailProviderVerified = ($data['email_verified'] ?? false) === true
-            && AuthSupport::isProviderVerifiedEmail($provider, $email, true);
+            && AuthSupport::isProviderVerifiedEmail($provider, $email, true)
+            // F-458: on the reserved domain it is replaced by a typed one below.
+            && \BCC\Trust\Core\Services\AccountRecoveryService::isUsableEmail($email);
+
+        $handleService = Plugin::instance()->handleService();
+        $err           = $handleService->validate($handle);
+        if ($err !== null) {
+            return ApiResponse::error($err, AuthSupport::handleErrorMessage($err), 422);
+        }
+        if (!$handleService->isAvailable($handle)) {
+            return self::taken('That handle is already taken.', 'handle_taken', $emailProviderVerified);
+        }
+
+        // A name left empty is the handle, as in the wallet and password
+        // sign-ups. The form never shows the provider's name, so it is not
+        // used, and /auth/oauth does not keep it.
+        if ($displayName === '') {
+            $displayName = $handle;
+        }
+
         // F-458: an address on the reserved placeholder domain is not usable,
         // from the provider or typed.
         if (!\BCC\Trust\Core\Services\AccountRecoveryService::isUsableEmail($email)) {
@@ -692,14 +706,10 @@ final class OAuthController
             if (is_wp_error($userId)) {
                 $code = $userId->get_error_code();
                 if ($code === 'existing_user_login' || AuthSupport::isDuplicateKeyError($userId)) {
-                    return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
+                    return self::taken('That handle is already taken.', 'handle_taken', $emailProviderVerified);
                 }
                 if ($code === 'existing_user_email') {
-                    return ApiResponse::error(
-                        'bcc_conflict',
-                        'An account with that email already exists.',
-                        409
-                    );
+                    return self::taken('An account with that email already exists.', 'email_taken', $emailProviderVerified);
                 }
                 Logger::error('[bcc-trust] oauth-complete wp_insert_user failed', [
                     'code'     => $code,
