@@ -173,7 +173,7 @@ final class PendingEmailService
     public const ERR_NONE         = 'none';          // nothing pending for this purpose (or expired)
     public const ERR_BAD_CODE     = 'bad_code';      // wrong code — pending kept for a retry
     public const ERR_CONFLICT     = 'conflict';      // address taken meanwhile — pending dropped
-    public const ERR_WRITE_FAILED = 'write_failed';  // wp_update_user failed — pending kept
+    public const ERR_WRITE_FAILED = 'write_failed';  // member not readable, or wp_update_user failed — pending kept
 
     /**
      * Stage $email as the account's pending address. Returns the plain OTP
@@ -230,8 +230,14 @@ final class PendingEmailService
             return ['ok' => false, 'error' => self::ERR_CONFLICT];
         }
 
-        $user     = get_userdata($userId);
-        $oldEmail = $user instanceof \WP_User ? (string) $user->user_email : '';
+        // The caller tells the old address about the change, so nothing is
+        // written while that address can't be read: a member who can't be
+        // read is not a member without an old address. The code stays valid.
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User) {
+            return ['ok' => false, 'error' => self::ERR_WRITE_FAILED];
+        }
+        $oldEmail = (string) $user->user_email;
 
         // The old address gets BCC's own notice (the caller's job). WordPress
         // core would send a second "Email Changed" mail from the same update

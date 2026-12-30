@@ -369,7 +369,8 @@ namespace {
         function get_userdata($id)
         {
             $u = $GLOBALS['__bcc_ph']['users'][(int) $id] ?? null;
-            if ($u === null) {
+            // `unreadable`: the member is there, but this read answers nothing.
+            if ($u === null || in_array((int) $id, $GLOBALS['__bcc_ph']['unreadable'] ?? [], true)) {
                 return false;
             }
             // A test can leave an outdated name in the shared cache.
