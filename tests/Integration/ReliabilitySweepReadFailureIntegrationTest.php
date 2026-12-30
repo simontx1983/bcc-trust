@@ -383,6 +383,23 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
         $wpdb->clearFaultInjection();
         self::assertFalse($purged);
         self::assertCount(2, (new AttestationRepository())->listActiveByAttestor(self::MEMBER));
+        self::assertNotNull($this->savedRow(self::MEMBER));
+    }
+
+    public function testADeletedAccountsRowGoesAndNobodyElses(): void
+    {
+        $this->seed();
+        $this->runJob();
+        $repo = new AttestorReliabilityCacheRepository();
+
+        self::assertTrue($repo->deleteForUser(self::MEMBER));
+
+        self::assertNull($this->savedRow(self::MEMBER));
+        self::assertNotNull($this->savedRow(self::NEXT));
+        self::assertTrue($repo->deleteForUser(self::MEMBER), 'nothing left to delete is fine');
+
+        $GLOBALS['wpdb']->failQueriesMatching = '/DELETE FROM .+attestor_reliability_cache/s';
+        self::assertFalse($repo->deleteForUser(self::NEXT));
     }
 
     public function testTheNextNightCatchesUp(): void

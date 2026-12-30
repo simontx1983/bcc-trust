@@ -284,7 +284,11 @@ class UserLifecycleService
      * false. Deleted without it, the vouches would be gone while the targets
      * kept their points, with no row left to find them by. The rows that stay
      * are what `wp bcc-trust attestations prune-orphans` looks for, and it
-     * runs this same cleanup.
+     * runs this same cleanup. Nothing runs that command by itself, so the log
+     * line names it.
+     *
+     * The account's saved reliability row goes too, once its own vouches are
+     * gone. Before that the nightly job would only write it again.
      *
      * The repository answers per leg (and logs each failed one):
      *   - CAST leg did not run: the rows the user cast still count, so
@@ -300,7 +304,7 @@ class UserLifecycleService
         try {
             $activeCasts = $plugin->attestationRepository()->listActiveByAttestor($userId, 5000, true);
         } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete attestation purge skipped: the backed targets could not be read', [
+            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete attestation purge skipped: the backed targets could not be read; run `wp bcc-trust attestations prune-orphans` once the account is gone', [
                 'user_id' => $userId,
                 'error'   => $e->getMessage(),
             ]);
@@ -314,7 +318,7 @@ class UserLifecycleService
 
         $legs = $plugin->attestationRepository()->deleteForUser($userId);
         if (!$legs['cast']) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete attestation purge failed — target recompute skipped', [
+            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete attestation purge failed — target recompute skipped; run `wp bcc-trust attestations prune-orphans` once the account is gone', [
                 'user_id' => $userId,
             ]);
             return false;
@@ -332,7 +336,14 @@ class UserLifecycleService
             }
         }
 
-        return $legs['targeted'];
+        $rowGone = $plugin->attestorReliabilityCacheRepository()->deleteForUser($userId);
+        if (!$rowGone) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete reliability row was not deleted', [
+                'user_id' => $userId,
+            ]);
+        }
+
+        return $legs['targeted'] && $rowGone;
     }
 
     /**

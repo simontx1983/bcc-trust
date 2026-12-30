@@ -216,6 +216,26 @@ final class AttestorReliabilityCacheRepository
     }
 
     /**
+     * Delete the row of an account that is being (or has been) deleted.
+     *
+     * Leaves the cache generation alone: without an object cache a bump
+     * writes an option row named after the account, and nobody reads the
+     * figures of a deleted one.
+     *
+     * @return bool whether the DELETE ran; no row to delete is true as well
+     */
+    public function deleteForUser(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return true;
+        }
+
+        global $wpdb;
+
+        return $wpdb->delete($this->table, ['user_id' => $userId], ['%d']) !== false;
+    }
+
+    /**
      * List the stalest-by-computed_at user_ids already present in the
      * cache. Bounded (§4) by $limit. Stale-first ordering uses the
      * idx_computed key. Used to refresh existing rows oldest-first; the

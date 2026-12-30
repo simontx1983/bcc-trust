@@ -53,6 +53,7 @@ final class AttestationOrphanPurgeTest extends TestCase
 
         self::assertSame([7], \OrphanWorld::$deleted);
         self::assertSame([['validator_card', 10], ['user_profile', 8]], \OrphanWorld::$recomputed);
+        self::assertSame([7], \OrphanWorld::$rowsDeleted, 'the reliability row goes with the account');
     }
 
     public function testAPurgeThatDidNotRunIsReportedAndRecomputesNothing(): void
@@ -63,7 +64,9 @@ final class AttestationOrphanPurgeTest extends TestCase
         self::assertFalse(self::lifecycle()->purgeAttestationsFor(7));
 
         self::assertSame([], \OrphanWorld::$recomputed, 'the rows still count, so there is nothing to recompute');
+        self::assertSame([], \OrphanWorld::$rowsDeleted, 'the nightly job would write it again');
         self::assertCount(1, \OrphanWorld::$errors);
+        self::assertStringContainsString('prune-orphans', \OrphanWorld::$errors[0][0]);
         self::assertSame(7, \OrphanWorld::$errors[0][1]['user_id'] ?? null);
     }
 
@@ -77,7 +80,9 @@ final class AttestationOrphanPurgeTest extends TestCase
 
         self::assertSame([], \OrphanWorld::$deleted);
         self::assertSame([], \OrphanWorld::$recomputed);
+        self::assertSame([], \OrphanWorld::$rowsDeleted);
         self::assertCount(1, \OrphanWorld::$errors);
+        self::assertStringContainsString('prune-orphans', \OrphanWorld::$errors[0][0], 'nothing runs it by itself');
         self::assertSame(7, \OrphanWorld::$errors[0][1]['user_id'] ?? null);
 
         \OrphanWorld::$orphans = [7];
@@ -102,6 +107,18 @@ final class AttestationOrphanPurgeTest extends TestCase
         self::assertFalse(self::lifecycle()->purgeAttestationsFor(7), 'rows against the profile survived');
 
         self::assertSame([['validator_card', 10]], \OrphanWorld::$recomputed);
+        self::assertSame([7], \OrphanWorld::$rowsDeleted);
+    }
+
+    public function testAReliabilityRowThatStaysIsReported(): void
+    {
+        \OrphanWorld::$active[7]       = [(object) ['target_kind' => 'validator_card', 'target_id' => 10]];
+        \OrphanWorld::$rowDeleteFails = [7];
+
+        self::assertFalse(self::lifecycle()->purgeAttestationsFor(7));
+
+        self::assertSame([['validator_card', 10]], \OrphanWorld::$recomputed);
+        self::assertCount(1, \OrphanWorld::$errors);
     }
 
     /** Account deletion goes through the same cleanup, not a second copy. */
