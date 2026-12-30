@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * A highlight names only a page its viewer can open: published, and visible
- * to them.
+ * to them. It links to that page, never to its owner.
  *
  * Runs the real service, PageAccess, PageDiscoveryRepository,
  * ScoreEventRepository and bcc-core's follower, page-owner and page-privacy
@@ -79,6 +79,36 @@ final class HighlightsPageVisibilityTest extends TestCase
 
         self::assertSame([], $this->highlights());
         self::assertSame([], $this->eventReads());
+    }
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function links(): iterable
+    {
+        yield 'validator'             => ['validator', '/v/page-10'];
+        yield 'project'               => ['builder', '/p/page-10'];
+        yield 'NFT collection'        => ['nft', '/c/page-10'];
+        yield 'no stored kind'        => ['', '/p/page-10'];
+        yield 'a kind without a card' => ['dao', '/'];
+    }
+
+    #[DataProvider('links')]
+    public function testAHighlightLinksToThePageItIsAbout(string $kind, string $href): void
+    {
+        $this->world([self::OPEN], []);
+        $GLOBALS['__bcc_highlights']['kinds'][self::OPEN] = $kind;
+
+        $items = $this->highlights();
+
+        self::assertSame([['label' => 'See', 'href' => $href]], array_column($items, 'cta'));
+        self::assertStringNotContainsString('member-' . self::OWNER, (string) json_encode($items, JSON_UNESCAPED_SLASHES));
+    }
+
+    public function testAPageWithoutASlugHasNoLinkOfItsOwn(): void
+    {
+        $this->world([self::OPEN], []);
+        $GLOBALS['__bcc_spl']['posts'][self::OPEN]->post_name = '';
+
+        self::assertSame([['label' => 'See', 'href' => '/']], array_column($this->highlights(), 'cta'));
     }
 
     /** @return iterable<string, array{0: list<string>, 1: string}> */
@@ -214,7 +244,7 @@ final class HighlightsPageVisibilityTest extends TestCase
             $posts[$id] = \bcc_spl_post($id, self::OWNER);
         }
         $GLOBALS['__bcc_spl']        = ['secret' => $secret, 'posts' => $posts];
-        $GLOBALS['__bcc_highlights'] = ['owners' => array_fill_keys($pages, self::OWNER)];
+        $GLOBALS['__bcc_highlights'] = ['kinds' => []];
     }
 
     /** @return list<array<string, mixed>> */
