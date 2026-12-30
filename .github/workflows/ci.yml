@@ -28,7 +28,10 @@ env:
 #
 #   same        the tests are skipped; the log names the run that tested this
 #   different   (or not provable) the full run, as on a pull request
-#   no answer   the run ends red and nothing is deployed; run it again
+#   no answer   the run ends red and nothing is deployed
+#
+# Repeat a red run on main with "Re-run all jobs". "Re-run failed jobs" keeps the
+# bcc-core commit of the first attempt, and ends red once bcc-core has moved.
 #
 # `main-result` decides at the end whether the run is green. A new job must be
 # added to its `needs` and to the list in .github/scripts/same-inputs.php;
