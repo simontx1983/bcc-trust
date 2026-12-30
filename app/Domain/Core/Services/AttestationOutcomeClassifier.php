@@ -182,6 +182,11 @@ final class AttestationOutcomeClassifier
      *      protection from step 1's chronological order);
      *   5. weighted-average via {@see computeReliability} + tally track_record.
      *
+     * With $throwOnReadFailure a failed read in steps 1, 3 or 4 throws instead
+     * of counting as "nothing there". The nightly sweep sets it because it
+     * SAVES the result; the live reads don't, so a page still loads.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      * @return array{
      *   reliability: float,
      *   counted: int,
@@ -198,14 +203,14 @@ final class AttestationOutcomeClassifier
      *   }
      * }
      */
-    public function classifyForAttestor(int $userId): array
+    public function classifyForAttestor(int $userId, bool $throwOnReadFailure = false): array
     {
         $empty = self::emptyResult();
         if ($userId <= 0) {
             return $empty;
         }
 
-        $attestations = $this->attestationRepo->listActiveByAttestor($userId);
+        $attestations = $this->attestationRepo->listActiveByAttestor($userId, 5000, $throwOnReadFailure);
         if ($attestations === []) {
             return $empty;
         }
@@ -243,7 +248,7 @@ final class AttestationOutcomeClassifier
         }
         $disputesByPage = $pageIdSet === []
             ? []
-            : DisputeRepository::listResolvedForPages(array_keys($pageIdSet));
+            : DisputeRepository::listResolvedForPages(array_keys($pageIdSet), $throwOnReadFailure);
 
         $rows     = [];
         // Slice 4 sub-track row subsets, same row shape as $rows so they feed
@@ -280,7 +285,8 @@ final class AttestationOutcomeClassifier
                 $att->target_kind,
                 $att->target_id,
                 $userId,
-                $this->attestationRepo
+                $this->attestationRepo,
+                $throwOnReadFailure
             );
 
             switch ($outcome) {
@@ -362,7 +368,8 @@ final class AttestationOutcomeClassifier
         string $targetKind,
         int $targetId,
         int $attestorUserId,
-        AttestationRepository $attestationRepo
+        AttestationRepository $attestationRepo,
+        bool $throwOnReadFailure
     ): string {
         $disputeOutcome = self::disputeOutcomeFor($disputes, $castCreatedAt);
         if ($disputeOutcome !== null) {
@@ -374,7 +381,8 @@ final class AttestationOutcomeClassifier
             $targetKind,
             $targetId,
             $attestorUserId,
-            $castCreatedAt
+            $castCreatedAt,
+            $throwOnReadFailure
         );
         return $others > 0 ? self::OUTCOME_FURTHER_ATTEST : self::OUTCOME_CLEAN_ACTIVE;
     }

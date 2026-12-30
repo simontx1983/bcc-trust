@@ -475,11 +475,15 @@ class DisputeRepository
      * dispute count is realistically single digits — BCC_DISPUTES_MAX_PER_PAGE
      * per 30-day window).
      *
+     * A failed read looks like "no disputes" unless $throwOnReadFailure is
+     * set; the nightly reliability sweep sets it, because it saves the result.
+     *
      * @param list<int> $pageIds
      * @return array<int, list<object{status: string, resolved_at: string}>>
      *     Keyed by page_id; pages with no terminal disputes are absent.
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
-    public static function listResolvedForPages(array $pageIds): array
+    public static function listResolvedForPages(array $pageIds, bool $throwOnReadFailure = false): array
     {
         $ids = [];
         foreach ($pageIds as $id) {
@@ -496,16 +500,13 @@ class DisputeRepository
         $table = self::disputes_table();
         $ph    = implode(',', array_fill(0, count($ids), '%d'));
 
-        $rows = $wpdb->get_results($wpdb->prepare(
+        $rows = self::runRead((string) $wpdb->prepare(
             "SELECT d.page_id, d.status, d.resolved_at FROM {$table} d
               WHERE d.page_id IN ({$ph}) AND d.resolved_at IS NOT NULL
                 AND " . self::countsForSomeoneSql() . "
               LIMIT 5000",
             ...array_keys($ids)
-        ));
-        if (!is_array($rows)) {
-            return [];
-        }
+        ), __FUNCTION__, $throwOnReadFailure);
 
         $out = [];
         foreach ($rows as $row) {

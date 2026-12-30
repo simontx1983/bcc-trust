@@ -609,6 +609,9 @@ class CronService
      * trend direction compares the freshly computed reliability against
      * that baseline within a ±$epsilon dead-band (steady), above
      * (improving), below (softening) — the §J.5 contract enum.
+     *
+     * A failed read throws before anything is saved, so the member keeps
+     * the row they had; the sweep counts and logs it and goes on.
      */
     private function recomputeAttestorReliabilityRow(
         int $userId,
@@ -619,7 +622,7 @@ class CronService
         int $minForStanding,
         float $epsilon
     ): void {
-        $classification = $classifier->classifyForAttestor($userId);
+        $classification = $classifier->classifyForAttestor($userId, true);
         $reliability    = $classification['reliability'];
         $countedCasts   = $classification['counted'];
         $totalCasts     = (int) ($classification['track_record']['total_attestations'] ?? 0);
@@ -651,7 +654,7 @@ class CronService
         $nowTs  = time();
         $sevenDays = 7 * DAY_IN_SECONDS;
 
-        $existing = $cacheRepo->getByUserId($userId);
+        $existing = $cacheRepo->getByUserId($userId, true);
 
         $baseline   = $reliability;   // default for a first-ever row
         $baselineAt = $now;
