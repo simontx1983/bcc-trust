@@ -643,6 +643,20 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame(['confirmed_by' => 'wallet'], $GLOBALS['__bcc_ph']['audit_meta']['account_deleted']);
     }
 
+    /** ⭐ The notice goes to the address on the record that is deleted, whatever a read of our own would answer. */
+    public function testTheDeletionNoticeUsesTheDeletedRecordsAddress(): void
+    {
+        $address = $GLOBALS['__bcc_ph']['users'][self::USER]['email'];
+        $sig     = self::sign(WalletChallenge::PURPOSE_CONFIRM_ACCOUNT_DELETE);
+        $GLOBALS['__bcc_ph']['unreadable'] = [self::USER];
+
+        [$status] = self::call([new MyAccountEndpoint(), 'deleteAccount'], ['confirm' => 'DELETE'] + self::walletProof($sig));
+
+        self::assertSame(200, $status);
+        self::assertSame(['accountDeleted:' . $address], $GLOBALS['__bcc_ph']['canary']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['filters']['delete_user'], 'listens during this deletion only');
+    }
+
     public function testAMissingConfirmWordKeepsTheChallengeAndDeletesNothing(): void
     {
         $sig = self::sign(WalletChallenge::PURPOSE_CONFIRM_ACCOUNT_DELETE);
