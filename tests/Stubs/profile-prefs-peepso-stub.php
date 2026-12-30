@@ -44,10 +44,11 @@ if (!class_exists('PeepSoUser', false)) {
          *
          * @param array<string, mixed> $data
          */
-        public function update_peepso_user(array $data): void
+        public function update_peepso_user(array $data): int|false
         {
             $this->peepso_user = array_merge($this->peepso_user, array_intersect_key($data, $this->peepso_user));
-            $GLOBALS['wpdb']->update('wp_peepso_users', $this->peepso_user, ['usr_id' => $this->peepso_user['usr_id']]);
+
+            return $GLOBALS['wpdb']->update('wp_peepso_users', $this->peepso_user, ['usr_id' => $this->peepso_user['usr_id']]);
         }
 
         /** @return int */

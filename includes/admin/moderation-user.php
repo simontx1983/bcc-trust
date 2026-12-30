@@ -39,6 +39,8 @@ function bcc_trust_render_user_moderation( $user_id ) {
     $recent_activity    = $repo->getRecentActivityByUser( $user_id );
     $user_ips           = $repo->getUserIps( $user_id );
     $fingerprints       = $repo->getUserFingerprints( $user_id );
+
+    $account            = \BCC\Trust\Core\Admin\AccountStanding::ofMember( (int) $user_id, (bool) $user_info->is_suspended );
     ?>
 
     <div class="wrap bcc-admin-wrap bcc-trust-admin">
@@ -54,24 +56,15 @@ function bcc_trust_render_user_moderation( $user_id ) {
             <h2>User Information</h2>
             <table class="form-table">
                 <tr><th>ID</th>           <td><?php echo intval( $user_id ); ?></td></tr>
-                <tr><th>Username</th>     <td><?php echo esc_html( $user->user_login ); ?></td></tr>
+                <tr><th>Handle</th>       <td><?php echo esc_html( $account['handle'] !== '' ? '@' . $account['handle'] : 'No handle' ); ?></td></tr>
                 <tr><th>Display Name</th> <td><?php echo esc_html( $user->display_name ); ?></td></tr>
                 <tr><th>Email</th>        <td><?php echo esc_html( $user->user_email ); ?></td></tr>
                 <tr><th>Registered</th>   <td><?php echo esc_html( $user->user_registered ); ?></td></tr>
                 <tr><th>Roles</th>        <td><?php echo esc_html( implode( ', ', $user->roles ) ); ?></td></tr>
                 <tr><th>Last Active</th>  <td><?php echo $user_info->usr_last_activity ? esc_html( $user_info->usr_last_activity ) : '—'; ?></td></tr>
                 <tr><th>Verified</th>     <td><?php echo $user_info->is_verified ? '<span style="color:var(--bcc-success);">✓ Yes</span>' : '✗ No'; ?></td></tr>
-                <tr>
-                    <th>Status</th>
-                    <td>
-                        <?php echo \BCC\Trust\Core\Admin\AdminUiCompat::badge(
-                            $user_info->is_suspended ? 'Suspended' : 'Active',
-                            $user_info->is_suspended
-                                ? \BCC\Trust\Core\Admin\AdminUiCompat::BAD
-                                : \BCC\Trust\Core\Admin\AdminUiCompat::OK
-                        ); ?>
-                    </td>
-                </tr>
+                <tr><th>Account</th>      <td><?php echo $account['html']; ?></td></tr>
+                <tr><th>Sign-in name</th> <td><?php echo esc_html( $user->user_login ); ?> <small>Internal. It never changes.</small></td></tr>
             </table>
         </div>
 
@@ -174,6 +167,8 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                 onclick="return confirm('Suspend this user?');">Suspend User</button>
                     <?php endif; ?>
                 </form>
+
+                <?php bcc_trust_render_lift_ban( (int) $user_id, $account['ban'], (bool) $user_info->is_suspended ); ?>
 
                 <!-- Clear votes -->
                 <form method="post">
@@ -554,6 +549,34 @@ function bcc_trust_render_user_moderation( $user_id ) {
 
     </div>
 
+    <?php
+}
+
+/**
+ * The "Lift ban" button, for as long as a ban is stored.
+ *
+ * @param array{end: int|null, over: bool}|null $ban from MemberBanRepository::storedBan()
+ */
+function bcc_trust_render_lift_ban( int $user_id, ?array $ban, bool $suspended ): void {
+    if ( $ban === null ) {
+        return;
+    }
+    ?>
+    <form method="post" style="display:inline-flex;align-items:center;gap:6px;">
+        <?php wp_nonce_field( 'bcc_trust_moderation' ); ?>
+        <input type="hidden" name="user_id" value="<?php echo $user_id; ?>">
+        <button name="lift_ban" class="button button-primary">Lift ban</button>
+        <small>
+            <?php if ( $ban['over'] ): ?>
+                This ban has ended. It clears by itself within the hour, or lift it now.
+            <?php endif; ?>
+            <?php if ( $suspended ): ?>
+                This account is also suspended and stays read-only.
+            <?php elseif ( ! $ban['over'] ): ?>
+                The member can post and write again at once.
+            <?php endif; ?>
+        </small>
+    </form>
     <?php
 }
 
