@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -195,6 +196,59 @@ final class OperatorProfileTakedownIntegrationTest extends TestCase
 
         $GLOBALS['wpdb']->failQueriesMatching = '/bcc_operator_profiles\b/';
         self::assertSame([], $this->public(), 'page overrides must not show when the take-down cannot be read');
+    }
+
+    /** The shared value would bring back what the operator took off that page. */
+    public function testPageOverridesThatCannotBeReadShowNoProfile(): void
+    {
+        $this->seed();
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR, self::PAGE_ONE, ['x_url' => '']));
+
+        $GLOBALS['wpdb']->failQueriesMatching = '/FROM \S*operator_profile_overrides\b/';
+        self::assertSame([], $this->public());
+        self::assertSame(1, $GLOBALS['wpdb']->injectedFailures);
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        $table = TableRegistry::operatorProfileOverrides();
+        (new \ReflectionProperty(TableRegistry::class, 'existsMemo'))->setValue(null, []);
+        wp_cache_delete('exists_' . $table, (string) (new \ReflectionClassConstant(TableRegistry::class, 'EXISTS_CACHE_GROUP'))->getValue());
+        $GLOBALS['wpdb']->failQueriesMatching = '/^SHOW TABLES LIKE .*operator_profile_overrides\'/';
+        self::assertSame([], $this->public());
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        self::assertSame('', $this->public()[self::PAGE_ONE]['x_url']);
+    }
+
+    /** The operator's own form and staff: a failed read is not "nothing saved". */
+    public function testTheOwnersReadsSayWhenTheyFail(): void
+    {
+        $this->seed();
+        $reads = [
+            'profile'   => fn (): ?array => $this->repo->findProfileForUser(self::OPERATOR),
+            'overrides' => fn (): array => $this->repo->findOverridesForUser(self::OPERATOR, [self::PAGE_TWO]),
+        ];
+        $forgetTables = static function (): void {
+            $group = (string) (new \ReflectionClassConstant(TableRegistry::class, 'EXISTS_CACHE_GROUP'))->getValue();
+            (new \ReflectionProperty(TableRegistry::class, 'existsMemo'))->setValue(null, []);
+            foreach ([TableRegistry::operatorProfiles(), TableRegistry::operatorProfileOverrides()] as $table) {
+                wp_cache_delete('exists_' . $table, $group);
+            }
+        };
+
+        foreach ($reads as $what => $read) {
+            foreach (['/FROM \S*operator_profile/', '/^SHOW TABLES LIKE .*operator_profile/'] as $failing) {
+                $forgetTables();
+                $GLOBALS['wpdb']->failQueriesMatching = $failing;
+                try {
+                    $read();
+                    self::fail("{$what}: {$failing} passed for an answer");
+                } catch (RepositoryReadFailure) {
+                    self::assertSame(1, $GLOBALS['wpdb']->injectedFailures, $what);
+                }
+                $GLOBALS['wpdb']->clearFaultInjection();
+            }
+            self::assertNotEmpty($read(), $what . ': there again');
+        }
     }
 
     public function testABadUserIdChangesNothing(): void

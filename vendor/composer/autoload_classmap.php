@@ -699,6 +699,7 @@ return array(
     'BCC\\Trust\\Onchain\\Support\\NftLaunchChains' => $baseDir . '/app/Domain/Onchain/Support/NftLaunchChains.php',
     'BCC\\Trust\\Onchain\\Support\\NftProviderReadiness' => $baseDir . '/app/Domain/Onchain/Support/NftProviderReadiness.php',
     'BCC\\Trust\\Onchain\\Support\\OnchainCircuitBreaker' => $baseDir . '/app/Domain/Onchain/Support/OnchainCircuitBreaker.php',
+    'BCC\\Trust\\Onchain\\Support\\OperatorLinkRules' => $baseDir . '/app/Domain/Onchain/Support/OperatorLinkRules.php',
     'BCC\\Trust\\Onchain\\Support\\ProviderConfigStatus' => $baseDir . '/app/Domain/Onchain/Support/ProviderConfigStatus.php',
     'BCC\\Trust\\Onchain\\Support\\ProviderOutcomeReceipt' => $baseDir . '/app/Domain/Onchain/Support/ProviderOutcomeReceipt.php',
     'BCC\\Trust\\Onchain\\Support\\ProviderRequestBudget' => $baseDir . '/app/Domain/Onchain/Support/ProviderRequestBudget.php',

@@ -71,6 +71,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorMsgActivationRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageFacts;
+use BCC\Trust\Onchain\Support\OperatorLinkRules;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
@@ -104,7 +105,7 @@ if (!defined('ABSPATH')) {
  *   attestation_active_counts?: array<int, int>,
  *   attestation_revoked_counts?: array<int, int>,
  *   validator_rows?: array<int, list<ValidatorCardRow>>,
- *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
+ *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, youtube_url: string, links: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
  *   page_operators?: array<int, array{state: string, user_id: int|null}>,
  *   withheld_operators?: array<int, true>,
@@ -2332,7 +2333,7 @@ final class CardViewService
     }
 
     /**
-     * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}|null $profile
+     * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, youtube_url: string, links: string, logo_attachment_id: int|null}|null $profile
      */
     private static function operatorProfileLogoUrl(?array $profile): ?string
     {
@@ -2354,8 +2355,8 @@ final class CardViewService
     }
 
     /**
-     * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}|null $profile
-     * @return array{brand_name: string, bio: string, website_url: string, socials: array{x: string, discord: string, telegram: string}, logo_url: string|null}|null
+     * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, youtube_url: string, links: string, logo_attachment_id: int|null}|null $profile
+     * @return array{brand_name: string, bio: string, website_url: string, socials: array{x: string, discord: string, telegram: string, youtube: string}, links: list<array{label: string, url: string}>, logo_url: string|null}|null
      */
     private static function shapeOperatorProfile(?array $profile, ?string $logoUrl): ?array
     {
@@ -2363,15 +2364,21 @@ final class CardViewService
             return null;
         }
 
+        // The website draws these under the service's name, so an address saved
+        // before the rule that leads somewhere else is left out.
+        $onItsSite = static fn (string $field, string $url): string => OperatorLinkRules::belongs($field, $url) ? $url : '';
+
         return [
             'brand_name'  => $profile['brand_name'],
             'bio'         => $profile['bio'],
-            'website_url' => $profile['website_url'],
+            'website_url' => $onItsSite('website_url', $profile['website_url']),
             'socials'     => [
-                'x'        => $profile['x_url'],
-                'discord'  => $profile['discord_url'],
-                'telegram' => $profile['telegram_url'],
+                'x'        => $onItsSite('x_url', $profile['x_url']),
+                'discord'  => $onItsSite('discord_url', $profile['discord_url']),
+                'telegram' => $onItsSite('telegram_url', $profile['telegram_url']),
+                'youtube'  => $onItsSite('youtube_url', $profile['youtube_url']),
             ],
+            'links'       => OperatorLinkRules::fromStored($profile['links']),
             'logo_url'    => $logoUrl,
         ];
     }

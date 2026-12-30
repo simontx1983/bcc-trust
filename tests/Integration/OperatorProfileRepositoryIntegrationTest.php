@@ -90,6 +90,7 @@ final class OperatorProfileRepositoryIntegrationTest extends TestCase
     private const OPERATOR_B = 9102;
     private const PAGE_ONE   = 9201;
     private const PAGE_TWO   = 9202;
+    private const LINKS      = '[{"label":"Bücher 👩‍🚒","url":"https://docs.example/a?b=%2F"}]';
 
     private OperatorProfileRepository $repo;
 
@@ -201,6 +202,8 @@ final class OperatorProfileRepositoryIntegrationTest extends TestCase
             'x_url'        => 'https://x.com/anvil',
             'discord_url'  => 'https://discord.gg/anvil',
             'telegram_url' => 'https://t.me/anvil',
+            'youtube_url'  => 'https://youtu.be/anvil',
+            'links'        => self::LINKS,
         ]));
 
         $profile = $this->repo->findProfileForUser(self::OPERATOR_A);
@@ -213,6 +216,8 @@ final class OperatorProfileRepositoryIntegrationTest extends TestCase
         self::assertSame('https://x.com/anvil', $profile['x_url']);
         self::assertSame('https://discord.gg/anvil', $profile['discord_url']);
         self::assertSame('https://t.me/anvil', $profile['telegram_url']);
+        self::assertSame('https://youtu.be/anvil', $profile['youtube_url']);
+        self::assertSame(self::LINKS, $profile['links']);
         self::assertNull($profile['logo_attachment_id'], 'no logo was uploaded');
         self::assertNotSame('', $profile['updated_at'], 'updated_at must be stamped');
     }
@@ -294,7 +299,45 @@ final class OperatorProfileRepositoryIntegrationTest extends TestCase
         self::assertSame('Logo Owner', $cleared['brand_name'], 'text must still not be disturbed');
     }
 
+    public function testTheLinksSurviveEverySaveThatDoesNotNameThem(): void
+    {
+        self::assertTrue($this->repo->setLogoAttachment(self::OPERATOR_A, 4242));
+        self::assertSame('', $this->repo->findProfileForUser(self::OPERATOR_A)['links'] ?? null, 'none yet');
+
+        self::assertTrue($this->repo->updateProfile(self::OPERATOR_A, ['links' => self::LINKS]));
+        self::assertTrue($this->repo->updateProfile(self::OPERATOR_A, ['bio' => 'Later.']));
+        self::assertTrue($this->repo->setLogoAttachment(self::OPERATOR_A, 4343));
+        self::assertTrue($this->repo->setLogoAttachment(self::OPERATOR_A, null));
+        self::assertSame(self::LINKS, $this->repo->findProfileForUser(self::OPERATOR_A)['links'] ?? null);
+
+        self::assertTrue($this->repo->updateProfile(self::OPERATOR_A, ['links' => '']));
+        self::assertSame('', $this->repo->findProfileForUser(self::OPERATOR_A)['links'] ?? null);
+    }
+
     // ── 2. overrides and inheritance ──────────────────────────────────
+
+    public function testAPageMayHaveItsOwnLinksOrNone(): void
+    {
+        self::assertTrue($this->repo->updateProfile(self::OPERATOR_A, ['links' => self::LINKS, 'youtube_url' => 'https://youtu.be/shared']));
+
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_A, self::PAGE_ONE, ['links' => '[]', 'youtube_url' => 'https://youtu.be/page']));
+        self::assertSame('[]', $this->effectiveFor(self::PAGE_ONE, self::OPERATOR_A)['links']);
+        self::assertSame('https://youtu.be/page', $this->effectiveFor(self::PAGE_ONE, self::OPERATOR_A)['youtube_url']);
+
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_A, self::PAGE_ONE, ['links' => '']));
+        self::assertSame('', $this->effectiveFor(self::PAGE_ONE, self::OPERATOR_A)['links'], 'none on this page');
+
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_A, self::PAGE_ONE, ['links' => null]));
+        self::assertSame(self::LINKS, $this->effectiveFor(self::PAGE_ONE, self::OPERATOR_A)['links'], 'inherited again');
+
+        // A new operator's first save on that page.
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_A, self::PAGE_ONE, ['links' => self::LINKS]));
+        self::assertTrue($this->repo->updatePageOverrides(self::OPERATOR_B, self::PAGE_ONE, ['bio' => 'New operator.']));
+        self::assertSame(['', ''], array_values(array_intersect_key(
+            $this->effectiveFor(self::PAGE_ONE, self::OPERATOR_B),
+            ['youtube_url' => 1, 'links' => 1]
+        )));
+    }
 
     /**
      * The whole precedence rule in one case, because the three outcomes are

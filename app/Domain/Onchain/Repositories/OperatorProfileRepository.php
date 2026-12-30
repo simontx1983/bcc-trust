@@ -32,6 +32,9 @@ final class OperatorProfileRepository
         'x_url',
         'discord_url',
         'telegram_url',
+        'youtube_url',
+        // The operator's own links, one text: OperatorLinkRules::toStore() / fromStored().
+        'links',
     ];
 
     /** @var list<string> */
@@ -43,6 +46,8 @@ final class OperatorProfileRepository
         'x_url',
         'discord_url',
         'telegram_url',
+        'youtube_url',
+        'links',
         'logo_attachment_id',
         'hidden_at',
         'updated_at',
@@ -58,9 +63,17 @@ final class OperatorProfileRepository
         'x_url',
         'discord_url',
         'telegram_url',
+        'youtube_url',
+        'links',
     ];
 
     /**
+     * The account's own saved profile, for the operator and for staff. Null
+     * means that nothing is saved, never that the read failed: whoever gets
+     * an empty form saves over what they could not see.
+     *
+     * @throws RepositoryReadFailure when it cannot be read
+     *
      * @return array{
      *   user_id: int,
      *   brand_name: string,
@@ -69,6 +82,8 @@ final class OperatorProfileRepository
      *   x_url: string,
      *   discord_url: string,
      *   telegram_url: string,
+     *   youtube_url: string,
+     *   links: string,
      *   logo_attachment_id: int|null,
      *   hidden_at: string|null,
      *   updated_at: string
@@ -82,15 +97,15 @@ final class OperatorProfileRepository
 
         global $wpdb;
         $table = TableRegistry::operatorProfiles();
-        if (!TableRegistry::exists($table)) {
+        if (!self::tableExistsOrFail($table, __FUNCTION__)) {
             return null;
         }
         $cols  = implode(', ', self::PROFILE_COLUMNS);
 
-        $row = $wpdb->get_row($wpdb->prepare(
+        $row = self::runReadRow((string) $wpdb->prepare(
             "SELECT {$cols} FROM {$table} WHERE user_id = %d LIMIT 1",
             $userId
-        ));
+        ), __FUNCTION__, true);
 
         return $row === null ? null : self::shapeProfile($row);
     }
@@ -113,7 +128,19 @@ final class OperatorProfileRepository
         return ($profile['logo_attachment_id'] ?? null) !== null;
     }
 
+    /** @throws RepositoryReadFailure when it cannot be told */
+    private static function tableExistsOrFail(string $table, string $method): bool
+    {
+        return TableRegistry::existsOrUnknown($table)
+            ?? throw new RepositoryReadFailure(self::class, $method, 'the table could not be looked up');
+    }
+
     /**
+     * The account's own values for these pages. A page that is missing in the
+     * answer has none.
+     *
+     * @throws RepositoryReadFailure when they cannot be read
+     *
      * @param list<int> $pageIds
      * @return array<int, array<string, string|null>> keyed by page id
      */
@@ -130,23 +157,23 @@ final class OperatorProfileRepository
 
         global $wpdb;
         $table        = TableRegistry::operatorProfileOverrides();
-        if (!TableRegistry::exists($table)) {
+        if (!self::tableExistsOrFail($table, __FUNCTION__)) {
             return [];
         }
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
         $columns      = implode(', ', self::OVERRIDE_COLUMNS);
 
-        $rows = $wpdb->get_results($wpdb->prepare(
+        $rows = self::runRead((string) $wpdb->prepare(
             "SELECT {$columns}
                FROM {$table}
               WHERE user_id = %d AND page_id IN ({$placeholders})
               ORDER BY page_id ASC
               LIMIT %d",
             ...array_merge([$userId], $ids, [count($ids)])
-        ));
+        ), __FUNCTION__, true);
 
         $byPage = [];
-        foreach ($rows ?: [] as $row) {
+        foreach ($rows as $row) {
             $pageId = (int) ($row->page_id ?? 0);
             if ($pageId > 0 && (int) ($row->user_id ?? 0) === $userId) {
                 $byPage[$pageId] = self::shapeOverride($row);
@@ -166,6 +193,8 @@ final class OperatorProfileRepository
      * have hidden, or who is suspended, is left out whole (name, logo, links
      * and text, shared and per page). If either fact cannot be read, nothing
      * is returned: a withheld profile must never show because a query failed.
+     * The same when the page overrides cannot be read: the shared value would
+     * bring back what the operator took off that page.
      *
      * @param array<int, array{state: string, user_id: int|null}> $operators
      * @return array<int, array{
@@ -175,6 +204,8 @@ final class OperatorProfileRepository
      *   x_url: string,
      *   discord_url: string,
      *   telegram_url: string,
+     *   youtube_url: string,
+     *   links: string,
      *   logo_attachment_id: int|null
      * }> keyed by page id
      */
@@ -245,8 +276,12 @@ final class OperatorProfileRepository
             return [];
         }
 
-        $overrides = [];
-        if (TableRegistry::exists($overridesTable)) {
+        $overrides      = [];
+        $overridesExist = TableRegistry::existsOrUnknown($overridesTable);
+        if ($overridesExist === null) {
+            return [];
+        }
+        if ($overridesExist) {
             $conditions = [];
             $arguments  = [];
             foreach ($pairs as $pageId => $userId) {
@@ -263,6 +298,9 @@ final class OperatorProfileRepository
                   LIMIT %d',
                 ...array_merge($arguments, [count($pairs)])
             ));
+            if ((string) $wpdb->last_error !== '') {
+                return [];
+            }
 
             foreach ($overrideRows ?: [] as $row) {
                 $pageId = (int) ($row->page_id ?? 0);
@@ -291,6 +329,8 @@ final class OperatorProfileRepository
                 'x_url'              => self::pick($override, $profile, 'x_url'),
                 'discord_url'        => self::pick($override, $profile, 'discord_url'),
                 'telegram_url'       => self::pick($override, $profile, 'telegram_url'),
+                'youtube_url'        => self::pick($override, $profile, 'youtube_url'),
+                'links'              => self::pick($override, $profile, 'links'),
                 // No per-page logo override exists (the overrides table has
                 // no logo column), so branding art is always the shared one.
                 'logo_attachment_id' => $profile['logo_attachment_id'] ?? null,
@@ -595,6 +635,8 @@ final class OperatorProfileRepository
      *     x_url: string,
      *     discord_url: string,
      *     telegram_url: string,
+     *     youtube_url: string,
+     *     links: string,
      *     logo_attachment_id: int|null,
      *     hidden_at: string|null,
      *     updated_at: string
@@ -614,6 +656,8 @@ final class OperatorProfileRepository
             'x_url'              => (string) ($row->x_url ?? ''),
             'discord_url'        => (string) ($row->discord_url ?? ''),
             'telegram_url'       => (string) ($row->telegram_url ?? ''),
+            'youtube_url'        => (string) ($row->youtube_url ?? ''),
+            'links'              => (string) ($row->links ?? ''),
             'logo_attachment_id' => $attachmentId,
             'hidden_at'          => isset($row->hidden_at) && (string) $row->hidden_at !== ''
                 ? (string) $row->hidden_at

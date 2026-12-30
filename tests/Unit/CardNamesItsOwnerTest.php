@@ -102,12 +102,39 @@ final class CardNamesItsOwnerTest extends TestCase
         yield 'somebody else\'s page' => [self::OTHER, false];
     }
 
+    /** Each social address is drawn under its service's name, so one that leads elsewhere is left out. */
+    public function testTheCardCarriesTheOperatorsLinksAndOnlyAddressesOfTheirOwnSite(): void
+    {
+        $links = [['label' => 'Docs', 'url' => 'https://docs.example']];
+        $card  = $this->card(self::CLAIMANT, ['state' => 'RESOLVED', 'user_id' => self::CLAIMANT], ['wallet'], 0, [
+            'website_url'  => 'http://anvil.example',
+            'x_url'        => 'https://anvil.example/x',
+            'discord_url'  => 'http://discord.gg/anvil',
+            'telegram_url' => 'https://t.me/anvil',
+            'youtube_url'  => 'https://youtu.be/abc',
+            'links'        => json_encode($links),
+        ])['operator_profile'];
+
+        self::assertSame('http://anvil.example', $card['website_url']);
+        self::assertSame(
+            ['x' => '', 'discord' => 'http://discord.gg/anvil', 'telegram' => 'https://t.me/anvil', 'youtube' => 'https://youtu.be/abc'],
+            $card['socials']
+        );
+        self::assertSame($links, $card['links']);
+
+        $none = $this->card(self::CLAIMANT, ['state' => 'RESOLVED', 'user_id' => self::CLAIMANT], ['wallet'], 0, ['website_url' => 'javascript:alert(1)'])['operator_profile'];
+        self::assertSame('', $none['website_url'], 'no web address');
+        self::assertSame(['x' => '', 'discord' => '', 'telegram' => '', 'youtube' => ''], $none['socials']);
+        self::assertSame([], $none['links']);
+    }
+
     /**
      * @param array{state: string, user_id: int|null} $operator
      * @param list<string> $methods
+     * @param array<string, string> $profile
      * @return array<string, mixed>
      */
-    private function card(int $author, array $operator, array $methods, int $viewerId = 0): array
+    private function card(int $author, array $operator, array $methods, int $viewerId = 0, array $profile = []): array
     {
         $GLOBALS['__bcc_ccw'] = ['covers' => [], 'authors' => [self::PAGE => $author], 'attachments' => [55 => self::LOGO]];
 
@@ -123,8 +150,8 @@ final class CardNamesItsOwnerTest extends TestCase
             'claimed_pages'     => [self::PAGE => true],
             'page_operators'    => [self::PAGE => $operator],
             'owner_methods'     => $methods === [] ? [] : [self::PAGE => $methods],
-            'operator_profiles' => $methods === [] ? [] : [self::PAGE => [
-                'brand_name' => 'Claimant Brand', 'bio' => '', 'website_url' => '', 'x_url' => '', 'discord_url' => '', 'telegram_url' => '', 'logo_attachment_id' => 55,
+            'operator_profiles' => $methods === [] ? [] : [self::PAGE => $profile + [
+                'brand_name' => 'Claimant Brand', 'bio' => '', 'website_url' => '', 'x_url' => '', 'discord_url' => '', 'telegram_url' => '', 'youtube_url' => '', 'links' => '', 'logo_attachment_id' => 55,
             ]],
         ]);
     }
