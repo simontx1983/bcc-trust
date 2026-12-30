@@ -111,7 +111,8 @@ final class ViewerCardTest extends TestCase
 
     public function testAMemberWhoHidesTheirNameStillSeesItThemselves(): void
     {
-        self::assertTrue(PrivacySettings::flag(self::VIEWER, 'real_name_hidden'), 'the harness hides it');
+        $GLOBALS['__bcc_bc_meta'][self::VIEWER]['bcc_privacy_real_name_hidden'] = '1';
+        self::assertTrue(PrivacySettings::flag(self::VIEWER, 'real_name_hidden'), 'it is hidden');
 
         self::assertSame('Dana Reed', self::me('badges')['display_name']);
     }

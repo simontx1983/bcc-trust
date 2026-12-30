@@ -78,8 +78,6 @@ namespace {
     {
         public string $prefix = 'wp_';
 
-        public string $usermeta = 'wp_usermeta';
-
         public string $last_error = '';
 
         /** @var list<object> */
@@ -124,7 +122,6 @@ namespace {
         private function rows(string $sql): ?array
         {
             $what = match (true) {
-                str_contains($sql, 'wp_usermeta')           => 'settings',
                 str_contains($sql, 'bcc_trust_page_scores') => 'tier',
                 str_contains($sql, 'bcc_trust_rank_state')  => 'rank',
                 str_contains($sql, 'disputes')              => 'disputes',
@@ -151,12 +148,6 @@ namespace {
                     'vote_count'         => '0',
                     'last_calculated_at' => '2026-12-01 00:00:00',
                 ])];
-            }
-
-            if ($what === 'settings') { // everybody hides their real name
-                preg_match('/user_id IN \((\d+)/', $sql, $m);
-
-                return [(object) ['user_id' => $m[1], 'meta_key' => 'bcc_privacy_real_name_hidden', 'meta_value' => '1']];
             }
 
             return [(object) ['n' => '3']];
