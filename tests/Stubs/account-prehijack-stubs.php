@@ -30,12 +30,17 @@ namespace BCC\Core\Permissions {
     // F-305: every auth response carries `suspended`
     // (AuthSupport::resolveSuspended). $GLOBALS['__bcc_susp'] maps user id →
     // true | false | null (UNKNOWN); absent → false. auth-session-stubs.php
-    // defines the same double when it is loaded first.
+    // defines the same double when it is loaded first. The administrators in
+    // $GLOBALS['__bcc_susp_admins'] are never suspended for a caller that
+    // leaves the bypass on, as in bcc-core.
     if (!class_exists(__NAMESPACE__ . '\Permissions', false)) {
         final class Permissions
         {
             public static function suspensionState(?int $user_id = null, bool $allowAdminBypass = true): ?bool
             {
+                if ($allowAdminBypass && in_array((int) $user_id, $GLOBALS['__bcc_susp_admins'] ?? [], true)) {
+                    return false;
+                }
                 $map = $GLOBALS['__bcc_susp'] ?? [];
                 return array_key_exists((int) $user_id, $map) ? $map[(int) $user_id] : false;
             }

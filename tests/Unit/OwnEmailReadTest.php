@@ -8,6 +8,7 @@ use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\REST\MyAccountEndpoint;
 use BCC\Trust\Core\Services\AccountRecoveryService;
+use BCC\Trust\Core\Services\PendingEmailService;
 use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -20,7 +21,8 @@ use PHPUnit\Framework\TestCase;
  *
  *   - only ever the caller's own; nothing in the request picks a member;
  *   - signed out 401, suspended 403, each without an address;
- *   - a wallet sign-up's placeholder is never sent: null;
+ *   - while an address typed at sign-up waits for its code, that address,
+ *     not confirmed; the stand-in address is never sent;
  *   - what could not be read is a 503, never "no email";
  *   - `no-store`, a limit per member, no address in any log.
  *
@@ -38,6 +40,7 @@ final class OwnEmailReadTest extends TestCase
     private const MINE        = 'me@example.com';
     private const THEIRS      = 'other@example.com';
     private const PLACEHOLDER = 'wallet-abc@noreply.bcc.local';
+    private const TYPED       = 'typed@example.com';
 
     protected function setUp(): void
     {
@@ -116,12 +119,31 @@ final class OwnEmailReadTest extends TestCase
         self::assertSame($confirmed, AccountRecoveryService::emailConfirmed(self::USER), 'the wallet list says the same');
     }
 
-    public function testAWalletSignUpsTypedAddressIsNotTheAccountsYet(): void
+    /** @return array<string, array{string, string, string|null, string|null, bool|null}> account's address, marker, waiting address, expected email, expected state */
+    public static function waitingAddresses(): array
     {
-        $this->user(self::USER, self::PLACEHOLDER, '0');
-        $GLOBALS['__bcc_ph']['meta'][self::USER][\BCC\Trust\Core\Services\PendingEmailService::META_PENDING_SIGNUP_EMAIL] = 'typed@example.com';
+        return [
+            'waits for its code'                        => [self::PLACEHOLDER, '0', self::TYPED, self::TYPED, false],
+            'waits, whatever the marker says'           => [self::PLACEHOLDER, '1', self::TYPED, self::TYPED, false],
+            'left behind after another was confirmed'   => [self::MINE, '1', self::TYPED, self::MINE, true],
+            'left behind, the new one not confirmed'    => [self::MINE, '0', self::TYPED, self::MINE, false],
+            'left behind, the account has none'         => ['', '0', self::TYPED, null, null],
+            'the waiting one is itself a stand-in'      => [self::PLACEHOLDER, '0', self::PLACEHOLDER, null, null],
+            'the waiting one is no email'               => [self::PLACEHOLDER, '0', 'not-an-email', null, null],
+        ];
+    }
 
-        self::assertSame(['email' => null, 'email_confirmed' => null], self::answer(self::read()));
+    #[DataProvider('waitingAddresses')]
+    public function testAnAddressTypedAtSignUpIsAnsweredWhileItWaits(string $stored, string $marker, string $waiting, ?string $email, ?bool $confirmed): void
+    {
+        $this->user(self::USER, $stored, $marker);
+        $GLOBALS['__bcc_ph']['meta'][self::USER][PendingEmailService::META_PENDING_SIGNUP_EMAIL] = $waiting;
+
+        self::assertSame(['email' => $email, 'email_confirmed' => $confirmed], self::answer(self::read()));
+        self::assertSame($confirmed, AccountRecoveryService::emailConfirmed(self::USER), 'the wallet list says the same');
+
+        $GLOBALS['__bcc_ph']['current_user'] = self::OTHER;
+        self::assertSame(self::THEIRS, self::answer(self::read(['user_id' => self::USER]))['email'], 'nobody else is told');
     }
 
     public function testNothingInTheRequestPicksAnotherMember(): void
@@ -147,6 +169,9 @@ final class OwnEmailReadTest extends TestCase
         $response = self::read();
         self::assertRefused(403, 'bcc_forbidden', $response);
         self::assertStringContainsString('"account_suspended"', (string) json_encode($response->get_data()));
+
+        $GLOBALS['__bcc_susp_admins'] = [self::USER];
+        self::assertRefused(403, 'bcc_forbidden', self::read());
     }
 
     public function testWhatCouldNotBeReadIsAnErrorAndNeverNoEmail(): void
@@ -156,6 +181,14 @@ final class OwnEmailReadTest extends TestCase
 
         UserMetaRepository::$unreadable = [];
         self::assertSame(self::MINE, self::answer(self::read())['email'], 'control: readable again');
+
+        // The same for an address that waits.
+        $this->user(self::USER, self::PLACEHOLDER, '0');
+        $GLOBALS['__bcc_ph']['meta'][self::USER][PendingEmailService::META_PENDING_SIGNUP_EMAIL] = self::TYPED;
+        UserMetaRepository::$unreadable = [self::USER => true];
+        self::assertRefused(503, 'bcc_unavailable', self::read());
+        UserMetaRepository::$unreadable = [];
+        self::assertSame(self::TYPED, self::answer(self::read())['email'], 'control: readable again');
 
         unset($GLOBALS['__bcc_ph']['users'][self::USER]);
         self::assertRefused(503, 'bcc_unavailable', self::read());
@@ -190,6 +223,10 @@ final class OwnEmailReadTest extends TestCase
         $GLOBALS['__bcc_susp']          = [];
         UserMetaRepository::$unreadable = [self::USER => true];
         self::read();
+        UserMetaRepository::$unreadable = [];
+        $this->user(self::USER, self::PLACEHOLDER, '0');
+        $GLOBALS['__bcc_ph']['meta'][self::USER][PendingEmailService::META_PENDING_SIGNUP_EMAIL] = self::TYPED;
+        self::assertSame(self::TYPED, self::answer(self::read())['email']);
 
         self::assertSame([], $GLOBALS['__bcc_ph']['audit']);
         $logged = array_intersect_key($GLOBALS['__bcc_ph'], array_flip(['audit_log', 'log_info', 'log_warnings', 'log_errors']));

@@ -502,6 +502,43 @@ final class TypedAddressWaitsForItsOwnerTest extends TestCase
         self::assertTrue(AccountRecoveryService::isPlaceholderEmail(self::email($one)));
     }
 
+    /** The read says nothing about other accounts: its answer is the same whatever they do with the address. */
+    public function testTheOwnAddressReadSaysNothingAboutOtherAccounts(): void
+    {
+        $one    = self::xMember('one');
+        $before = [AccountRecoveryService::ownEmail($one), AccountRecoveryService::emailConfirmed($one)];
+        self::assertSame([['email' => self::TYPED, 'email_confirmed' => false], false], $before);
+
+        $two = self::xMember('two');
+        self::assertSame($before, [AccountRecoveryService::ownEmail($one), AccountRecoveryService::emailConfirmed($one)], 'another account waits for it');
+
+        self::assertSame('ok', self::verify(['email' => self::TYPED, 'code' => self::lastMail()[0]], $two));
+        self::assertSame([$two], self::confirmedOwners(), 'control: another account has it');
+        self::assertSame($before, [AccountRecoveryService::ownEmail($one), AccountRecoveryService::emailConfirmed($one)], 'another account has it');
+    }
+
+    /** What Settings reads (GET /me/account/email) follows each step of the member's own. */
+    public function testTheOwnAddressReadFollowsTheWaitingAddress(): void
+    {
+        $none = ['email' => null, 'email_confirmed' => null];
+        $one  = self::xMember('one');
+        $oneCode = self::lastMail()[0];
+        $two  = self::xMember('two');
+        $twoCode = self::lastMail()[0];
+        self::assertSame(['email' => self::TYPED, 'email_confirmed' => false], AccountRecoveryService::ownEmail($one));
+        self::assertSame(['email' => self::TYPED, 'email_confirmed' => false], AccountRecoveryService::ownEmail($two));
+
+        self::assertSame('ok', self::verify(['email' => self::TYPED, 'code' => $twoCode], $two));
+        self::assertSame(['email' => self::TYPED, 'email_confirmed' => true], AccountRecoveryService::ownEmail($two));
+
+        self::assertSame('bcc_conflict', self::verify(['email' => self::TYPED, 'code' => $oneCode], $one));
+        self::assertSame($none, AccountRecoveryService::ownEmail($one), 'told, and the address is dropped');
+
+        // Confirmed, then replaced.
+        $GLOBALS['__bcc_ph']['users'][$two]['email'] = 'newer@example.com';
+        self::assertSame(['email' => 'newer@example.com', 'email_confirmed' => true], AccountRecoveryService::ownEmail($two));
+    }
+
     /** While this request waited for the address, the other one got it. */
     public function testTheAddressIsLookedUpOnlyOnceItIsHeld(): void
     {

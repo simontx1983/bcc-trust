@@ -154,7 +154,8 @@ final class MyAccountEndpoint
         if ($userId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
-        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($userId);
+        // A suspended administrator is refused like every other member.
+        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
         if ($suspended === true) {
             return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403, ['reason_code' => 'account_suspended']);
         }
