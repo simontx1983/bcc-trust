@@ -68,6 +68,7 @@ final class ViewerCardTest extends TestCase
     public function testItIsTheMembersOwnPictureNameHandleTierAndRank(string $answer): void
     {
         self::assertSame([
+            'user_id'               => self::VIEWER,
             'handle'                => 'dana',
             'display_name'          => 'Dana Reed',
             'avatar_url'            => 'https://cms.example.test/avatars/7-one.jpg',
@@ -104,7 +105,7 @@ final class ViewerCardTest extends TestCase
 
         foreach (['badges', 'greeting'] as $answer) {
             $me = self::me($answer);
-            self::assertSame(['sam', 'Sam Cole', 'https://cms.example.test/avatars/8-two.jpg'], [$me['handle'], $me['display_name'], $me['avatar_url']]);
+            self::assertSame([self::OTHER, 'sam', 'Sam Cole', 'https://cms.example.test/avatars/8-two.jpg'], [$me['user_id'], $me['handle'], $me['display_name'], $me['avatar_url']]);
             self::assertSame(['neutral', 'New Member'], [$me['reputation_tier'], $me['rank_label']], 'no rows of their own yet');
         }
     }

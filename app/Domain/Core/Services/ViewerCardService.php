@@ -37,6 +37,7 @@ if (!defined('ABSPATH')) {
 /**
  * @phpstan-type Standing array{reputation_tier: string|null, reputation_tier_label: string|null, rank_label: string|null}
  * @phpstan-type ViewerCard array{
+ *     user_id: int,
  *     handle: string,
  *     display_name: string,
  *     avatar_url: string,
@@ -92,6 +93,8 @@ final class ViewerCardService
         $identity = PublicIdentity::forUser($user, $viewerId);
 
         return [
+            // Lets the website check whose card it holds; a handle can change.
+            'user_id'      => $viewerId,
             'handle'       => $identity['handle'],
             'display_name' => $identity['display_name'],
             'avatar_url'   => PeepSoMediaCache::avatarUrl($viewerId),

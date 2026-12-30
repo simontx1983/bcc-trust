@@ -136,7 +136,7 @@ final class MeBadgesEndpoint
     }
 
     /**
-     * @return array{handle: string, display_name: string, avatar_url: string, reputation_tier: string|null, reputation_tier_label: string|null, rank_label: string|null}|null
+     * @return array{user_id: int, handle: string, display_name: string, avatar_url: string, reputation_tier: string|null, reputation_tier_label: string|null, rank_label: string|null}|null
      */
     private static function me(int $viewerId): ?array
     {
