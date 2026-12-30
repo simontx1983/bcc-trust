@@ -1508,7 +1508,8 @@ final class CardViewService
      * The `post_name` this `:id` names, or null when it names nothing we are
      * willing to look up.
      *
-     * Also settles the slug of `/groups/:slug` and `/halls/:slug`.
+     * Also settles the slug of `/groups/:slug`, `/halls/:slug` and
+     * `/creators/:slug/gallery`.
      *
      * Applies to the SLUG branch only. The numeric-post_id branch above and
      * the bcc_handle branch ({@see self::resolveHandle}) are untouched.

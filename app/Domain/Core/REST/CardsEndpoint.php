@@ -73,7 +73,8 @@ final class CardsEndpoint
     //
     // A stored slug may also START with an underscore (`_name` keeps it).
     //
-    // Public: `/groups/:slug` and `/halls/:slug` take the same addresses.
+    // Public: `/groups/:slug`, `/halls/:slug` and `/creators/:slug/gallery`
+    // take the same addresses.
     public const ID_PATTERN       = '[A-Za-z0-9%_][A-Za-z0-9_%-]{0,599}';
 
     public static function register(): void
