@@ -332,6 +332,7 @@ require_once BCC_TRUST_PATH . 'includes/database/schema-completion.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-chains.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-wallets.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-validators.php';
+require_once BCC_TRUST_PATH . 'includes/database/schema-solana-votes.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-delegations.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-collections.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-nft-selections.php';
@@ -457,6 +458,7 @@ function bcc_onchain_ensure_schema(): bool {
     bcc_onchain_create_chains_table();
     bcc_onchain_create_wallet_links_table();
     bcc_onchain_create_validators_table();
+    bcc_onchain_create_solana_votes_table();
     bcc_onchain_create_delegations_table();
     bcc_onchain_create_collections_table();
     // PR 5a: canonical_identifier + uq_chain_canonical. Runs on BOTH the
@@ -880,6 +882,12 @@ add_filter(
 add_filter(
     'bcc_system_health',
     [\BCC\Trust\Onchain\Workers\ValidatorMsgQueueWorker::class, 'contributeHealth']
+);
+
+// Solana validators whose vote account is an open question: numbers only.
+add_filter(
+    'bcc_system_health',
+    [\BCC\Trust\Onchain\Services\SolanaVoteGate::class, 'contributeHealth']
 );
 
 // Operator OS v1 Phase 3: contribute the Read Model panel to

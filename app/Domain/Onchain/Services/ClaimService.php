@@ -21,9 +21,13 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\VoteCreditHistory;
 use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
@@ -301,7 +305,7 @@ class ClaimService {
         // ── Exclusivity gate: only one operator/creator per entity ────────
         if (in_array($match['role'], self::EXCLUSIVE_ROLES, true)) {
             $result = ($entityType === 'validator' && $match['role'] === 'operator')
-                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId, $match['owner_key'] ?? false)
+                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId, $match['owner_key'] ?? false, $match['proven'] ?? null)
                 : ClaimRepository::createExclusiveClaim(
                     $userId,
                     $entityType,
@@ -469,10 +473,14 @@ class ClaimService {
      *    withdraw authority (unconfigured, unavailable, disagreement, not a
      *    vote account, another identity) is `owner_key_unavailable`: "not
      *    now", nothing decided, nothing cached.
+     *  - The same "not now" unless BOTH endpoints show the credit history that
+     *    is stored for this vote account going on (SolanaRowDecision). A
+     *    validator without a stored history, or with an open question about
+     *    it, can't be claimed yet, and the chain isn't read for it.
      *
      * @param list<WalletWithChain> $wallets
      * @param EntityForClaim $entity
-     * @return array{match: array{wallet_address: string, chain_id: int, role: string, owner_key: true}|null}|array{error: self::ERROR_*, message: string}
+     * @return array{match: array{wallet_address: string, chain_id: int, role: string, owner_key: true, proven: array{vote_account: string, identity: string}}|null}|array{error: self::ERROR_*, message: string}
      */
     private static function matchOwnerKey(int $userId, array $wallets, object $entity): array
     {
@@ -498,6 +506,21 @@ class ClaimService {
             return $refused;
         }
 
+        $notNow = [
+            'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
+            'message' => "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
+        ];
+        try {
+            $stored = SolanaVoteRepository::find((int) $entity->id);
+        } catch (RepositoryReadFailure) {
+            return $notNow;
+        }
+        if ($stored === null || $stored['state']['epoch'] === null || $stored['state']['vote_account'] !== $vote
+            || in_array($stored['state']['case_state'], SolanaRowDecision::BLOCKED, true)
+        ) {
+            return $notNow;
+        }
+
         $cacheKey = 'solana_owner_key_answer_' . hash('sha256', $chainId . '|' . $vote . '|' . $identity);
         $answer   = self::settledOwnerKeyAnswer(wp_cache_get($cacheKey, self::OWNER_KEY_ANSWER_GROUP));
         if ($answer === null) {
@@ -509,11 +532,10 @@ class ClaimService {
                 wp_cache_set($cacheKey, $answer, self::OWNER_KEY_ANSWER_GROUP, self::OWNER_KEY_ANSWER_TTL);
             }
         }
-        if ($answer['ok'] !== true) {
-            return [
-                'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
-                'message' => "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
-            ];
+        if ($answer['ok'] !== true
+            || SolanaVoteGate::together($answer['histories'], $stored['state'], $vote) !== VoteCreditHistory::GOES_ON
+        ) {
+            return $notNow;
         }
         foreach ($candidates as $wallet) {
             if (hash_equals($answer['withdrawer'], trim((string) $wallet->wallet_address))) {
@@ -522,6 +544,7 @@ class ClaimService {
                     'chain_id'       => (int) $wallet->chain_id,
                     'role'           => 'operator',
                     'owner_key'      => true,
+                    'proven'         => ['vote_account' => $vote, 'identity' => $identity],
                 ]];
             }
         }
@@ -534,7 +557,7 @@ class ClaimService {
      * authority and node key); anything else, including a miss, is null and
      * is read afresh.
      *
-     * @return array{ok: true, withdrawer: string, node: string}|null
+     * @return array{ok: true, withdrawer: string, node: string, histories: list<list<array{0: int, 1: int, 2: int}>|null>}|null
      */
     private static function settledOwnerKeyAnswer(mixed $cached): ?array
     {
@@ -543,11 +566,17 @@ class ClaimService {
         }
         $withdrawer = $cached['withdrawer'] ?? null;
         $node       = $cached['node'] ?? null;
-        if (!is_string($withdrawer) || $withdrawer === '' || !is_string($node) || $node === '') {
+        $histories  = $cached['histories'] ?? null;
+        if (!is_string($withdrawer) || $withdrawer === '' || !is_string($node) || $node === '' || !is_array($histories)) {
             return null;
         }
 
-        return ['ok' => true, 'withdrawer' => $withdrawer, 'node' => $node];
+        return [
+            'ok'         => true,
+            'withdrawer' => $withdrawer,
+            'node'       => $node,
+            'histories'  => array_map(static fn (mixed $h): ?array => VoteCreditHistory::from($h)->entries(), array_values($histories)),
+        ];
     }
 
     /**

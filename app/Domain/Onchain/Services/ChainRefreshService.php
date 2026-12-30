@@ -786,6 +786,21 @@ class ChainRefreshService
                             );
                         }
 
+                        // Solana: from here on only what the rule let through is
+                        // written, stamped and given a page. The partial check above
+                        // counted the raw list on purpose.
+                        $gate = null;
+                        if ($chain->chain_type === 'solana') {
+                            $gate = SolanaVoteGate::pass(
+                                $chainId,
+                                array_values($validators),
+                                !$isPartialFetch && $mintBaselineVerified,
+                                !$isPartialFetch,
+                                $runAt
+                            );
+                            $validators = $gate->validators();
+                        }
+
                         $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
 
                         // Persist per-chain stats for the admin dashboard.
@@ -946,6 +961,10 @@ class ChainRefreshService
                                 );
                             }
                         }
+
+                        // Last for this chain: it waits on two services, and
+                        // nothing above does.
+                        $gate?->settle();
 
                         // F-157: this chain was actually indexed this run, so
                         // its rows are eligible for the dead-marking sweep. A
