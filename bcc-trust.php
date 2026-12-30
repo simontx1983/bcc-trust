@@ -729,6 +729,10 @@ add_action(
     \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
     [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
 );
+// The mail for one feedback message, and once a day those that failed or
+// did not fit into the day.
+add_action(\BCC\Trust\Core\Services\FeedbackMailer::HOOK, [\BCC\Trust\Core\Services\FeedbackMailer::class, 'run']);
+add_action('bcc_trust_daily_cleanup', [\BCC\Trust\Core\Services\FeedbackMailer::class, 'runDaily']);
 // F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:
@@ -2883,6 +2887,8 @@ if (is_admin()) {
     // banners with one summary banner + a dedicated page.
     \BCC\Trust\Core\Admin\AdminMenus::register();
     \BCC\Trust\Core\Admin\NotificationCenter::register();
+    // What members send from the feedback form.
+    \BCC\Trust\Core\Admin\FeedbackPage::register();
 
     // Phase 3 deferred items — Wallet audit + Sessions surfaces.
     // Both diagnostic-grade (read-only); destructive wallet actions

@@ -5,6 +5,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Media\MemberFolders;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\FeedbackRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 use BCC\Trust\Core\Repositories\WatchMetaRepository;
@@ -12,6 +13,7 @@ use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Security\IpResolver;
 use BCC\Trust\Core\Support\JwtToken;
 use BCC\Trust\Infrastructure\EdgeCache;
+use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -64,6 +66,7 @@ class UserLifecycleService
         // Priority 10 is the order: bcc-core removes the follow rows of a
         // deleted account at 20, and the watch details are found through them.
         add_action('deleted_user', [$this, 'onUserDeletedWatchDetails'], 10);
+        add_action('deleted_user', [$this, 'onUserDeletedFeedback']);
 
         // JWT revocation on credential change outside the BCC REST
         // endpoints (audit H-2 residual). WP core reset_password() fires
@@ -316,6 +319,35 @@ class UserLifecycleService
         return $legs['targeted'];
     }
 
+    /**
+     * An operator profile is deleted with its account: the shared texts, the
+     * texts for single pages, and the logo.
+     *
+     * WordPress removes a deleted member's pictures itself, except when staff
+     * hand the member's content to somebody else. So the logo goes here, by
+     * the one rule for uploaded pictures (the member's own, and used nowhere
+     * else).
+     *
+     * A failure is logged, without the member's number, and never stops the
+     * deletion of the account.
+     */
+    public function deleteOperatorProfileOf(int $userId): void
+    {
+        $complete = false;
+        try {
+            ['complete' => $complete, 'logo_attachment_id' => $logoId] = (new OperatorProfileRepository())->deleteForUser($userId);
+            if ($logoId !== null) {
+                Plugin::instance()->storedPictureRemovalService()->releaseAttachment($logoId, $userId);
+            }
+        } catch (\Throwable $e) {
+            $complete = false;
+            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s operator logo was not checked', ['error' => $e->getMessage()]);
+        }
+        if (!$complete) {
+            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s operator profile was not completely removed');
+        }
+    }
+
     public function onUserDelete(int $userId): void
     {
         // Before anything else goes: from here on nobody can take the
@@ -435,6 +467,8 @@ class UserLifecycleService
         // deleting their own account, a staff member, or the system.
         [$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id());
         \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
+        // After the claims: without one, nobody can save this profile again.
+        $this->deleteOperatorProfileOf($userId);
         \BCC\Trust\Onchain\Repositories\WalletRepository::deleteForUser($userId);
         // ⛔ NOT a duplicate of the purge above. A claim that is being written
         // locks its wallet link, so the delete of the links waits for it: a
@@ -470,6 +504,19 @@ class UserLifecycleService
         unset($this->pendingDeleteHandles[$userId]);
         if ($handle !== '') {
             EdgeCache::purgeUrl(rest_url('bcc/v1/users/' . rawurlencode($handle)));
+        }
+    }
+
+    /**
+     * WP `deleted_user`: what the member told the team goes too.
+     *
+     * If that fails it is logged, and the daily clean-up deletes the rows:
+     * it takes every row whose member has no account.
+     */
+    public function onUserDeletedFeedback(int $userId): void
+    {
+        if (!(new FeedbackRepository())->deleteForMember($userId)) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] a deleted member\'s feedback was not removed', ['user_id' => $userId]);
         }
     }
 

@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Contracts\CountsHoldingsWithCompleteness;
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainCheckpointRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSpamContractRepository;
 use BCC\Trust\Onchain\Services\NftSpamFilter;
 use BCC\Trust\Onchain\Services\V1FetchFailureTracker;
@@ -494,7 +495,8 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
             return null;
         }
 
-        $transfers = [];
+        $transfers         = [];
+        $unreadableAmounts = 0;
         foreach ($rawTransfers as $t) {
             if (!is_array($t)) {
                 continue;
@@ -523,17 +525,18 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
             // normalized transfers past the first block and fired
             // dense_block_stall every tick — the 2026-06/07 false-positive
             // stall storm.
-            $pairs      = [];
-            $topTokenId = (string) ($t['tokenId'] ?? '');
-            if ($topTokenId !== '') {
-                $rawValue = $t['value'] ?? 1;
-                $pairs[]  = [
-                    $topTokenId,
-                    $category === 'erc1155'
-                        ? max(1, (int) (is_numeric($rawValue) ? $rawValue : 1))
-                        : 1,
-                ];
-            } elseif ($category === 'erc1155' && is_array($t['erc1155Metadata'] ?? null)) {
+            //
+            // For erc1155 the metadata list is where the provider documents
+            // the amount, so it is read first; the top-level pair is used
+            // only when that list names no token.
+            //
+            // The amount is passed on as sent: 0 stays 0, and an amount that
+            // cannot be read is null, never 1. Such a transfer is still
+            // returned — the worker's block watermark is built from the
+            // transfers it sees — and NftHoldingsIndexer decides what it
+            // means for a holding.
+            $pairs = [];
+            if ($category === 'erc1155' && is_array($t['erc1155Metadata'] ?? null)) {
                 foreach ($t['erc1155Metadata'] as $meta) {
                     if (!is_array($meta)) {
                         continue;
@@ -542,17 +545,15 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
                     if ($idHex === '') {
                         continue;
                     }
-                    // `value` is a hex quantity ("0x1"). Clamp to the
-                    // holdings `balance` column's INT UNSIGNED ceiling —
-                    // fungible-style 1155s mint astronomically large
-                    // amounts (observed 4e7+ on Polygon) and an overflow
-                    // would error the whole strict-mode upsert batch.
-                    // (Token IDS go through hexToDecimalString below —
-                    // those exceed PHP int range and stay strings.)
-                    $valHex  = strtolower(ltrim((string) ($meta['value'] ?? '0x1'), '0x'));
-                    $amount  = (float) hexdec($valHex === '' ? '1' : $valHex);
-                    $pairs[] = [$idHex, (int) min(4294967295.0, max(1.0, $amount))];
+                    $pairs[] = [$idHex, self::erc1155HexAmount($meta['value'] ?? null)];
                 }
+            }
+            $topTokenId = (string) ($t['tokenId'] ?? '');
+            if ($pairs === [] && $topTokenId !== '') {
+                $pairs[] = [
+                    $topTokenId,
+                    $category === 'erc1155' ? self::erc1155NumericAmount($t['value'] ?? null) : 1,
+                ];
             }
             if ($pairs === []) {
                 continue;
@@ -569,6 +570,9 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
             $collectionName = isset($t['asset']) ? (string) $t['asset'] : null;
 
             foreach ($pairs as [$tokenIdHex, $amount]) {
+                if ($amount === null) {
+                    $unreadableAmounts++;
+                }
                 // Alchemy returns hex token_id; convert to decimal for
                 // storage consistency (standard practice — exchanges/
                 // marketplaces store token_id as decimal strings).
@@ -585,6 +589,13 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
                     'collection_name'  => $collectionName,
                 ];
             }
+        }
+
+        if ($unreadableAmounts > 0) {
+            \BCC\Core\Log\Logger::warning('[EVM Fetcher] alchemy_getAssetTransfers: an ERC-1155 amount could not be read', [
+                'chain_id' => $chainId,
+                'count'    => $unreadableAmounts,
+            ]);
         }
 
         return [
@@ -809,6 +820,46 @@ class EvmFetcher implements FetcherInterface, CountsHoldingsWithCompleteness, Co
         }
         // Fallback — only safe for small token_ids.
         return (string) hexdec($clean);
+    }
+
+    /**
+     * An ERC-1155 amount as the provider sends it in `erc1155Metadata`: a hex
+     * quantity ("0x3"). Zero is an amount. Anything that is not a hex quantity
+     * is null: not known, never a guess.
+     *
+     * Capped at what the holdings `balance` column (INT UNSIGNED) can hold;
+     * fungible-style contracts move far larger amounts. NftHoldingsIndexer
+     * takes the limit itself for "not known". (Token ids go through
+     * hexToDecimalString(): those exceed PHP's int range and stay strings.)
+     */
+    private static function erc1155HexAmount(mixed $value): ?int
+    {
+        if (!is_string($value) || preg_match('/^0x[0-9a-f]+$/i', $value) !== 1) {
+            return null;
+        }
+        $digits = ltrim(substr($value, 2), '0');
+        if ($digits === '') {
+            return 0;
+        }
+
+        return strlen($digits) > 8 ? NftHoldingsRepository::MAX_BALANCE : (int) hexdec($digits);
+    }
+
+    /**
+     * The same for the top-level `value`, which the provider sends as a
+     * number, or as null when it cannot convert it. A fraction or a negative
+     * number is not a count of tokens.
+     */
+    private static function erc1155NumericAmount(mixed $value): ?int
+    {
+        if (!is_int($value) && !is_float($value)) {
+            return null;
+        }
+        if ($value < 0 || (float) $value !== floor((float) $value)) {
+            return null;
+        }
+
+        return (int) min((float) NftHoldingsRepository::MAX_BALANCE, (float) $value);
     }
 
     /**

@@ -40,6 +40,7 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\NftCollectionIdentifier;
 use BCC\Trust\Onchain\ValueObjects\ProvisioningState;
 
@@ -73,6 +74,28 @@ final class CommunityRequestService
      * business refusal — the failure class issue #225 describes.
      */
     public const REFUSED_UNAVAILABLE        = 'read_unavailable';
+
+    /**
+     * The collection's standard has no community yet. The same reason as
+     * adding by hand, so staff read the same sentence
+     * ({@see ManualCollectionIntakeService::refusalMessage()}).
+     */
+    public const REFUSED_UNSUPPORTED_STANDARD = ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD;
+
+    /**
+     * PURE. Is this STORED standard one that gets no holder community?
+     *
+     * Asked when a community is requested and again when it is created
+     * ({@see GatedGroupProvisioningService::provisionOne()}); adding by hand
+     * asks the contract itself through ContractValidator, which answers
+     * `unsupported` for the same standard. A standard that is not known is
+     * not refused: its holder check asks the contract an ERC-721 question,
+     * and no usable answer lets nobody in.
+     */
+    public static function isUnsupportedStandard(?string $standard): bool
+    {
+        return $standard !== null && stripos($standard, '1155') !== false;
+    }
 
     /**
      * Record an administrator's request for a holder community.
@@ -150,6 +173,17 @@ final class CommunityRequestService
 
         if (GatedGroupRepository::findGroupForCollection((int) $row->chain_id, $identity->canonical()) !== null) {
             return ['ok' => true, 'status' => 'exists', 'reason' => self::REFUSED_COMMUNITY_EXISTS];
+        }
+
+        // Before a pending or failed request is looked at: neither asking
+        // again nor retrying makes an unsupported standard supported.
+        try {
+            $standard = CollectionRepository::findTokenStandardOrThrow((int) $row->chain_id, $identity->canonical());
+        } catch (RepositoryReadFailure $e) {
+            return ['ok' => false, 'status' => 'refused', 'reason' => self::REFUSED_UNAVAILABLE];
+        }
+        if (self::isUnsupportedStandard($standard)) {
+            return ['ok' => false, 'status' => 'refused', 'reason' => self::REFUSED_UNSUPPORTED_STANDARD];
         }
 
         // Asking again while a request is pending is a no-op, not an error,
