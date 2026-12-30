@@ -193,24 +193,14 @@ final class BonusService
         }
 
         try {
-            if (!self::carriesOnchainBonus($pageId, $userId)) {
-                // A self-page whose owner runs an entity page: the bonus
-                // lives there, so this page's share is 0 (no signal read).
-                $outcome = self::applyBonus($pageId, 0.0);
-            } else {
-                // F-101: a failed read must not be written as "no signals"
-                // or "no claims"; retry later, as on lock contention.
-                try {
-                    $signalRows = SignalRepository::get_for_page($pageId);
-                    $claimBonus = ClaimRepository::computePageClaimBonus($userId);
-                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-                    return self::queue($pageId, 0.0);
-                }
-                $signalBonus = array_sum(array_column($signalRows, 'score_contribution'));
-
-                $totalBonus = min($signalBonus + $claimBonus, BCC_ONCHAIN_MAX_TOTAL_BONUS);
-                $outcome    = self::applyBonus($pageId, $totalBonus);
+            // F-101: a failed read must not be written as "no signals" or
+            // "no claims"; retry later, as on lock contention.
+            try {
+                $totalBonus = self::computeBonus($pageId, $userId);
+            } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+                return self::queue($pageId, 0.0);
             }
+            $outcome = self::applyBonus($pageId, $totalBonus);
         } finally {
             self::releaseBonusLock($pageId);
         }
@@ -227,6 +217,25 @@ final class BonusService
         }
 
         return $outcome;
+    }
+
+    /**
+     * The on-chain bonus this page should have now. Reads only.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *         signals or claims could not be read: that is never 0
+     */
+    public static function computeBonus(int $pageId, int $userId): float
+    {
+        if (!self::carriesOnchainBonus($pageId, $userId)) {
+            // A self-page whose owner runs an entity page: the bonus lives
+            // there, so this page's share is 0 (no signal read).
+            return 0.0;
+        }
+
+        $signalBonus = array_sum(array_column(SignalRepository::get_for_page($pageId), 'score_contribution'));
+
+        return (float) min($signalBonus + ClaimRepository::computePageClaimBonus($userId), BCC_ONCHAIN_MAX_TOTAL_BONUS);
     }
 
     /**

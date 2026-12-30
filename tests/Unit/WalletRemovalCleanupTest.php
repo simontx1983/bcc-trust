@@ -130,6 +130,25 @@ final class WalletRemovalCleanupTest extends TestCase
         self::assertSame([], self::waiting(), 'the retry queue has it');
     }
 
+    /** Nothing comes back for it then, so it has to be in the log. */
+    public function testANextAttemptThatWasNotStoredIsReported(): void
+    {
+        \CleanupWorld::$left = ['data-read-back'];
+        self::attempt();
+        self::assertSame([], \CleanupWorld::$errors, 'control: stored, so it is not the end');
+
+        \CleanupWorld::$jobs       = [];
+        \CleanupWorld::$refuseJobs = true;
+        self::attempt();
+        self::assertCount(1, \CleanupWorld::$errors);
+
+        // All gone in this round: nothing had to come back.
+        \CleanupWorld::$left   = [];
+        \CleanupWorld::$errors = [];
+        self::attempt();
+        self::assertSame([], \CleanupWorld::$errors);
+    }
+
     // ── when it stops ───────────────────────────────────────────────────
 
     public function testTheGapsGrowAndTheLastAttemptSaysSo(): void
@@ -145,7 +164,7 @@ final class WalletRemovalCleanupTest extends TestCase
         \CleanupWorld::$jobs = [];
         self::attempt(5);
         self::assertSame([], self::waiting());
-        self::assertSame(['[bcc-onchain] wallet removal clean-up gave up, something is left'], \CleanupWorld::$errors);
+        self::assertSame(['[bcc-onchain] wallet removal clean-up ends here, something is left'], \CleanupWorld::$errors);
     }
 
     /** The job can run before the wallet is gone, or the removal was refused after it was stored. */
