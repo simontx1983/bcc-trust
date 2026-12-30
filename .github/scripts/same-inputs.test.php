@@ -26,6 +26,7 @@ $note = [
 $good = [
     'time'           => 1_800_000_000,
     'before'         => $sha('1'),
+    'head'           => $sha('e'),
     'parents'        => [$sha('1'), $sha('2')],
     'ci_tree_now'    => $sha('c'),
     'ci_tree_before' => $sha('c'),
@@ -36,6 +37,9 @@ $good = [
         'head_repo' => 'simontx1983/bcc-trust', 'status' => 'completed', 'conclusion' => 'success',
         'attempt' => 1, 'started' => 1_800_000_000 - 3600, 'tested' => 't',
     ],
+    'pulls'          => ['total' => 1, 'list' => [
+        ['number' => 7, 'base' => 'main', 'created' => 1_800_000_000 - 100 * 3600, 'merge' => $sha('e'), 'moved' => false],
+    ]],
     'jobs'           => array_fill_keys(array_keys(BCC_CI_JOBS), 'success'),
     'notes'          => [],
 ];
@@ -66,6 +70,22 @@ $refuse('a deleted fork', 'head_repo is', static function (&$f) { $f['run']['hea
 $refuse('still running', 'status is', static function (&$f) { $f['run']['status'] = 'in_progress'; });
 $refuse('red', 'conclusion is', static function (&$f) { $f['run']['conclusion'] = 'failure'; });
 $refuse('green only at the second try', 'attempt is', static function (&$f) { $f['run']['attempt'] = 2; });
+$refuse('no pull request of that branch', '0 pull requests', static function (&$f) { $f['pulls'] = ['total' => 0, 'list' => []]; });
+$refuse('more pull requests than one page', '21 pull requests', static function (&$f) { $f['pulls']['total'] = 21; });
+$refuse('the pull request went into another branch', 'goes into "trial"', static function (&$f) { $f['pulls']['list'][0]['base'] = 'trial'; });
+$refuse('its target was changed', 'from the start', static function (&$f) { $f['pulls']['list'][0]['moved'] = true; });
+$second = static fn (array $change): callable => static function (&$f) use ($change, $sha) {
+    $f['pulls']['total']  = 2;
+    $f['pulls']['list'][] = $change + ['number' => 8, 'merge' => $sha('f')] + $f['pulls']['list'][0];
+};
+$refuse('a second one of that branch, into another branch', '8 of the run', $second(['base' => 'trial']));
+$refuse('a second one of that branch, its target changed', '8 of the run', $second(['moved' => true]));
+$refuse('the run is of another branch than the merged pull request', '0 pull requests of the run', static function (&$f) use ($sha) { $f['pulls']['list'][0]['merge'] = $sha('f'); });
+$refuse('merge not recorded yet', '0 pull requests of the run', static function (&$f) { $f['pulls']['list'][0]['merge'] = ''; });
+$refuse('the pull request is younger than the run', 'younger', static function (&$f) { $f['pulls']['list'][0]['created'] = $f['run']['started'] + 1; });
+$older = $good;
+$second(['created' => 1_700_000_000])($older);
+$check('an earlier pull request of that branch, also into main', bcc_ci_compare($older) === '', bcc_ci_compare($older));
 $refuse('older than 24 hours', 'hours old', static function (&$f) { $f['run']['started'] = $f['time'] - 24 * 3600 - 1; });
 $refuse('from the future', 'hours old', static function (&$f) { $f['run']['started'] = $f['time'] + 1; });
 foreach (array_keys(BCC_CI_JOBS) as $name) {
@@ -111,6 +131,20 @@ $is('a second line later on', "{$line}\n{$line}\n", 2);
 // codes, and every merge would get the full run.
 $check('a log is asked for with its colour codes', str_starts_with(bcc_ci_command('x/logs', true), 'gh api --allow-escape-sequences '));
 $check('a record is asked for plainly', bcc_ci_command('x', false) === 'gh api ' . escapeshellarg('x'));
+
+$check('a field is sent as plain text', bcc_ci_command('graphql', false, ['branch' => '@a']) === 'gh api ' . escapeshellarg('graphql') . ' -f ' . escapeshellarg('branch=@a'));
+
+// GitHub's answer about the pull requests, shortened from a real one.
+$pull   = static fn (string $merge, string $events): string => '{"number":7,"baseRefName":"main","createdAt":"2026-12-29T22:48:55Z","mergeCommit":' . $merge . ',"timelineItems":{"nodes":[' . $events . ']}}';
+$answer = static fn (string $nodes): array => bcc_ci_pulls(json_decode('{"data":{"repository":{"pullRequests":{"totalCount":3,"nodes":[' . $nodes . ']}}}}', true));
+$check('a pull request as GitHub sends it', $answer($pull('{"oid":"abc"}', '')) === ['total' => 3, 'list' => [['number' => 7, 'base' => 'main', 'created' => 1798584535, 'merge' => 'abc', 'moved' => false]]], (string) json_encode($answer($pull('{"oid":"abc"}', ''))));
+$check('one whose target was changed, not merged', array_intersect_key($answer($pull('null', '{"__typename":"BaseRefChangedEvent"}'))['list'][0], ['merge' => 0, 'moved' => 0]) === ['merge' => '', 'moved' => true]);
+$check('the question asks for every change of the target', str_contains(BCC_CI_PULLS, '[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]'));
+
+// What a note or a branch name contains never begins a line or a command.
+$check('a reason stays one plain line', bcc_ci_plain("a\r\n::b ##[c]\e[1m \u{202E}— d") === 'a ::b # [c] [1m  — d', bcc_ci_plain("a\r\n::b ##[c]\e[1m \u{202E}— d"));
+$check('a reason with broken characters', bcc_ci_plain("a\xFF\n::b") === 'the reason can\'t be printed');
+$check('the reason is printed plain', str_contains((string) file_get_contents(__DIR__ . '/same-inputs.php'), "'Tested again in full, because: ' . bcc_ci_plain(\$reason)"));
 
 // The closing job on main.
 $tests   = ['php-unit', 'php-static', 'php', 'integration-mysql', 'integration', 'mutation-controls-db', 'mutation-controls-revocation', 'integration-mariadb'];
@@ -201,7 +235,9 @@ foreach (['php', 'integration', 'main-result'] as $id) {
         && ($id === 'main-result' || substr_count($job, 'exit 1') === 1));
 }
 $check('ci.yml: nothing is allowed to fail quietly', !str_contains($yml, 'continue-on-error'));
-$check('ci.yml: only the comparison may read other runs', substr_count($yml, 'actions: read') === 1 && !str_contains($yml, ': write'));
+$check('ci.yml: only the comparison may read other runs', substr_count($yml, 'actions: read') === 1 && substr_count($yml, 'pull-requests: read') === 1 && !str_contains($yml, ': write'));
+$has('inputs', 'a run by hand is for main only', '          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then');
+$check('ci.yml: inputs: a run by hand elsewhere is red, not skipped', str_contains($text['inputs'] ?? '', 'by its pull request"; exit 1') && !str_contains($text['inputs'] ?? '', ' if: '));
 
 foreach (array_filter(BCC_CI_JOBS) as $jobName => $key) {
     $job  = $text[(string) array_search($jobName, $name, true)] ?? '';

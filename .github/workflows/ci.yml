@@ -52,6 +52,10 @@ jobs:
       - id: core
         name: The commit bcc-core's main is at
         run: |
+          # A run by hand carries the required names, so it is for main only.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a run by hand is for main only; a branch is tested by its pull request"; exit 1
+          fi
           SHA="$(git ls-remote https://github.com/simontx1983/bcc-core.git refs/heads/main | cut -f1)"
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not read bcc-core's main"; exit 1; }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
@@ -67,6 +71,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       answer: ${{ steps.compare.outputs.answer }}
     steps:
