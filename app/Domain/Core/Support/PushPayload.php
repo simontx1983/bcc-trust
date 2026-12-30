@@ -27,6 +27,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\ValueObjects\GroupType;
 
 if (!defined('ABSPATH')) {
@@ -58,7 +59,7 @@ final class PushPayload
         $payload = [
             'title' => $title,
             'body'  => $body,
-            'url'   => $pageId > 0 ? self::pageUrl($pageId) : '/',
+            'url'   => NotificationViewService::reviewLink($pageId),
         ];
         if ($pageId > 0) {
             $payload['tag'] = 'bcc-review-' . $pageId;
@@ -424,19 +425,5 @@ final class PushPayload
         }
         $value = $arr[$key];
         return is_numeric($value) ? (int) $value : 0;
-    }
-
-    /**
-     * Page permalink resolver. Falls back to `/` when the page is
-     * deleted between enqueue + flush — the user lands on home rather
-     * than a 404.
-     */
-    private static function pageUrl(int $pageId): string
-    {
-        $url = get_permalink($pageId);
-        if (!is_string($url) || $url === '') {
-            return '/';
-        }
-        return $url;
     }
 }

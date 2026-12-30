@@ -41,7 +41,7 @@ use PHPUnit\Framework\TestCase;
  * How a test sees a viewer get PAST the page gate:
  *  - a review: check() goes on to the voter's cached eligibility verdict,
  *    seeded here as a refusal with its own message (PAST_THE_PAGE_GATE);
- *  - a watch: the follow write is attempted (BlockFollowWorld::$followCalls).
+ *  - a watch: the row is written (watchedPages()).
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -220,7 +220,7 @@ final class SecretPageByIdTest extends TestCase
         self::assertSame(['error' => 'bcc_not_found', 'message' => 'Target not found.'], $missing);
         self::assertSame($missing, $this->service()->watch(self::VIEWER, $kind, self::SECRET));
         self::assertSame($missing, $this->service()->watch(self::VIEWER, $kind, self::PLACEHOLDER), 'an unclaimed secret page too');
-        self::assertSame([], BlockFollowWorld::$followCalls, 'no follow is written, so nobody is belled');
+        self::assertSame([], $this->watchedPages(), 'nothing is written, so nobody is belled');
     }
 
     public function testAMemberOfTheSecretPageGetsPastTheWatchGate(): void
@@ -229,7 +229,8 @@ final class SecretPageByIdTest extends TestCase
 
         $this->service()->watch(self::VIEWER, 'validator', self::SECRET);
 
-        self::assertSame([[self::VIEWER, self::OWNER]], BlockFollowWorld::$followCalls, "the follow of the page's owner is attempted");
+        self::assertSame([self::SECRET], $this->watchedPages());
+        self::assertSame([], BlockFollowWorld::$followCalls, 'nobody is followed');
     }
 
     public function testThePagesAuthorGetsPastTheWatchGate(): void
@@ -247,7 +248,8 @@ final class SecretPageByIdTest extends TestCase
     {
         $this->service()->watch(self::VIEWER, 'validator', self::OPEN);
 
-        self::assertSame([[self::VIEWER, self::OWNER]], BlockFollowWorld::$followCalls);
+        self::assertSame([self::OPEN], $this->watchedPages());
+        self::assertSame([], BlockFollowWorld::$followCalls, 'nobody is followed');
     }
 
     public function testAFailedPrivacyReadAnswersTheWatchAsAMissingPage(): void
@@ -258,7 +260,7 @@ final class SecretPageByIdTest extends TestCase
             ['error' => 'bcc_not_found', 'message' => 'Target not found.'],
             $this->service()->watch(self::VIEWER, 'validator', self::OPEN)
         );
-        self::assertSame([], BlockFollowWorld::$followCalls);
+        self::assertSame([], $this->watchedPages());
     }
 
     public function testWatchingAMemberNeverAsksAboutPages(): void
@@ -297,7 +299,20 @@ final class SecretPageByIdTest extends TestCase
             new WatchingRepository(),
             (new \ReflectionClass(WatchMetaRepository::class))->newInstanceWithoutConstructor(),
             (new \ReflectionClass(ReputationRepository::class))->newInstanceWithoutConstructor(),
-            (new \ReflectionClass(PageFollowRepository::class))->newInstanceWithoutConstructor(),
+            new PageFollowRepository(),
         );
+    }
+
+    /** @return list<int> the pages a watch row was written for */
+    private function watchedPages(): array
+    {
+        $pages = [];
+        foreach ($this->db->queries as $sql) {
+            if (preg_match('/INSERT INTO wp_bcc_page_follows.*VALUES \((\d+), (\d+),/s', $sql, $m) === 1) {
+                $pages[] = (int) $m[2];
+            }
+        }
+
+        return $pages;
     }
 }

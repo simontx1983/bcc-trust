@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
@@ -62,8 +63,11 @@ final class PointsFollowTheWalletLinkIntegrationTest extends TestCase
         $this->chain    = $this->addChain(self::CHAIN, 1);
         $this->offChain = $this->addChain(self::OFF, 0);
 
-        // The page's owner, as bcc-core's page-owner cache holds it.
-        (new \ReflectionProperty(\BCC\Core\PeepSo\PeepSo::class, 'cache'))->setValue(null, [self::PAGE => self::FIRST]);
+        // The page's owner, as the resolver holds it. The harness's
+        // pass-through apply_filters would otherwise resolve bcc-core's null one.
+        $services = new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache');
+        $services->setValue(null, ['bcc.resolve.page_owner_resolver' => new PageOwnerResolver()] + (array) $services->getValue());
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => self::FIRST]);
     }
 
     protected function tearDown(): void

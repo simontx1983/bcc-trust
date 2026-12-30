@@ -124,6 +124,17 @@ final class CardsSearchPageKindTest extends TestCase
         self::assertArrayNotHasKey('kind', $GLOBALS['__bcc_cspk']['calls'][0][1]);
     }
 
+    /** The stored page row decides the mark; quick search passes it on. */
+    public function testASuggestionCarriesThePagesStoredClaimMark(): void
+    {
+        $GLOBALS['__bcc_cspk']['claimed'] = [11];
+
+        self::assertSame(
+            ['Cosmos Validator' => true, 'Cosmos Builder' => false, 'Cosmos NFTs' => false, 'Cosmos Legacy' => false, 'Cosmos Art' => false],
+            array_column($this->items(['q' => 'cosmos']), 'is_claim_verified', 'name')
+        );
+    }
+
     public function testAPageGoneSinceTheSearchIsDropped(): void
     {
         $GLOBALS['__bcc_cspk']['gone'] = [14];

@@ -5,8 +5,7 @@
  * answers by bcc-search's OWN rules.
  *
  * ⚠⚠ SUBPROCESS-ONLY. Declares the global `rest_do_request()`, `get_post()`,
- * `get_post_meta()`, `_prime_post_caches()` and a ClaimRepository double, then
- * the WP_REST_* classes from cards-search-upstream-stubs.php (whose own
+ * `get_post_meta()` and `_prime_post_caches()`, then the WP_REST_* classes from cards-search-upstream-stubs.php (whose own
  * `rest_do_request()` this one pre-empts). A declaration cannot be undone, so
  * the consuming test is `#[RunTestsInSeparateProcesses]` +
  * `#[PreserveGlobalState(false)]`.
@@ -28,32 +27,12 @@
  *          every page that matches the query, in bcc-search's ranked order:
  *          `type` is its stored `_bcc_page_type`, `category` the PeepSo
  *          category slug bcc-search reports as `category_slug`
+ *   claimed list<int> (optional) pages whose stored row carries the claim mark
  *   gone   list<int>   ids bcc-search still returns but get_post() no longer finds
  *   calls  list<array{string, array<string, mixed>}>  every rest_do_request(): route, params
  */
 
 declare(strict_types=1);
-
-namespace BCC\Trust\Onchain\Repositories {
-    // ⚠ `class_exists($x, false)`: a bare class_exists() would AUTOLOAD the
-    // real class, the guard would always be true and this double would
-    // never be declared.
-    if (!\class_exists('BCC\Trust\Onchain\Repositories\ClaimRepository', false)) {
-        /** No page carries a verified claim in this suite. */
-        final class ClaimRepository
-        {
-            /**
-             * @param int[] $pageIds
-             * @return array<int, true>
-             */
-            public static function getVerifiedPagesMap(array $pageIds): array
-            {
-                unset($pageIds);
-                return [];
-            }
-        }
-    }
-}
 
 namespace {
     if (!function_exists('rest_do_request')) {
@@ -100,6 +79,7 @@ namespace {
                     'trust_score'   => 50,
                     'tier'          => 'steady',
                     'verified'      => false,
+                    'is_claim_verified' => in_array($id, $GLOBALS['__bcc_cspk']['claimed'] ?? [], true),
                     'category_slug' => $page['category'],
                 ];
             }
