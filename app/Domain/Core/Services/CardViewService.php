@@ -59,6 +59,7 @@ use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
 use BCC\Trust\Core\Support\ScoreState;
@@ -106,6 +107,7 @@ if (!defined('ABSPATH')) {
  *   operator_profiles?: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
  *   page_entities?: array<int, array{entity_type: string, entity_id: int}>,
  *   page_operators?: array<int, array{state: string, user_id: int|null}>,
+ *   withheld_operators?: array<int, true>,
  *   delegator_groups?: array<int, array{id: int, slug: string, url: string, min_stake: string, min_stake_display: string|null, validator: array{id: int, name: string, chain_slug: string, chain_name: string}}>
  * }
  *
@@ -364,12 +366,6 @@ final class CardViewService
             $endorseEligibility = $this->endorsementService->getEndorseEligibility($viewerId, $pageId);
         }
 
-        // Validator messaging — server-owned destination state + the
-        // viewer's can_message permission, resolved together from ONE
-        // operator resolution so the button and the send path cannot
-        // disagree.
-        $messagingState = self::resolvePageMessagingState($kind, $pageId, $viewerId, $prefetched);
-
         // §J.6 viewer_attestation — present only for authed viewers.
         // Maps the card kind to the locked target_kind set per §J.1.
         // Always null for anon (the service returns null on viewerId<=0).
@@ -418,21 +414,45 @@ final class CardViewService
             ? ($prefetched['validator_logos'][$pageId] ?? null)
             : null;
 
-        $operatorProfile = null;
-        $ownerMethods    = [];
-        $pageOperator    = null;
+        $operatorProfile  = null;
+        $ownerMethods     = [];
+        $pageOperator     = null;
+        $operatorWithheld = false;
         if ($kind === 'validator') {
             if ($prefetched !== null && isset($prefetched['operator_profiles'])) {
-                $operatorProfile = $prefetched['operator_profiles'][$pageId] ?? null;
-                $ownerMethods    = $prefetched['owner_methods'][$pageId] ?? [];
-                $pageOperator    = $prefetched['page_operators'][$pageId] ?? null;
+                $operatorProfile  = $prefetched['operator_profiles'][$pageId] ?? null;
+                $ownerMethods     = $prefetched['owner_methods'][$pageId] ?? [];
+                $pageOperator     = $prefetched['page_operators'][$pageId] ?? null;
+                $operatorId       = $pageOperator['user_id'] ?? 0;
+                $operatorWithheld = isset($prefetched['withheld_operators'][$operatorId]);
             } else {
-                $resolved        = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
-                $ownerMethods    = $resolved['methods'][$pageId] ?? [];
-                $pageOperator    = $resolved['operators'][$pageId] ?? null;
-                $operatorProfile = (new OperatorProfileRepository())
+                $resolved         = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
+                $ownerMethods     = $resolved['methods'][$pageId] ?? [];
+                $pageOperator     = $resolved['operators'][$pageId] ?? null;
+                $operatorProfile  = (new OperatorProfileRepository())
                     ->findPublicForResolvedPages($resolved['operators'])[$pageId] ?? null;
+                $operatorId       = $pageOperator['user_id'] ?? 0;
+                $operatorWithheld = ProfileAccess::suspendedAuthorsHiddenFrom([$operatorId], $viewerId) !== [];
             }
+            // The card of a withheld operator says about them what a page
+            // with competing claims says: nothing, the badge included.
+            if ($operatorWithheld) {
+                $ownerMethods = [];
+            }
+        }
+
+        // Validator messaging — server-owned destination state + the
+        // viewer's can_message permission, resolved together from ONE
+        // operator resolution so the button and the send path cannot
+        // disagree.
+        $messagingState = self::resolvePageMessagingState($kind, $pageId, $viewerId, $prefetched, $operatorWithheld);
+
+        // The badge follows the page's owner. The offer of a stronger proof
+        // below does not: it is the claimant's own, on any page.
+        $shownMethods = $ownerMethods;
+        if (!self::claimantMaySpeakForPage((int) $post->post_author, $pageOperator['user_id'] ?? null)) {
+            $operatorProfile = null;
+            $shownMethods    = [];
         }
         $operatorProfileLogo = self::operatorProfileLogoUrl($operatorProfile);
 
@@ -482,7 +502,8 @@ final class CardViewService
             'cover_photo_url'     => self::resolvePageCoverUrl($post),
             // Validator community branding is separate from chain identity
             // and from the frozen post title/slug. Unclaimed and ambiguous
-            // pages receive null rather than another operator's profile.
+            // pages, and a page that belongs to somebody other than the
+            // claimant, receive null rather than another operator's profile.
             'operator_profile'   => self::shapeOperatorProfile($operatorProfile, $operatorProfileLogo),
             'trust_score'         => $trustScore,
             // Has anything ever moved that number? `unscored` / `scored`,
@@ -512,9 +533,9 @@ final class CardViewService
             // Contract v1.NEXT: how the page's owner proved it, as public
             // badge copy rendered verbatim: {kind: wallet|node_key|staff,
             // label, description}. Never a method or a date. null = no badge
-            // (no owner, an ambiguous page, an unknown method, or not a
-            // validator page).
-            'owner_verification'  => OwnerVerification::fromMethods($ownerMethods)?->toApiResponse(),
+            // (no owner, an ambiguous page, an owner other than the claimant,
+            // a suspended owner, an unknown method, or not a validator page).
+            'owner_verification'  => OwnerVerification::fromMethods($shownMethods)?->toApiResponse(),
             // Contract v1.NEXT: owner | administrator | representative | null.
             'viewer_page_role'    => $viewerPageRole,
             // §D2 — true when the current viewer has already cast a
@@ -2298,6 +2319,17 @@ final class CardViewService
     }
 
     /**
+     * Whether a page may carry its claimant's badge and profile: the page is
+     * theirs, or has no author yet (the claim was just made). On a page that
+     * belongs to somebody else the card shows neither. Who gets its messages
+     * is decided apart from this.
+     */
+    private static function claimantMaySpeakForPage(int $authorId, ?int $claimantId): bool
+    {
+        return $authorId === 0 || $authorId === $claimantId;
+    }
+
+    /**
      * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}|null $profile
      */
     private static function operatorProfileLogoUrl(?array $profile): ?string
@@ -2445,10 +2477,17 @@ final class CardViewService
         $logos    = [];
         $profiles = [];
         if ($validatorPageIds !== []) {
-            $logos    = ValidatorRepository::findLogosByPageIds($validatorPageIds);
-            $profiles = (new OperatorProfileRepository())->findPublicForResolvedPages(
-                ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)['operators']
+            $logos     = ValidatorRepository::findLogosByPageIds($validatorPageIds);
+            $operators = array_filter(
+                ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages($validatorPageIds)['operators'],
+                // The posts are primed above: no query per page.
+                static fn (array $operator, int $pageId): bool => self::claimantMaySpeakForPage(
+                    (int) get_post_field('post_author', $pageId),
+                    $operator['user_id']
+                ),
+                ARRAY_FILTER_USE_BOTH
             );
+            $profiles  = (new OperatorProfileRepository())->findPublicForResolvedPages($operators);
             foreach ($profiles as $profile) {
                 $attachmentIds[] = (int) $profile['logo_attachment_id'];
             }
@@ -2768,15 +2807,18 @@ final class CardViewService
      *   queue       — never claimed; message is durably queued for the
      *                 FIRST verified operator
      *   unavailable — previously claimed but currently unclaimed, OR
-     *                 AMBIGUOUS (>1 verified operator). Deliberately
-     *                 ONE value for both: the wire must not reveal that
-     *                 competing claims exist, and no claimant identity
-     *                 is ever emitted for them.
+     *                 AMBIGUOUS (>1 verified operator), OR the operator
+     *                 is suspended (the profile's rule and exceptions,
+     *                 {@see ProfileAccess::suspendedAuthorsHiddenFrom()}).
+     *                 Deliberately ONE value for all: the wire must not
+     *                 reveal which it is, and no identity is ever
+     *                 emitted for them.
      *
      * Who the operator is goes to signed-in members only, as the handle and
      * nothing else; a signed-out reader gets `operator: null` beside the same
-     * destination. A refusal (messages off, a block, a suspension) shows in
-     * can_message alone: destination and handle stay as they are.
+     * destination. A refusal (messages off, a block, the viewer's own
+     * suspension) shows in can_message alone: destination and handle stay as
+     * they are.
      *
      * @param array<string, mixed>|null $prefetched
      * @return array{
@@ -2788,7 +2830,8 @@ final class CardViewService
         string $kind,
         int $pageId,
         int $viewerId,
-        ?array $prefetched
+        ?array $prefetched,
+        bool $operatorWithheld
     ): array {
         $none = [
             'messaging'   => ['destination' => 'none', 'operator' => null],
@@ -2816,6 +2859,14 @@ final class CardViewService
 
         if ($resolution['state'] === ClaimRepository::OPERATOR_RESOLVED && $resolution['user_id'] !== null) {
             $operatorId = $resolution['user_id'];
+
+            if ($operatorWithheld) {
+                return [
+                    'messaging'   => ['destination' => 'unavailable', 'operator' => null],
+                    'can_message' => self::deny(null, 'not_applicable'),
+                ];
+            }
+
             $perm = ($prefetched !== null && isset($prefetched['message_eligibility']))
                 ? ($prefetched['message_eligibility'][$pageId]
                     ?? MessagesService::canMessage($viewerId, $operatorId))
