@@ -61,6 +61,7 @@ final class MessageTextAsTypedTest extends TestCase
             ],
             'quotes'                        => ["\"quoted\" &amp; 'single'", "\"quoted\" & 'single'"],
             'a backslash'                   => ['back\\slash &amp; co', 'back\\slash & co'],
+            'a saved paragraph'             => ['<p>Hello &amp; welcome</p>', 'Hello & welcome'],
             'plain words'                   => ['are you taking delegations?', 'are you taking delegations?'],
             'an administrator\'s ampersand' => ['Tom & Jerry', 'Tom & Jerry'],
             'an administrator\'s < and >'   => ['5 &lt; 6 and 7 > 3', '5 < 6 and 7 > 3'],
@@ -81,6 +82,14 @@ final class MessageTextAsTypedTest extends TestCase
     public function testTheListShowsWhatWasTyped(string $stored, string $typed): void
     {
         self::assertSame($typed, self::previewInTheInbox($stored));
+    }
+
+    /** A notice inside a conversation takes the same way: no tag reaches the reader. */
+    public function testANoticeWithTagsIsPlainText(): void
+    {
+        $stored = '<p>See <a href="https://x.io/p?a=1&amp;b=2">https://x.io/p?a=1&amp;b=2</a></p>';
+
+        self::assertSame('See https://x.io/p?a=1&b=2', self::bodyInTheThread($stored, 'peepso-message-notic'));
     }
 
     /** The conversation keeps the lines; the list is one line. */
@@ -148,14 +157,14 @@ final class MessageTextAsTypedTest extends TestCase
         self::assertStringNotContainsString('SENTINEL', $answers);
     }
 
-    private static function bodyInTheThread(string $stored): string
+    private static function bodyInTheThread(string $stored, string $postType = 'peepso-message'): string
     {
         \DmWorld::$threadRows = [[
             'id'        => 501,
             'author_id' => self::SENDER,
             'body'      => $stored,
             'posted_at' => '2026-12-28 12:00:00',
-            'post_type' => 'peepso-message',
+            'post_type' => $postType,
         ]];
         $out = self::service()->getThread(self::VIEWER, self::ROOT, 1, 30);
 
