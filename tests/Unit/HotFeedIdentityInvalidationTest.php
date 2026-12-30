@@ -119,6 +119,7 @@ final class HotFeedIdentityInvalidationTest extends TestCase
     {
         yield 'account deleted'   => ['deleted_user', [70], 'account_deleted'];
         yield 'handle changed'    => ['bcc_handle_changed', [70, 'old-handle', 'new-handle'], 'handle_changed'];
+        yield 'picture removed'   => ['bcc_avatar_removed', [70], 'avatar_removed'];
         yield 'real name hidden'  => ['bcc_privacy_settings_changed', [70, ['real_name_hidden']], 'real_name_hidden'];
         yield 'profile made private' => ['bcc_profile_visibility_changed', [70, 40], 'profile_visibility_changed'];
         yield 'suspended'            => ['bcc_user_suspension_changed', [70], 'suspension_changed'];
@@ -141,6 +142,34 @@ final class HotFeedIdentityInvalidationTest extends TestCase
         self::fire($hook, ...$args);
 
         self::assertSame([[$why, 70]], $GLOBALS['__bcc_forgot']);
+        foreach ($ids as $id) {
+            self::assertArrayNotHasKey($id, \BccHotFeedCacheStore::$store);
+        }
+    }
+
+    private static function named(string $name): \WP_User
+    {
+        $user = new \WP_User();
+        $user->ID = 70;
+        $user->display_name = $name;
+
+        return $user;
+    }
+
+    /** `profile_update` comes with every save of a member; only a new name counts. */
+    public function testANewDisplayNameDropsThePagesAndAnyOtherSaveKeepsThem(): void
+    {
+        eval('class WP_User { public int $ID = 0; public string $display_name = ""; } function get_userdata($id) { return $GLOBALS["__bcc_saved"]; }');
+        $ids = self::seedPages();
+        self::wire();
+
+        $GLOBALS['__bcc_saved'] = self::named('Old Name');
+        self::fire('profile_update', 70, self::named('Old Name'), []);
+        self::assertSame([], $GLOBALS['__bcc_forgot'], 'a bio, an email address');
+
+        $GLOBALS['__bcc_saved'] = self::named('New Name');
+        self::fire('profile_update', 70, self::named('Old Name'), []);
+        self::assertSame([['display_name_changed', 70]], $GLOBALS['__bcc_forgot']);
         foreach ($ids as $id) {
             self::assertArrayNotHasKey($id, \BccHotFeedCacheStore::$store);
         }

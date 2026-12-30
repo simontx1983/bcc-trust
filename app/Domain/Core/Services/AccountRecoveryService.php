@@ -41,12 +41,13 @@ if (!defined('ABSPATH')) {
 final class AccountRecoveryService
 {
     /**
-     * Domain used for synthetic wallet-signup addresses. `.local` keeps
-     * these firmly out of any real-MX collision class; `noreply` makes
-     * the no-mail intent explicit. AuthEndpoint::placeholderEmailForWallet
-     * builds addresses on this domain and is the only generator —
-     * everything that needs to RECOGNISE a placeholder routes through
-     * isPlaceholderEmail() here.
+     * Domain used for the stand-in address of an account that has no
+     * confirmed one: a wallet sign-up, or a sign-up with a provider that
+     * confirmed no address. `.local` keeps these firmly out of any real-MX
+     * collision class; `noreply` makes the no-mail intent explicit.
+     * AuthSupport::placeholderEmailForWallet() and newPlaceholderEmail() are
+     * the only generators — everything that needs to RECOGNISE a placeholder
+     * routes through isPlaceholderEmail() here.
      */
     public const PLACEHOLDER_EMAIL_DOMAIN = 'noreply.bcc.local';
 
@@ -131,10 +132,15 @@ final class AccountRecoveryService
      *         ('0') or from before the flag existed ('', which signs in and
      *         recovers as proven but gets no sign-in notices);
      * null  = nothing to confirm: no address, one that is not well formed, or
-     *         a wallet-signup placeholder with no inbox (the same test the
-     *         mailer and the resend route use, isUsableEmail()).
+     *         a stand-in one while no typed address is waiting for its code
+     *         (the same test the mailer and the resend route use,
+     *         isUsableEmail()).
      *
-     * Own account only; it carries no address.
+     * A typed address that is still waiting (PendingEmailService::
+     * META_PENDING_SIGNUP_EMAIL) is `false`: it is what the member's code
+     * will confirm.
+     *
+     * Own account only; it carries no address. {@see ownEmail()} does.
      */
     public static function emailConfirmed(int $userId): ?bool
     {
@@ -143,11 +149,54 @@ final class AccountRecoveryService
         }
 
         $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !self::isUsableEmail((string) $user->user_email)) {
+        if (!$user instanceof \WP_User) {
+            return null;
+        }
+        if (self::isPlaceholderEmail((string) $user->user_email)) {
+            return self::isUsableEmail(PendingEmailService::pendingSignupEmail($userId)) ? false : null;
+        }
+        if (!self::isUsableEmail((string) $user->user_email)) {
             return null;
         }
 
         return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) === '1';
+    }
+
+    /**
+     * The account's address and its emailConfirmed() state, for the member
+     * themselves only. While an address typed at sign-up waits for its code,
+     * it is that address, not confirmed. Both are null when there is no usable
+     * address: the stand-in one is never handed out. The whole answer is null
+     * when the account, the waiting address or the state could not be read, so
+     * a failed read never passes for "no email".
+     *
+     * @return array{email: string|null, email_confirmed: bool|null}|null
+     */
+    public static function ownEmail(int $userId): ?array
+    {
+        $user = $userId > 0 ? get_userdata($userId) : false;
+        if (!$user instanceof \WP_User) {
+            return null;
+        }
+
+        $email   = (string) $user->user_email;
+        $standIn = self::isPlaceholderEmail($email);
+        if (!$standIn && !self::isUsableEmail($email)) {
+            return ['email' => null, 'email_confirmed' => null];
+        }
+
+        $key  = $standIn ? PendingEmailService::META_PENDING_SIGNUP_EMAIL : \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED;
+        $read = \BCC\Core\Repositories\UserMetaRepository::firstValuesOrUnknown([$userId], [$key], true);
+        if ($read === null) {
+            return null;
+        }
+
+        $value = $read[$userId][$key] ?? '';
+        if ($standIn) {
+            return self::isUsableEmail($value) ? ['email' => $value, 'email_confirmed' => false] : ['email' => null, 'email_confirmed' => null];
+        }
+
+        return ['email' => $email, 'email_confirmed' => $value === '1'];
     }
 
     /**
@@ -157,6 +206,9 @@ final class AccountRecoveryService
      * (reset, in-app change, wp-admin edit — UserLifecycleService).
      */
     public const META_HAS_PASSWORD = 'bcc_has_password';
+
+    /** createAccount()'s error while another request is giving the same address away. Nothing was created. */
+    public const ADDRESS_BUSY = 'bcc_address_busy';
 
     /** True while createAccount() is inside wp_insert_user(): see {@see self::isCreatingAccount()}. */
     private static bool $creatingAccount = false;
@@ -174,6 +226,10 @@ final class AccountRecoveryService
      * row is the one passed here: '1' when the member chose the password,
      * '0' when it is random and never shown (wallet and OAuth sign-up).
      *
+     * A real address is looked up and taken in one step
+     * (PendingEmailService::whileHoldingAddress()): two requests for the same
+     * address never both get it.
+     *
      * @param array<string, mixed> $userdata as for wp_insert_user(); a record of its own in
      *        `meta_input` is replaced
      * @return int|\WP_Error the new user id, or the error wp_insert_user() gave
@@ -184,7 +240,22 @@ final class AccountRecoveryService
         $meta[self::META_HAS_PASSWORD] = $memberChoseThePassword ? '1' : '0';
         $userdata['meta_input']        = $meta;
 
-        $outer                = self::$creatingAccount;
+        $email = (string) ($userdata['user_email'] ?? '');
+        if (!self::isUsableEmail($email)) {
+            return self::insertAccount($userdata);
+        }
+
+        return PendingEmailService::whileHoldingAddress(
+            $email,
+            static fn (): int|\WP_Error => self::insertAccount($userdata),
+            static fn (): \WP_Error => new \WP_Error(self::ADDRESS_BUSY, 'The address is being used by another request.')
+        );
+    }
+
+    /** @param array<string, mixed> $userdata */
+    private static function insertAccount(array $userdata): int|\WP_Error
+    {
+        $outer                 = self::$creatingAccount;
         self::$creatingAccount = true;
         try {
             return wp_insert_user($userdata);

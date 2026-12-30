@@ -69,6 +69,7 @@ use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Support\DigestSettings;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\NotificationPrefs;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -339,6 +340,27 @@ final class DigestService
     }
 
     /**
+     * get_userdata() answered nothing: is the account gone, or could it not
+     * be read? The second is a fault, so it counts as FAILED like every other
+     * read here that did not run, and never as "no email".
+     */
+    private static function accountIsGone(int $userId): bool
+    {
+        try {
+            if (!ClaimRepository::accountExistsStrict($userId)) {
+                return true;
+            }
+        } catch (\Throwable) {
+            // The strict read did not run either.
+        }
+        Logger::warning('[DigestService] member could not be read; skipping member', [
+            'user_id' => $userId,
+        ]);
+
+        return false;
+    }
+
+    /**
      * Build + send the digest for a single user.
      *
      * @param string $windowStart F-618 digest window (UTC) this send belongs
@@ -358,10 +380,12 @@ final class DigestService
     ): string {
         $user = get_userdata($userId);
         if (!$user instanceof \WP_User) {
-            return self::RESULT_NO_EMAIL;
+            return self::accountIsGone($userId) ? self::RESULT_NO_EMAIL : self::RESULT_FAILED;
         }
+        // A wallet sign-up's stand-in address is no inbox: such a member has
+        // no email, and keeps this window for the day they add one.
         $email = (string) $user->user_email;
-        if ($email === '') {
+        if (!AccountRecoveryService::isUsableEmail($email)) {
             return self::RESULT_NO_EMAIL;
         }
 

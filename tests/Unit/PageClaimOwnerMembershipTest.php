@@ -51,14 +51,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         }
 
         $GLOBALS['__bcc_drain'] = [
-            'rows'         => [],
-            'reads'        => 0,
-            'follows'      => 0,
-            'delete_calls' => [],
-            'deleted'      => [],
-            'by_page_id'   => 0,
-            'meta'         => [],
-            'info'         => [],
+            'ended'        => [],
             'errors'       => [],
             'warnings'     => [],
             'post_author'  => [],
@@ -154,7 +147,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_drain']['page_writes']);
         self::assertSame([], $GLOBALS['__bcc_drain']['page_counts']);
         self::assertSame(777, $GLOBALS['__bcc_drain']['score_owner'][self::PAGE]);
-        self::assertSame(0, $GLOBALS['__bcc_drain']['reads'], 'no follower is moved');
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'no watch is ended');
         self::assertCount(1, $GLOBALS['__bcc_drain'][$logged]);
     }
 
@@ -182,7 +175,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame('member', $this->ownerStatus(), 'no owner row stays behind');
         self::assertSame([[self::USER, self::PAGE]], $GLOBALS['__bcc_drain']['page_count_drops']);
         self::assertSame('page_owner_released', $GLOBALS['__bcc_drain']['audits'][0]['action'] ?? null);
-        self::assertSame(0, $GLOBALS['__bcc_drain']['reads'], 'no follower is moved to them');
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'no watch is ended for them');
     }
 
     /** "I couldn't look" is not "it is gone": the claim stood a moment ago. */
@@ -209,7 +202,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         $this->integration()->onPageClaimed(self::USER, self::PAGE);
 
         self::assertSame(self::USER, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
-        self::assertSame(0, $GLOBALS['__bcc_drain']['reads'], 'but no follower is moved');
+        self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'but no watch is ended');
     }
 
     /** No automatic transfer, by design — and no owner row for a non-author either. */
@@ -233,7 +226,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         $this->integration()->onClaimFollowersDrain(self::USER, self::PAGE);
 
         self::assertSame('member_owner', $this->ownerStatus());
-        self::assertSame(1, $GLOBALS['__bcc_drain']['reads'], 'the follower drain still runs');
+        self::assertSame([[self::PAGE, self::USER]], $GLOBALS['__bcc_drain']['ended'], 'the last step still runs');
     }
 
     public function testAnExistingOwnerIsLeftAlone(): void
@@ -261,7 +254,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
 
     // ── failure is logged, never thrown ─────────────────────────────────
 
-    public function testAFailedPromotionIsLoggedAndTheDrainStillRuns(): void
+    public function testAFailedPromotionIsLoggedAndTheLastStepStillRuns(): void
     {
         $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = self::USER;
         $GLOBALS['__bcc_drain']['fail_modify']            = true;
@@ -271,7 +264,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertNotSame('member_owner', $this->ownerStatus());
         self::assertCount(1, $GLOBALS['__bcc_drain']['errors']);
         self::assertStringContainsString('member_owner', $GLOBALS['__bcc_drain']['errors'][0]['message']);
-        self::assertSame(1, $GLOBALS['__bcc_drain']['reads'], 'a failed owner write never blocks the drain');
+        self::assertSame([[self::PAGE, self::USER]], $GLOBALS['__bcc_drain']['ended'], 'a failed owner write never blocks the last step');
     }
 
     public function testAFailedJoinIsLoggedAndNothingIsPromoted(): void

@@ -795,6 +795,72 @@ final class ValidatorRelationshipService
         return $last;
     }
 
+    /**
+     * A page can be made AFTER its validator was claimed. The claim counts on
+     * it at once; this writes the page row a claim writes, so the page also
+     * says that it is claimed. Under the relationship locks, and only when
+     * exactly one member owns the page and it has no owner row yet. No log
+     * row: who owns the validator did not change.
+     *
+     * @return bool false = could not be done now, ask again; true = done, or nothing to do
+     */
+    public static function giveNewPageItsOwner(int $pageId): bool
+    {
+        try {
+            $claim = self::claimWithoutPageRow($pageId);
+            if ($claim === null) {
+                return true;
+            }
+            $entity = ClaimRepository::claimEntityStrict($claim['claim_id']);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return false;
+        }
+        if ($entity === null || $entity['entity_type'] !== 'validator') {
+            return true;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($entity['entity_id'], static function () use ($pageId): array {
+            // Read again under the locks: the claim may have ended, or its
+            // member may have claimed the page meanwhile.
+            $claim = self::claimWithoutPageRow($pageId);
+            if ($claim === null) {
+                return ['written' => false];
+            }
+            $teamRole = ClaimRepository::teamRoleOnPageForUpdate($claim['user_id'], $pageId);
+            if (!ClaimRepository::copyValidatorClaimToPage($claim['claim_id'], $pageId)) {
+                return ['written' => false];
+            }
+            $appended = $teamRole === null ? null : self::appendMembershipEnds([$pageId => $teamRole], $claim['user_id'], null, 'system');
+
+            return ['written' => true, 'appended' => $appended];
+        }, static function (array $done) use ($pageId): array {
+            if ($done['written'] === true) {
+                self::safely('read_model', static fn () => \BCC\Trust\Core\Services\PageReadModelSync::markDirty($pageId));
+            }
+
+            return ['ok' => true];
+        }, [$pageId]);
+
+        return ($result['ok'] ?? false) === true;
+    }
+
+    /**
+     * The one claim that owns $pageId while the page has no owner row; null
+     * when it has one, or when nobody or more than one member owns it.
+     *
+     * @return array{claim_id: int, user_id: int, verification_method: string}|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function claimWithoutPageRow(int $pageId): ?array
+    {
+        if ($pageId <= 0 || ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $pageId) !== []) {
+            return null;
+        }
+        $claims = ClaimRepository::ownerClaimsForPageStrict($pageId, false);
+
+        return count(array_unique(array_column($claims, 'user_id'))) === 1 ? $claims[0] : null;
+    }
+
     /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
     private const MAX_TEAM_CLEAR_ROUNDS = 10;
 
@@ -832,8 +898,12 @@ final class ValidatorRelationshipService
      * accepted, and reading only live rows keeps the clear within its bound
      * however many of them pile up.
      *
+     * `lost_place` is true for an accepted member, who is told after the
+     * commit; false for an invite, and for the page's new owner, whose role
+     * became the ownership.
+     *
      * @param array<string, int> $context extra log payload
-     * @return list<array{membership_id: int, user_id: int, role: string, appended: array{id: int, seq: int, row_hash: string}}>
+     * @return list<array{membership_id: int, user_id: int, role: string, lost_place: bool, appended: array{id: int, seq: int, row_hash: string}}>
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      * @throws \RuntimeException when the team does not clear within the bound
      */
@@ -846,7 +916,7 @@ final class ValidatorRelationshipService
             foreach ($batch as $member) {
                 ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
                 $appended  = Log::append(ValidatorTeamService::systemEndEvent($member, $reason, $context));
-                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'lost_place' => $member['status'] === \BCC\Trust\Onchain\ValueObjects\ClaimStatus::ACTIVE && $member['user_id'] !== ($context['new_owner_user_id'] ?? 0), 'appended' => $appended];
             }
             if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
                 return $cleared;

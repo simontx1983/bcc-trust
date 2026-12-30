@@ -75,6 +75,9 @@ final class BccBreakerStore
     /** @var list<string> log lines */
     public static array $log = [];
 
+    /** @var array<string, int> update_option() calls, per option name */
+    public static array $optionWrites = [];
+
     public static function reset(): void
     {
         self::$options      = [];
@@ -83,6 +86,7 @@ final class BccBreakerStore
         self::$locks        = [];
         self::$lockAttempts = [];
         self::$log          = [];
+        self::$optionWrites = [];
     }
 
     /** The raw counter value, or null when the option row is absent. */
@@ -208,7 +212,8 @@ if (!function_exists('get_option')) {
 if (!function_exists('update_option')) {
     function update_option(string $key, $value, $autoload = null): bool
     {
-        BccBreakerStore::$options[$key] = $value;
+        BccBreakerStore::$optionWrites[$key] = (BccBreakerStore::$optionWrites[$key] ?? 0) + 1;
+        BccBreakerStore::$options[$key]      = $value;
 
         return true;
     }

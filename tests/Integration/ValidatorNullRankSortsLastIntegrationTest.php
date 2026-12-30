@@ -10,6 +10,8 @@ use BCC\Trust\Onchain\Repositories\WalletRepository;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
+
 /**
  * F-146: a validator with no `voting_power_rank` (NULL) sorted FIRST in the
  * rank-ordered lists, ahead of rank #1. MySQL and MariaDB both sort NULL
@@ -20,6 +22,8 @@ use PHPUnit\Framework\TestCase;
 #[Group('mariadb')]
 final class ValidatorNullRankSortsLastIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const POST = 770146;
 
     private int $chainId = 0;
@@ -30,12 +34,14 @@ final class ValidatorNullRankSortsLastIntegrationTest extends TestCase
         $chainId = ChainRepository::resolveIdAnyState('cosmos');
         self::assertIsInt($chainId, 'the chain registry must be seeded');
         $this->chainId = $chainId;
+        $this->ensurePeepSoUsersTable();
         $this->purge();
     }
 
     protected function tearDown(): void
     {
         $this->purge();
+        $this->dropPeepSoUsersTable();
         parent::tearDown();
     }
 

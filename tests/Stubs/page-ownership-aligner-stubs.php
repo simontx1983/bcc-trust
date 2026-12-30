@@ -25,6 +25,8 @@ namespace {
         /** @var bool|null null = the read fails */
         public static ?bool $holds = false;
         public static bool $releaseSkips = false;
+        /** false = the page's owner row could not be written now */
+        public static bool $ownerRowWritten = true;
         /** @var bool|null did the author own the page through a now-revoked claim; null = the read fails */
         public static ?bool $hadRevoked = false;
         /** @var list<int> user ids whose account is gone */
@@ -70,6 +72,8 @@ namespace {
         public static array $scoreAtRefresh = [];
         /** @var list<array<string, mixed>> */
         public static array $logRows = [];
+        /** @var list<int> pages whose owner row was asked for */
+        public static array $ownerRows = [];
         /** @var list<string> */
         public static array $metrics = [];
         /** @var list<array{string, array<int, mixed>}> */
@@ -83,6 +87,7 @@ namespace {
             self::$desired      = ['state' => 'UNCLAIMED', 'user_id' => null];
             self::$holds        = false;
             self::$releaseSkips = false;
+            self::$ownerRowWritten = true;
             self::$hadRevoked   = false;
             self::$deletedUsers = [];
             self::$existenceReadFails = false;
@@ -102,6 +107,7 @@ namespace {
             self::$rowsSettled  = [];
             self::$refreshed    = [];
             self::$logRows      = [];
+            self::$ownerRows    = [];
             self::$metrics      = [];
             self::$scheduled    = [];
         }
@@ -282,10 +288,23 @@ namespace BCC\Trust\Onchain\Services {
         {
             \AlignWorld::$calls[] = 'bonus_clear:' . $pageId;
         }
+
+        public static function recomputeAndApply(int $pageId, int $userId): string
+        {
+            \AlignWorld::$calls[] = 'bonus:' . $pageId . ':' . $userId;
+
+            return 'written';
+        }
     }
 
     final class ValidatorRelationshipService
     {
+        public static function giveNewPageItsOwner(int $pageId): bool
+        {
+            \AlignWorld::$ownerRows[] = $pageId;
+            return \AlignWorld::$ownerRowWritten;
+        }
+
         public static function endTeamOfUnownedPage(int $pageId): bool
         {
             \AlignWorld::$teamEnds[] = $pageId;

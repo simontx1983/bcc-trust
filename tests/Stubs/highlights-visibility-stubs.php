@@ -31,3 +31,44 @@ namespace {
         }
     }
 }
+
+namespace BCC\Trust\Core {
+    if (!class_exists(Plugin::class, false)) {
+        final class Plugin
+        {
+            private static ?self $instance = null;
+
+            public static function instance(): self
+            {
+                return self::$instance ??= new self();
+            }
+
+            public function scoreRepository(): object
+            {
+                return new class () {
+                    public function getPageOwnerId(int $pageId): int
+                    {
+                        return (int) ($GLOBALS['__bcc_highlights']['owners'][$pageId] ?? 0);
+                    }
+                };
+            }
+        }
+    }
+}
+
+namespace BCC\Core\Log {
+    if (!class_exists(Logger::class, false)) {
+        final class Logger
+        {
+            /** @param array<string, mixed> $context */
+            public static function error(string $message, array $context = []): void
+            {
+            }
+
+            /** @param array<string, mixed> $context */
+            public static function warning(string $message, array $context = []): void
+            {
+            }
+        }
+    }
+}
