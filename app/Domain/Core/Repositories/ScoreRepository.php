@@ -2194,6 +2194,51 @@ class ScoreRepository {
     }
 
     /**
+     * Do a page's score rows name somebody else than its author? A page
+     * without score rows, and one that is gone, has nothing to differ.
+     *
+     * @throws RepositoryReadFailure when it can't be read
+     */
+    public function namesAnotherThanTheAuthor(int $pageId): bool
+    {
+        global $wpdb;
+
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT s.page_id
+               FROM {$this->table} s
+               JOIN {$wpdb->posts} p ON p.ID = s.page_id AND p.post_type = 'peepso-page'
+              WHERE s.page_id = %d AND s.page_owner_id <> p.post_author
+              LIMIT 1",
+            $pageId
+        ), __FUNCTION__, true) !== null;
+    }
+
+    /**
+     * Bring a page's score rows to whoever is its author now (0 = nobody).
+     *
+     * One statement reads the author and writes the rows, so an author who
+     * arrives meanwhile is never overwritten by an older answer.
+     *
+     * @throws RepositoryException when the UPDATE did not run
+     */
+    public function followTheAuthor(int $pageId): void
+    {
+        global $wpdb;
+
+        $moved = $wpdb->query($wpdb->prepare(
+            "UPDATE {$this->table} s
+               JOIN {$wpdb->posts} p ON p.ID = s.page_id AND p.post_type = 'peepso-page'
+                SET s.page_owner_id = p.post_author
+              WHERE s.page_id = %d AND s.page_owner_id <> p.post_author",
+            $pageId
+        ));
+        if ($moved === false) {
+            throw new RepositoryException('Score rows of page ' . $pageId . ' could not follow its author: ' . $wpdb->last_error);
+        }
+        $this->invalidateCache($pageId);
+    }
+
+    /**
      * Insert a default score row for a page (admin repair).
      *
      * @return bool True on success.
