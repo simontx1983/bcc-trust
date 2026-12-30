@@ -622,7 +622,7 @@ final class NotificationDispatcher
         }
 
         try {
-            $message = 'Welcome to The Floor. Keep tabs on cards, post reviews, build trust.';
+            $message = 'Welcome to the Floor. Look up a validator, join a Hall, or say hello in a post.';
             $this->dispatch(
                 $userId,
                 $userId,
