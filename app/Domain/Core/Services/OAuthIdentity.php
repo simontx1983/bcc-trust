@@ -15,7 +15,9 @@
  *     refused and audited, and nothing is picked, merged, moved or deleted;
  *   - every writer (sign-up, the email-link branch, `complete`) takes the
  *     identity's lock and looks again inside it, so two requests for the
- *     same identity cannot both pass an empty check.
+ *     same identity cannot both pass an empty check;
+ *   - an account a member has disconnected is free for the next one, except
+ *     while that former member is suspended or banned.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -82,7 +84,7 @@ final class OAuthIdentity
      * no repeats, at most MAX_HOLDERS.
      *
      * @return list<int>
-     * @throws \BCC\Trust\Core\Exceptions\RepositoryException when the connection store cannot be read: the caller refuses
+     * @throws RepositoryException when a store cannot be read: the caller refuses
      */
     public function holders(string $provider, string $providerId): array
     {
@@ -91,16 +93,8 @@ final class OAuthIdentity
         }
 
         $ids = [];
-        $linked = \get_users([
-            'meta_key'   => self::META_PREFIX . $provider,
-            'meta_value' => $providerId,
-            'orderby'    => 'ID',
-            'order'      => 'ASC',
-            'number'     => self::MAX_HOLDERS,
-            'fields'     => 'ID',
-        ]);
-        foreach ($linked as $id) {
-            $ids[(int) $id] = true;
+        foreach ($this->repository->signInLinkHolders(self::META_PREFIX . $provider, $providerId, self::MAX_HOLDERS) as $id) {
+            $ids[$id] = true;
         }
 
         $type = self::connectionType($provider);
@@ -121,10 +115,11 @@ final class OAuthIdentity
      * someone: the holders (sign-in rule) plus any member with an active
      * connection of it, marked or not. A connection made before the marker
      * existed does not sign its owner in, but it does mean the account is
-     * theirs: a second member must not take the identity over it.
+     * theirs: a second member must not take the identity over it. The same
+     * goes for a member who disconnected it and is suspended or banned.
      *
      * @return list<int>
-     * @throws \BCC\Trust\Core\Exceptions\RepositoryException when a store cannot be read: the caller refuses
+     * @throws RepositoryException when a store cannot be read: the caller refuses
      */
     public function claimants(string $provider, string $providerId): array
     {
@@ -133,6 +128,10 @@ final class OAuthIdentity
         $type = self::connectionType($provider);
         if ($type !== null && self::isRealAccountId($providerId)) {
             $ids = array_merge($ids, $this->repository->activeConnectionHolders($type, $providerId));
+        }
+        $former = $this->formerHolder($provider, $providerId);
+        if ($former !== null && !self::givesUp($former)) {
+            $ids[] = $former;
         }
 
         $ids = array_values(array_unique($ids));
@@ -197,13 +196,16 @@ final class OAuthIdentity
             throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
         }
         try {
-            $holders = $this->holders($provider, $providerId);
-            foreach ($holders as $holder) {
-                if ($holder !== $userId) {
-                    throw new AccountAlreadyLinkedException('This account is already linked to another user.');
-                }
+            try {
+                $holders = $this->holders($provider, $providerId);
+                $former  = $this->formerHolder($provider, $providerId, $userId);
+                $free    = array_diff($holders, [$userId]) === [] && ($former === null || self::givesUp($former));
+            } catch (RepositoryException $e) {
+                throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
             }
-            $former = $this->formerHolder($userId, $provider, $providerId);
+            if (!$free) {
+                throw new AccountAlreadyLinkedException('This account is already linked to another user.');
+            }
             if ($former === null) {
                 $save();
             } else {
@@ -221,33 +223,56 @@ final class OAuthIdentity
     }
 
     /**
-     * The other member who disconnected this account and whose row still
-     * carries its id, when that row may give it up; null when there is none.
+     * $userId has just been given the identity as a sign-in link: the row of
+     * a member who disconnected it earlier gives up the id. Called under the
+     * identity's lock, after claimants() found nobody else.
      *
-     * @throws OAuthLinkException UNAVAILABLE when it cannot be read
-     * @throws AccountAlreadyLinkedException when that member is suspended or banned
+     * A failure is logged and changes nothing for $userId: the link is theirs,
+     * and a disconnected row signs nobody in. bindLink() takes the id off it
+     * when they connect the account.
      */
-    private function formerHolder(int $userId, string $provider, string $providerId): ?int
+    public function releaseFormer(int $userId, string $provider, string $providerId): void
+    {
+        try {
+            $former = $this->formerHolder($provider, $providerId, $userId);
+            if ($former !== null) {
+                $this->repository->releaseDisconnected($former, (string) self::connectionType($provider), $providerId);
+            }
+        } catch (RepositoryException $e) {
+            Logger::error('[bcc-trust] oauth former connection not released', ['provider' => $provider]);
+        }
+    }
+
+    /**
+     * The member who disconnected this account and whose row still carries
+     * its id, other than $exceptUserId; null when there is none.
+     *
+     * @throws RepositoryException when it cannot be read
+     */
+    private function formerHolder(string $provider, string $providerId, int $exceptUserId = 0): ?int
     {
         $type = self::connectionType($provider);
         if ($type === null || !self::isRealAccountId($providerId)) {
             return null;
         }
 
-        try {
-            $former = $this->repository->disconnectedHolder($type, $providerId, $userId);
-        } catch (RepositoryException $e) {
-            throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
-        }
-        if ($former === null) {
-            return null;
+        return $this->repository->disconnectedHolder($type, $providerId, $exceptUserId);
+    }
+
+    /**
+     * May an account go from this former member to somebody else? Not while
+     * they are suspended or banned, administrators included.
+     *
+     * @throws RepositoryException when it cannot be told
+     */
+    private static function givesUp(int $former): bool
+    {
+        $suspended = Permissions::suspensionState($former, false);
+        if ($suspended === null) {
+            throw new RepositoryException('OAuthIdentity: suspension of the former holder is unknown');
         }
 
-        return match (Permissions::suspensionState($former, false)) {
-            false => $former,
-            true  => throw new AccountAlreadyLinkedException('This account is already linked to another user.'),
-            null  => throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE),
-        };
+        return !$suspended;
     }
 
     /** A disconnect: the connection no longer counts for sign-in. */

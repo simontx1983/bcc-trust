@@ -40,6 +40,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/core-dtoassert-stub.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         $GLOBALS['__bcc_ph'] = [
             'users'      => [self::USER => ['email' => 'm@example.test', 'login' => 'member', 'display' => 'Member']],
             'meta'       => [],
@@ -51,9 +52,8 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             define('BCC_ENCRYPTION_KEY', 'identity-guards-test-key');
         }
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads { prepare as private fill; }
+
             /** @var list<string> */
             public array $calls = [];
             /** @var list<array{string, array<int, mixed>}> */
@@ -63,7 +63,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             public function prepare(string $sql, ...$args): string
             {
                 $this->prepared[] = [$sql, $args];
-                return $sql;
+                return $this->fill($sql, ...$args);
             }
 
             /** @param array<int, mixed> $args */
@@ -72,7 +72,6 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
                 $this->calls[] = $name;
                 // No other member holds the identity (unless a test says so); writes succeed.
                 return match ($name) {
-                    'get_col' => str_contains((string) $args[0], "status = 'active'") ? $GLOBALS['__bcc_ph']['conn_holders'] ?? [] : [],
                     'query'   => 1,
                     default   => null,
                 };
@@ -182,26 +181,26 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
     }
 
     /** @param list<string>|null $events */
-    private function gitHubService(?array &$events, bool $failSave = false): GitHubVerificationService
+    private function gitHubService(?array &$events, bool $failSave = false, bool $gone = false): GitHubVerificationService
     {
         $events = [];
         $svc  = (new \ReflectionClass(GitHubVerificationService::class))->newInstanceWithoutConstructor();
-        $repo = new class($events, $failSave) extends GitHubRepository {
+        $repo = new class($events, $failSave, $gone) extends GitHubRepository {
             /** @param list<string> $events */
-            public function __construct(private array &$events, private bool $failSave)
+            public function __construct(private array &$events, private bool $failSave, private bool $gone)
             {
             }
 
             public function getConnection(int $userId): ?\BCC\Trust\Core\DTO\GitHubConnectionDTO
             {
-                return new \BCC\Trust\Core\DTO\GitHubConnectionDTO(
+                return $this->gone && $this->events !== [] ? null : new \BCC\Trust\Core\DTO\GitHubConnectionDTO(
                     '4242', 'octo', null, 0.0, 0, 'enc', null, null, 0, 0, 0, null, 0, 0, 'access-token'
                 );
             }
 
-            public function saveConnection(int $userId, array $githubData, string $accessToken): void
+            public function saveConnection(int $userId, array $githubData, string $accessToken, bool $onlyIfConnected = false): void
             {
-                $this->events[] = 'save';
+                $this->events[] = $onlyIfConnected ? 'save-if-connected' : 'save';
                 if ($this->failSave) {
                     throw new \RuntimeException('save failed');
                 }
@@ -434,6 +433,20 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
         self::assertSame([], self::securityMail());
     }
 
+    /** The member disconnected while GitHub was being asked. */
+    public function testARefreshOfAnAccountThatIsGoneStopsBeforeThePoints(): void
+    {
+        $svc = $this->gitHubService($events, gone: true);
+        try {
+            $svc->refresh(self::USER);
+            self::fail('expected the refresh to stop');
+        } catch (\Exception $e) {
+            self::assertSame('GitHub not connected', $e->getMessage());
+        }
+
+        self::assertSame(['save-if-connected'], $events);
+    }
+
     public function testAFailedSaveWritesNoMarkerAndReleasesTheLock(): void
     {
         $svc = $this->gitHubService($events, failSave: true);
@@ -487,7 +500,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             self::assertSame('stop-after-marker', $e->getMessage());
         }
 
-        self::assertSame(['save'], $events, 'the connection was re-saved');
+        self::assertSame(['save-if-connected'], $events, 'the connection was re-saved');
         self::assertSame([], self::markerWrites('github'), 'and no marker was written');
         self::assertSame([], $GLOBALS['__bcc_ph']['locks'] ?? []);
     }
@@ -555,7 +568,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
             {
             }
 
-            public function saveConnection(int $userId, array $githubData, string $accessToken): void
+            public function saveConnection(int $userId, array $githubData, string $accessToken, bool $onlyIfConnected = false): void
             {
                 $this->saved = true;
             }

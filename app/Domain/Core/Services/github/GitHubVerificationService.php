@@ -193,7 +193,10 @@ class GitHubVerificationService {
 
         // Fetch fresh data, persist, recalculate
         $githubData = $this->apiService->getUserData($accessToken);
-        $this->repository->saveConnection($userId, $githubData, $accessToken);
+        $this->repository->saveConnection($userId, $githubData, $accessToken, true);
+        if ($this->repository->getConnection($userId) === null) {
+            throw new Exception('GitHub not connected');
+        }
 
         $trustBoost     = $this->scoreService->calculateTrustBoost($githubData);
         $fraudReduction = $this->scoreService->calculateFraudReduction($githubData, $trustBoost);

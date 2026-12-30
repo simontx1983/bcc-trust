@@ -29,7 +29,8 @@ require_once __DIR__ . '/UserVerificationsTableFixture.php';
  *   - a disconnect keeps the account's id on the row and nothing else about it;
  *   - the row gives up the id only together with the other member's save;
  *   - it doesn't while its member is suspended or banned, still signs in with
- *     the account, or has it connected; what can't be read is not "free".
+ *     the account, or has it connected; what can't be read is not "free";
+ *   - a new account made with it follows the same rule.
  */
 #[Group('integration')]
 #[Group('mariadb')]
@@ -121,6 +122,12 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
     {
         ($provider === 'twitter' ? new XRepository() : new GitHubRepository())->disconnect($userId);
         $this->identity->unbindLink($userId, $provider);
+    }
+
+    private function signInLink(int $userId, string $provider): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => '_bcc_oauth_' . $provider, 'meta_value' => self::ID]), $wpdb->last_error);
     }
 
     /** @return array<string, string|null>|null */
@@ -263,7 +270,7 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
 
         // Disconnected, but the account was made with it.
         $this->disconnect(self::A, $provider);
-        $wpdb->insert($wpdb->usermeta, ['user_id' => self::A, 'meta_key' => '_bcc_oauth_' . $provider, 'meta_value' => self::ID]);
+        $this->signInLink(self::A, $provider);
         $this->assertRefused($provider, $type, AccountAlreadyLinkedException::class);
     }
 
@@ -278,6 +285,82 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
         $GLOBALS['__bcc_test_object_cache']   = [];
         $GLOBALS['wpdb']->failQueriesMatching = '/' . preg_quote(TableRegistry::userInfo(), '/') . '/';
         $this->assertRefused('twitter', 'x', OAuthLinkException::class, OAuthLinkException::UNAVAILABLE);
+
+        // A still signs in with it, and that is what can't be read.
+        $this->signInLink(self::A, 'twitter');
+        $GLOBALS['wpdb']->failQueriesMatching = '/' . $GLOBALS['wpdb']->users . ' u/';
+        $this->assertRefused('twitter', 'x', OAuthLinkException::class, OAuthLinkException::UNAVAILABLE);
+    }
+
+    /** What a sign-up asks before it makes an account, and what it leaves behind. */
+    #[DataProvider('providers')]
+    public function testASignUpFollowsTheSameRule(string $provider, string $type): void
+    {
+        $this->connect(self::A, $provider);
+        $this->disconnect(self::A, $provider);
+
+        $this->suspend(self::A);
+        self::assertSame([self::A], $this->identity->claimants($provider, self::ID));
+        $GLOBALS['bcc_itest_admins']        = [self::A];
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        self::assertSame([self::A], $this->identity->claimants($provider, self::ID));
+        self::assertSame([], $this->identity->holders($provider, self::ID), 'it signs nobody in');
+        $GLOBALS['bcc_itest_admins'] = [];
+
+        $this->suspend(self::A, false);
+        self::assertSame([], $this->identity->claimants($provider, self::ID));
+        $this->ban(self::A);
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        self::assertSame([self::A], $this->identity->claimants($provider, self::ID));
+        $GLOBALS['wpdb']->query("DELETE FROM {$GLOBALS['wpdb']->prefix}peepso_users WHERE usr_id = " . self::A);
+        $GLOBALS['__bcc_test_object_cache'] = [];
+
+        $this->signInLink(self::B, $provider);
+        $this->identity->releaseFormer(self::B, $provider, self::ID);
+        self::assertEquals(['provider_id' => null, 'status' => 'revoked'] + self::EMPTIED, $this->row(self::A, $type));
+
+        // The new member can connect it too, whatever becomes of A.
+        $this->suspend(self::A);
+        self::assertFalse($this->connect(self::B, $provider), 'they sign in with it already');
+        self::assertSame([self::B], $this->identity->holders($provider, self::ID));
+    }
+
+    #[DataProvider('providers')]
+    public function testReleasingLeavesTheMembersOwnRowAlone(string $provider, string $type): void
+    {
+        $this->connect(self::A, $provider);
+        $this->disconnect(self::A, $provider);
+
+        $this->identity->releaseFormer(self::A, $provider, self::ID);
+
+        self::assertSame(self::ID, $this->row(self::A, $type)['provider_id']);
+    }
+
+    public function testAnUnreadableSuspensionStopsASignUp(): void
+    {
+        $this->connect(self::A, 'twitter');
+        $this->disconnect(self::A, 'twitter');
+        $GLOBALS['wpdb']->failQueriesMatching = '/' . preg_quote(TableRegistry::userInfo(), '/') . '/';
+
+        $this->expectException(RepositoryException::class);
+        $this->identity->claimants('twitter', self::ID);
+    }
+
+    /** GitHub answers a refresh after the member has disconnected. */
+    public function testARefreshOnlyWritesToAConnectedAccount(): void
+    {
+        $github = new GitHubRepository();
+        $fresh  = ['id' => (int) self::ID, 'login' => 'renamed', 'avatar_url' => 'https://example.test/q.png'];
+        $this->connect(self::A, 'github');
+        $github->saveConnection(self::A, $fresh, 'access', true);
+        self::assertSame(['active', 'renamed'], [$this->row(self::A, 'github')['status'], $this->row(self::A, 'github')['provider_username']]);
+
+        $this->disconnect(self::A, 'github');
+        $github->saveConnection(self::A, $fresh, 'access', true);
+        self::assertEquals(['provider_id' => self::ID, 'status' => 'revoked'] + self::EMPTIED, $this->row(self::A, 'github'));
+
+        $github->saveConnection(self::B, ['id' => 674675] + $fresh, 'access', true);
+        self::assertNull($this->row(self::B, 'github'));
     }
 
     #[DataProvider('providers')]

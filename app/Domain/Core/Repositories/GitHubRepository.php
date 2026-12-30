@@ -62,11 +62,15 @@ class GitHubRepository {
     */
 
     /**
+     * With $onlyIfConnected (a refresh) nothing is written unless the member
+     * has the account connected at that moment: they may have disconnected it
+     * while GitHub was being asked.
+     *
      * @param array<string, mixed> $githubData
      * @throws \RuntimeException     if encryption is unavailable
      * @throws RepositoryException   on database failure
      */
-    public function saveConnection(int $userId, array $githubData, string $accessToken): void {
+    public function saveConnection(int $userId, array $githubData, string $accessToken, bool $onlyIfConnected = false): void {
 
         global $wpdb;
 
@@ -121,13 +125,13 @@ class GitHubRepository {
             $userId
         ));
 
-        if ($exists) {
+        if ($exists || $onlyIfConnected) {
             $result = $wpdb->update(
                 $this->table,
                 $data,
-                ['user_id' => $userId, 'type' => 'github'],
+                ['user_id' => $userId, 'type' => 'github'] + ($onlyIfConnected ? ['status' => 'active'] : []),
                 ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'],
-                ['%d', '%s']
+                ['%d', '%s', '%s']
             );
         } else {
             $result = $wpdb->insert(
