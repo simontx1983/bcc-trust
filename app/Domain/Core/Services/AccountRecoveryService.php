@@ -140,7 +140,7 @@ final class AccountRecoveryService
      * META_PENDING_SIGNUP_EMAIL) is `false`: it is what the member's code
      * will confirm.
      *
-     * Own account only; it carries no address.
+     * Own account only; it carries no address. {@see ownEmail()} does.
      */
     public static function emailConfirmed(int $userId): ?bool
     {
@@ -160,6 +160,43 @@ final class AccountRecoveryService
         }
 
         return (string) get_user_meta($userId, \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED, true) === '1';
+    }
+
+    /**
+     * The account's address and its emailConfirmed() state, for the member
+     * themselves only. While an address typed at sign-up waits for its code,
+     * it is that address, not confirmed. Both are null when there is no usable
+     * address: the stand-in one is never handed out. The whole answer is null
+     * when the account, the waiting address or the state could not be read, so
+     * a failed read never passes for "no email".
+     *
+     * @return array{email: string|null, email_confirmed: bool|null}|null
+     */
+    public static function ownEmail(int $userId): ?array
+    {
+        $user = $userId > 0 ? get_userdata($userId) : false;
+        if (!$user instanceof \WP_User) {
+            return null;
+        }
+
+        $email   = (string) $user->user_email;
+        $standIn = self::isPlaceholderEmail($email);
+        if (!$standIn && !self::isUsableEmail($email)) {
+            return ['email' => null, 'email_confirmed' => null];
+        }
+
+        $key  = $standIn ? PendingEmailService::META_PENDING_SIGNUP_EMAIL : \BCC\Trust\Core\REST\Auth\AuthSupport::META_EMAIL_VERIFIED;
+        $read = \BCC\Core\Repositories\UserMetaRepository::firstValuesOrUnknown([$userId], [$key], true);
+        if ($read === null) {
+            return null;
+        }
+
+        $value = $read[$userId][$key] ?? '';
+        if ($standIn) {
+            return self::isUsableEmail($value) ? ['email' => $value, 'email_confirmed' => false] : ['email' => null, 'email_confirmed' => null];
+        }
+
+        return ['email' => $email, 'email_confirmed' => $value === '1'];
     }
 
     /**
