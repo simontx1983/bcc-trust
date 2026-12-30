@@ -289,6 +289,28 @@ final class PendingEmailChangeTest extends TestCase
         self::assertSame('new@example.com', self::email(self::USER));
     }
 
+    /** ⭐ A member who can't be read is not a member without an old address: nothing changes, and the code still works. */
+    public function testAMemberWhoCannotBeReadKeepsTheirAddressAndTheCode(): void
+    {
+        self::patch('new@example.com');
+        $code = self::lastCodeTo('new@example.com');
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [self::USER];
+        [$status, $body] = self::verify($code);
+
+        self::assertSame(500, $status);
+        self::assertSame('Could not update email. Please try again.', $body['error']['message'] ?? null);
+        self::assertSame(self::OLD, self::email(self::USER));
+        self::assertSame([], $GLOBALS['__bcc_ph']['canary']);
+        self::assertNotContains('account_email_changed', $GLOBALS['__bcc_ph']['audit']);
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [];
+        [$status] = self::verify($code);
+
+        self::assertSame(200, $status);
+        self::assertSame(['emailChanged:' . self::OLD . '>new@example.com'], $GLOBALS['__bcc_ph']['canary']);
+    }
+
     public function testANewRequestSupersedesTheOldOne(): void
     {
         self::patch('first@example.com');

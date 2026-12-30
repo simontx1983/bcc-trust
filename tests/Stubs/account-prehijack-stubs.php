@@ -104,16 +104,18 @@ namespace BCC\Core\DB {
     if (!class_exists(AdvisoryLock::class, false)) {
         final class AdvisoryLock
         {
-            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail. */
+            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail: every key, or those starting with it. */
             public static function acquire(string $key, int $timeout = 0): bool
             {
                 $GLOBALS['__bcc_ph']['locks'][] = 'acquire:' . $key;
+                $deny = $GLOBALS['__bcc_ph']['lock_deny'] ?? false;
+                $free = is_string($deny) ? !str_starts_with($key, $deny) : !$deny;
                 // on_acquire: another request writes while this one waited for the lock.
-                if (empty($GLOBALS['__bcc_ph']['lock_deny']) && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
+                if ($free && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
                     // The hook removes itself when it has acted.
                     ($GLOBALS['__bcc_ph']['on_acquire'])($key);
                 }
-                return empty($GLOBALS['__bcc_ph']['lock_deny']);
+                return $free;
             }
 
             public static function release(string $key): void
@@ -369,7 +371,8 @@ namespace {
         function get_userdata($id)
         {
             $u = $GLOBALS['__bcc_ph']['users'][(int) $id] ?? null;
-            if ($u === null) {
+            // `unreadable`: the member is there, but this read answers nothing.
+            if ($u === null || in_array((int) $id, $GLOBALS['__bcc_ph']['unreadable'] ?? [], true)) {
                 return false;
             }
             // A test can leave an outdated name in the shared cache.
