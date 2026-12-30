@@ -134,7 +134,7 @@ final class SolanaVoteRepository
     {
         $ids = [];
         foreach (self::runRead(
-            'SELECT validator_id FROM ' . self::table() . ' WHERE ' . self::blockedSql('case_state') . ' LIMIT ' . self::CHAIN_LIMIT,
+            'SELECT validator_id FROM ' . self::table() . " WHERE case_state IN ('" . implode("', '", SolanaRowDecision::BLOCKED) . "') LIMIT " . self::CHAIN_LIMIT,
             __FUNCTION__,
             true
         ) as $row) {
@@ -142,12 +142,6 @@ final class SolanaVoteRepository
         }
 
         return $ids;
-    }
-
-    /** SQL: is $column one of the states in which a row takes nothing? */
-    public static function blockedSql(string $column): string
-    {
-        return $column . " IN ('" . implode("', '", SolanaRowDecision::BLOCKED) . "')";
     }
 
     /**

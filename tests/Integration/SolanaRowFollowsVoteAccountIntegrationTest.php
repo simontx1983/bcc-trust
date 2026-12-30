@@ -98,6 +98,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $wpdb->query('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id = 976001');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_trust_activity` WHERE action = '" . SolanaIdentityChange::AUDIT_ACTION . "'");
         delete_option(SolanaVoteGate::BRAKE_OPTION);
+        delete_option(SolanaVoteGate::UNREADABLE_OPTION);
         delete_option(ValidatorIndexCleanRuns::OPTION);
     }
 
@@ -365,8 +366,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
     }
 
     /**
-     * ⭐ An entry with another history takes nothing. One service
-     * alone never confirms the suspicion and never ends it.
+     * ⭐ An entry with another history takes nothing. Only both services
+     * together confirm the suspicion or end it.
      *
      * @param array{0: string|null, 1: string|null} $case
      */
@@ -417,27 +418,55 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $health = SolanaVoteGate::contributeHealth([])['solana_vote_accounts'];
         self::assertSame([0, 10, 0, 0, $this->now], [$health['waiting'], $health['suspected'], $health['held'], $health['unclear'], $health['brake_since']]);
 
-        foreach ($ids as $id) {
-            SolanaVoteRepository::save([$id => ['case_kind' => null, 'case_state' => null] + (SolanaVoteRepository::find($id)['state'] ?? SolanaRowDecision::EMPTY_STATE)]);
-        }
         $this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::HISTORY] + $e, $list));
         self::assertNull(get_option(SolanaVoteGate::BRAKE_OPTION, null));
-        self::assertSame(200.0, $this->row($ids[3])[3]);
+        foreach ($ids as $id) {
+            self::assertSame([[null, null], 200.0], [self::case_($id), $this->row($id)[3]], 'nobody is left behind');
+        }
     }
 
-    /** Suspected and held validators fetch no logo; one that waits for staff does. */
-    public function testAHeldValidatorFetchesNoLogo(): void
+    /** ⭐ A held validator whose own account is back after a long time: the services have the stored epoch, and the next run goes on. */
+    public function testAHoldEndsWhenTheAccountIsBackAfterALongTime(): void
+    {
+        $long = [...self::HISTORY, [1136, 990, 950], [1137, 999, 990]];
+        self::services('V', 'J', $long, $long);
+        $id   = $this->stored('J', 'V', ['case_kind' => 'other_vote', 'case_state' => 'held', 'seen_identity' => self::a('J'), 'seen_vote' => self::a('X'), 'case_since' => $this->now]);
+        $list = [$this->entry('J', 'V', array_slice($long, -2))];
+
+        $this->run_($list);
+        self::assertSame([['other_vote', 'held'], 100.0], [self::case_($id), $this->row($id)[3]], 'the list alone ends nothing');
+
+        $this->run_($list);
+        self::assertSame([[null, null], 200.0], [self::case_($id), $this->row($id)[3]]);
+    }
+
+    /** The health block says how many histories the last clean run could not read. */
+    public function testTheHealthBlockCountsUnreadableHistories(): void
+    {
+        $list = [['epoch_credits' => null] + $this->entry('J', 'V'), $this->entry('K', 'X')];
+
+        $this->run_($list, clean: false);
+        self::assertSame(0, SolanaVoteGate::contributeHealth([])['solana_vote_accounts']['unreadable']);
+        $this->run_($list);
+        self::assertSame(1, SolanaVoteGate::contributeHealth([])['solana_vote_accounts']['unreadable']);
+        $this->run_([$this->entry('J', 'V'), $this->entry('K', 'X')]);
+        self::assertSame(0, SolanaVoteGate::contributeHealth([])['solana_vote_accounts']['unreadable']);
+    }
+
+    /** ⭐ With an open case of any kind no logo is fetched: the stored identity may not be this validator's any more. */
+    public function testAnOpenCaseFetchesNoLogo(): void
     {
         $this->stored('J', 'V', ['case_kind' => 'history', 'case_state' => 'suspected']);
         $this->stored('K', 'X', ['case_kind' => 'other_vote', 'case_state' => 'held'], false);
-        $waits = $this->stored('L', 'Y', ['case_kind' => 'new_identity', 'case_state' => 'waiting'], false);
-        $plain = $this->stored('M', 'Z', ['none' => true], false);
+        $this->stored('L', 'Y', ['case_kind' => 'new_identity', 'case_state' => 'waiting'], false);
+        $plain  = $this->stored('M', 'Z', ['none' => true], false);
+        $normal = $this->stored('N', 'T', [], false);
 
-        $rows = ValidatorRepository::logoFetchCandidates($this->chainId, array_map(self::a(...), ['J', 'K', 'L', 'M']), $this->now, 10);
+        $rows = ValidatorRepository::logoFetchCandidates($this->chainId, array_map(self::a(...), ['J', 'K', 'L', 'M', 'N']), $this->now, 10);
         $ids  = array_map(static fn (object $r): int => (int) $r->id, $rows);
         sort($ids);
 
-        self::assertSame([$waits, $plain], $ids);
+        self::assertSame([$plain, $normal], $ids);
     }
 
     // ── the staff list and its button ──────────────────────────────────

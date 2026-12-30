@@ -2707,8 +2707,8 @@ final class ValidatorRepository
                FROM {$table}
               WHERE chain_id = %d
                 AND operator_address IN ({$in})
-                AND id NOT IN (SELECT held.validator_id FROM " . SolanaVoteRepository::table() . ' held
-                                WHERE ' . SolanaVoteRepository::blockedSql('held.case_state') . ")
+                AND id NOT IN (SELECT held.validator_id FROM " . SolanaVoteRepository::table() . " held
+                                WHERE held.case_state IS NOT NULL)
                 AND (logo_source_ref IS NULL
                      OR (logo_source_ref <> %s
                          AND (logo_checked_at IS NULL OR logo_checked_at < %s)))

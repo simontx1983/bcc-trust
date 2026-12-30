@@ -26,6 +26,9 @@ final class SolanaVoteGate
     /** Set while the brake is on: when, and how many of how many. */
     public const BRAKE_OPTION = 'bcc_onchain_solana_vote_brake';
 
+    /** How many listed accounts the last clean run could not read a history of. */
+    public const UNREADABLE_OPTION = 'bcc_onchain_solana_vote_unreadable';
+
     /** A history nobody could compare for this long is shown to staff. */
     public const UNCLEAR_DAYS = 10;
 
@@ -60,6 +63,7 @@ final class SolanaVoteGate
 
         if ($clean) {
             self::reportBrake($decision->brake, count($list), $now);
+            update_option(self::UNREADABLE_OPTION, $decision->unreadable, false);
         }
 
         return new self($decision, $now);
@@ -72,8 +76,8 @@ final class SolanaVoteGate
     }
 
     /**
-     * Ask the two services about the histories this run could not settle. One
-     * service alone never confirms a suspicion and never ends one.
+     * Ask the two services about the histories this run could not settle.
+     * Only when both say the same is anything decided.
      */
     public function settle(): void
     {
@@ -184,7 +188,7 @@ final class SolanaVoteGate
         try {
             $brake  = get_option(self::BRAKE_OPTION, null);
             $counts = SolanaVoteRepository::counts(self::unclearBefore());
-            $health['solana_vote_accounts'] = $counts + ['brake_since' => is_array($brake) ? (string) ($brake['since'] ?? '') : null];
+            $health['solana_vote_accounts'] = $counts + ['unreadable' => (int) get_option(self::UNREADABLE_OPTION, 0), 'brake_since' => is_array($brake) ? (string) ($brake['since'] ?? '') : null];
         } catch (\Throwable) {
             $health['solana_vote_accounts'] = ['error' => 'not readable'];
         }

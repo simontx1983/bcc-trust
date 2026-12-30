@@ -134,6 +134,10 @@ final class SolanaIdentityPanelTest extends TestCase
         self::assertStringContainsString('Stored: <code style="word-break:break-all">address1</code><br>Now: <code style="word-break:break-all">NewAddress</code>', $html);
         self::assertStringContainsString('2026-12-30 08:15<', $html);
         self::assertSame([true], \IdentityPanel::$listed);
+        self::assertStringContainsString('If several show the same text, one message is enough.', $html);
+
+        \IdentityPanel::$cases = [self::a_case(1, 'no_vote', 'held')];
+        self::assertStringNotContainsString('one message is enough', self::screen());
     }
 
     /** With the brake on the fault is in the list: one warning, and no row for each suspicion. */

@@ -191,22 +191,41 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertSame(['V', $node], [$d->ask[1]['vote'], $d->ask[1]['identity']]);
     }
 
-    /** A suspicion is never dropped by the list, whatever it shows later. */
-    public function testASuspicionIsKeptUntilTwoServicesAnswered(): void
+    /** ⭐ The stored total ends a suspicion. A list that can't tell doesn't, and the services are asked. */
+    public function testASuspicionEndsWhenTheStoredTotalIsBack(): void
     {
         $open = ['case_kind' => D::HISTORY, 'case_state' => D::SUSPECTED, 'seen_identity' => 'I', 'seen_vote' => 'V', 'case_since' => self::OLD, 'checked_at' => self::OLD];
-        foreach ([self::HISTORY, [[1140, 900, 800]], null] as $history) {
+        foreach ([[[1140, 900, 800]], null, self::OTHER_HISTORY] as $history) {
             $d = self::run_([self::entry('I', 'V', $history)], [self::row(1, 'I', 'V', $open)]);
             self::assertSame([], $d->writes);
             self::assertSame([], $d->states);
-            self::assertArrayHasKey(1, $d->ask);
+            self::assertTrue($d->ask[1]['suspected']);
         }
 
-        $held = self::run_([self::entry('I', 'V')], [self::row(1, 'I', 'V', ['case_state' => D::HELD] + $open)]);
-        self::assertSame([[], [], []], [$held->writes, $held->states, $held->ask], 'confirmed by two services: no run ends it');
+        $back = self::run_([self::entry('I', 'V')], [self::row(1, 'I', 'V', $open)]);
+        self::assertSame(['I'], array_keys(self::writes($back)));
+        self::assertSame([null, null, null, null], self::case_($back, 1));
+        self::assertSame([1128, 700], [$back->states[1]['epoch'], $back->states[1]['credits']]);
+        self::assertSame([], $back->ask);
+
+        $moved = self::run_([self::entry('N', 'V')], [self::row(1, 'I', 'V', $open)]);
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'N', 'V'], self::case_($moved, 1), 'the changed identity still waits for staff');
 
         $gone = self::run_([self::entry('I', 'W')], [self::row(1, 'I', 'V', $open)]);
         self::assertSame([[], []], [$gone->writes, $gone->states]);
+    }
+
+    /** ⭐ What two services confirmed is not ended by a list; when it shows the stored total, both are asked again. */
+    public function testAConfirmedOtherHistoryIsNotEndedByAList(): void
+    {
+        $row = self::row(1, 'I', 'V', ['case_kind' => D::HISTORY, 'case_state' => D::HELD, 'seen_identity' => 'I', 'seen_vote' => 'V', 'case_since' => self::OLD, 'checked_at' => self::OLD]);
+
+        $back = self::run_([self::entry('I', 'V')], [$row]);
+        self::assertSame([[], []], [$back->writes, $back->states]);
+        self::assertFalse($back->ask[1]['suspected']);
+
+        $still = self::run_([self::entry('I', 'V', self::OTHER_HISTORY)], [$row]);
+        self::assertSame([[], [], []], [$still->writes, $still->states, $still->ask]);
     }
 
     public function testWhenTheStoredEpochHasLeftTheListTheAccountIsAsked(): void
@@ -293,6 +312,10 @@ final class SolanaRowDecisionTest extends TestCase
 
         $unproven = self::run_([self::entry('I', 'V', null)], [$row]);
         self::assertSame([[], []], [$unproven->writes, $unproven->states]);
+        self::assertSame(['V', 'I', false], [$unproven->ask[1]['vote'], $unproven->ask[1]['identity'], $unproven->ask[1]['suspected']], 'the services still have older epochs');
+
+        $never = self::run_([self::entry('I', 'V')], [self::row(1, 'I', 'V', ['vote_account' => null, 'epoch' => null, 'credits' => null] + $open)]);
+        self::assertSame([[], [], []], [$never->writes, $never->states, $never->ask], 'with nothing stored there is nothing to ask');
 
         $gone = self::run_([self::entry('X', 'VX')], [$row]);
         self::assertSame([], $gone->states, 'the identity naming nothing any more ends nothing');
@@ -366,16 +389,60 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertCount($brake ? 0 : $stopped - 1, $d->ask);
     }
 
-    /** The next run still brakes: kept suspicions count again. */
-    public function testTheBrakeStaysOnWhileTheSuspicionsLast(): void
+    /** ⭐ The brake follows the list: on while it is wrong, off with the first good one, and nobody is left behind. */
+    public function testTheBrakeIsOffWithTheFirstGoodList(): void
     {
-        $entries = $rows = [];
-        for ($i = 1; $i <= 10; $i++) {
-            $entries[] = self::entry('I' . $i, 'V' . $i, []);
-            $rows[]    = self::row($i, 'I' . $i, 'V' . $i, ['case_kind' => D::HISTORY, 'case_state' => D::SUSPECTED, 'seen_identity' => 'I' . $i, 'seen_vote' => 'V' . $i]);
+        $rows   = self::others(90)[1];
+        $list   = static function (int $wrong, mixed $history): array {
+            $entries = self::others(90)[0];
+            for ($i = 0; $i < $wrong; $i++) {
+                $entries[$i]['epoch_credits'] = $history;
+            }
+
+            return $entries;
+        };
+        $after = static function (D $d) use (&$rows): void {
+            foreach ($rows as $i => $row) {
+                $rows[$i]['state'] = $d->states[$row['id']] ?? $row['state'];
+            }
+        };
+
+        foreach ([1, 2] as $run) {
+            $wrong = self::run_($list(20, []), $rows);
+            self::assertSame([true, 70, 0], [$wrong->brake, count($wrong->writes), count($wrong->ask)], 'run ' . $run);
+            $after($wrong);
         }
 
-        self::assertTrue(self::run_($entries, $rows)->brake);
+        $late = self::run_($list(20, [[1140, 900, 800]]), $rows);
+        self::assertSame([false, 70, 20], [$late->brake, count($late->writes), count($late->ask)], 'a list that can not tell does not brake, and the services are asked');
+
+        $good = self::run_($list(0, null), $rows);
+        self::assertSame([false, 90, 0], [$good->brake, count($good->writes), count($good->ask)]);
+        $after($good);
+        self::assertSame([], array_filter($rows, static fn (array $r): bool => $r['state']['case_state'] !== null));
+    }
+
+    /** ⭐ A missing vote account is missing here, not in the list: the cases open and don't brake. */
+    public function testRowsWithoutAStoredVoteAccountDoNotBrake(): void
+    {
+        $entries = $rows = [];
+        for ($i = 1; $i <= 20; $i++) {
+            $entries[] = self::entry('I' . $i, 'V' . $i);
+            $rows[]    = self::row($i, 'I' . $i, null);
+        }
+        $d = self::run_($entries, $rows, others: 20);
+
+        self::assertFalse($d->brake);
+        self::assertSame([D::NO_VOTE, D::HELD, 'I20', 'V20'], self::case_($d, 20));
+        self::assertCount(20, $d->writes);
+    }
+
+    /** A missing field is counted; an empty history can be read. */
+    public function testUnreadableHistoriesAreCounted(): void
+    {
+        $d = self::run_([self::entry('A', 'VA', null), self::entry('B', 'VB', 'x'), self::entry('C', 'VC', []), self::entry('D', 'VD'), self::entry('E', 'VE')], []);
+
+        self::assertSame(2, $d->unreadable);
     }
 
     public function testSuspicionsAreAskedFirstThenTheLongestWaiting(): void

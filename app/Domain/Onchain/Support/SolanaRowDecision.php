@@ -20,7 +20,8 @@ if (!defined('ABSPATH')) {
  *   V under I                      its ordinary figures
  *   V under another identity       waits for staff; its own figures go on,
  *                                  without the other identity's name
- *   V's history is not the stored  takes nothing, checked with two services
+ *   V's history is not the stored  takes nothing, checked with two services;
+ *                                  over when a list shows the stored one again
  *   V gone, I names nothing        it has left the list
  *   V gone or unknown, I names     held, staff decide; a row nothing hangs on
  *     one other account              (no page, claim or wallet) takes it
@@ -36,7 +37,9 @@ if (!defined('ABSPATH')) {
  * THE BRAKE: when more than one listed validator in ten (and at least
  * BRAKE_MIN) would be stopped in the same run, the list or its format is at
  * fault, not the validators. No case is opened then; suspicions are still
- * kept and those rows take nothing.
+ * kept and those rows take nothing. Only what THIS list says counts, so the
+ * brake is off with the first good one. A row without a stored vote account
+ * never counts: that value is missing here, not in the list.
  *
  * Pure: no database, no clock, no network. The caller stores the result.
  *
@@ -92,6 +95,9 @@ final class SolanaRowDecision
     /** The epoch most listed accounts are in: earlier ones are finished. */
     public int $newestEpoch = 0;
 
+    /** Listed accounts whose credit history could not be read. */
+    public int $unreadable = 0;
+
     /** @var array<string, array<string, mixed>> vote account => its entry */
     private array $byVote = [];
 
@@ -132,7 +138,7 @@ final class SolanaRowDecision
                 $this->rowsByVote[$row['vote_account']][] = $row;
             }
         }
-        $this->newestEpoch = self::commonNewestEpoch($entries);
+        $this->newestEpoch = $this->commonNewestEpoch($entries);
 
         foreach ($rows as $row) {
             $clean ? $this->decide($row) : $this->refreshOnly($row);
@@ -227,7 +233,14 @@ final class SolanaRowDecision
         $verdict = self::compare($credits, $state, $vote);
         $node    = self::text($entry, 'operator_address');
         $same    = $node === $row['operator_address'];
+        $goesOn  = $verdict === VoteCreditHistory::GOES_ON;
+        $ask     = ['vote' => $vote, 'identity' => $node, 'suspected' => false, 'checked' => (string) $state['checked_at']];
 
+        // A suspicion is over when the list shows the stored total again. What
+        // two services confirmed (held) ends only when both of them say so.
+        if ($goesOn && $state['case_state'] === self::SUSPECTED) {
+            $history = false;
+        }
         if ($history || $verdict === VoteCreditHistory::SUSPICIOUS) {
             if ($same && !isset($this->protected[$id])) {
                 $this->takeAccount($row, $entry, $vote);
@@ -238,15 +251,21 @@ final class SolanaRowDecision
             $next['seen_identity'] = $node;
             $this->put($row, $next);
             if ($next['case_state'] === self::SUSPECTED) {
-                ++$this->stopped;
-                $this->ask[$id] = ['vote' => $vote, 'identity' => $node, 'suspected' => true, 'checked' => (string) $state['checked_at']];
+                $this->stopped += $verdict === VoteCreditHistory::SUSPICIOUS ? 1 : 0;
+                $this->ask[$id] = ['suspected' => true] + $ask;
+            } elseif ($goesOn) {
+                $this->ask[$id] = $ask;
             }
 
             return;
         }
 
-        $goesOn = $verdict === VoteCreditHistory::GOES_ON;
+        $stored = $state['vote_account'] === $vote && $state['epoch'] !== null;
         if ($stopped && !$goesOn) {
+            if ($stored) {
+                $this->ask[$id] = $ask; // the services still have older epochs
+            }
+
             return; // a hold ends only when the stored account is back AND proven
         }
 
@@ -262,13 +281,12 @@ final class SolanaRowDecision
                 $this->write($row, $entry, $vote, true);
             }
         }
-        $stored = $state['vote_account'] === $vote && $state['epoch'] !== null;
         if ($goesOn || ($same && !$stored)) {
             $next = self::withHistory($next, $vote, $credits->lastFinished($this->newestEpoch));
         }
         $this->put($row, $next);
         if (!$goesOn && $stored) {
-            $this->ask[$id] = ['vote' => $vote, 'identity' => $node, 'suspected' => false, 'checked' => (string) $state['checked_at']];
+            $this->ask[$id] = $ask;
         }
     }
 
@@ -347,7 +365,7 @@ final class SolanaRowDecision
 
             return;
         }
-        ++$this->stopped;
+        $this->stopped += $row['vote_account'] !== null ? 1 : 0;
         $this->newHolds[$row['id']] = $next;
     }
 
@@ -448,11 +466,15 @@ final class SolanaRowDecision
      *
      * @param list<array<string, mixed>> $entries
      */
-    private static function commonNewestEpoch(array $entries): int
+    private function commonNewestEpoch(array $entries): int
     {
         $seen = [];
         foreach ($entries as $entry) {
-            $epoch = VoteCreditHistory::from($entry['epoch_credits'] ?? null)->newestEpoch();
+            $history = VoteCreditHistory::from($entry['epoch_credits'] ?? null);
+            if (!$history->isReadable()) {
+                ++$this->unreadable;
+            }
+            $epoch = $history->newestEpoch();
             if ($epoch !== null) {
                 $seen[$epoch] = ($seen[$epoch] ?? 0) + 1;
             }

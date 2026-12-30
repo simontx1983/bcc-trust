@@ -123,6 +123,7 @@ final class SolanaIdentityPanel
         <p style="max-width:820px">
             We recognise a Solana validator by its vote account. When something about it does not match,
             it waits here. While it waits, its page, owner and reviews stay as they are, and nobody can claim it.
+            <?php echo count($cases) > 1 ? 'If several show the same text, one message is enough.' : ''; ?>
         </p>
         <div style="overflow-x:auto;max-width:1100px" role="region" aria-label="Solana validators that need a look" tabindex="0">
         <table class="widefat striped">
