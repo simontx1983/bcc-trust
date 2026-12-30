@@ -11,7 +11,9 @@ use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
+use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Services\BonusRetryService;
 use BCC\Trust\Onchain\Services\BonusService;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner as A;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -40,6 +42,7 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
     private const THIRD  = 986503;
     private const OWN    = 986511;
     private const PAGE   = 986512;
+    private const VALIDATOR = 986521;
 
     private const THE_MOVE = '/^\s*UPDATE .*bcc_trust_page_scores.* SET s?\.?page_owner_id = /s';
 
@@ -48,13 +51,14 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
         require_once dirname(__DIR__) . '/Stubs/claim-bonus-stubs.php';
         foreach ([
             'do_action'           => 'function do_action(string $hook, ...$args): void {}',
+            'get_current_user_id' => 'function get_current_user_id(): int { return 0; }',
             'add_action'          => 'function add_action(...$a): bool { return true; }',
             'add_filter'          => 'function add_filter(...$a): bool { return true; }',
             'remove_filter'       => 'function remove_filter(...$a): bool { return true; }',
             'wp_next_scheduled'   => 'function wp_next_scheduled(string $hook, array $args = []): int|false { return false; }',
             'clean_post_cache'    => 'function clean_post_cache($post): void {}',
             'get_post_field'      => 'function get_post_field(string $field, $post = null) { return (string) $GLOBALS["wpdb"]->get_var("SELECT post_author FROM wp_posts WHERE ID = " . (int) $post); }',
-            'wp_update_post'      => 'function wp_update_post($p = [], $e = false, $f = true) { $GLOBALS["wpdb"]->query("UPDATE wp_posts SET post_author = " . (int) $p["post_author"] . " WHERE ID = " . (int) $p["ID"]); return $p["ID"]; }',
+            'wp_update_post'      => 'function wp_update_post($p = [], $e = false, $f = true) { $GLOBALS["wpdb"]->query("UPDATE wp_posts SET post_author = " . (int) $p["post_author"] . " WHERE ID = " . (int) $p["ID"]); (array_shift($GLOBALS["__bcc_after_author"]) ?? static fn () => null)(); return $p["ID"]; }',
         ] as $name => $code) {
             if (!function_exists($name)) {
                 eval($code);
@@ -62,6 +66,7 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
         }
         $GLOBALS['__bcc_test_object_cache'] = [];
         $GLOBALS['bcc_scheduled']           = [];
+        $GLOBALS['__bcc_after_author']      = []; // steps of somebody else, right after an author is written
         $wpdb = $GLOBALS['wpdb'];
 
         $cache    = new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache');
@@ -205,6 +210,87 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
         self::assertSame([], A::pending());
     }
 
+    // ── a claim that ends while its page is handed over ─────────────────
+
+    /** @return iterable<string, array{bool}> */
+    public static function momentsAClaimCanEnd(): iterable
+    {
+        yield 'before the page is handed over' => [false];
+        yield 'while it is handed over'        => [true];
+    }
+
+    /** The claim writes its bonus first and hands the page over second, as the two hooks do. */
+    #[DataProvider('momentsAClaimCanEnd')]
+    public function testAPageThatEndsUpWithoutAnOwnerKeepsNoBonus(bool $during): void
+    {
+        $this->claimOfTheUnownedPage(self::FORMER);
+        BonusService::applyClaimBonus(self::FORMER, 'validator', self::VALIDATOR, 'operator');
+        self::assertSame([[0, 5.0, 67.0, 'trusted']], self::rows(self::PAGE), 'control');
+
+        $end = fn () => $GLOBALS['wpdb']->delete(ClaimRepository::table(), ['user_id' => self::FORMER]);
+        $during ? $GLOBALS['__bcc_after_author'][] = $end : $end();
+        \BCC\Trust\Core\Plugin::instance()->peepSoIntegration()->onPageClaimed(self::FORMER, self::PAGE);
+
+        self::assertSame('0', get_post_field('post_author', self::PAGE));
+        self::assertSame([[0, 0.0, 62.0, 'neutral']], self::rows(self::PAGE));
+        BonusRetryService::processAll();
+        self::assertSame([[0, 0.0, 62.0, 'neutral']], self::rows(self::PAGE), 'and nothing brings it back');
+    }
+
+    public function testAClaimThatStandsKeepsItsBonus(): void
+    {
+        $this->claimOfTheUnownedPage(self::FORMER);
+        BonusService::applyClaimBonus(self::FORMER, 'validator', self::VALIDATOR, 'operator');
+
+        \BCC\Trust\Core\Plugin::instance()->peepSoIntegration()->onPageClaimed(self::FORMER, self::PAGE);
+
+        self::assertSame([[self::FORMER, 5.0, 67.0, 'trusted']], self::rows(self::PAGE));
+    }
+
+    /** Somebody else has claimed the page since: their bonus is on it, and they get the page next. */
+    public function testTheNextClaimersBonusStays(): void
+    {
+        $this->claimOfTheUnownedPage(self::NEXT);
+        BonusService::applyClaimBonus(self::NEXT, 'validator', self::VALIDATOR, 'operator');
+        self::assertSame([[0, 5.0, 67.0, 'trusted']], self::rows(self::PAGE), 'control');
+
+        \BCC\Trust\Core\Plugin::instance()->peepSoIntegration()->onPageClaimed(self::FORMER, self::PAGE); // their own claim is gone
+
+        self::assertSame([[0, 5.0, 67.0, 'trusted']], self::rows(self::PAGE));
+        self::assertSame([], get_option('bcc_onchain_pending_bonus', []));
+    }
+
+    /** Not known whether somebody holds the page: nothing is written now, the retry decides. */
+    public function testClaimsThatCannotBeReadLeaveItToTheRetry(): void
+    {
+        $this->claimOfTheUnownedPage(self::FORMER);
+        BonusService::applyClaimBonus(self::FORMER, 'validator', self::VALIDATOR, 'operator');
+        $GLOBALS['wpdb']->failQueriesMatching = "/claim_role IN \\('operator','creator'\\)/";
+
+        BonusService::clearForUnownedPage(self::PAGE);
+
+        self::assertSame(1, $GLOBALS['wpdb']->injectedFailures);
+        self::assertSame([[0, 5.0, 67.0, 'trusted']], self::rows(self::PAGE));
+        self::assertSame([self::PAGE], array_keys(get_option('bcc_onchain_pending_bonus', [])));
+    }
+
+    /** Nobody owns the page, as after an earlier release, and this member has just claimed its validator. */
+    private function claimOfTheUnownedPage(int $claimer): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query('UPDATE wp_posts SET post_author = 0 WHERE ID = ' . self::PAGE);
+        $wpdb->update($wpdb->prefix . 'bcc_trust_page_scores', ['page_owner_id' => 0, 'onchain_bonus' => 0, 'total_score' => 62, 'reputation_tier' => 'neutral'], ['page_id' => self::PAGE]);
+        $wpdb->delete(ClaimRepository::table(), ['user_id' => self::FORMER]);
+        $wpdb->delete(SignalRepository::table(), ['user_id' => self::FORMER]); // only the claim gives a bonus: 5
+        $chain = (int) $wpdb->get_var('SELECT id FROM `' . ChainRepository::table() . '` ORDER BY id LIMIT 1');
+        $this->insert(ValidatorRepository::table(), ['id' => self::VALIDATOR, 'operator_address' => 'validator-of-the-page', 'chain_id' => $chain, 'moniker' => 'Sample', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400)]);
+        $this->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) self::VALIDATOR]);
+        $this->insert(ClaimRepository::table(), [
+            'user_id' => $claimer, 'entity_type' => 'validator', 'entity_id' => self::VALIDATOR, 'wallet_address' => 'former-wallet', 'chain_id' => $chain,
+            'claim_role' => 'operator', 'status' => 'verified',
+        ]);
+    }
+
     private static function scores(): ScoreRepository
     {
         return \BCC\Trust\Core\Plugin::instance()->scoreRepository();
@@ -258,6 +344,10 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
         foreach ([SignalRepository::table(), WalletRepository::table(), ClaimRepository::table()] as $table) {
             $wpdb->delete($table, ['user_id' => self::FORMER]);
         }
+        $wpdb->delete(ClaimRepository::table(), ['user_id' => self::NEXT]);
+        $wpdb->delete(ValidatorRepository::table(), ['id' => self::VALIDATOR]);
+        $wpdb->delete($wpdb->postmeta, ['post_id' => self::PAGE]);
+        \delete_option('bcc_onchain_pending_bonus');
         \delete_option(A::PENDING);
         \delete_option(A::DISCOVERY_CURSOR);
     }
