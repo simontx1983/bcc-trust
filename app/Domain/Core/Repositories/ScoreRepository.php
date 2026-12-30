@@ -2537,6 +2537,10 @@ class ScoreRepository {
      * Has the page a score row, and does every one of its rows hold $value in
      * $column? A read that failed answers false: not known to be written.
      *
+     * LOCK IN SHARE MODE, so a value another request has just committed is
+     * seen as well: a plain read inside the caller's transaction may answer
+     * from an older snapshot than the UPDATE saw.
+     *
      * @param string $column A column {@see applyBonusColumn()} has already checked.
      */
     private function holdsBonus(int $pageId, string $column, float $value): bool
@@ -2547,7 +2551,7 @@ class ScoreRepository {
             // MIN over no row is NULL.
             $all = self::runReadVar(
                 (string) $wpdb->prepare(
-                    "SELECT MIN({$column} = %f) FROM {$this->table} WHERE page_id = %d",
+                    "SELECT MIN({$column} = %f) FROM {$this->table} WHERE page_id = %d LOCK IN SHARE MODE",
                     $value,
                     $pageId
                 ),
