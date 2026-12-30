@@ -57,7 +57,6 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/member-ban-integration-stubs.php';
-        require_once __DIR__ . '/oauth-identity-integration-stubs.php';
         if (!defined('BCC_ENCRYPTION_KEY')) {
             define('BCC_ENCRYPTION_KEY', 'oauth-identity-integration-test-key');
         }
@@ -67,6 +66,9 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
         $this->ensurePeepSoUsersTable();
         $this->ensureUserVerificationsTable();
         $this->purge();
+        foreach (self::ALL as $id) {
+            self::assertNotFalse($GLOBALS['wpdb']->insert($GLOBALS['wpdb']->users, ['ID' => $id, 'user_login' => 'dac_' . $id]), $GLOBALS['wpdb']->last_error);
+        }
         (new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache'))
             ->setValue(null, ['bcc.resolve.trust_read_service' => new TrustReadService(new VoteRepository())]);
 
@@ -87,6 +89,7 @@ final class DisconnectedAccountCanMoveIntegrationTest extends TestCase
         $ids = implode(',', self::ALL);
         $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id IN ({$ids})");
         $wpdb->query("DELETE FROM {$wpdb->usermeta} WHERE user_id IN ({$ids})");
+        $wpdb->query("DELETE FROM {$wpdb->users} WHERE ID IN ({$ids})");
         $wpdb->query('DELETE FROM ' . TableRegistry::userInfo() . " WHERE user_id IN ({$ids})");
         $wpdb->query('DELETE FROM ' . TableRegistry::userVerifications() . " WHERE user_id IN ({$ids}) OR provider_id = '" . self::ID . "'");
     }
