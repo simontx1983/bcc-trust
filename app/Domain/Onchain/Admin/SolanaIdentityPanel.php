@@ -28,7 +28,7 @@ final class SolanaIdentityPanel
 
     private const LIMIT = 50;
 
-    private const NO_BUTTON = 'There is no button for this yet. Please report it today.';
+    private const NO_BUTTON = 'There is no button for this yet. Please tell the BCC developers today. The name of the validator is enough.';
 
     public static function register_actions(): void
     {
@@ -72,7 +72,7 @@ final class SolanaIdentityPanel
             'not_fresh'     => ['type' => 'warning', 'message' => 'Nothing was changed: the last complete refresh of Solana is too old. Try again after the next one. It runs every 4 hours.'],
             'running'       => ['type' => 'info', 'message' => 'Nothing was changed: the regular refresh is running right now. Try again in a few minutes.'],
             'not_confirmed' => ['type' => 'warning', 'message' => 'Nothing was changed: the two services did not both confirm the new address. Try again later.'],
-            'history'       => ['type' => 'warning', 'message' => 'Nothing was changed: the credit history could not be confirmed. Try again tomorrow. If it still says this, please report it.'],
+            'history'       => ['type' => 'warning', 'message' => 'Nothing was changed: the credit history could not be confirmed. Try again tomorrow. If it still says this, please tell the BCC developers. The name of the validator is enough.'],
             'taken'         => ['type' => 'warning', 'message' => 'Nothing was changed: another validator already has this identity address. ' . self::NO_BUTTON],
             'failed'        => ['type' => 'error', 'message' => 'That did not work. Nothing was changed. Reference: ' . $ref],
             default         => null,
@@ -113,7 +113,7 @@ final class SolanaIdentityPanel
             return;
         }
         if ($brake) {
-            self::notice('error', 'More than one in ten Solana validators do not match what we stored. That points to a fault in the answer we got, not to the validators. We open no new cases until it is over. Please report it today.');
+            self::notice('error', 'More than one in ten Solana validators do not match what we stored. That points to a fault in the answer we got, not to the validators. We open no new cases until it is over. Please tell the BCC developers today that you see this warning.');
         }
         if ($cases === []) {
             return;

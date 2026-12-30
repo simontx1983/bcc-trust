@@ -127,7 +127,7 @@ final class SolanaIdentityPanelTest extends TestCase
         self::assertSame(1, substr_count($html, '<button'));
         self::assertStringContainsString('value="bcc_solana_identity_confirm_1"', $html);
         self::assertStringContainsString('name="seen_identity" value="NewAddress"', $html);
-        self::assertSame(5, substr_count($html, 'There is no button for this yet. Please report it today.'));
+        self::assertSame(5, substr_count($html, 'There is no button for this yet. Please tell the BCC developers today. The name of the validator is enough.'));
         self::assertSame(8, count(array_unique(array_map(static fn (array $k): string => SolanaIdentityPanel::explain(...$k), $kinds))));
         self::assertStringContainsString('Name &lt;1&gt;', $html);
         self::assertStringNotContainsString('Name <1>', $html);
