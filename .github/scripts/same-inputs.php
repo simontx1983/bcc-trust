@@ -11,9 +11,12 @@ declare(strict_types=1);
  *                     answer, a log is gone): the full run
  *   (no answer)       this script itself broke: the run ends red, nothing deploys
  *
- * The proof must not be something the tested code can write. So it is read from
- * GitHub's own records and job logs, never from a file or artifact, and a pull
- * request that touches .github/ (this script, ci.yml) always gets the full run.
+ * The proof is read from GitHub's own records and job logs, never from a file or
+ * artifact. Which branch the run was for comes from GitHub's record of the pull
+ * request; the note in the log only has to agree.
+ *
+ * A pull request that touches .github/ gets the full run. This script says so
+ * itself, so a change in .github/ stands or falls with its review.
  *
  * bcc_ci_compare() decides and is what same-inputs.test.php tests;
  * bcc_ci_gather() only collects.
@@ -23,6 +26,9 @@ require_once __DIR__ . '/note-inputs.php';
 
 const BCC_CI_REPO    = 'simontx1983/bcc-trust';
 const BCC_CI_MAX_AGE = 24 * 3600;
+const BCC_CI_PULLS   = 'query($branch:String!){repository(owner:"simontx1983",name:"bcc-trust"){pullRequests(headRefName:$branch,first:20){totalCount '
+    . 'nodes{number baseRefName createdAt mergeCommit{oid} '
+    . 'timelineItems(first:1,itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){nodes{__typename}}}}}}';
 
 /** Every job a pull request's run must have: name => key of its note, null = has no machine to compare. */
 const BCC_CI_JOBS = [
@@ -72,6 +78,10 @@ function bcc_ci_compare(array $f): string
             return "the pull request's run: {$key} is " . json_encode($run[$key]) . ', must be ' . json_encode($value);
         }
     }
+    $wrong = bcc_ci_target($f['pulls'], $f['head'], $run['started']);
+    if ($wrong !== '') {
+        return $wrong;
+    }
     $age = $f['time'] - $run['started'];
     if ($age < 0 || $age > BCC_CI_MAX_AGE) {
         return 'the pull request\'s run is ' . round($age / 3600, 1) . ' hours old, the limit is ' . BCC_CI_MAX_AGE / 3600;
@@ -117,6 +127,62 @@ function bcc_ci_compare(array $f): string
 }
 
 /**
+ * Was the run for main? Its record names only its own branch, so every pull
+ * request that branch ever had must go into main and must have done so from the
+ * start, and the one merged here must be older than the run.
+ *
+ * @param array{total: int, list: list<array{number: int, base: string, created: int, merge: string, moved: bool}>} $pulls
+ * @param string $head the merge that is on main now
+ */
+function bcc_ci_target(array $pulls, string $head, int $started): string
+{
+    if ($pulls['list'] === [] || $pulls['total'] !== count($pulls['list'])) {
+        return "GitHub shows {$pulls['total']} pull requests of the run's branch, " . count($pulls['list']) . ' of them readable';
+    }
+    $merged = 0;
+    foreach ($pulls['list'] as $pull) {
+        if ($pull['base'] !== 'proof/main-same') { // PROOF
+            return "pull request {$pull['number']} of the run's branch goes into " . json_encode($pull['base']) . ', not into main';
+        }
+        if ($pull['moved']) {
+            return "pull request {$pull['number']} of the run's branch did not go into main from the start";
+        }
+        if ($pull['merge'] === $head) {
+            $merged++;
+            if ($pull['created'] > $started) {
+                return "pull request {$pull['number']} is younger than the run";
+            }
+        }
+    }
+    return $merged === 1 ? '' : "{$merged} pull requests of the run's branch were merged here, must be one";
+}
+
+/**
+ * GitHub's answer to BCC_CI_PULLS.
+ *
+ * @param array<string, mixed> $answer
+ * @return array{total: int, list: list<array{number: int, base: string, created: int, merge: string, moved: bool}>}
+ */
+function bcc_ci_pulls(array $answer): array
+{
+    $found = $answer['data']['repository']['pullRequests'];
+    return ['total' => $found['totalCount'], 'list' => array_map(static fn (array $pull): array => [
+        'number'  => $pull['number'],
+        'base'    => $pull['baseRefName'],
+        'created' => (int) strtotime($pull['createdAt']),
+        'merge'   => (string) ($pull['mergeCommit']['oid'] ?? ''),
+        'moved'   => $pull['timelineItems']['nodes'] !== [],
+    ], $found['nodes'])];
+}
+
+/** One plain line for the log, whatever a note or a branch name contained. */
+function bcc_ci_plain(string $text): string
+{
+    // "##[" begins a command to GitHub's machine, anywhere in a line.
+    return str_replace('##[', '# [', preg_replace('/[^\x20-\x7E—·]+/u', ' ', $text) ?? 'the reason can\'t be printed');
+}
+
+/**
  * The notes in a job's log. Only a whole output line counts: GitHub also prints
  * the command itself, and a log can quote the line. A second one makes the
  * proof worthless, so all are returned.
@@ -144,11 +210,13 @@ function bcc_ci_gather(string $trust, string $core, string $before): array
     $facts = [
         'time'           => time() + (int) getenv('PROOF_AHEAD'), // PROOF
         'before'         => $before,
+        'head'           => $git('rev-parse', 'HEAD'),
         'parents'        => $parents,
         'ci_tree_now'    => $git('rev-parse', 'HEAD:.github'),
         'ci_tree_before' => $parents === [] ? '' : $git('rev-parse', $parents[0] . ':.github'),
         'now'            => bcc_ci_inputs('main', $trust, $core),
         'run'            => null,
+        'pulls'          => ['total' => 0, 'list' => []],
         'jobs'           => [],
         'notes'          => [],
     ];
@@ -176,6 +244,7 @@ function bcc_ci_gather(string $trust, string $core, string $before): array
         'started'    => (int) strtotime((string) $run['created_at']),
         'tested'     => $run['created_at'],
     ];
+    $facts['pulls'] = bcc_ci_pulls(bcc_ci_github('graphql', false, ['branch' => (string) $run['head_branch'], 'query' => BCC_CI_PULLS]));
 
     $jobs = bcc_ci_github("{$repo}/actions/runs/{$run['id']}/jobs?per_page=100");
     foreach ($jobs['jobs'] as $job) {
@@ -197,16 +266,25 @@ final class BccCiNoProof extends RuntimeException
 /**
  * A log has colour codes, and newer versions of gh refuse to pass those on, also
  * into a pipe. Here only this script reads them, so gh is told to allow it.
+ *
+ * @param array<string, string> $fields
  */
-function bcc_ci_command(string $path, bool $log): string
+function bcc_ci_command(string $path, bool $log, array $fields = []): string
 {
-    return 'gh api ' . ($log ? '--allow-escape-sequences ' : '') . escapeshellarg($path);
+    $command = 'gh api ' . ($log ? '--allow-escape-sequences ' : '') . escapeshellarg($path);
+    foreach ($fields as $key => $value) {
+        $command .= ' -f ' . escapeshellarg("{$key}={$value}"); // -f: plain text, never a file
+    }
+    return $command;
 }
 
-/** @return ($log is true ? string|null : array<string, mixed>) */
-function bcc_ci_github(string $path, bool $log = false): array|string|null
+/**
+ * @param array<string, string> $fields
+ * @return ($log is true ? string|null : array<string, mixed>)
+ */
+function bcc_ci_github(string $path, bool $log = false, array $fields = []): array|string|null
 {
-    $command = bcc_ci_command($path, $log);
+    $command = bcc_ci_command($path, $log, $fields);
     for ($try = 1; $try <= 3; $try++) {
         $pipes   = [];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', $error = (string) tempnam(sys_get_temp_dir(), 'gh'), 'w']], $pipes);
@@ -243,7 +321,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
             . "PHP {$facts['now']['php']}, {$facts['now']['composer']}, "
             . count($facts['now']['extensions']) . " PHP extensions\n";
     } else {
-        $text = "Tested again in full, because: {$reason}\n";
+        $text = 'Tested again in full, because: ' . bcc_ci_plain($reason) . "\n";
     }
     echo $text;
     file_put_contents((string) getenv('GITHUB_STEP_SUMMARY'), $text, FILE_APPEND);
