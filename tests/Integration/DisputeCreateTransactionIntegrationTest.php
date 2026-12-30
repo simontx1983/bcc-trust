@@ -322,7 +322,7 @@ final class DisputeCreateTransactionIntegrationTest extends TestCase
         $voteId = $this->seedVote(1);
         $wpdb   = $GLOBALS['wpdb'];
         $wpdb->failQueriesMatching = '/SELECT id FROM ' . preg_quote(TableRegistry::votes(), '/')
-            . ' WHERE id = \d+ AND status = 1 LIMIT 1 FOR UPDATE/';
+            . ' WHERE id = \d+ AND status = 1 AND vote_type < 0 LIMIT 1 FOR UPDATE/';
 
         $result = DisputeRepository::createDispute($this->disputeData($voteId));
 
@@ -367,7 +367,7 @@ final class DisputeCreateTransactionIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         self::assertNotFalse($wpdb->insert(TableRegistry::votes(), [
             'voter_user_id' => self::VOTER, 'page_id' => self::PAGE, 'category_id' => 0,
-            'vote_type' => 1, 'weight' => 1.0, 'vested_weight' => 1.0, 'status' => $status,
+            'vote_type' => -1, 'weight' => 1.0, 'vested_weight' => 1.0, 'status' => $status,
             'created_at' => gmdate('Y-m-d H:i:s'),
         ]), $wpdb->last_error);
         return (int) $wpdb->insert_id;

@@ -86,7 +86,7 @@ final class DisputeResultMailTest extends TestCase
             $mail = DisputeResultMail::forReporter($decision, $row, false);
 
             self::assertSame('[BCC] Your dispute is closed, the downvote is already gone', $mail['subject']);
-            self::assertSame("The member who gave the downvote took it back or changed it before BCC staff's decision was carried out. Nothing is left to decide, and you didn't lose any points.", $mail['body']);
+            self::assertSame("The downvote was already gone before BCC staff's decision was carried out. Nothing is left to decide, and you didn't lose any points.", $mail['body']);
             self::assertNull(DisputeResultMail::forVoter($decision, $row, false));
         }
     }

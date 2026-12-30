@@ -26,8 +26,8 @@ if (!defined('ABSPATH')) {
 class DisputeResolver
 {
     /**
-     * The mail and push word for "its writer had already taken the downvote
-     * back or changed it". Never stored as a dispute status.
+     * The mail and push word for "the downvote was already gone"
+     * (DisputeDecisionDTO::DOWNVOTE_GONE). Never stored as a dispute status.
      */
     public const OUTCOME_DOWNVOTE_GONE = 'downvote_gone';
 
@@ -190,8 +190,8 @@ class DisputeResolver
         // (resolved_notified_at stays NULL).
         $this->enqueueMail('bcc_disputes_email_reporter_result', [$disputeId, $reporterId, $outcome]);
 
-        // Courtesy notice, no retry. Someone who took the downvote back
-        // themselves gets none: nothing was removed or kept.
+        // Courtesy notice, no retry. None when the downvote was already gone:
+        // the dispute removed and kept nothing.
         if ($outcome !== self::OUTCOME_DOWNVOTE_GONE) {
             $this->enqueueMail('bcc_disputes_email_voter_result', [$disputeId, $voterId, $outcome, $pageId]);
         }

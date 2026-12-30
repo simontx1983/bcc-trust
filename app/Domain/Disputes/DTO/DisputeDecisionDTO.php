@@ -20,7 +20,7 @@ final class DisputeDecisionDTO
     public const DOWNVOTE_REMOVED = 'removed';
     /** Carried out: the downvote stays. */
     public const DOWNVOTE_KEPT    = 'kept';
-    /** Its writer had taken it back or changed it: nothing to remove or keep. */
+    /** Nothing to remove or keep: its writer had taken it back or changed it, or moderation had removed it. */
     public const DOWNVOTE_GONE    = 'gone';
 
     /** The poll's result, or 'none' for a dispute that never had a vote. */

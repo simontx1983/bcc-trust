@@ -144,7 +144,7 @@ final class DisputeDecisionRepository
 
     /**
      * Which of these disputes ended with nothing left to remove or keep: the
-     * downvote's writer had already taken it back or changed it. One read for
+     * downvote was already gone (DisputeDecisionDTO::DOWNVOTE_GONE). One read for
      * a whole list, and none when no dispute on it is finished.
      *
      * The only read here that answers a failure with "none" (logged): it adds

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Application\TrustReadService;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
@@ -27,6 +28,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
@@ -559,6 +561,40 @@ final class DisputeRoomIntegrationTest extends TestCase
         $this->hideVote($vote);
 
         $this->assertNoDispute($vote, 410, 'vote_no_longer_active');
+    }
+
+    /** The writer changes the review after the checks, right before the dispute locks it. */
+    #[TestWith([1])]
+    #[TestWith([0])]
+    public function testADownvoteChangedInTheLastMomentIsNotDisputed(int $type): void
+    {
+        $vote  = $this->vote(self::OWN);
+        $votes = new class ('UPDATE `' . TableRegistry::votes() . "` SET vote_type = {$type} WHERE id = {$vote}") extends VoteRepository {
+            public function __construct(private readonly string $change)
+            {
+                parent::__construct();
+            }
+
+            public function lockActiveForDispute(int $voteId, bool $downvote = false): bool
+            {
+                $writer = new \mysqli(
+                    getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1',
+                    getenv('BCC_TEST_DB_USER') ?: 'root',
+                    getenv('BCC_TEST_DB_PASS') ?: 'root',
+                    getenv('BCC_TEST_DB_NAME') ?: 'bcc_test',
+                    (int) (getenv('BCC_TEST_DB_PORT') ?: 10005)
+                );
+                TestCase::assertTrue($writer->query($this->change), $writer->error);
+                $writer->close();
+
+                return parent::lockActiveForDispute($voteId, $downvote);
+            }
+        };
+        $cache = new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache');
+        $cache->setValue(null, ['bcc.resolve.trust_read_service' => new TrustReadService($votes)] + (array) $cache->getValue());
+
+        $this->assertNoDispute($vote, 410, 'vote_no_longer_active');
+        self::assertSame((string) $type, (string) $GLOBALS['wpdb']->get_var('SELECT vote_type FROM `' . TableRegistry::votes() . "` WHERE id = {$vote}"), 'control: it was changed');
     }
 
     public function testADownvoteThatCannotBeCheckedIsNotDisputed(): void

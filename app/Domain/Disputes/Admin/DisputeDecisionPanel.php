@@ -181,7 +181,7 @@ final class DisputeDecisionPanel
             // Once decided, only decided() says what became of the downvote:
             // it may be gone because staff removed it.
             self::row(__('Downvote now', 'bcc-disputes'), $downvote === null
-                ? __('Gone. The member took it back or changed it.', 'bcc-disputes')
+                ? __('Gone. The member took it back or changed it, or moderation removed it.', 'bcc-disputes')
                 : __('Still there', 'bcc-disputes'));
         }
         if ($downvote !== null) {

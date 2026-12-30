@@ -317,9 +317,12 @@ class VoteRepository {
      * deadlock) instead of answering "the vote is no longer active". false
      * means only that no active vote row has that id.
      *
+     * @param bool $downvote it has to be a downvote as well: a new dispute is
+     *                       only ever about one, and its writer can change the
+     *                       review until the row is locked here
      * @throws RepositoryReadFailure when the read did not run
      */
-    public function lockActiveForDispute(int $voteId): bool
+    public function lockActiveForDispute(int $voteId, bool $downvote = false): bool
     {
         // Runtime guard: SELECT … FOR UPDATE below requires an active transaction.
         if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
@@ -335,7 +338,7 @@ class VoteRepository {
 
         global $wpdb;
         $locked = self::runReadRow((string) $wpdb->prepare(
-            "SELECT id FROM {$this->table} WHERE id = %d AND status = 1 LIMIT 1 FOR UPDATE",
+            "SELECT id FROM {$this->table} WHERE id = %d AND status = 1" . ($downvote ? ' AND vote_type < 0' : '') . ' LIMIT 1 FOR UPDATE',
             $voteId
         ), __FUNCTION__, true);
 

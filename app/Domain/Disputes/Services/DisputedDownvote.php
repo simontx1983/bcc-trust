@@ -12,7 +12,8 @@ if (!defined('ABSPATH')) {
 /**
  * The downvote a dispute is about, as it is right now.
  *
- * Its writer can take it back or change it while the dispute waits for staff.
+ * It can be gone by the time staff decide: its writer took it back or changed
+ * it, or moderation removed it.
  * The staff page, the decision and the carrying out all ask here, so they
  * agree on what "the downvote is still there" means.
  *

@@ -983,7 +983,7 @@ class DisputeVoteService
     }
 
     /**
-     * Had the writer already taken the downvote back or changed it?
+     * Was the downvote already gone (DisputeDecisionDTO::DOWNVOTE_GONE)?
      *
      * @throws RepositoryReadFailure
      */

@@ -38,7 +38,7 @@ final class DisputeResultMail
         if ($decision?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE) {
             return [
                 'subject' => '[BCC] Your dispute is closed, the downvote is already gone',
-                'body'    => "The member who gave the downvote took it back or changed it before BCC staff's decision was carried out. "
+                'body'    => "The downvote was already gone before BCC staff's decision was carried out. "
                     . "Nothing is left to decide, and you didn't lose any points.",
             ];
         }
@@ -80,7 +80,7 @@ final class DisputeResultMail
 
     /**
      * To the member who gave the downvote, or null when there is nothing to
-     * tell: they took it back or changed it themselves.
+     * tell: the downvote was gone before, and the dispute changed nothing.
      *
      * @return array{subject: string, body: string}|null
      */

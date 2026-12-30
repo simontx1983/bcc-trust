@@ -29,9 +29,9 @@ if (!defined('ABSPATH')) {
  * got here another way changes nothing. The decision row also says whether
  * there is a penalty.
  *
- * When the downvote's writer already took it back or changed it, there is
- * nothing left to remove or keep: nothing is changed, nobody is penalised,
- * and the dispute is finished.
+ * When the downvote is already gone (its writer took it back or changed it,
+ * or moderation removed it), there is nothing left to remove or keep:
+ * nothing is changed, nobody is penalised, and the dispute is finished.
  *
  * @phpstan-import-type VoteRow from VoteRepository
  */

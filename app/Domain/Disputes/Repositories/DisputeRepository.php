@@ -662,7 +662,7 @@ class DisputeRepository
             return ['id' => null, 'db_error' => 'already_disputed'];
         }
 
-        // Verify the vote is still active via the TrustReadService contract.
+        // Verify the vote is still an active downvote via the TrustReadService contract.
         // Cross-plugin coupling MUST go through the interface — a direct query
         // against Trust\Database\TableRegistry::votes() would break silently
         // when the trust-engine schema changes. lockActiveVoteForDispute also

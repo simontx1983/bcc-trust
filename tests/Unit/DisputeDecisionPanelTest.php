@@ -82,7 +82,7 @@ final class DisputeDecisionPanelTest extends TestCase
         $this->service->downvote = null;
         $page = $this->page('awaiting_staff');
         self::assertStringContainsString('Downvote now', $page);
-        self::assertStringContainsString('Gone. The member took it back or changed it.', $page);
+        self::assertStringContainsString('Gone. The member took it back or changed it, or moderation removed it.', $page);
     }
 
     /** The sentence takes the place of what the penalty is, and only the decision is left to choose. */
