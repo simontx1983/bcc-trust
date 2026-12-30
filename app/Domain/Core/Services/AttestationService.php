@@ -59,6 +59,7 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Support\CacheManager;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Throwable;
@@ -1278,6 +1279,13 @@ final class AttestationService
      * "[deleted]" row would create UX awkwardness and the contract
      * doesn't model that state. Slice E reconsiders.
      *
+     * `complete` is true only when `items` holds EVERY attestation the
+     * request asks for: the first page, everything fits on it, no row was
+     * dropped for any reason, and both reads worked. A member may see every
+     * attestor a signed-out visitor may see, so a complete signed-out answer
+     * is the answer every member would get, and a copy of it may be shown to
+     * them. It never says WHY something is missing.
+     *
      * @param array{
      *   kind?: string,
      *   include_revoked?: bool,
@@ -1288,7 +1296,8 @@ final class AttestationService
      * @return array{
      *   items: list<array<string, mixed>>,
      *   summary: array{vouch_count: int, stand_behind_count: int},
-     *   pagination: array{page: int, per_page: int, total_pages: int, has_more: boolean}
+     *   pagination: array{page: int, per_page: int, total_pages: int, has_more: boolean},
+     *   complete: bool
      * }
      */
     public function getForTarget(
@@ -1305,6 +1314,7 @@ final class AttestationService
                 'total_pages' => 0,
                 'has_more'    => false,
             ],
+            'complete'   => false,
         ];
 
         if (!in_array($targetKind, AttestationRepository::TARGET_KINDS, true)) {
@@ -1317,19 +1327,30 @@ final class AttestationService
         $page    = isset($options['page']) ? max(1, min(20, (int) $options['page'])) : 1;
         $perPage = isset($options['per_page']) ? max(1, min(50, (int) $options['per_page'])) : 24;
 
-        $rows = $this->repo->listByTarget($targetKind, $targetId, [
-            'kind'            => isset($options['kind']) && is_string($options['kind'])
-                ? $options['kind']
-                : 'all',
-            'include_revoked' => !empty($options['include_revoked']),
-            'sort'            => isset($options['sort']) && is_string($options['sort'])
-                ? $options['sort']
-                : 'decayed_weight',
-            'page'            => $page,
-            'per_page'        => $perPage,
-        ]);
+        $kind = isset($options['kind']) && in_array($options['kind'], AttestationRepository::KINDS, true)
+            ? $options['kind']
+            : 'all';
 
-        $items = [];
+        try {
+            $rows     = $this->repo->listByTarget($targetKind, $targetId, [
+                'kind'            => $kind,
+                'include_revoked' => !empty($options['include_revoked']),
+                'sort'            => isset($options['sort']) && is_string($options['sort'])
+                    ? $options['sort']
+                    : 'decayed_weight',
+                'page'            => $page,
+                'per_page'        => $perPage,
+            ]);
+            $complete = $page === 1 && count($rows) < $perPage;
+        } catch (RepositoryReadFailure) {
+            // Logged by the repository. The page still opens, with an empty
+            // list that does not pass for "nobody".
+            $rows     = [];
+            $complete = false;
+        }
+
+        $items  = [];
+        $active = 0;
         foreach ($rows as $row) {
             $attestorId = isset($row->attestor_user_id) ? (int) $row->attestor_user_id : 0;
             if ($attestorId <= 0) {
@@ -1370,10 +1391,21 @@ final class AttestationService
                 'created_at'            => $createdAtRaw !== '' ? self::formatIso($createdAtRaw) : '',
                 'revoked_at'            => $revokedAtRaw !== null ? self::formatIso($revokedAtRaw) : null,
             ];
+            if ($revokedAtRaw === null) {
+                $active++;
+            }
         }
 
         $counts    = $this->repo->countByTarget($targetKind, $targetId);
         $totalRows = (int) $counts['total'];
+
+        // The two reads must agree: a failed count answers zeros, and a vouch
+        // given or taken back between them would leave the totals beside a
+        // list that says something else.
+        $complete = $complete
+            && count($items) === count($rows)
+            && $active === (int) $counts[$kind === 'all' ? 'total' : $kind . '_count'];
+
         // total_pages: ceil(total / per_page), at least 1 page when
         // there's at least one row, 0 when the target has nothing.
         // Note: total counts ACTIVE rows only — when include_revoked
@@ -1395,6 +1427,7 @@ final class AttestationService
                 'total_pages' => $totalPages,
                 'has_more'    => $hasMore,
             ],
+            'complete'   => $complete,
         ];
     }
 

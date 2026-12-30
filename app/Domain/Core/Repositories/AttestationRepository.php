@@ -1233,6 +1233,8 @@ final class AttestationRepository
      *   per_page?: int
      * } $options
      * @return list<object>
+     * @throws RepositoryReadFailure when the read did not run, so an empty
+     *         list always means "nobody", never "could not look"
      */
     public function listByTarget(
         string $targetKind,
@@ -1341,18 +1343,7 @@ final class AttestationRepository
             return [];
         }
 
-        $rows = $wpdb->get_results($prepared);
-        if (!is_array($rows)) {
-            return [];
-        }
-
-        $out = [];
-        foreach ($rows as $row) {
-            if (is_object($row)) {
-                $out[] = $row;
-            }
-        }
-        return $out;
+        return self::runRead($prepared, __FUNCTION__, true);
     }
 
     /**
