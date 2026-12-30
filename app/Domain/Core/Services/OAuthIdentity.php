@@ -24,9 +24,12 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\DB\AdvisoryLock;
 use BCC\Core\Log\Logger;
+use BCC\Core\Permissions\Permissions;
 use BCC\Trust\Core\Exceptions\AccountAlreadyLinkedException;
 use BCC\Trust\Core\Exceptions\OAuthLinkException;
+use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\OAuthIdentityRepository;
+use BCC\Trust\Core\Security\TransactionManager;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -174,14 +177,18 @@ final class OAuthIdentity
      * one that may sign its member in. Under the identity's lock, and refused
      * when another member already holds the identity in either place.
      *
+     * An account another member has disconnected can be connected here: their
+     * row gives up the id together with this save, or not at all. It stays
+     * theirs while they are suspended or banned.
+     *
      * Not for `refresh`, which re-saves an existing connection and must never
      * make one count for sign-in.
      *
-     * @param callable():void $save writes the connection row; throws when it cannot
+     * @param callable():void $save writes the connection row and nothing else; throws when it cannot
      * @return bool true when this made the member's account newly reachable
      *         through the provider account (they did not hold it before), the
      *         moment to tell them; false for a repeat of one already held
-     * @throws OAuthLinkException UNAVAILABLE when the lock cannot be taken
+     * @throws OAuthLinkException UNAVAILABLE when the lock cannot be taken, or it can't be told whether the account is free
      * @throws AccountAlreadyLinkedException when another member holds the identity
      */
     public function bindLink(int $userId, string $provider, string $providerId, callable $save): bool
@@ -196,13 +203,51 @@ final class OAuthIdentity
                     throw new AccountAlreadyLinkedException('This account is already linked to another user.');
                 }
             }
-            $save();
+            $former = $this->formerHolder($userId, $provider, $providerId);
+            if ($former === null) {
+                $save();
+            } else {
+                TransactionManager::run(function () use ($former, $provider, $providerId, $save): void {
+                    $this->repository->releaseDisconnected($former, (string) self::connectionType($provider), $providerId);
+                    $save();
+                });
+            }
             $this->repository->setBound($userId, $provider, $providerId);
 
             return $holders === [];
         } finally {
             self::release($provider, $providerId);
         }
+    }
+
+    /**
+     * The other member who disconnected this account and whose row still
+     * carries its id, when that row may give it up; null when there is none.
+     *
+     * @throws OAuthLinkException UNAVAILABLE when it cannot be read
+     * @throws AccountAlreadyLinkedException when that member is suspended or banned
+     */
+    private function formerHolder(int $userId, string $provider, string $providerId): ?int
+    {
+        $type = self::connectionType($provider);
+        if ($type === null || !self::isRealAccountId($providerId)) {
+            return null;
+        }
+
+        try {
+            $former = $this->repository->disconnectedHolder($type, $providerId, $userId);
+        } catch (RepositoryException $e) {
+            throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE);
+        }
+        if ($former === null) {
+            return null;
+        }
+
+        return match (Permissions::suspensionState($former, false)) {
+            false => $former,
+            true  => throw new AccountAlreadyLinkedException('This account is already linked to another user.'),
+            null  => throw new OAuthLinkException(OAuthLinkException::UNAVAILABLE),
+        };
     }
 
     /** A disconnect: the connection no longer counts for sign-in. */

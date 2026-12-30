@@ -101,6 +101,56 @@ class OAuthIdentityRepository
     }
 
     /**
+     * Another member than $exceptUserId who had $providerId connected and has
+     * disconnected it. At most one, because (type, provider_id) is unique.
+     *
+     * @throws RepositoryException on database failure
+     */
+    public function disconnectedHolder(string $type, string $providerId, int $exceptUserId): ?int
+    {
+        global $wpdb;
+
+        $rows = $wpdb->get_col($wpdb->prepare(
+            "SELECT user_id FROM " . TableRegistry::userVerifications() . "
+              WHERE type = %s AND provider_id = %s AND status = 'revoked' AND user_id != %d
+              LIMIT 1",
+            $type,
+            $providerId,
+            $exceptUserId
+        ));
+        if ($wpdb->last_error !== '' || !is_array($rows)) {
+            throw new RepositoryException('OAuthIdentityRepository::disconnectedHolder failed');
+        }
+
+        return isset($rows[0]) ? (int) $rows[0] : null;
+    }
+
+    /**
+     * Take $providerId off a row its member has disconnected, with whatever
+     * the row still says about the account. A row that is active, or carries
+     * another id by now, is left alone.
+     *
+     * @throws RepositoryException on database failure
+     */
+    public function releaseDisconnected(int $userId, string $type, string $providerId): void
+    {
+        global $wpdb;
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE " . TableRegistry::userVerifications() . "
+                SET provider_id = NULL, provider_username = NULL, provider_avatar = NULL, meta = NULL,
+                    access_token = NULL, refresh_token = NULL, token_expires_at = NULL
+              WHERE user_id = %d AND type = %s AND provider_id = %s AND status = 'revoked'",
+            $userId,
+            $type,
+            $providerId
+        ));
+        if ($result === false) {
+            throw new RepositoryException('OAuthIdentityRepository::releaseDisconnected failed');
+        }
+    }
+
+    /**
      * Mark $userId's connection of $provider as made through the guarded
      * `complete` step, for $providerId. Replaces any earlier marker.
      *

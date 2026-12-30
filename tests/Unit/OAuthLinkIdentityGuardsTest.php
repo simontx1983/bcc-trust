@@ -72,7 +72,7 @@ final class OAuthLinkIdentityGuardsTest extends TestCase
                 $this->calls[] = $name;
                 // No other member holds the identity (unless a test says so); writes succeed.
                 return match ($name) {
-                    'get_col' => $GLOBALS['__bcc_ph']['conn_holders'] ?? [],
+                    'get_col' => str_contains((string) $args[0], "status = 'active'") ? $GLOBALS['__bcc_ph']['conn_holders'] ?? [] : [],
                     'query'   => 1,
                     default   => null,
                 };

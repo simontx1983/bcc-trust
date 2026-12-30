@@ -379,6 +379,10 @@ class GitHubRepository {
     */
 
     /**
+     * The row stays, as 'revoked' and with the account's id only: the id is
+     * what tells who had this account before (see OAuthIdentity::bindLink()).
+     * The tokens and everything GitHub told us about the person go.
+     *
      * @throws RepositoryException on database failure
      */
     public function disconnect(int $userId): void {
@@ -388,13 +392,18 @@ class GitHubRepository {
         $result = $wpdb->update(
             $this->table,
             [
-                'status'          => 'revoked',
-                'access_token'    => null,
-                'trust_boost'     => 0,
-                'fraud_reduction' => 0,
+                'status'            => 'revoked',
+                'access_token'      => null,
+                'refresh_token'     => null,
+                'token_expires_at'  => null,
+                'provider_username' => null,
+                'provider_avatar'   => null,
+                'meta'              => null,
+                'trust_boost'       => 0,
+                'fraud_reduction'   => 0,
             ],
             ['user_id' => $userId, 'type' => 'github'],
-            ['%s', '%s', '%f', '%d'],
+            ['%s', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%d'],
             ['%d', '%s']
         );
 

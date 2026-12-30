@@ -49,18 +49,7 @@ final class OAuthIdentityIntegrationTest extends TestCase
         if (!function_exists('current_time')) {
             eval('function current_time(string $type, $gmt = 0): string { return gmdate("Y-m-d H:i:s"); }');
         }
-        if (!function_exists('get_users')) {
-            // Only the shape OAuthIdentity::holders() uses: meta_key + meta_value, ordered by ID, capped.
-            eval('function get_users(array $args = []): array {
-                global $wpdb;
-                return array_map("intval", $wpdb->get_col($wpdb->prepare(
-                    "SELECT DISTINCT user_id FROM {$wpdb->usermeta} WHERE meta_key = %s AND meta_value = %s ORDER BY user_id ASC LIMIT %d",
-                    (string) ($args["meta_key"] ?? ""),
-                    (string) ($args["meta_value"] ?? ""),
-                    (int) ($args["number"] ?? 100)
-                )));
-            }');
-        }
+        require_once __DIR__ . '/oauth-identity-integration-stubs.php';
 
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->clearFaultInjection();
