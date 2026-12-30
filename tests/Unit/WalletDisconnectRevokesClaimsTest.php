@@ -30,6 +30,7 @@ final class WalletDisconnectRevokesClaimsTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/wallet-disconnect-revoke-stubs.php';
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Cron/AsyncDispatcher.php');
         $GLOBALS['__f521'] = ['calls' => [], 'revoke_throws' => false, 'chain_id' => 7, 'current_user' => 0, 'initiator' => ['system', null], 'initiator_reads' => [], 'actors' => []];
     }
 

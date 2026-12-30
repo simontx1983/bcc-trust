@@ -42,6 +42,7 @@ final class WalletRemovalKeepsAWayInTest extends TestCase
         require_once __DIR__ . '/../Stubs/wallet-unlink-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
         require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Contracts/WalletLinkWriteInterface.php');
+        require_once \BCC\Trust\Tests\Support\CoreSibling::require('src/Cron/AsyncDispatcher.php');
 
         $GLOBALS['__bcc_ph'] = ['users' => [], 'meta' => [], 'transients' => [], 'mail' => [], 'actions' => [], 'options' => []];
         $GLOBALS['__bcc_wu'] = [
@@ -188,6 +189,46 @@ final class WalletRemovalKeepsAWayInTest extends TestCase
             ['acquire:' . $lock, 'release:' . $lock, 'acquire:' . $lock, 'release:' . $lock, 'acquire:' . $lock, 'release:' . $lock, 'acquire:' . $lock, 'release:' . $lock],
             $GLOBALS['__bcc_wu']['lock_log']
         );
+    }
+
+    // ── the clean-up job ────────────────────────────────────────────────
+
+    /** Stored before anything changes, and without the wallet's address. */
+    public function testTheCleanUpJobIsStoredFirst(): void
+    {
+        $this->wallet(501);
+        $this->wallet(502);
+
+        self::assertSame([200, true], self::remove(501));
+        self::assertSame(
+            ['job:bcc_wallet_removal_cleanup:[30,501,[77],0]', 'revoke:wallet_unlinked:cosmos1example501:4', 'delete:501'],
+            array_slice($GLOBALS['__bcc_wu']['side_effects'], 0, 3)
+        );
+    }
+
+    public function testWithoutTheJobNothingIsRemoved(): void
+    {
+        $this->wallet(501);
+        $this->wallet(502);
+        foreach (['job_refused', 'points_unreadable'] as $why) {
+            $GLOBALS['__bcc_wu'][$why] = true;
+            self::assertSame([503, 'bcc_unavailable'], self::remove(501), $why);
+            $GLOBALS['__bcc_wu'][$why] = false;
+        }
+
+        self::assertSame([501, 502], self::left());
+        self::assertSame([], $GLOBALS['__bcc_wu']['side_effects'], 'no claim was revoked either');
+    }
+
+    /** WordPress refuses the same job twice within ten minutes: a second try must still work. */
+    public function testAJobThatIsAlreadyWaitingIsEnough(): void
+    {
+        $this->wallet(501);
+        $this->wallet(502);
+        $GLOBALS['__bcc_wu']['job_refused'] = true;
+        $GLOBALS['__bcc_wu']['job_waiting'] = true;
+
+        self::assertSame([200, true], self::remove(501));
     }
 
     // ── a switched-off chain ────────────────────────────────────────────

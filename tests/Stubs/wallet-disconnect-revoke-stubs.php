@@ -108,6 +108,21 @@ namespace BCC\Trust\Onchain\Repositories {
             }
         }
     }
+    if (!class_exists(__NAMESPACE__ . '\\SignalRepository', false)) {
+        final class SignalRepository
+        {
+            /** @return list<int> */
+            public static function idsForWalletOrThrow(int $userId, string $address, string $chain): array
+            {
+                if (!empty($GLOBALS['__f521']['points_unreadable'])) {
+                    throw new \RuntimeException('read did not run');
+                }
+
+                return [77];
+            }
+        }
+    }
+
     if (!class_exists(__NAMESPACE__ . '\\ClaimRepository', false)) {
         final class ClaimRepository
         {
@@ -141,6 +156,27 @@ namespace BCC\Core {
 namespace {
     if (!defined('DB_NAME')) {
         define('DB_NAME', 'bcc_unit');
+    }
+
+    // The clean-up job: AsyncDispatcher (bcc-core's own) ends in these two.
+    if (!function_exists('wp_schedule_single_event')) {
+        /** @param array<int, mixed> $args */
+        function wp_schedule_single_event(int $at, string $hook, array $args = []): bool
+        {
+            if (!empty($GLOBALS['__f521']['job_refused'])) {
+                return false;
+            }
+            $GLOBALS['__f521']['jobs'][] = $args;
+
+            return true;
+        }
+    }
+    if (!function_exists('wp_next_scheduled')) {
+        /** @param array<int, mixed> $args */
+        function wp_next_scheduled(string $hook, array $args = []): int|false
+        {
+            return empty($GLOBALS['__f521']['job_waiting']) ? false : 1;
+        }
     }
 }
 

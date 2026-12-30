@@ -25,6 +25,9 @@ namespace {
         /** The member who has a fresh row, 0 for nobody. */
         public static int $cachedFor = 0;
 
+        /** The member's rows with a linked wallet, by chain. @var array<string, object> */
+        public static array $linkedSignals = [];
+
         /** @var array<string, \Closure> */
         public static array $listeners = [];
     }
@@ -115,9 +118,11 @@ namespace BCC\Trust\Onchain\Services {
             \PointsWorld::$steps[] = 'member:' . $userId;
         }
 
-        public static function recomputeAndApply(int $pageId, int $userId): void
+        public static function recomputeAndApply(int $pageId, int $userId): string
         {
             \PointsWorld::$steps[] = 'page:' . $pageId . ':' . $userId;
+
+            return 'written';
         }
     }
 }
@@ -130,7 +135,7 @@ namespace BCC\Trust\Core\Repositories {
         {
             \PointsWorld::$steps[] = 'signals:' . $name;
 
-            return null;
+            return $name === 'getAllForUser' ? \PointsWorld::$linkedSignals : null;
         }
     }
 }

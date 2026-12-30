@@ -76,15 +76,6 @@ final class WalletSignalRepository
     }
 
     /**
-     * @return object|null
-     */
-    public static function getForUserChain(int $userId, string $chain): ?object
-    {
-        $svc = self::service();
-        return $svc ? $svc->getTrustSignalForUserChain($userId, $chain) : null;
-    }
-
-    /**
      * @return array<string, object>
      */
     public static function getAllForUser(int $userId): array

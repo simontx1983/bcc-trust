@@ -10,6 +10,7 @@ use BCC\Core\Contracts\WalletLinkWriteInterface;
 use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 /**
@@ -124,6 +125,11 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
      * wallet only, so its last wallet that can sign in stays. A wallet on a
      * switched-off chain is not such a wallet.
      *
+     * Before anything changes, the job that finishes the clean-up is stored
+     * ({@see WalletRemovalCleanup}). Without it there is no removal. A
+     * removal that fails after that leaves a job which finds the wallet
+     * still linked and stops by itself.
+     *
      * Whatever could not be read or locked refuses the removal.
      *
      * @return array{outcome: self::REMOVED|self::NOT_FOUND|self::LAST_WAY_IN|self::UNAVAILABLE, wallet: WalletWithChain|null}
@@ -153,6 +159,10 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
                 if ($others === 0) {
                     return ['outcome' => self::LAST_WAY_IN, 'wallet' => null];
                 }
+            }
+
+            if (!self::storeCleanup($userId, $walletLinkId, (string) ($wallet->wallet_address ?? ''), (string) ($wallet->chain_slug ?? ''))) {
+                return ['outcome' => self::UNAVAILABLE, 'wallet' => null];
             }
 
             // Revoke what the wallet granted BEFORE the link goes, so a claim
@@ -188,6 +198,32 @@ final class WalletLinkWriteService implements WalletLinkWriteInterface
         $site = substr(hash('sha256', DB_NAME . '|' . WalletRepository::table()), 0, 12);
 
         return 'bcc_wallet_removal_' . $site . '_' . $userId;
+    }
+
+    /** False when the points could not be read or the job was not stored. */
+    private static function storeCleanup(int $userId, int $walletLinkId, string $walletAddress, string $chainSlug): bool
+    {
+        try {
+            $stored = WalletRemovalCleanup::store(
+                $userId,
+                $walletLinkId,
+                SignalRepository::idsForWalletOrThrow($userId, $walletAddress, $chainSlug)
+            );
+            $reason = 'the job was not accepted';
+        } catch (\Throwable $e) {
+            $stored = false;
+            $reason = $e->getMessage();
+        }
+
+        if (!$stored) {
+            \BCC\Core\Log\Logger::error('[bcc-onchain] wallet unlink refused: its clean-up could not be stored', [
+                'user_id'        => $userId,
+                'wallet_link_id' => $walletLinkId,
+                'error'          => $reason,
+            ]);
+        }
+
+        return $stored;
     }
 
     /**
