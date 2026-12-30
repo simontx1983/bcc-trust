@@ -29,11 +29,7 @@ final class PreparedDatabase
     /** @return bool true = the database is as after the set-up; false = build it */
     public static function restore(PreparedConnection $db, string $name): bool
     {
-        $token = getenv(self::TOKEN);
-        if (!is_string($token) || $token === '') {
-            return false;
-        }
-
+        $token = getenv(self::TOKEN); // false in the first process
         try {
             $master = [];
             foreach (self::rows($db, "SELECT name, token, definition, content FROM `{$name}_master`.`_tables`") as $row) {
@@ -105,11 +101,8 @@ final class PreparedDatabase
     public static function state(mysqli $db, string $name): array
     {
         $state = [];
-        foreach (self::rows($db, "SHOW FULL TABLES FROM `{$name}`") as $row) {
-            [$table, $type] = array_values($row);
-            if ($type !== 'BASE TABLE') {
-                throw new RuntimeException("{$table} is a {$type}");
-            }
+        foreach (self::rows($db, "SHOW TABLES FROM `{$name}`") as $row) {
+            [$table] = array_values($row);
             $state[$table] = [
                 'definition' => (string) array_values(self::rows($db, "SHOW CREATE TABLE `{$name}`.`{$table}`")[0])[1],
                 'content'    => '',
@@ -118,7 +111,7 @@ final class PreparedDatabase
         if ($state !== []) {
             $list = implode(', ', array_map(static fn (string $table): string => "`{$name}`.`{$table}`", array_keys($state)));
             foreach (self::rows($db, "CHECKSUM TABLE {$list}") as $row) {
-                if ($row['Checksum'] === null) {
+                if ($row['Checksum'] === null) { // a view, for example
                     throw new RuntimeException("no checksum for {$row['Table']}");
                 }
                 $state[substr($row['Table'], strlen($name) + 1)]['content'] = (string) $row['Checksum'];
