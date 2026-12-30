@@ -167,6 +167,39 @@ final class PageAccess
         ));
     }
 
+    /**
+     * Of $pageIds, the ones the viewer can open: published, and visible to
+     * them. visibleAmong() decides the second; this only bounds what it may
+     * cost on a long list, such as every page a member watches.
+     *
+     * One read each finds the published pages (none when it fails) and the
+     * restricted ones among them (all when it fails). Each restricted page
+     * may need its own check, so more than HIDDEN_LIST_CAP are left out
+     * unchecked, for admins too: a page missing from a feed or a highlight
+     * does no harm, a wrongly named page does.
+     *
+     * @param list<int> $pageIds
+     * @return list<int>
+     */
+    public static function openableAmong(array $pageIds, int $viewerId): array
+    {
+        $pageIds    = array_keys(PageDiscoveryRepository::findPublishedByIds($pageIds));
+        $restricted = PageDiscoveryRepository::findSecretOrUnknownIds($pageIds);
+        if ($restricted === []) {
+            return $pageIds;
+        }
+
+        $visible = count($restricted) <= self::HIDDEN_LIST_CAP
+            ? self::visibleAmong($restricted, $viewerId)
+            : [];
+        $hidden = array_flip(array_diff($restricted, $visible));
+
+        return array_values(array_filter(
+            $pageIds,
+            static fn (int $id): bool => !isset($hidden[$id])
+        ));
+    }
+
     private static function decide(int $pageId, int $authorId, int $viewerId, ?bool $viewerIsExempt = null): bool
     {
         if ($viewerId > 0 && $authorId === $viewerId) {
