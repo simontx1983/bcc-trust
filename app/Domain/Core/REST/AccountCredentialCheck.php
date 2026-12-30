@@ -147,7 +147,8 @@ final class AccountCredentialCheck
             return ApiResponse::error(
                 'bcc_invalid_request',
                 'Current password is incorrect.',
-                422
+                422,
+                ['field' => 'current_password'] // as the staff step-up names it
             );
         }
 
