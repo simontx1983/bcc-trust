@@ -8,6 +8,7 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletLeftoverRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -79,7 +80,9 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
     {
         $members = self::MEMBER . ', ' . self::NEXT;
         $pages   = self::PAGE . ', ' . self::PAGE_2;
-        $this->db->query('DELETE FROM `' . ClaimRepository::table() . "` WHERE user_id IN ({$members})");
+        foreach ([ClaimRepository::table(), WalletRepository::table()] as $table) {
+            $this->db->query("DELETE FROM `{$table}` WHERE user_id IN ({$members})");
+        }
         $this->db->query("DELETE FROM `{$this->db->users}` WHERE ID IN ({$members})");
         $this->db->query("DELETE FROM `{$this->db->posts}` WHERE ID IN ({$pages})");
         $this->db->query("DELETE FROM `{$this->db->postmeta}` WHERE post_id IN ({$pages})");
@@ -332,6 +335,11 @@ final class PageFreedWithItsClaimIntegrationTest extends TestCase
     public function testAPageClaimedAgainIsNotTakenAway(): void
     {
         $this->removeWallet();
+        // A claim is only written while its wallet is linked, so it is linked again first.
+        $this->insert(WalletRepository::table(), [
+            'user_id' => self::MEMBER, 'post_id' => 0, 'wallet_address' => self::WALLET, 'chain_id' => $this->chain,
+            'wallet_type' => 'user', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
 
         foreach ([['validator', $this->validators[self::PAGE]], ['page', self::PAGE]] as [$type, $entity]) {
             self::assertTrue(ClaimRepository::createExclusiveClaim(self::MEMBER, $type, $entity, self::WALLET, $this->chain, 'operator')['success']);

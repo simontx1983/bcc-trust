@@ -225,6 +225,9 @@ function bcc_trust_render_moderation(): void {
         'unsuspend_user'     => static function () use ( $mod ) {
             $mod->unsuspendUser( absint( $_POST['user_id'] ?? 0 ) );
         },
+        'lift_ban'           => static function () use ( $mod ) {
+            $mod->liftBan( absint( $_POST['user_id'] ?? 0 ) );
+        },
         'clear_votes'        => static function () use ( $mod ) {
             $mod->clearVotes( absint( $_POST['user_id'] ?? 0 ) );
         },

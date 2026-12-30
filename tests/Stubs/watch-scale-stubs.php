@@ -82,17 +82,20 @@ if (!class_exists('PeepSoUserFollower', false)) {
             }
         }
 
-        public function set(string $key, int $value): void
+        /** As PeepSo: null without a row to change, otherwise what the update answered. */
+        public function set(string $key, int $value): int|false|null
         {
             global $wpdb;
-            if ($key === 'follow') {
-                $wpdb->update(
-                    $wpdb->prefix . 'peepso_user_followers',
-                    ['uf_follow' => $value],
-                    ['uf_active_user_id' => $this->active, 'uf_passive_user_id' => $this->passive]
-                );
-                $this->follow = $value;
+            if (!$this->is_follower || $key !== 'follow') {
+                return null;
             }
+            $this->follow = $value;
+
+            return $wpdb->update(
+                $wpdb->prefix . 'peepso_user_followers',
+                ['uf_follow' => $value],
+                ['uf_active_user_id' => $this->active, 'uf_passive_user_id' => $this->passive]
+            );
         }
     }
 }
