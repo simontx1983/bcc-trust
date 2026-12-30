@@ -199,9 +199,10 @@ namespace BCC\Trust\Core {
         public function pageOwnerResolver(): object
         {
             return new class {
-                public function getPageOwner(int $pageId): int
+                /** @return list<int> */
+                public function ownersOrFail(int $pageId): array
                 {
-                    return Services\MemberSelfPageService::ownerOfSelfPage($pageId) ?: 42;
+                    return [Services\MemberSelfPageService::ownerOfSelfPage($pageId) ?: 42];
                 }
             };
         }

@@ -167,6 +167,35 @@ final class PageAccess
         ));
     }
 
+    /**
+     * visibleAmong() for a caller that must tell "hidden" from "couldn't be
+     * read" and already holds the authors: null when the privacy of any page
+     * could not be read. A fixed two reads at most, none for admins.
+     *
+     * @param array<int, int> $authorOf page id => author; more than 100 pages is null
+     * @return list<int>|null
+     */
+    public static function visibleAmongOrUnknown(array $authorOf, int $viewerId): ?array
+    {
+        if ($authorOf === [] || ProfileAccess::viewerIsExemptFromVisibility()) {
+            return array_keys($authorOf);
+        }
+
+        $visible = PeepSoPagePrivacy::visiblePairs(array_map(
+            static fn (int $pageId): array => ['page_id' => $pageId, 'user_id' => $viewerId],
+            array_keys($authorOf)
+        ));
+        if ($visible === null) {
+            return null;
+        }
+
+        return array_values(array_filter(
+            array_keys($authorOf),
+            static fn (int $pageId): bool => ($viewerId > 0 && $authorOf[$pageId] === $viewerId)
+                || $visible[$pageId . ':' . $viewerId]
+        ));
+    }
+
     private static function decide(int $pageId, int $authorId, int $viewerId, ?bool $viewerIsExempt = null): bool
     {
         if ($viewerId > 0 && $authorId === $viewerId) {

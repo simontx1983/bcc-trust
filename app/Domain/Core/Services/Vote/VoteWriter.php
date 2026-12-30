@@ -108,6 +108,13 @@ class VoteWriter {
                 $voteType, $weight, $downvoteReason, $preCappedWeight,
                 $incrementUniqueVoter
             ) {
+                // ── Before any lock: no new downvote after an accepted dispute ─
+                // First, so the disputes are locked before the vote row, in
+                // the order a staff decision takes them.
+                if ($voteType === -1) {
+                    VoteEligibilityChecker::assertNoAcceptedDispute($voterId, $pageId, true);
+                }
+
                 // ── Step 0: ensure score row exists ───────────────────────────
                 // INSERT IGNORE on (page_id, category_id=0). Guarantees the
                 // ODKU UPDATE branch in applyVoteDeltaUpsert is always taken

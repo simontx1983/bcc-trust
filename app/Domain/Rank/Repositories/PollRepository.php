@@ -216,6 +216,51 @@ class PollRepository
     }
 
     /**
+     * The same poll as getLatestBySubject(), FAIL-CLOSED: a failed read
+     * THROWS. For the dispute paths that act on the answer, where null means
+     * "this dispute never had a vote".
+     *
+     * @phpstan-return PollRow|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function getLatestBySubjectOrFail(string $pollType, string $subjectType, int $subjectId): ?object
+    {
+        if ($subjectId <= 0) {
+            return null;
+        }
+
+        global $wpdb;
+
+        /** @var PollRow|null $row */
+        $row = self::runReadRow((string) $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . " FROM {$this->table}
+              WHERE poll_type = %s AND subject_type = %s AND subject_id = %d
+              ORDER BY id DESC
+              LIMIT 1",
+            $pollType,
+            $subjectType,
+            $subjectId
+        ), __FUNCTION__, true);
+
+        return $row;
+    }
+
+    /**
+     * How many polls of this type are open. Uncached, for one wp-admin page.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function countOpenOrFail(string $pollType): int
+    {
+        global $wpdb;
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(*) AS open_polls FROM {$this->table} WHERE status = 'open' AND poll_type = %s",
+            $pollType
+        ), __FUNCTION__, true);
+    }
+
+    /**
      * Open polls whose binding window (day-7) has started — the close
      * sweep's evaluation batch. Deliberately uncached (sweep-only).
      *

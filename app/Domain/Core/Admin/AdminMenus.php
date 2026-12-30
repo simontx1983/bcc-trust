@@ -163,7 +163,7 @@ final class AdminMenus
             self::ONCHAIN_ORDER,
             self::devPages([]),
             self::hiddenPages([]),
-            [SessionsPage::PAGE_SLUG, EmailDigestPage::PAGE_SLUG]
+            [SessionsPage::PAGE_SLUG, EmailDigestPage::PAGE_SLUG, VotingPointsPage::PAGE_SLUG]
         );
     }
 }

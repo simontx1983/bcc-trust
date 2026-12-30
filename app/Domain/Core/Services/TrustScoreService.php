@@ -150,6 +150,35 @@ final class TrustScoreService
     }
 
     /**
+     * The points a member EARNED on BCC, for downvotes and dispute votes
+     * ({@see VotingPoints}). The neutral 50 everybody starts with is not in
+     * it, so a new member has 0.
+     *
+     * Three terms differ from compute() on purpose:
+     *   - onchain_bonus is not a parameter: wallet points don't count;
+     *   - penalty_adjustment counts only when it takes points away. Above 0
+     *     it is a score raised by staff, which nobody earned;
+     *   - contribution_bonus (recovery through own posts) counts only up to
+     *     0. It is calculated only for members who fell below Neutral, and
+     *     must not give them more than a member in good standing gets.
+     *
+     * Not clamped and not rounded.
+     */
+    public static function earnedPoints(
+        float $positiveScore,
+        float $negativeScore,
+        float $attestationBonus,
+        float $penaltyAdjustment,
+        float $contributionBonus
+    ): float {
+        $base = ($positiveScore - $negativeScore) * self::weightScoreScale()
+            + $attestationBonus
+            + min(0.0, $penaltyAdjustment);
+
+        return $base >= 0.0 ? $base : min(0.0, $base + $contributionBonus);
+    }
+
+    /**
      * The canonical SQL fragment used inside SELECT/UPDATE/INSERT statements
      * that need to compute trust_score in-DB. Single-source replacement for
      * scattered string literals.

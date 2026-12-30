@@ -102,6 +102,17 @@ class InMemoryPollRepository extends PollRepository
         return $latest;
     }
 
+    /** Set to make the fail-closed read fail. */
+    public bool $latestReadFails = false;
+
+    public function getLatestBySubjectOrFail(string $pollType, string $subjectType, int $subjectId): ?object
+    {
+        if ($this->latestReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'test: the poll could not be read');
+        }
+        return $this->getLatestBySubject($pollType, $subjectType, $subjectId);
+    }
+
     public function listOpenPastBinding(string $nowSql, int $limit): array
     {
         $out = [];
@@ -201,8 +212,14 @@ class InMemoryBallotRepository extends BallotRepository
         return null;
     }
 
+    /** Set to make getLatestForVoter() fail, as a failed SELECT does. */
+    public bool $latestReadFails = false;
+
     public function getLatestForVoter(int $pollId, int $voterId): ?object
     {
+        if ($this->latestReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
         $latest = null;
         foreach ($this->rows as $row) {
             if ((int) $row->poll_id === $pollId && (int) $row->voter_user_id === $voterId) {
@@ -258,6 +275,19 @@ class InMemoryBallotRepository extends BallotRepository
             throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
         }
         return $this->listActiveForPoll($pollId);
+    }
+
+    /** Set to make votersAmongOrFail() fail, as a failed SELECT does. */
+    public bool $votersReadFails = false;
+
+    /** The tests keep one dispute per poll, so the subject is not looked up. */
+    public function votersAmongOrFail(string $pollType, string $subjectType, int $subjectId, array $userIds): array
+    {
+        if ($this->votersReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
+        $voters = array_map(static fn (object $row): int => (int) $row->voter_user_id, $this->rows);
+        return array_values(array_unique(array_intersect($voters, $userIds)));
     }
 
     public function recordClosureAudit(

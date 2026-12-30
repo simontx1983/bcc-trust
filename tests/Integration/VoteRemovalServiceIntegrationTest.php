@@ -15,6 +15,7 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\Vote\VoteRemovalService;
 use BCC\Trust\Core\Services\VoteService;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -72,6 +73,12 @@ final class VoteRemovalServiceIntegrationTest extends TestCase
         $this->pageB = MemberSelfPageService::ID_BASE + self::OWNER_B;
 
         $wpdb = $GLOBALS['wpdb'];
+        // cleanupOldDeleted() asks the disputes table.
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install();
+        $wpdb->query('TRUNCATE TABLE `' . DisputeRepository::disputes_table() . '`');
         foreach (['bcc_trust_votes', 'bcc_trust_page_scores', 'bcc_trust_user_info'] as $t) {
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . $t . '`');
         }

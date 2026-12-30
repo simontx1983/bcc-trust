@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Services\PostsService;
@@ -31,7 +32,7 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class ReviewVoteRefusalTest extends TestCase
 {
-    /** @return array{error: string, message: string} */
+    /** @return array{error: string, message: string, data?: array{reason: string, points?: float, minimum?: float}} */
     private static function refusal(VoteEligibilityException $e): array
     {
         $result = (new \ReflectionMethod(PostsService::class, 'reviewVoteRefusal'))->invoke(null, $e);
@@ -53,6 +54,71 @@ final class ReviewVoteRefusalTest extends TestCase
             ['error' => 'bcc_forbidden', 'message' => 'Account must be at least 24 hours old before voting.'],
             self::refusal(new VoteEligibilityException('Account must be at least 24 hours old before voting.'))
         );
+    }
+
+    /**
+     * A refusal with a reason, up to the body the client gets. The
+     * database suite (DownvoteAfterDisputeIntegrationTest) proves that both
+     * places that refuse such a downvote answer with this sentence; the last
+     * test below keeps them on the named refusal that carries the code.
+     */
+    public function testADownvoteAfterAnAcceptedDisputeSendsItsReason(): void
+    {
+        require_once __DIR__ . '/../Stubs/service-error-status-stubs.php';
+
+        $response = ApiResponse::fromServiceError(self::refusal(VoteEligibilityException::downvoteAfterDispute()));
+
+        self::assertSame(403, $response->get_status());
+        self::assertSame([
+            'code'    => 'bcc_forbidden',
+            'message' => "You can't downvote this page again. BCC staff decided your earlier downvote was unfair.",
+            'status'  => 403,
+            'data'    => ['reason' => 'downvote_after_dispute'],
+        ], $response->get_data()['error']);
+    }
+
+    /** The reason and the member's own numbers, up to the body the client gets. */
+    public function testADownvoteWithoutEnoughPointsSendsTheNumbers(): void
+    {
+        require_once __DIR__ . '/../Stubs/service-error-status-stubs.php';
+
+        $response = ApiResponse::fromServiceError(self::refusal(
+            VoteEligibilityException::pointsRequired(new VotingPointsDTO(2.96, 3.5))
+        ));
+
+        self::assertSame(403, $response->get_status());
+        self::assertSame('bcc_forbidden', $response->get_data()['error']['code']);
+        self::assertSame(
+            ['reason' => 'points_required', 'points' => 2.9, 'minimum' => 3.5],
+            $response->get_data()['error']['data']
+        );
+    }
+
+    /** Control: other refusals share the code, and none of them sends a reason. */
+    public function testNoOtherRefusalSendsAReason(): void
+    {
+        require_once __DIR__ . '/../Stubs/service-error-status-stubs.php';
+
+        foreach ([
+            new VoteEligibilityException('Account must be at least 24 hours old before voting.'),
+            new VoteEligibilityException('Your previous vote on this page was removed by moderation and cannot be recast.'),
+            new VoteEligibilityException('Vote blocked.', 403),
+            new VoteEligibilityException('Daily downvote limit reached.', VoteEligibilityException::RATE_LIMITED),
+        ] as $other) {
+            $error = ApiResponse::fromServiceError(self::refusal($other))->get_data()['error'];
+            self::assertArrayNotHasKey('data', $error, $other->getMessage());
+        }
+    }
+
+    /** So the sentence and the reason can't part. */
+    public function testBothPlacesUseTheNamedRefusal(): void
+    {
+        $app = dirname(__DIR__, 2) . '/app/';
+        foreach (['Domain/Core/Repositories/VoteRepository.php', 'Domain/Core/Services/Vote/VoteEligibilityChecker.php'] as $file) {
+            $code = (string) file_get_contents($app . $file);
+            self::assertSame(1, substr_count($code, 'VoteEligibilityException::downvoteAfterDispute()'), $file);
+            self::assertStringNotContainsString('downvote this page again', $code, $file);
+        }
     }
 
     /** Only the RATE_LIMITED code is a rate limit; any other code is still eligibility. */

@@ -10,27 +10,29 @@
  *     dispute id — windows come from RankScoringConfig via the engine);
  *   - §18 voter eligibility (fail closed, checked here — the engine is
  *     mechanics-only): signed-in, not suspended, ranked Apprentice+
- *     (rank_state row), Trust Neutral+, not fraud-hard-blocked, and NOT
+ *     (rank_state row), Trust Neutral+, enough points earned on BCC
+ *     (VotingPoints, not asked to withdraw), not fraud-hard-blocked, and NOT
  *     a party to the dispute (opener, disputed voter, disputed page's
  *     owner);
  *   - §16.6 weight snapshot via VoteService::assembleBallotWeightSnapshot
  *     (the same input assembly castPageVote feeds VoteWeightCalculator);
  *   - dispute vocabulary mapping ('uphold'/'reject' ⇄ engine
- *     'for'/'against'; poll outcomes → the existing DisputeStatus
- *     terminal values);
- *   - `bcc_trust_poll_closed` subscription (positional args): decisive
- *     outcomes route through the EXISTING resolution machinery
- *     (claimResolutionEnqueue → bcc_disputes_async_resolve →
- *     DisputeResolver → DisputeAdjudicationInterface — the §18.4
- *     severe-consequence admin confirmation lives downstream and is
- *     neither bypassed nor duplicated). 'inconclusive' maps to the
- *     existing no-consequence terminal status 'timeout_no_quorum'
- *     (adjudicator never invoked, no reporter penalty — exactly the
- *     inconclusive semantics D-7 requires).
+ *     'for'/'against');
+ *   - `bcc_trust_poll_closed` subscription (positional args): a closed vote,
+ *     whatever its outcome, only hands the dispute to staff
+ *     (reviewing → awaiting_staff). The vote never decides by itself: a
+ *     staff member confirms or changes every result
+ *     (DisputeDecisionService).
  *
  * C10: while the poll is open, viewerState exposes ONLY status, windows
- * and the viewer's own ballot facts — no tallies. The closed tally
- * appears only after close (§17.3).
+ * and the viewer's own ballot facts — no tallies. The outcome and the
+ * closed tally (§17.3) appear only once staff have decided and the decision
+ * is carried out, and only to members who voted, the page owner who filed the
+ * dispute and the member who gave the downvote.
+ *
+ * Whoever may not open the page (DisputeSubjects) gets the answer for a
+ * dispute that doesn't exist, whatever they ask. One exception: a member who
+ * already voted can still take the vote back while voting is open.
  *
  * @package BCC\Trust\Disputes\Services
  * @since Rank redesign Phase 6 (2026-08-03)
@@ -40,9 +42,18 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Disputes\Services;
 
+use BCC\Trust\Core\DTO\VotingPointsDTO;
+use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Support\MemberTargetAccess;
+use BCC\Trust\Core\Support\Permission;
+use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeCoreDTO;
+use BCC\Trust\Disputes\DTO\DisputeDecisionDTO;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRoomRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Rank\Repositories\PollRepository;
 use BCC\Trust\Rank\Services\PollService;
 use BCC\Trust\Rank\Support\RankScoringConfig;
@@ -52,14 +63,24 @@ if (!defined('ABSPATH')) {
 }
 
 /**
+ * @phpstan-import-type SubjectPage from DisputeSubjects
+ *
+ * @phpstan-type DisputeCaseText array{reason: string, evidence_url: string|null, filed_at: string|null, downvote: array{text: string|null}|null}
+ * @phpstan-type DisputeCase array{page: SubjectPage, reason: string, evidence_url: string|null, filed_at: string|null, downvote: array{text: string|null}|null}
+ * @phpstan-type VotePermission array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+ * @phpstan-type EngineState array{status: string, opened_at: string, binding_earliest_at: string, expires_at: string, viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, changes_left: int, next_action_at: string|null}, outcome?: string|null, closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}}
+ *
  * @phpstan-type DisputeViewerState array{
  *     dispute_id: int,
  *     status: string,
  *     opened_at: string,
  *     binding_earliest_at: string,
  *     expires_at: string,
- *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool},
+ *     viewer: array{my_choice: string|null, my_effective_weight: float|null, can_change: bool, can_withdraw: bool, changes_left: int, next_action_at: string|null, can_vote: VotePermission},
+ *     case: DisputeCase|null,
+ *     awaiting_staff?: bool,
  *     outcome?: string|null,
+ *     downvote_gone?: bool,
  *     closed_at?: string|null,
  *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}
  * }
@@ -75,24 +96,11 @@ class DisputeVoteService
     /** Engine ballot choice → dispute vocabulary. */
     private const CHOICE_TO_DISPUTE = ['for' => 'uphold', 'against' => 'reject'];
 
-    /**
-     * Poll outcome → DisputeStatus terminal value. 'inconclusive' reuses
-     * the existing no-consequence terminal state (timeout_no_quorum):
-     * DisputeResolver::executeAdjudication early-returns on it, so no
-     * adjudicator call and no reporter penalty — D-7's "distinct
-     * inconclusive resolution, no consequence application".
-     */
-    private const OUTCOME_TO_DISPUTE = [
-        'passed'       => DisputeStatus::ACCEPTED,
-        'failed'       => DisputeStatus::REJECTED,
-        'inconclusive' => DisputeStatus::TIMEOUT_NO_QUORUM,
-    ];
-
-    /** Poll outcome → viewer-facing outcome vocabulary. */
-    private const OUTCOME_TO_VIEW = [
-        'passed'       => 'upheld',
-        'failed'       => 'rejected',
-        'inconclusive' => 'inconclusive',
+    /** What staff decided → viewer-facing outcome vocabulary. */
+    private const DECISION_TO_VIEW = [
+        DisputeStatus::ACCEPTED          => 'upheld',
+        DisputeStatus::REJECTED          => 'rejected',
+        DisputeStatus::TIMEOUT_NO_QUORUM => 'inconclusive',
     ];
 
     public function __construct(
@@ -145,13 +153,20 @@ class DisputeVoteService
             throw new \InvalidArgumentException("dispute vote: choice must be 'uphold' or 'reject'");
         }
 
-        $dispute  = $this->requireDispute($disputeId);
+        $dispute = $this->requireDispute($disputeId);
+        $page    = $this->pageSeenByOrUnavailable($dispute, $voterId);
+        if ($page === null) {
+            throw $this->notFound();
+        }
         $poll     = $this->requireOpenPoll($dispute);
         $snapshot = $this->assertEligible($dispute, $voterId);
         $pollId   = (int) $poll->id;
 
-        $state    = $this->pollService->viewerState($pollId, $voterId);
-        $myChoice = $state['viewer']['my_choice'];
+        // The answer's other reads come before the write, so a failure there
+        // can't follow a stored vote.
+        $canVote  = $this->votePermission($dispute, $voterId);
+        $case     = $this->caseFor($dispute, $page);
+        $myChoice = $this->engineState($pollId, $voterId)['viewer']['my_choice'];
 
         try {
             if ($myChoice === null) {
@@ -163,13 +178,17 @@ class DisputeVoteService
         } catch (\RuntimeException $e) {
             throw $this->mapEngineFailure($e);
         }
+        // Before the answer's last read: that read can fail, the vote is stored.
+        $this->audit('dispute_vote_cast', $disputeId, $voterId, ['choice' => $choice]);
 
-        return $this->mapViewerState($disputeId, $pollId, $voterId);
+        return $this->mapViewerState($dispute, $voterId, $this->engineState($pollId, $voterId), $canVote, $case);
     }
 
     /**
      * Withdraw the voter's active ballot (engine enforces the 24h
-     * cooldown; re-entry later consumes recast budget).
+     * cooldown; re-entry later consumes recast budget). Also possible for a
+     * voter who can no longer open the page, whose answer then says nothing
+     * about the case.
      *
      * @phpstan-return DisputeViewerState
      * @throws DisputeVoteException
@@ -177,31 +196,44 @@ class DisputeVoteService
     public function withdraw(int $disputeId, int $voterId): array
     {
         $dispute = $this->requireDispute($disputeId);
-        $poll    = $this->requireOpenPoll($dispute);
-        $pollId  = (int) $poll->id;
+        $page    = $this->pageSeenByOrUnavailable($dispute, $voterId);
+        if ($page === null && !$this->votedInOpenPoll($this->readLatestPoll($disputeId), $voterId)) {
+            throw $this->notFound();
+        }
+        $poll   = $this->requireOpenPoll($dispute);
+        $pollId = (int) $poll->id;
+
+        $canVote = $this->votePermission($dispute, $voterId, $page !== null);
+        $case    = $this->caseIfReadable($dispute, $page, $voterId, $canVote['allowed']);
 
         try {
             $this->pollService->withdraw($pollId, $voterId);
         } catch (\RuntimeException $e) {
             throw $this->mapEngineFailure($e);
         }
+        $this->audit('dispute_vote_withdrawn', $disputeId, $voterId);
 
-        return $this->mapViewerState($disputeId, $pollId, $voterId);
+        return $this->mapViewerState($dispute, $voterId, $this->engineState($pollId, $voterId), $canVote, $case);
     }
 
     /**
      * The viewer's C10-safe dispute-vote state. Open poll: status +
-     * windows + own-ballot facts ONLY. Closed poll: adds outcome,
-     * closed_at, and the §17.3 closed tally.
+     * windows + own-ballot facts ONLY. Closed poll: adds closed_at and
+     * awaiting_staff, and the outcome and tally once staff have decided, for
+     * those who may know them. `case` is the text, for those who may read it.
      *
      * @phpstan-return DisputeViewerState
-     * @throws DisputeVoteException When the dispute or its poll is missing.
+     * @throws DisputeVoteException When the dispute or its poll is missing,
+     *         not for this member, or could not be read.
      */
     public function viewerState(int $disputeId, int $viewerId): array
     {
-        $this->requireDispute($disputeId);
-
-        $poll = $this->polls->getLatestBySubject(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
+        $dispute = $this->requireDispute($disputeId);
+        $page    = $this->pageSeenByOrUnavailable($dispute, $viewerId);
+        $poll    = $this->readLatestPoll($disputeId);
+        if ($page === null && !$this->votedInOpenPoll($poll, $viewerId)) {
+            throw $this->notFound();
+        }
         if ($poll === null) {
             // Panel-era terminal disputes (pre-Wave-3) never had a poll.
             throw new DisputeVoteException(
@@ -211,18 +243,88 @@ class DisputeVoteService
             );
         }
 
-        return $this->mapViewerState($disputeId, (int) $poll->id, $viewerId);
+        $state   = $this->engineState((int) $poll->id, $viewerId);
+        $canVote = $this->votePermission($dispute, $viewerId, $page !== null);
+        $mayRead = $canVote['allowed'] || $state['viewer']['my_choice'] !== null;
+
+        return $this->mapViewerState(
+            $dispute,
+            $viewerId,
+            $state,
+            $canVote,
+            $this->caseIfReadable($dispute, $page, $viewerId, $mayRead)
+        );
+    }
+
+    // ── the dispute room (DisputeRoomService) ────────────────────────
+
+    /**
+     * May this member vote on disputes at all? Everything assertMayVote()
+     * asks about the member, nothing about one dispute.
+     *
+     * @phpstan-return VotePermission
+     * @throws DisputeVoteException only when it could not be read
+     */
+    public function memberPermission(int $voterId): array
+    {
+        try {
+            $this->assertActive($voterId);
+            return VotingPointsDTO::onEntry(Permission::allow(), $this->assertStanding($voterId));
+        } catch (DisputeVoteException $refusal) {
+            if ($refusal->kind === DisputeVoteException::KIND_UNAVAILABLE) {
+                throw $refusal;
+            }
+            return self::refused($refusal);
+        }
+    }
+
+    /**
+     * Not a party to it, by the rule a vote is refused with.
+     *
+     * @throws DisputeVoteException only when it could not be read
+     */
+    public function isOutsider(DisputeCoreDTO $dispute, int $viewerId): bool
+    {
+        try {
+            $this->assertOutsider($dispute, $viewerId);
+            return true;
+        } catch (DisputeVoteException $refusal) {
+            if ($refusal->kind === DisputeVoteException::KIND_UNAVAILABLE) {
+                throw $refusal;
+            }
+            return false;
+        }
+    }
+
+    /** Engine ballot choice → dispute vocabulary. */
+    public static function choiceForViewer(?string $engineChoice): ?string
+    {
+        return $engineChoice !== null ? (self::CHOICE_TO_DISPUTE[$engineChoice] ?? null) : null;
+    }
+
+    /** Null until staff have decided and the decision is carried out. */
+    public static function outcomeForViewer(string $disputeStatus): ?string
+    {
+        return self::DECISION_TO_VIEW[$disputeStatus] ?? null;
+    }
+
+    /** A stored UTC time as ISO 8601 with its mark; null for anything else. */
+    public static function iso(?string $mysqlUtc): ?string
+    {
+        $time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', (string) $mysqlUtc, new \DateTimeZone('UTC'));
+
+        return $time !== false && $time->format('Y-m-d H:i:s') === $mysqlUtc ? $time->format('Y-m-d\TH:i:s\Z') : null;
     }
 
     // ── poll-close subscription ──────────────────────────────────────
 
     /**
      * `bcc_trust_poll_closed` subscriber (positional args — fires AFTER
-     * the engine's close transaction commits). Filters poll_type
-     * 'dispute' and routes the outcome through the EXISTING resolution
-     * machinery; everything downstream of bcc_disputes_async_resolve
-     * (DisputeResolver, adjudicator, §18.4 confirmation, reporter
-     * penalty gating, notifications) is unchanged.
+     * the engine's close transaction commits). Hands the dispute to staff.
+     * Never throws; the daily backstop repeats a move that failed.
+     *
+     * $outcome is not used: no result comes from the vote alone, and staff
+     * read it from the poll itself.
      */
     public function onPollClosed(int $pollId, string $outcome, string $pollType, string $subjectType, int $subjectId): void
     {
@@ -230,35 +332,24 @@ class DisputeVoteService
             return;
         }
 
-        $disputeOutcome = self::OUTCOME_TO_DISPUTE[$outcome] ?? null;
-        if ($disputeOutcome === null) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_poll_closed_unknown_outcome', [
-                'poll_id'    => $pollId,
-                'outcome'    => $outcome,
-                'dispute_id' => $subjectId,
-            ]);
-            return;
-        }
-
-        $dispute = $this->getDispute($subjectId);
-        if ($dispute === null) {
-            // Poll outlived its dispute (page/user deletion cascade) —
-            // nothing to resolve.
-            \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_closed_orphan', [
+        try {
+            // The database says whether the vote is closed, not the event.
+            $poll = $this->latestPollOrFail($subjectId);
+            if ($poll === null || (int) $poll->id !== $pollId || $poll->status === 'open') {
+                \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_close_not_confirmed', [
+                    'poll_id'    => $pollId,
+                    'dispute_id' => $subjectId,
+                ]);
+                return;
+            }
+            $this->handToStaff($subjectId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_poll_close_failed', [
                 'poll_id'    => $pollId,
                 'dispute_id' => $subjectId,
+                'error'      => $e->getMessage(),
             ]);
-            return;
         }
-        if ($dispute->status !== DisputeStatus::REVIEWING) {
-            return; // Admin force-resolve already settled it.
-        }
-
-        if (!$this->claimResolution($dispute->id)) {
-            return; // Admin/backstop enqueue already in flight.
-        }
-
-        $this->enqueueOutcome($dispute, $disputeOutcome, true);
     }
 
     /**
@@ -267,10 +358,10 @@ class DisputeVoteService
      * dispute stuck in 'reviewing' past the grace period:
      *   - poll missing  → self-heal: open one (submit-time open failed);
      *   - poll open     → nothing to do (the hourly engine sweep owns it);
-     *   - poll closed   → the close hook or its async job was lost —
-     *     re-drive the SAME outcome application. No claim gate here:
-     *     the async handler is idempotent (WHERE status='reviewing'),
-     *     and the stuck state usually means the claim is already set.
+     *   - poll closed   → the close hook was lost: hand it to staff now.
+     *
+     * @throws RepositoryReadFailure when the
+     *         poll could not be read; "missing" would open a second vote
      */
     public function reconcileReviewingDispute(int $disputeId): void
     {
@@ -279,7 +370,7 @@ class DisputeVoteService
             return;
         }
 
-        $poll = $this->polls->getLatestBySubject(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
+        $poll = $this->latestPollOrFail($disputeId);
         if ($poll === null) {
             $healed = $this->openPollForDispute($disputeId);
             \BCC\Core\Log\Logger::warning('[bcc-disputes] dispute_poll_self_healed', [
@@ -288,33 +379,41 @@ class DisputeVoteService
             ]);
             return;
         }
-        if ($poll->status === 'open') {
-            return;
+        if ($poll->status !== 'open') {
+            $this->handToStaff($disputeId);
         }
-
-        $disputeOutcome = self::OUTCOME_TO_DISPUTE[(string) $poll->outcome] ?? null;
-        if ($disputeOutcome === null) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_reconcile_unknown_outcome', [
-                'dispute_id' => $disputeId,
-                'outcome'    => $poll->outcome,
-            ]);
-            return;
-        }
-
-        $this->enqueueOutcome($dispute, $disputeOutcome, false);
     }
 
     // ── internals ────────────────────────────────────────────────────
 
+    /** Only the call that really moved the dispute tells staff. */
+    private function handToStaff(int $disputeId): void
+    {
+        if ($this->moveToAwaitingStaff($disputeId)) {
+            $this->tellStaff($disputeId);
+        }
+    }
+
     /**
-     * §18 eligibility, fail closed and in order. Returns the §16.6
-     * weight-input snapshot (computed once; PollService::cast stores it
-     * verbatim on first cast and ignores it on re-entry).
+     * §18 eligibility, fail closed and in order: may this member vote on
+     * this dispute at all? Reads only, so that the page can ask it before
+     * the member clicks.
      *
-     * @return array{rank_slug: string|null, maturity: float, rank_multiplier: float, trust_multiplier: float, trust_score: float, fraud_discount: float, effective_weight: float}
+     * @return VotingPointsDTO the voter's points, which are enough
      * @throws DisputeVoteException
      */
-    private function assertEligible(DisputeCoreDTO $dispute, int $voterId): array
+    private function assertMayVote(DisputeCoreDTO $dispute, int $voterId): VotingPointsDTO
+    {
+        $this->assertActive($voterId);
+        // Asked before everything a member can still reach: a party can
+        // never vote here, however many points they collect.
+        $this->assertOutsider($dispute, $voterId);
+
+        return $this->assertStanding($voterId);
+    }
+
+    /** @throws DisputeVoteException */
+    private function assertActive(int $voterId): void
     {
         if ($voterId <= 0) {
             throw $this->forbidden('not_authenticated', 'Sign in to vote on disputes.');
@@ -322,9 +421,46 @@ class DisputeVoteService
         if (!$this->notSuspended($voterId)) {
             throw $this->forbidden('suspended', 'Suspended accounts cannot vote on disputes.');
         }
+    }
 
+    /**
+     * §18 conflict exclusions: the opener, the disputed voter, and everyone
+     * who owns the page the disputed vote sits on. An owner that can't be
+     * read is "try again", a page without one a refusal.
+     *
+     * @throws DisputeVoteException
+     */
+    private function assertOutsider(DisputeCoreDTO $dispute, int $voterId): void
+    {
+        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        }
+        try {
+            $owners = $this->pageOwnersOf($dispute->page_id);
+        } catch (RepositoryReadFailure) {
+            throw $this->unavailable();
+        }
+        if ($owners === []) {
+            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
+        }
+        if (in_array($voterId, $owners, true)) {
+            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        }
+    }
+
+    /**
+     * Rank, standing and points.
+     *
+     * @throws DisputeVoteException
+     */
+    private function assertStanding(int $voterId): VotingPointsDTO
+    {
         // Apprentice+ (§16.2): a rank_state row with a rank slug.
-        $rankRow = $this->rankRow($voterId);
+        try {
+            $rankRow = $this->rankRow($voterId);
+        } catch (RepositoryReadFailure) {
+            throw $this->unavailable();
+        }
         if ($rankRow === null || (string) $rankRow->rank_slug === '') {
             throw $this->forbidden('rank_required', 'Become an Apprentice to vote on disputes.');
         }
@@ -341,25 +477,44 @@ class DisputeVoteService
             throw $this->forbidden('tier_required', 'Reach Neutral standing to vote on disputes.');
         }
 
-        // §18 conflict exclusions: the opener, the disputed voter, and
-        // the owner of the page the disputed vote sits on. Owner
-        // resolution failing resolves DENY (cannot prove non-party).
-        if ($voterId === $dispute->reporter_id || $voterId === $dispute->voter_id) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        try {
+            $points = $this->pointsOf($voterId);
+        } catch (RepositoryReadFailure) {
+            throw $this->unavailable();
         }
-        $ownerId = $this->pageOwnerOf($dispute->page_id);
-        if ($ownerId <= 0) {
-            throw $this->forbidden('party_check_unavailable', 'This dispute is not accepting votes right now.');
-        }
-        if ($voterId === $ownerId) {
-            throw $this->forbidden('party_to_dispute', 'Parties to a dispute cannot vote on it.');
+        if (!$points->enough) {
+            // General on purpose: clients say it from the reason and the
+            // two numbers.
+            throw new DisputeVoteException(
+                DisputeVoteException::KIND_FORBIDDEN,
+                'points_required',
+                "You're not eligible to vote on this dispute.",
+                $points
+            );
         }
 
-        // §16.6 snapshot + fraud hard-block (FraudDiscountCalculator via
-        // the same input assembly VoteService feeds calculate()).
+        return $points;
+    }
+
+    /**
+     * assertMayVote(), then the §16.6 weight-input snapshot (computed once;
+     * PollService::cast stores it verbatim on first cast and ignores it on
+     * re-entry) and the fraud hard-block (FraudDiscountCalculator via the
+     * same input assembly VoteService feeds calculate()).
+     *
+     * For a vote only, never for a page view: taking the snapshot also
+     * stores the voter's device fingerprint.
+     *
+     * @return array{rank_slug: string|null, maturity: float, rank_multiplier: float, trust_multiplier: float, trust_score: float, fraud_discount: float, effective_weight: float}
+     * @throws DisputeVoteException
+     */
+    private function assertEligible(DisputeCoreDTO $dispute, int $voterId): array
+    {
+        $this->assertMayVote($dispute, $voterId);
+
         try {
             $snapshot = $this->weightSnapshot($voterId);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+        } catch (RepositoryReadFailure $e) {
             // F-469: the weight depends on the voter's reputation row.
             throw $this->unavailable();
         }
@@ -373,15 +528,97 @@ class DisputeVoteService
     /** @throws DisputeVoteException */
     private function requireDispute(int $disputeId): DisputeCoreDTO
     {
-        $dispute = $this->getDispute($disputeId);
-        if ($dispute === null) {
-            throw new DisputeVoteException(
-                DisputeVoteException::KIND_NOT_FOUND,
-                'dispute_not_found',
-                'Dispute not found.'
-            );
+        try {
+            return $this->getDispute($disputeId) ?? throw $this->notFound();
+        } catch (RepositoryReadFailure) {
+            throw $this->unreadable();
         }
-        return $dispute;
+    }
+
+    /**
+     * The page or member the dispute is about, or null for a member who may
+     * not open it.
+     *
+     * @phpstan-return SubjectPage|null
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function pageSeenByOrUnavailable(DisputeCoreDTO $dispute, int $viewerId): ?array
+    {
+        try {
+            return $this->pageSeenBy($dispute->page_id, $viewerId);
+        } catch (RepositoryReadFailure) {
+            throw $this->unreadable();
+        }
+    }
+
+    /**
+     * @phpstan-return object{id: numeric-string, status: string}|null
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function readLatestPoll(int $disputeId): ?object
+    {
+        try {
+            return $this->latestPollOrFail($disputeId);
+        } catch (RepositoryReadFailure) {
+            throw $this->unreadable();
+        }
+    }
+
+    /**
+     * @phpstan-param object{id: numeric-string, status: string}|null $poll
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function votedInOpenPoll(?object $poll, int $viewerId): bool
+    {
+        return $poll !== null
+            && $poll->status === 'open'
+            && $this->engineState((int) $poll->id, $viewerId)['viewer']['my_choice'] !== null;
+    }
+
+    /**
+     * @phpstan-return EngineState
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function engineState(int $pollId, int $viewerId): array
+    {
+        try {
+            return $this->pollService->viewerState($pollId, $viewerId);
+        } catch (\RuntimeException) {
+            // The caller has just read this poll, so "not found" is a failed read too.
+            throw $this->unreadable();
+        }
+    }
+
+    /**
+     * The text of a dispute, for the page owner who filed it, the member who
+     * gave the downvote, admins, and whoever else the caller says may read
+     * it (members who may vote, members who voted).
+     *
+     * @phpstan-param SubjectPage|null $page null: may not open the page
+     * @phpstan-return DisputeCase|null
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function caseIfReadable(DisputeCoreDTO $dispute, ?array $page, int $viewerId, bool $mayRead): ?array
+    {
+        $mayRead = $mayRead
+            || in_array($viewerId, [$dispute->reporter_id, $dispute->voter_id], true)
+            || $this->viewerIsAdmin();
+
+        return $page !== null && $mayRead ? $this->caseFor($dispute, $page) : null;
+    }
+
+    /**
+     * @phpstan-param SubjectPage $page
+     * @phpstan-return DisputeCase
+     * @throws DisputeVoteException when it could not be read
+     */
+    private function caseFor(DisputeCoreDTO $dispute, array $page): array
+    {
+        try {
+            return ['page' => $page] + $this->caseText($dispute);
+        } catch (RepositoryReadFailure) {
+            throw $this->unreadable();
+        }
     }
 
     /**
@@ -412,79 +649,114 @@ class DisputeVoteService
     }
 
     /**
+     * Whether this member may vote here, with the reason a click would get.
+     * The voter rules only (assertMayVote()): the 24 h wait and the two
+     * changes are `can_change`, `changes_left` and `next_action_at`.
+     *
+     * @phpstan-return VotePermission
+     */
+    private function votePermission(DisputeCoreDTO $dispute, int $viewerId, bool $mayOpenPage = true): array
+    {
+        try {
+            if (!$mayOpenPage) {
+                throw $this->notFound();
+            }
+            $this->requireOpenPoll($dispute);
+            $points = $this->assertMayVote($dispute, $viewerId);
+            return VotingPointsDTO::onEntry(Permission::allow(), $points);
+        } catch (DisputeVoteException $refusal) {
+            return self::refused($refusal);
+        }
+    }
+
+    /** @phpstan-return VotePermission */
+    private static function refused(DisputeVoteException $refusal): array
+    {
+        return VotingPointsDTO::onEntry(
+            Permission::deny($refusal->reason, $refusal->getMessage()),
+            $refusal->points
+        );
+    }
+
+    /**
+     * @phpstan-param EngineState      $state
+     * @phpstan-param VotePermission   $canVote
+     * @phpstan-param DisputeCase|null $case
      * @phpstan-return DisputeViewerState
      */
-    private function mapViewerState(int $disputeId, int $pollId, int $viewerId): array
+    private function mapViewerState(DisputeCoreDTO $dispute, int $viewerId, array $state, array $canVote, ?array $case): array
     {
-        $state = $this->pollService->viewerState($pollId, $viewerId);
-
-        $myChoice = $state['viewer']['my_choice'];
+        $myChoice = self::choiceForViewer($state['viewer']['my_choice']);
         $out = [
-            'dispute_id'          => $disputeId,
+            'dispute_id'          => $dispute->id,
             'status'              => $state['status'],
             'opened_at'           => $state['opened_at'],
             'binding_earliest_at' => $state['binding_earliest_at'],
             'expires_at'          => $state['expires_at'],
             'viewer'              => [
-                'my_choice'           => $myChoice !== null ? (self::CHOICE_TO_DISPUTE[$myChoice] ?? null) : null,
+                'my_choice'           => $myChoice,
                 'my_effective_weight' => $state['viewer']['my_effective_weight'],
                 'can_change'          => $state['viewer']['can_change'],
                 'can_withdraw'        => $state['viewer']['can_withdraw'],
+                'changes_left'        => $state['viewer']['changes_left'],
+                'next_action_at'      => $state['viewer']['next_action_at'],
+                'can_vote'            => $canVote,
             ],
+            'case' => $case,
         ];
-
-        if ($state['status'] !== 'open') {
-            $outcome        = $state['outcome'] ?? null;
-            $out['outcome'] = $outcome !== null ? (self::OUTCOME_TO_VIEW[$outcome] ?? $outcome) : null;
-            $out['closed_at'] = $state['closed_at'] ?? null;
-            $tally          = $state['tally'] ?? ['counted_voters' => 0, 'weight_for' => 0.0, 'weight_against' => 0.0];
-            $out['tally']   = [
-                'counted_voters' => $tally['counted_voters'],
-                'weight_uphold'  => $tally['weight_for'],
-                'weight_reject'  => $tally['weight_against'],
-            ];
+        if ($state['status'] === 'open') {
+            return $out;
         }
 
-        return $out;
+        $mayKnowResult = $myChoice !== null
+            || in_array($viewerId, [$dispute->reporter_id, $dispute->voter_id], true);
+
+        return $out + $this->closedVoteView($dispute->id, $state, $mayKnowResult);
     }
 
     /**
-     * Claim (hot path only) happens in the caller; this enqueues the
-     * positional async-resolve job the panel used to enqueue — same
-     * hook, same args, same downstream machinery.
+     * What a closed vote shows. The dispute's own status in the database
+     * decides, never the poll's outcome and never the cached dispute: until
+     * a staff decision is carried out, and also when the state could not be
+     * read, neither a result nor the counts are sent. Nor are they to a
+     * member who may not know them. Below the number of voters a decision
+     * needs, there is no `tally` key: with one or two of them the counts
+     * would say how somebody voted.
+     *
+     * @param array{closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}} $state
+     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
      */
-    private function enqueueOutcome(DisputeCoreDTO $dispute, string $outcome, bool $releaseClaimOnFailure): void
+    private function closedVoteView(int $disputeId, array $state, bool $mayKnowResult): array
     {
-        $enqueued = false;
+        $view = ['awaiting_staff' => false, 'closed_at' => $state['closed_at'] ?? null];
+
         try {
-            $enqueued = $this->enqueueResolve([
-                $dispute->id,
-                $dispute->vote_id,
-                $dispute->page_id,
-                $dispute->voter_id,
-                $dispute->reporter_id,
-                $outcome,
-            ]);
-        } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_outcome_enqueue_exception', [
-                'dispute_id' => $dispute->id,
-                'outcome'    => $outcome,
-                'error'      => $e->getMessage(),
-            ]);
+            $status = $this->currentStatusOrFail($disputeId);
+            $gone   = $mayKnowResult && self::outcomeForViewer($status ?? '') !== null && $this->downvoteWasGone($disputeId);
+        } catch (RepositoryReadFailure) {
+            return $view; // Logged by the read.
+        }
+        if ($status !== null && DisputeStatus::isOpen($status)) {
+            return ['awaiting_staff' => true] + $view;
+        }
+        if (!$mayKnowResult) {
+            return $view;
         }
 
-        if (!$enqueued) {
-            if ($releaseClaimOnFailure) {
-                // Release our own claim so the daily backstop (or a
-                // retry) can re-drive; otherwise the IS NULL guard
-                // would block the admin path too.
-                $this->releaseResolution($dispute->id);
+        $view['outcome'] = self::outcomeForViewer($status ?? '');
+        if ($view['outcome'] !== null) {
+            $view['downvote_gone'] = $gone;
+            $tally = $state['tally'] ?? null;
+            if ($tally !== null && $tally['counted_voters'] >= $this->config->quorumVoters) {
+                $view['tally'] = [
+                    'counted_voters' => $tally['counted_voters'],
+                    'weight_uphold'  => $tally['weight_for'],
+                    'weight_reject'  => $tally['weight_against'],
+                ];
             }
-            \BCC\Core\Log\Logger::error('[bcc-disputes] dispute_outcome_enqueue_soft_failed', [
-                'dispute_id' => $dispute->id,
-                'outcome'    => $outcome,
-            ]);
         }
+
+        return $view;
     }
 
     /**
@@ -494,6 +766,9 @@ class DisputeVoteService
      */
     private function mapEngineFailure(\RuntimeException $e): DisputeVoteException
     {
+        if ($e instanceof RepositoryReadFailure) {
+            return $this->unreadable();
+        }
         $message = $e->getMessage();
 
         if (str_contains($message, 'recast limit')) {
@@ -531,6 +806,21 @@ class DisputeVoteService
         return new DisputeVoteException(DisputeVoteException::KIND_FORBIDDEN, $reason, $message);
     }
 
+    private function notFound(): DisputeVoteException
+    {
+        return new DisputeVoteException(DisputeVoteException::KIND_NOT_FOUND, 'dispute_not_found', 'Dispute not found.');
+    }
+
+    /** The dispute, its page, its vote or its text could not be read; retryable (503). */
+    private function unreadable(): DisputeVoteException
+    {
+        return new DisputeVoteException(
+            DisputeVoteException::KIND_UNAVAILABLE,
+            'dispute_unavailable',
+            MemberTargetAccess::UNAVAILABLE_MESSAGE
+        );
+    }
+
     /** F-469: the voter's standing could not be read; retryable (503). */
     private function unavailable(): DisputeVoteException
     {
@@ -543,15 +833,60 @@ class DisputeVoteService
 
     // ── delegate seams (overridden by unit tests) ────────────────────
 
-    protected function getDispute(int $disputeId): ?DisputeCoreDTO
+    /** @param array{choice?: string} $details */
+    protected function audit(string $action, int $disputeId, int $voterId, array $details = []): void
     {
-        return DisputeRepository::getDisputeById($disputeId);
+        \BCC\Core\Log\Logger::audit($action, ['dispute_id' => $disputeId, 'user_id' => $voterId] + $details);
+        AuditLogger::log($action, $disputeId, $details, 'dispute', $voterId);
     }
 
-    /** @phpstan-return object{rank_slug: string}|null */
+    /** @throws RepositoryReadFailure */
+    protected function getDispute(int $disputeId): ?DisputeCoreDTO
+    {
+        return DisputeRepository::getDisputeByIdOrFail($disputeId);
+    }
+
+    /**
+     * @phpstan-return SubjectPage|null
+     * @throws RepositoryReadFailure
+     */
+    protected function pageSeenBy(int $pageId, int $viewerId): ?array
+    {
+        return DisputeSubjects::forViewer([$pageId], $viewerId)[$pageId] ?? null;
+    }
+
+    /**
+     * The downvote's text only while the downvote is on the page: null once
+     * it was taken back, changed, removed, or hidden by staff.
+     *
+     * @phpstan-return DisputeCaseText
+     * @throws RepositoryReadFailure
+     */
+    protected function caseText(DisputeCoreDTO $dispute): array
+    {
+        $case = DisputeRoomRepository::ownersCase($dispute->id)
+            ?? throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the dispute is gone');
+
+        return [
+            'reason'       => $case['reason'],
+            'evidence_url' => $case['evidence_url'],
+            'filed_at'     => self::iso($case['created_at']),
+            'downvote'     => \BCC\Trust\Core\Plugin::instance()->voteRepository()->shownDownvoteText($dispute->vote_id),
+        ];
+    }
+
+    protected function viewerIsAdmin(): bool
+    {
+        return ProfileAccess::viewerIsExemptFromVisibility();
+    }
+
+    /**
+     * @phpstan-return object{rank_slug: string}|null
+     * @throws RepositoryReadFailure
+     */
     protected function rankRow(int $userId): ?object
     {
-        return \BCC\Trust\Core\Plugin::instance()->rankStateRepository()->getForUser($userId);
+        return \BCC\Trust\Core\Plugin::instance()->rankStateRepository()->getForUserOrFail($userId);
     }
 
     /** F-469: null when the tier could not be read (the gate answers unavailable). */
@@ -560,14 +895,24 @@ class DisputeVoteService
         return \BCC\Trust\Core\Plugin::instance()->reputationRepository()->getTierOrUnknown($userId);
     }
 
+    /** @throws RepositoryReadFailure */
+    protected function pointsOf(int $userId): VotingPointsDTO
+    {
+        return \BCC\Trust\Core\Plugin::instance()->votingPoints()->forMember($userId);
+    }
+
     protected function notSuspended(int $userId): bool
     {
         return \BCC\Core\Permissions\Permissions::is_not_suspended($userId, false);
     }
 
-    protected function pageOwnerOf(int $pageId): int
+    /**
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    protected function pageOwnersOf(int $pageId): array
     {
-        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
+        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->ownersOrFail($pageId);
     }
 
     /**
@@ -578,21 +923,38 @@ class DisputeVoteService
         return \BCC\Trust\Core\Plugin::instance()->voteService()->assembleBallotWeightSnapshot($userId);
     }
 
-    protected function claimResolution(int $disputeId): bool
+    /**
+     * @phpstan-return object{id: numeric-string, status: string}|null
+     * @throws RepositoryReadFailure
+     */
+    protected function latestPollOrFail(int $disputeId): ?object
     {
-        return DisputeRepository::claimResolutionEnqueue($disputeId);
+        return $this->polls->getLatestBySubjectOrFail(self::POLL_TYPE, self::SUBJECT_TYPE, $disputeId);
     }
 
-    protected function releaseResolution(int $disputeId): void
+    /** @throws RepositoryReadFailure */
+    protected function currentStatusOrFail(int $disputeId): ?string
     {
-        DisputeRepository::releaseResolutionEnqueue($disputeId);
+        return DisputeRepository::currentStatusOrFail($disputeId);
     }
 
     /**
-     * @param list<int|string> $args
+     * Had the writer already taken the downvote back or changed it?
+     *
+     * @throws RepositoryReadFailure
      */
-    protected function enqueueResolve(array $args): bool
+    protected function downvoteWasGone(int $disputeId): bool
     {
-        return DisputeNotificationService::enqueueAsync('bcc_disputes_async_resolve', $args);
+        return DisputeDecisionRepository::findForDispute($disputeId)?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE;
+    }
+
+    protected function moveToAwaitingStaff(int $disputeId): bool
+    {
+        return DisputeRepository::moveToAwaitingStaff($disputeId);
+    }
+
+    protected function tellStaff(int $disputeId): void
+    {
+        DisputeNotificationService::enqueueStaffWaiting($disputeId);
     }
 }

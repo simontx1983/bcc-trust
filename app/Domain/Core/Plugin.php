@@ -672,6 +672,12 @@ final class Plugin
         return $this->ballotRepository ??= new \BCC\Trust\Rank\Repositories\BallotRepository();
     }
 
+    private ?Services\VotingPoints $votingPoints = null;
+    public function votingPoints(): Services\VotingPoints
+    {
+        return $this->votingPoints ??= new Services\VotingPoints($this->scoreRepository());
+    }
+
     private ?\BCC\Trust\Rank\Services\PollService $pollService = null;
     public function pollService(): \BCC\Trust\Rank\Services\PollService
     {
@@ -679,7 +685,8 @@ final class Plugin
             $this->pollRepository(),
             $this->ballotRepository(),
             $this->clusterFindingsRepository(),
-            $this->rankScoringConfig()
+            $this->rankScoringConfig(),
+            $this->votingPoints()
         );
     }
 
@@ -994,7 +1001,6 @@ final class Plugin
         return $this->cardViewService ??= new Services\CardViewService(
             $this->pageReadModelRepository(),
             $this->reputationRepository(),
-            $this->voteRepository(),
             $this->capabilityResolver(),
             $this->voteService(),
             $this->endorsementService(),
