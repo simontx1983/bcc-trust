@@ -50,6 +50,7 @@ final class AdminMenus
         'bcc-trust-moderation',
         'bcc-disputes',
         'bcc-reports',
+        FeedbackPage::PAGE_SLUG,
         'bcc-rank-findings',
         'bcc-trust-dashboard',
     ];

@@ -42,6 +42,7 @@ use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\PendingEmailService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BearerAuth;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -110,8 +111,9 @@ final class RecoveryEmailEndpoint
         // stuck on its wallet-signup placeholder. Once a real email exists,
         // changing it is PATCH /me/account/email: the audited change that
         // also signs out other sessions, and accepts the same wallet proof.
-        if (AccountRecoveryService::hasRecoveryEmail($userId)) {
-            return self::alreadyHasEmail();
+        $refusal = self::refuseUnlessFirstEmail($userId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         // Validate the new email BEFORE the wallet proof consumes the nonce,
@@ -184,8 +186,9 @@ final class RecoveryEmailEndpoint
 
         // F-253 (#16): a recovery staged while the account had only its
         // placeholder can't overwrite a real email set since.
-        if (AccountRecoveryService::hasRecoveryEmail($userId)) {
-            return self::alreadyHasEmail();
+        $refusal = self::refuseUnlessFirstEmail($userId);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         // Verify-before-promote (PendingEmailService): a wrong code leaves the
@@ -219,10 +222,10 @@ final class RecoveryEmailEndpoint
         // here (parity): revoke FIRST, then mint, so the fresh token carries
         // the bumped version. It CONTINUES this session (F-253): read when it
         // began before the revoke invalidates the presented token.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         \BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId);
         $handle     = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         AuditLogger::log('recovery_email_confirmed', $userId, [], 'user', $userId);
 
@@ -238,16 +241,25 @@ final class RecoveryEmailEndpoint
         $resp = ApiResponse::ok([
             'ok'         => true,
             'email'      => $pendingEmail,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
 
-    private static function alreadyHasEmail(): WP_REST_Response
+    /** Null when the account has no recovery email yet. Not known is a 503, never "you have one". */
+    private static function refuseUnlessFirstEmail(int $userId): ?WP_REST_Response
     {
+        $has = AccountRecoveryService::hasRecoveryEmailOrUnknown($userId);
+        if ($has === null) {
+            return BearerAuth::unavailableResponse('Temporary database error — please try again in a moment.');
+        }
+        if (!$has) {
+            return null;
+        }
+
         return ApiResponse::error(
             'bcc_conflict',
             'Your account already has an email address. Change it in your account settings instead.',

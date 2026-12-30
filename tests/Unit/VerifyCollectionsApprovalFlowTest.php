@@ -292,6 +292,37 @@ final class VerifyCollectionsApprovalFlowTest extends TestCase
         self::assertSame(0, \BccPeepSoSpy::$created);
     }
 
+    /** @return list<array{type: string, message: string}> */
+    private function submitRefusedWith(string $reason): array
+    {
+        self::assertFalse(class_exists(\BCC\Trust\Onchain\Services\CommunityRequestService::class, false), 'the double must come first');
+        require_once __DIR__ . '/../Stubs/refusing-community-request-service.php';
+        \BCC\Trust\Onchain\Services\CommunityRequestService::$reason = $reason;
+
+        return $this->submit();
+    }
+
+    public function testApprovalRefusedForItsTokenStandardSaysSo(): void
+    {
+        $intake = \BCC\Trust\Onchain\Services\ManualCollectionIntakeService::class;
+
+        self::assertSame(
+            [['type' => 'error', 'message' => $intake::refusalMessage('standard_not_supported_yet')]],
+            $this->submitRefusedWith('standard_not_supported_yet')
+        );
+        self::assertStringContainsString('does not support its standard yet', $intake::refusalMessage('standard_not_supported_yet'));
+        self::assertSame(0, \BccPeepSoSpy::$created);
+    }
+
+    public function testApprovalRefusedForAnyOtherReasonKeepsTheGeneralSentence(): void
+    {
+        self::assertSame(
+            [['type' => 'error', 'message' => 'Approval could not be recorded. Check the collection identity and try again.']],
+            $this->submitRefusedWith('a_reason_this_page_does_not_know')
+        );
+        self::assertSame(0, \BccPeepSoSpy::$created);
+    }
+
     public function testCreatorContentionKeepsTheApprovalPendingAndReportsWarning(): void
     {
         \BCC\Core\DB\AdvisoryLock::$onAcquire = static function (): void {

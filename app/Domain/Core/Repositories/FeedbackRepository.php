@@ -45,6 +45,27 @@ if (!defined('ABSPATH')) {
  *     runs_validator_page: int|null,
  *     sent_at: string
  * }
+ * @phpstan-type FeedbackRow object{
+ *     id: numeric-string,
+ *     user_id: numeric-string,
+ *     kind: string,
+ *     message: string,
+ *     follow_up: string|null,
+ *     may_message: numeric-string,
+ *     page_kind: string,
+ *     page_path: string|null,
+ *     device: string|null,
+ *     browser: string|null,
+ *     browser_version: numeric-string|null,
+ *     window_width: numeric-string|null,
+ *     window_height: numeric-string|null,
+ *     theme: string|null,
+ *     site_version: string|null,
+ *     runs_validator_page: numeric-string|null,
+ *     sent_at: string,
+ *     mailed_at: string|null,
+ *     done_at: string|null
+ * }
  */
 final class FeedbackRepository
 {
@@ -121,10 +142,30 @@ final class FeedbackRepository
 
         $id = $affected === false ? 0 : (int) $wpdb->insert_id;
         if ($id <= 0) {
+            // The database's own sentence can quote the text, and wpdb keeps
+            // it for whoever looks at last_error next.
+            $wpdb->last_error = '';
+
             throw new RepositoryException('Feedback was not saved.');
         }
 
         return ['id' => $id, 'created' => (int) $affected === 1];
+    }
+
+    /**
+     * Is this message here already?
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function has(int $userId, string $clientKey): bool
+    {
+        global $wpdb;
+
+        return self::runRead((string) $wpdb->prepare(
+            'SELECT id FROM ' . TableRegistry::feedback() . ' WHERE user_id = %d AND client_key = %s LIMIT 1',
+            $userId,
+            $clientKey
+        ), __FUNCTION__, true) !== [];
     }
 
     /**
@@ -157,6 +198,149 @@ final class FeedbackRepository
         ), __FUNCTION__, true);
 
         return $rows[0] ?? null;
+    }
+
+    /**
+     * Mark a row as mailed, before the mail goes out. False when another
+     * worker has it, or the row is gone.
+     */
+    public function takeForMail(int $id, string $at): bool
+    {
+        global $wpdb;
+
+        return $wpdb->query((string) $wpdb->prepare(
+            'UPDATE ' . TableRegistry::feedback() . ' SET mailed_at = %s WHERE id = %d AND mailed_at IS NULL',
+            $at,
+            $id
+        )) === 1;
+    }
+
+    /** The mail did not go out: the row waits again. */
+    public function giveBackMail(int $id, string $at): void
+    {
+        global $wpdb;
+
+        $wpdb->query((string) $wpdb->prepare(
+            'UPDATE ' . TableRegistry::feedback() . ' SET mailed_at = NULL WHERE id = %d AND mailed_at = %s',
+            $id,
+            $at
+        ));
+    }
+
+    /** @throws RepositoryReadFailure when the read did not run */
+    public function countMailedSince(string $since): int
+    {
+        global $wpdb;
+
+        return self::count((string) $wpdb->prepare(
+            'SELECT COUNT(*) AS n FROM ' . TableRegistry::feedback() . ' WHERE mailed_at >= %s',
+            $since
+        ), __FUNCTION__);
+    }
+
+    /**
+     * Rows sent since then that no mail went out for, oldest first.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function idsNotMailedSince(string $since, int $limit): array
+    {
+        global $wpdb;
+
+        /** @var list<object{id: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            'SELECT id FROM ' . TableRegistry::feedback() . ' WHERE sent_at >= %s AND mailed_at IS NULL ORDER BY id ASC LIMIT %d',
+            $since,
+            max(1, min(100, $limit))
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) $row->id, $rows);
+    }
+
+    /**
+     * One page of the staff list, newest first.
+     *
+     * @param string    $kind '' = every kind
+     * @param bool|null $done null = both
+     * @return list<FeedbackRow>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function listForStaff(string $kind, ?bool $done, int $limit, int $offset): array
+    {
+        global $wpdb;
+
+        [$where, $values] = self::filter($kind, $done);
+
+        /** @var list<FeedbackRow> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            'SELECT id, user_id, kind, message, follow_up, may_message, page_kind, page_path, device, browser,
+                    browser_version, window_width, window_height, theme, site_version, runs_validator_page,
+                    sent_at, mailed_at, done_at
+               FROM ' . TableRegistry::feedback() . "
+              WHERE {$where}
+              ORDER BY id DESC
+              LIMIT %d OFFSET %d",
+            ...[...$values, max(1, min(100, $limit)), max(0, $offset)]
+        ), __FUNCTION__, true);
+
+        return $rows;
+    }
+
+    /** @throws RepositoryReadFailure when the read did not run */
+    public function countForStaff(string $kind, ?bool $done): int
+    {
+        global $wpdb;
+
+        [$where, $values] = self::filter($kind, $done);
+
+        return self::count((string) $wpdb->prepare(
+            'SELECT COUNT(*) AS n FROM ' . TableRegistry::feedback() . " WHERE {$where}",
+            ...$values
+        ), __FUNCTION__);
+    }
+
+    /**
+     * How much came in per kind of page and kind of feedback, and how much of
+     * it is not done. One row per pair, so a few dozen at most.
+     *
+     * @return list<object{page_kind: string, kind: string, total: numeric-string, open: numeric-string}>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function countsPerPageAndKind(): array
+    {
+        /** @var list<object{page_kind: string, kind: string, total: numeric-string, open: numeric-string}> $rows */
+        $rows = self::runRead(
+            'SELECT page_kind, kind, COUNT(*) AS total, SUM(done_at IS NULL) AS open
+               FROM ' . TableRegistry::feedback() . '
+              GROUP BY page_kind, kind
+              LIMIT 500',
+            __FUNCTION__,
+            true
+        );
+
+        return $rows;
+    }
+
+    /** Staff mark one entry as done, or open it again. False when nothing changed. */
+    public function setDone(int $id, bool $done, int $staffId): bool
+    {
+        global $wpdb;
+
+        $table = TableRegistry::feedback();
+        $sql   = $done
+            ? $wpdb->prepare("UPDATE {$table} SET done_at = UTC_TIMESTAMP(), done_by = %d WHERE id = %d AND done_at IS NULL", $staffId, $id)
+            : $wpdb->prepare("UPDATE {$table} SET done_at = NULL, done_by = NULL WHERE id = %d", $id);
+
+        return $wpdb->query((string) $sql) === 1;
+    }
+
+    /** Staff delete one entry. False when nothing was deleted. */
+    public function delete(int $id): bool
+    {
+        global $wpdb;
+
+        return $wpdb->delete(TableRegistry::feedback(), ['id' => $id], ['%d']) === 1;
     }
 
     /** Delete everything one member sent. False when it could not be done. */
@@ -192,6 +376,31 @@ final class FeedbackRepository
               LIMIT %d",
             self::CLEANUP_BATCH
         ), 'without an account');
+    }
+
+    /** @return array{string, list<int|string>} a WHERE with placeholders, never without one */
+    private static function filter(string $kind, ?bool $done): array
+    {
+        $where  = 'id > %d';
+        $values = [0];
+        if ($kind !== '') {
+            $where   .= ' AND kind = %s';
+            $values[] = $kind;
+        }
+        if ($done !== null) {
+            $where .= $done ? ' AND done_at IS NOT NULL' : ' AND done_at IS NULL';
+        }
+
+        return [$where, $values];
+    }
+
+    /** @throws RepositoryReadFailure when the read did not run */
+    private static function count(string $sql, string $method): int
+    {
+        /** @var list<object{n: numeric-string}> $rows */
+        $rows = self::runRead($sql, $method, true);
+
+        return (int) ($rows[0]->n ?? 0);
     }
 
     private static function deleteInBatches(string $sql, string $which): int

@@ -22,6 +22,8 @@ if (!defined('ABSPATH')) {
  */
 final class OperatorProfileRepository
 {
+    use GuardsReadFailures;
+
     /** @var list<string> */
     public const PROFILE_FIELDS = [
         'brand_name',
@@ -521,6 +523,48 @@ final class OperatorProfileRepository
             ['page_id' => $pageId],
             ['%d']
         ) !== false;
+    }
+
+    /**
+     * The account is being deleted: its shared profile and its overrides on
+     * every page go. The logo's attachment is only named here; the caller
+     * decides about the file, after the row that points at it is gone.
+     *
+     * The three statements don't depend on each other: one that fails doesn't
+     * keep the others from running. A missing table counts as a failure, like
+     * any statement that did not run.
+     *
+     * @return array{complete: bool, logo_attachment_id: int|null}
+     *         complete = false when any statement did not run
+     */
+    public function deleteForUser(int $userId): array
+    {
+        if ($userId <= 0) {
+            return ['complete' => false, 'logo_attachment_id' => null];
+        }
+
+        global $wpdb;
+        $profiles  = TableRegistry::operatorProfiles();
+        $overrides = TableRegistry::operatorProfileOverrides();
+
+        $complete = true;
+        $logoId   = 0;
+        try {
+            $rows   = self::runRead((string) $wpdb->prepare(
+                "SELECT logo_attachment_id FROM {$profiles} WHERE user_id = %d LIMIT 1",
+                $userId
+            ), __FUNCTION__, true);
+            $logoId = (int) ($rows[0]->logo_attachment_id ?? 0);
+        } catch (RepositoryReadFailure) {
+            $complete = false;
+        }
+        foreach ([$profiles, $overrides] as $table) {
+            if ($wpdb->delete($table, ['user_id' => $userId], ['%d']) === false) {
+                $complete = false;
+            }
+        }
+
+        return ['complete' => $complete, 'logo_attachment_id' => $logoId > 0 ? $logoId : null];
     }
 
     /**

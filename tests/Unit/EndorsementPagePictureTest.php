@@ -74,6 +74,17 @@ final class EndorsementPagePictureTest extends TestCase
         self::assertStringNotContainsString('member-', (string) json_encode($items));
     }
 
+    /** The claimant's branding is not shown on somebody else's page; it is on one without an author yet. */
+    public function testABrandedPageThatIsSomebodyElsesShowsItsImportedLogo(): void
+    {
+        $GLOBALS['__bcc_vl']['thumbs']  = [];
+        $GLOBALS['__bcc_vl']['authors'] = [self::PAGE => self::OWNER + 1];
+        self::assertSame([self::LOGO], array_column(self::hydrate([self::PAGE]), 'avatar_url'));
+
+        $GLOBALS['__bcc_vl']['authors'] = [self::PAGE => 0];
+        self::assertSame([self::BRAND], array_column(self::hydrate([self::PAGE]), 'avatar_url'));
+    }
+
     /** Only validator pages have an operator or an imported logo. */
     public function testAPageOfAnotherKindAsksForNeither(): void
     {

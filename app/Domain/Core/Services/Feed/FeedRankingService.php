@@ -490,7 +490,8 @@ final class FeedRankingService
     /**
      * The events that call forgetHotFeed() (through $forget, which the
      * caller wraps in its own error handling): an account deleted, a handle
-     * changed, a privacy write that touched `real_name_hidden`, a profile
+     * changed, a display name changed (wherever it is saved), a profile
+     * picture removed, a privacy write that touched `real_name_hidden`, a profile
      * visibility that changed (MyProfilePrefsEndpoint), and a suspension or
      * unsuspension (UserInfoRepository::notifySuspensionChanged, after the
      * commit), an account kept off public surfaces, and a community that
@@ -507,6 +508,16 @@ final class FeedRankingService
         }, 30, 1);
         add_action('bcc_handle_changed', static function ($userId) use ($forget): void {
             $forget('handle_changed', (int) $userId);
+        }, 30, 1);
+        // WordPress fires this for every save of a member, so compare.
+        add_action('profile_update', static function ($userId, $before) use ($forget): void {
+            $now = get_userdata((int) $userId);
+            if ($before instanceof \WP_User && $now !== false && $now->display_name !== $before->display_name) {
+                $forget('display_name_changed', (int) $userId);
+            }
+        }, 30, 2);
+        add_action('bcc_avatar_removed', static function ($userId) use ($forget): void {
+            $forget('avatar_removed', (int) $userId);
         }, 30, 1);
         add_action('bcc_privacy_settings_changed', static function ($userId, $keys) use ($forget): void {
             if (is_array($keys) && in_array('real_name_hidden', $keys, true)) {
