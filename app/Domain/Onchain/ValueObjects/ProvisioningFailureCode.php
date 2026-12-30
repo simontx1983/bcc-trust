@@ -15,10 +15,10 @@
  * a developer stays in the short-retention file log, correlated by the audit
  * row. The two halves are deliberately different retention classes.
  *
- * ── WHY THESE EIGHT ─────────────────────────────────────────────────────
+ * ── WHY THESE NINE ──────────────────────────────────────────────────────
  * The first three mirror bcc-core's canonical `gated_group_provision`
  * DegradationMetrics events exactly, so the durable code and the metric never
- * disagree about what happened. The remaining five name refusals that have no
+ * disagree about what happened. The remaining six name refusals that have no
  * metric today and deliberately do not get one in PR 6: adding a fourth event
  * would need bcc-core plus pattern-registry.md plus GOLDEN_PATHS.md together,
  * and `subsystem-count-guard.php` would hold umbrella CI red until all three
@@ -68,6 +68,9 @@ final class ProvisioningFailureCode
     /** The recorded requesting administrator no longer resolves to a user. */
     public const OWNER_UNRESOLVED = 'owner_unresolved';
 
+    /** The collection's standard has no holder community yet (ERC-1155). */
+    public const STANDARD_UNSUPPORTED = 'standard_unsupported';
+
     /**
      * Every legal value, in a stable order.
      *
@@ -84,10 +87,11 @@ final class ProvisioningFailureCode
             self::AWAITING_METADATA,
             self::NOT_VERIFIED,
             self::OWNER_UNRESOLVED,
+            self::STANDARD_UNSUPPORTED,
         ];
     }
 
-    /** PURE. Is this string one of the eight? */
+    /** PURE. Is this string one of the nine? */
     public static function isValid(string $code): bool
     {
         return in_array($code, self::all(), true);
@@ -133,6 +137,8 @@ final class ProvisioningFailureCode
                 return 'Verification was removed before the community was created';
             case self::OWNER_UNRESOLVED:
                 return 'The requesting administrator could not be resolved';
+            case self::STANDARD_UNSUPPORTED:
+                return 'BCC does not support this NFT standard yet';
             default:
                 // Never string-munge an unknown code into a label: that would
                 // present a value the vocabulary does not contain as though

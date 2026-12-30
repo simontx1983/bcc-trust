@@ -23,7 +23,9 @@
  * suspended owner per F-182), the list is refused with the same
  * ProfileAccess::forbidden() 403. The owner's `watching_hidden` flag still
  * does NOT propagate (watching an entity is a public trust signal); profile
- * privacy is a separate, stronger choice that does.
+ * privacy is a separate, stronger choice that does. An owner who hides the
+ * NUMBER of their followers hides it here too: the names stay, `total` is 0,
+ * by the rule of the followers list ({@see UserFollowsService::totalFor()}).
  *
  * ⚠ The target must be a PUBLISHED `peepso-page` of the requested card kind.
  * This used to accept ANY post id and list its author's followers, so a
@@ -145,11 +147,15 @@ final class CardWatchersService
             ];
         }
 
+        // What the viewer is told. $total itself still decides has_more, so
+        // the list can be read to its end without the number.
+        $shownTotal = UserFollowsService::totalFor($ownerUserId, $viewerId, $total, UserFollowsService::RELATION_FOLLOWERS);
+
         $userIds = PeepSoFollowerRepository::getFollowers($ownerUserId, $limit, $offset, $viewerId, $friendIds, $enforce);
         if ($userIds === []) {
             return [
                 'items'      => [],
-                'pagination' => self::pagination($offset, $limit, $total, false),
+                'pagination' => self::pagination($offset, $limit, $shownTotal, false),
             ];
         }
 
@@ -169,7 +175,7 @@ final class CardWatchersService
 
         return [
             'items'      => $items,
-            'pagination' => self::pagination($offset, $limit, $total, $hasMore),
+            'pagination' => self::pagination($offset, $limit, $shownTotal, $hasMore),
         ];
     }
 

@@ -38,6 +38,10 @@ function bcc_onchain_create_claims_table(): void {
     //    (the columns stay NOT NULL; dbDelta cannot relax NOT NULL on an
     //    existing table). Wallet-keyed paths filter on the method, never on
     //    the address alone.
+    //  - Nor does the ended owner row ('wallet', 'revoked') of a member whose
+    //    wallet is removed while they are still the page's author: it stays
+    //    without the wallet until they are not (or the account goes), so that
+    //    PageOwnershipAligner can free the page.
     //  - Team rows are entity_type 'page' with claim_role 'administrator'
     //    or 'representative' and status 'invited' or 'active' (never
     //    'verified'): invited_by, invite_expires_at, accepted_at,

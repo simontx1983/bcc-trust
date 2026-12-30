@@ -1959,6 +1959,9 @@ final class Plugin
         // (auto-hide threshold, admin queue) attach to bcc_content_reported.
         \BCC\Trust\Core\REST\MyReportsEndpoint::register();
 
+        // POST /me/feedback: what a signed-in member tells the team.
+        \BCC\Trust\Core\REST\MyFeedbackEndpoint::register();
+
         // V1 contract: §K1 Phase C admin moderation —
         // GET /admin/reports + POST /admin/reports/:id/resolve.
         // Capability-gated to manage_options (V1 = admins only).
@@ -1976,7 +1979,7 @@ final class Plugin
     public function registerValidatorTeamListeners(): void
     {
         add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\AccountSecurityMailer::class, 'validatorTeamChanged'], 10, 8);
-        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 8);
+        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 9);
     }
 
     /**

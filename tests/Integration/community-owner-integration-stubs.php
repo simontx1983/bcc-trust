@@ -65,12 +65,18 @@ namespace {
 
     final class PeepSoGroupUsers
     {
-        public function __construct(int $groupId)
+        public function __construct(private int $groupId)
         {
         }
 
-        public function update_members_count(): void
+        public function update_members_count(): int
         {
+            global $wpdb;
+
+            return (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM {$wpdb->prefix}peepso_group_members WHERE gm_group_id = %d AND gm_user_status LIKE 'member%%'",
+                $this->groupId
+            ));
         }
     }
 }
