@@ -487,8 +487,9 @@ final class AnnouncementWriteService
      *
      * Lookup order: the actor's OWN row first (unchanged behaviour, so the
      * operator's own draft still answers 409 "not published"), then the
-     * page's public row. `findPublic()` is bound to post_type + page + id +
-     * the §4.32.1 public predicate, so it can only reach a published,
+     * page's published row, online page or not. `findPublishedEvenOffline()`
+     * is bound to post_type + page + id + the §4.32.1 predicate of the notice
+     * itself, so it can only reach a published,
      * authorised notice on THIS page — never a draft, never another page's.
      *
      * @param array{decision: string, reason: string|null, operator_user_id: int|null} $decision
@@ -779,7 +780,8 @@ final class AnnouncementWriteService
 
         $leaked = false;
         try {
-            $leaked = $this->repo->findPublic($pageId, $postId) !== null;
+            // Not findPublic(): it says null for any notice of an offline page.
+            $leaked = $this->repo->findPublishedEvenOffline($pageId, $postId) !== null;
         } catch (RepositoryException $e) {
             // ⚠ An unreadable confirmation is not a confirmation. Treat it as a
             // possible leak so an operator is told to check, rather than
@@ -832,12 +834,13 @@ final class AnnouncementWriteService
 
     /**
      * F-147: the page's published row, whoever wrote it. A read failure is a
-     * 404 here exactly as in {@see self::ownRowOrNull()}.
+     * 404 here exactly as in {@see self::ownRowOrNull()}. The page may be
+     * offline: an administrator can still archive the notice.
      */
     private function publicRowOrNull(int $pageId, int $announcementId): ?\stdClass
     {
         try {
-            return $this->repo->findPublic($pageId, $announcementId);
+            return $this->repo->findPublishedEvenOffline($pageId, $announcementId);
         } catch (RepositoryException $e) {
             return null;
         }
