@@ -105,6 +105,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         ));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id BETWEEN %d AND %d', self::BULK_BASE, self::BULK_BASE + 9999));
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = '_bcc_onchain_validator_id'", self::PAGE2));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id IN (%d, %d, %d, %d)", self::OWNER, self::ADMIN, self::REP, self::OTHER));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . StepUps::table() . '` WHERE user_id IN (%d, %d, %d)', self::OWNER, self::ADMIN, self::STAFF));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'Team Fixture'");
@@ -242,7 +243,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['role' => 'administrator', 'status' => 'invited'], $log[0]['payload']['new']);
         self::assertSame('password', $log[0]['payload']['step_up']);
         self::assertNotFalse(get_option(RelationshipLogAnchor::OPTION, false), 'the anchor advanced after the commit');
-        self::assertContains(['bcc_validator_team_changed', 'invited', self::PAGE, self::ADMIN, self::OWNER, 'member', (int) $row['id'], 'administrator', (int) Log::rowsAfter(0, 1)[0]->id], $GLOBALS['__actions']);
+        self::assertContains(['bcc_validator_team_changed', 'invited', self::PAGE, self::ADMIN, self::OWNER, 'member', (int) $row['id'], 'administrator', (int) Log::rowsAfter(0, 1)[0]->id, false], $GLOBALS['__actions']);
         self::assertSame(1, self::audited('validator_team_invited'));
     }
 
@@ -707,16 +708,50 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
 
     // ── memberships the system ends (Phillip, 2026-12-02) ──────────────
 
+    /**
+     * What each 'removed' call says about the member: who, whether an accepted
+     * member lost their place, and whether the call names a log event about
+     * that member. No event reads false.
+     *
+     * @return list<array{int, bool, bool}>
+     */
+    private static function placesLost(): array
+    {
+        $subjects = [];
+        foreach (Log::rowsAfter(0, 50) as $row) {
+            $subjects[(int) $row->id] = (int) $row->subject_user_id;
+        }
+
+        return array_values(array_map(
+            static fn (array $h): array => [$h[3], $h[9] ?? false, ($subjects[$h[8] ?? 0] ?? 0) === $h[3]],
+            array_filter(self::teamHooks(), static fn (array $h): bool => $h[1] === 'removed')
+        ));
+    }
+
     /** @return list<array<mixed>> the bcc_validator_team_changed calls, in order */
     private static function teamHooks(): array
     {
         return array_values(array_filter($GLOBALS['__actions'], static fn (array $a): bool => $a[0] === 'bcc_validator_team_changed'));
     }
 
+    /** The wallet the proof was made with, linked and verified: claimByWallet() asks for it. */
+    private static function linkedWallet(int $userId, string $address): string
+    {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bcc_wallet_links';
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE user_id = %d AND wallet_address = %s", $userId, $address));
+        self::assertNotFalse($wpdb->insert($table, [
+            'user_id' => $userId, 'post_id' => 0, 'wallet_address' => $address, 'chain_id' => 7,
+            'wallet_type' => 'user', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]), 'fixture: wallet ' . $wpdb->last_error);
+
+        return $address;
+    }
+
     /** @return array<string, mixed> */
     private function walletClaim(int $userId): array
     {
-        return ValidatorRelationshipService::claimByWallet($userId, $this->validatorId, 'cosmos1proof' . $userId, 7, self::PAGE);
+        return ValidatorRelationshipService::claimByWallet($userId, $this->validatorId, self::linkedWallet($userId, 'cosmos1proof' . $userId), 7, self::PAGE);
     }
 
     public function testARemovedMemberTakesTheirOpenInvitesWithThem(): void
@@ -741,6 +776,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertSame(['system', null, self::REP], [$log[1]['actor_kind'], $log[1]['actor'], $log[1]['subject']]);
         self::assertSame(['inviter_removed', self::ADMIN], [$log[1]['payload']['reason'] ?? null, $log[1]['payload']['inviter_user_id'] ?? null]);
         self::assertSame(['removed', self::PAGE, self::REP, 0, 'system'], array_slice(self::teamHooks()[1] ?? [], 1, 5));
+        self::assertSame([[self::ADMIN, true, true], [self::REP, false, false]], self::placesLost(), 'the member lost a place, the cancelled invite did not');
         self::assertSame(2, self::audited('validator_team_removed'));
         self::assertSame(self::refusal('not_pending', 409), Team::accept(self::REP, (int) (self::row(self::REP)['id'] ?? 0)));
     }
@@ -778,6 +814,18 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertTrue(Team::removeByStaff(self::STAFF, self::PAGE, $admin, 'owner_requested', '', self::password(self::STAFF, Team::ACTION_REMOVE, self::ADMIN, 'administrator'))['ok']);
 
         self::assertSame('revoked', self::row(self::REP)['status'] ?? null);
+        self::assertSame([[self::ADMIN, true, true], [self::REP, false, false]], self::placesLost());
+    }
+
+    /** Taking back an invitation nobody accepted takes no place away. */
+    public function testARemovedInvitationIsNoLostPlace(): void
+    {
+        $this->seedOwner(self::OWNER, 'wallet');
+        $id = self::seedMember(self::REP, 'representative', 'invited');
+
+        self::assertTrue(Team::removeByMember(self::OWNER, self::PAGE, $id, null)['ok']);
+
+        self::assertSame([[self::REP, false, true]], self::placesLost());
     }
 
     /** Stated reading: the first wallet or key proof on an UNOWNED page clears the team staff built there. */
@@ -799,6 +847,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
             [['removed', self::ADMIN, 'system'], ['removed', self::REP, 'system']],
             array_map(static fn (array $h): array => [$h[1], $h[3], $h[5]], self::teamHooks())
         );
+        self::assertSame([[self::ADMIN, true, true], [self::REP, false, true]], self::placesLost());
         self::assertSame(2, self::audited('validator_team_removed'));
         self::assertSame(self::refusal('not_pending', 409), Team::accept(self::REP, (int) (self::row(self::REP)['id'] ?? 0)));
     }
@@ -929,6 +978,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
             [['removed', self::ADMIN, 'system'], ['removed', self::REP, 'system']],
             array_map(static fn (array $h): array => [$h[1], $h[3], $h[5]], self::teamHooks())
         );
+        self::assertSame([[self::ADMIN, true, true], [self::REP, false, true]], self::placesLost(), 'the member hears it, the invited person never joined');
         self::assertSame(2, self::audited('validator_team_removed'));
         self::assertSame((int) Log::rowsAfter(2, 1)[0]->seq, RelationshipLogAnchor::get()['seq'] ?? null, 'the anchor follows the last row');
     }
@@ -1210,7 +1260,9 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
         self::assertSame(['revoked', 'revoked', 'invited'], self::teamStatuses());
         self::assertSame(['owner_left', 'owner_left'], array_map(static fn (array $r): mixed => $r['payload']['reason'] ?? null, self::log()));
-        self::assertCount(2, self::teamHooks());
+        self::assertSame([[self::ADMIN, true, true], [self::REP, false, true]], self::placesLost());
+        self::assertTrue(ValidatorRelationshipService::endTeamOfUnownedPage(self::PAGE));
+        self::assertCount(2, self::teamHooks(), 'a second run ends nobody again');
         self::assertSame((int) Log::rowsAfter(1, 1)[0]->seq, RelationshipLogAnchor::get()['seq'] ?? null, 'the anchor follows the last row');
 
         $this->seedOwner(self::OWNER, 'wallet');
@@ -1301,6 +1353,25 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         );
     }
 
+    /** A member who proves the validator owns its other page from then on: they lost no place there, the others did. */
+    public function testATeamMemberWhoBecomesTheOwnerLostNoPlace(): void
+    {
+        global $wpdb;
+        $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE2, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
+        foreach ([self::ADMIN => 'administrator', self::REP => 'representative'] as $userId => $role) {
+            $wpdb->insert(ClaimRepository::table(), [
+                'user_id' => $userId, 'entity_type' => 'page', 'entity_id' => self::PAGE2, 'wallet_address' => '', 'chain_id' => 0,
+                'claim_role' => $role, 'status' => 'active', 'verification_method' => 'team', 'invited_by' => self::STAFF,
+                'added_by_staff' => 1, 'invite_expires_at' => gmdate('Y-m-d H:i:s', time() + 86400), 'accepted_at' => gmdate('Y-m-d H:i:s'), 'reconfirmed' => 1,
+            ]);
+        }
+
+        self::assertTrue($this->walletClaim(self::ADMIN)['success']);
+
+        self::assertSame(['state' => 'RESOLVED', 'user_id' => self::ADMIN], ClaimRepository::resolveVerifiedOperatorForPageStrict(self::PAGE2));
+        self::assertEqualsCanonicalizing([[self::ADMIN, false, true], [self::REP, true, true]], self::placesLost());
+    }
+
     /** A proof that leaves the page contested (another member owns its other validator) takes nothing, so clears nothing. */
     public function testAProofThatLeavesThePageContestedClearsNothing(): void
     {
@@ -1374,7 +1445,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $this->seedOwner(self::OWNER, 'solana_identity');
         self::seedMember(self::ADMIN, 'administrator');
 
-        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'OwnerKeyWallet'), 7, self::PAGE, true);
 
         self::assertSame([true, []], [$result['success'], $result['superseded_user_ids']]);
         self::assertSame('active', self::row(self::ADMIN)['status'] ?? null);
@@ -1387,7 +1458,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $this->seedOwner(self::OTHER, 'solana_identity');
         self::seedMember(self::ADMIN, 'administrator', 'active', true, 86400, self::OTHER);
 
-        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, 'OwnerKeyWallet', 7, self::PAGE, true);
+        $result = ValidatorRelationshipService::claimByWallet(self::OWNER, $this->validatorId, self::linkedWallet(self::OWNER, 'OwnerKeyWallet'), 7, self::PAGE, true);
 
         self::assertSame([true, [self::OTHER]], [$result['success'], $result['superseded_user_ids']]);
         self::assertSame('revoked', self::row(self::ADMIN)['status'] ?? null);
@@ -1792,6 +1863,7 @@ final class ValidatorTeamServiceIntegrationTest extends TestCase
         $primary = array_values(array_filter($rows, static fn (object $r): bool => $r->action === 'team_member_removed' && (int) $r->subject_user_id === self::REP))[0];
         $hooks = array_values(array_filter(self::teamHooks(), static fn (array $h): bool => $h[1] === 'removed' && $h[3] === self::REP));
         self::assertSame((int) $primary->id, $hooks[0][8]);
+        self::assertTrue($hooks[0][9], 'undoing an accepted invitation takes a place away');
         self::assertNotSame((int) $rows[count($rows) - 1]->id, $hooks[0][8]);
         self::assertSame('revoked', self::row(self::OTHER)['status']);
     }

@@ -37,6 +37,10 @@ final class BlockSeversFollowsTest extends TestCase
         // through the guarded query() path (GuardsReadFailures::runRead).
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
+            public string $posts = 'wp_posts';
+            public string $postmeta = 'wp_postmeta';
+            public string $users = 'wp_users';
+            public string $usermeta = 'wp_usermeta';
             public string $last_error = '';
             /** @var list<object>|null */
             public ?array $last_result = null;
@@ -47,7 +51,14 @@ final class BlockSeversFollowsTest extends TestCase
             }
             public function query(string $sql): int|false
             {
-                [, $args] = explode('|', $sql, 2) + ['', ''];
+                [$statement, $args] = explode('|', $sql, 2) + ['', ''];
+                if (str_starts_with($statement, 'INSERT INTO wp_bcc_rm_dirty_queue ')) {
+                    BlockFollowWorld::$pagesToSync[] = (int) $args;
+                    return 1;
+                }
+                if (str_contains($statement, 'wp_bcc_page_follows')) {
+                    return $this->pageWatches($statement, array_map('intval', explode(',', $args)));
+                }
                 [$active, $passive] = array_map('intval', explode(',', $args)) + [0, 0];
                 $key = $active . ':' . $passive;
                 if (in_array($key, BlockFollowWorld::$failReads, true)) {
@@ -58,6 +69,32 @@ final class BlockSeversFollowsTest extends TestCase
                 $id = BlockFollowWorld::$follows[$key] ?? null;
                 $this->last_result = $id === null ? [] : [(object) ['uf_id' => (string) $id]];
                 return count($this->last_result);
+            }
+            /** @param list<int> $args */
+            private function pageWatches(string $statement, array $args): int|false
+            {
+                if (str_starts_with($statement, 'DELETE')) {
+                    if (BlockFollowWorld::$failPageDelete) {
+                        return false;
+                    }
+                    array_push(BlockFollowWorld::$pageWatchesDeleted, ...$args);
+                    return count($args);
+                }
+                $key = $args[0] . ':' . $args[1];
+                if (in_array($key, BlockFollowWorld::$failPageReads, true)) {
+                    $this->last_error = 'MySQL server has gone away';
+                    return false;
+                }
+                $this->last_error  = '';
+                $this->last_result = [];
+                foreach (BlockFollowWorld::$pageWatches[$key] ?? [] as $id => $pageId) {
+                    $this->last_result[] = (object) ['id' => (string) $id, 'page_id' => (string) $pageId];
+                }
+                return count($this->last_result);
+            }
+            public function get_row(string $sql): ?object
+            {
+                return null;
             }
         };
     }
@@ -73,10 +110,25 @@ final class BlockSeversFollowsTest extends TestCase
                 BlockFollowWorld::$metaDeleted[] = $followId;
                 return 1;
             }
+            public function find(int $followId): ?object
+            {
+                return null;
+            }
+            public function insert(int $followId, ?string $tierAtWatch, ?string $batchId = null): bool
+            {
+                return true;
+            }
         };
-        $r = new \ReflectionClass(ReputationRepository::class);
-        $p = new \ReflectionClass(PageFollowRepository::class);
-        return new WatchingService(new WatchingRepository(), $meta, $r->newInstanceWithoutConstructor(), $p->newInstanceWithoutConstructor());
+        $reputation = new class extends ReputationRepository {
+            public function __construct()
+            {
+            }
+            public function getTier(int $userId): string
+            {
+                return 'neutral';
+            }
+        };
+        return new WatchingService(new WatchingRepository(), $meta, $reputation, new PageFollowRepository());
     }
 
     public function testABlockRemovesFollowsInBothDirectionsWithTheirSidecars(): void
@@ -86,6 +138,40 @@ final class BlockSeversFollowsTest extends TestCase
         self::assertSame(2, $this->service()->severFollowsBetween(self::ME, self::THEM));
         self::assertSame([[self::ME, self::THEM], [self::THEM, self::ME]], BlockFollowWorld::$unfollowCalls);
         self::assertSame([901, 902], BlockFollowWorld::$metaDeleted);
+    }
+
+    public function testABlockEndsTheWatchesOfEachOthersPagesAndCountsThosePagesAgain(): void
+    {
+        BlockFollowWorld::$pageWatches = [
+            self::ME . ':' . self::THEM => [11 => 61, 12 => 62],
+            self::THEM . ':' . self::ME => [13 => 63],
+        ];
+
+        self::assertSame(3, $this->service()->severFollowsBetween(self::ME, self::THEM));
+        self::assertSame([11, 12, 13], BlockFollowWorld::$pageWatchesDeleted);
+        self::assertSame([61, 62, 63], BlockFollowWorld::$pagesToSync);
+        self::assertSame([], BlockFollowWorld::$unfollowCalls, 'a page watch is not a follow');
+    }
+
+    public function testAFailedPageReadIsLoggedAndTheOtherDirectionStillGoes(): void
+    {
+        BlockFollowWorld::$pageWatches   = [self::ME . ':' . self::THEM => [11 => 61], self::THEM . ':' . self::ME => [13 => 63]];
+        BlockFollowWorld::$failPageReads = [self::ME . ':' . self::THEM];
+
+        self::assertSame(1, $this->service()->severFollowsBetween(self::ME, self::THEM));
+        self::assertSame([13], BlockFollowWorld::$pageWatchesDeleted);
+        self::assertSame([63], BlockFollowWorld::$pagesToSync);
+        self::assertContains("[bcc-trust] block: the watches of the other's pages were NOT removed", array_column(BlockFollowWorld::$errors, 0));
+    }
+
+    public function testAFailedPageDeleteIsLoggedAndNothingIsCountedAgain(): void
+    {
+        BlockFollowWorld::$pageWatches    = [self::ME . ':' . self::THEM => [11 => 61]];
+        BlockFollowWorld::$failPageDelete = true;
+
+        self::assertSame(0, $this->service()->severFollowsBetween(self::ME, self::THEM));
+        self::assertSame([], BlockFollowWorld::$pagesToSync);
+        self::assertCount(1, BlockFollowWorld::$errors);
     }
 
     public function testSeveringWithNoFollowsIsANoOp(): void
@@ -122,6 +208,16 @@ final class BlockSeversFollowsTest extends TestCase
         self::assertCount(1, BlockFollowWorld::$errors);
         self::assertSame('[bcc-trust] block: unfollow failed, this direction was NOT removed', BlockFollowWorld::$errors[0][0]);
         self::assertSame(902, BlockFollowWorld::$errors[0][1]['follow_id']);
+    }
+
+    public function testWatchingAMemberChangesNoPagesNumber(): void
+    {
+        BlockFollowWorld::$follows = [self::ME . ':' . self::THEM => 901];
+
+        $this->service()->watch(self::ME, 'member', self::THEM);
+
+        self::assertSame([[self::ME, self::THEM]], BlockFollowWorld::$followCalls);
+        self::assertSame([], BlockFollowWorld::$pagesToSync);
     }
 
     public function testABlockedViewerGetsAGenericRefusalAndNoFollowIsAttempted(): void

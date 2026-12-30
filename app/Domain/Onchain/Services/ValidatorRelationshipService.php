@@ -6,6 +6,7 @@ use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -234,10 +235,12 @@ final class ValidatorRelationshipService
      * `superseded_by_owner_key`, and is told in-app and by email. A member
      * who already owns the validator by its node key is UPGRADED in place
      * (R4): their claim becomes a wallet claim, `owner_linked` names the
-     * previous method, and their team stays. An owner-key or wallet owner
+     * previous method, and their team stays. An owner linked by STAFF who
+     * proves the validator with their own wallet is upgraded the same way, by
+     * any wallet proof. An owner-key or wallet owner
      * stays `already_claimed` (R3, until co-owners land).
      *
-     * The same user re-claiming is idempotent (no write, no log row). A team
+     * A wallet owner re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
      * end is logged (team_member_removed, became_owner). Every page bound
      * to the validator is locked, and each one the proof passes to the
@@ -252,6 +255,11 @@ final class ValidatorRelationshipService
      * PeepSo ownership aligned, not only $pageId. The page mirror is a
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
+     *
+     * The wallet must still be linked when the claim is written: the link row
+     * is read and locked first, in the same transaction. A wallet removed in
+     * the meantime answers `transient`; trying again then gives the member
+     * the real reason.
      *
      * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
      */
@@ -274,6 +282,8 @@ final class ValidatorRelationshipService
         sort($lockedPages);
 
         $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey): array {
+            // First, before any claim row is locked.
+            $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
             $bound = ClaimRepository::boundPagesFor('validator', $validatorId);
@@ -290,8 +300,9 @@ final class ValidatorRelationshipService
                     $others[] = $row;
                 }
             }
-            // R4: an owner-key proof upgrades the member's own node-key claim.
-            $upgradeFrom = ($mine !== null && $ownerKey && ClaimService::upgradableToOwnerKey($mine['verification_method']))
+            // A proof that would supersede another owner upgrades the member's
+            // own claim: a staff approval, or a node-key claim (R4).
+            $upgradeFrom = ($mine !== null && self::supersedeReason($mine['verification_method'], $ownerKey) !== null)
                 ? $mine['verification_method']
                 : null;
             if ($mine !== null && $upgradeFrom === null) {
@@ -301,6 +312,9 @@ final class ValidatorRelationshipService
                 if (self::supersedeReason($other['verification_method'], $ownerKey) === null) {
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
+            }
+            if (!$walletLinked) {
+                throw new RelationshipRefusal('transient', 503); // removed since it was matched
             }
             // Who owned each bound page before this proof: a page the proof
             // passes to the claimer from anyone else starts with no team (the
@@ -356,6 +370,9 @@ final class ValidatorRelationshipService
                     }
                     $mirror = true;
                 }
+            }
+            if ($upgradeFrom !== null) {
+                self::bringOwnPageRowsAlong($teamPages, $userId, $upgradeFrom, $walletAddress, $chainId);
             }
             self::appendMembershipEnds($converted, $userId, $userId, 'member');
             // A page is taken when it now resolves to the claimer, did not
@@ -423,6 +440,7 @@ final class ValidatorRelationshipService
             }
             if (!($done['idempotent'] ?? false)) {
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
+                    self::safely('read_model', static fn () => \BCC\Trust\Core\Services\PageReadModelSync::markDirty($page));
                     self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                 }
             }
@@ -732,6 +750,28 @@ final class ValidatorRelationshipService
     }
 
     /**
+     * An upgraded claim has a new wallet, chain and method. The page rows it
+     * wrote before must follow on EVERY bound page: ending a claim finds them
+     * by exactly these. Only the member's own rows of the old method change,
+     * so a row they hold through another claim stays as it is.
+     *
+     * @param list<int> $pages bound to the validator and locked in this run
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function bringOwnPageRowsAlong(array $pages, int $userId, string $oldMethod, string $walletAddress, int $chainId): void
+    {
+        foreach ($pages as $page) {
+            foreach (ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $page) as $row) {
+                if ($row['user_id'] === $userId && $row['verification_method'] === $oldMethod
+                    && ClaimRepository::upsert($userId, 'page', $page, $walletAddress, $chainId, 'operator') === false
+                ) {
+                    throw new \RuntimeException('page row upgrade failed');
+                }
+            }
+        }
+    }
+
+    /**
      * C-a: a team row that became the owner row ends that membership, on the
      * record.
      *
@@ -858,8 +898,12 @@ final class ValidatorRelationshipService
      * accepted, and reading only live rows keeps the clear within its bound
      * however many of them pile up.
      *
+     * `lost_place` is true for an accepted member, who is told after the
+     * commit; false for an invite, and for the page's new owner, whose role
+     * became the ownership.
+     *
      * @param array<string, int> $context extra log payload
-     * @return list<array{membership_id: int, user_id: int, role: string, appended: array{id: int, seq: int, row_hash: string}}>
+     * @return list<array{membership_id: int, user_id: int, role: string, lost_place: bool, appended: array{id: int, seq: int, row_hash: string}}>
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      * @throws \RuntimeException when the team does not clear within the bound
      */
@@ -872,7 +916,7 @@ final class ValidatorRelationshipService
             foreach ($batch as $member) {
                 ClaimRepository::updateTeamMembership($member, ['status' => \BCC\Trust\Onchain\ValueObjects\ClaimStatus::REVOKED]);
                 $appended  = Log::append(ValidatorTeamService::systemEndEvent($member, $reason, $context));
-                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $appended];
+                $cleared[] = ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'lost_place' => $member['status'] === \BCC\Trust\Onchain\ValueObjects\ClaimStatus::ACTIVE && $member['user_id'] !== ($context['new_owner_user_id'] ?? 0), 'appended' => $appended];
             }
             if (count($batch) < ClaimRepository::TEAM_READ_LIMIT) {
                 return $cleared;
