@@ -210,8 +210,8 @@ class WalletController
 
         // When this session began (F-253, see the fresh token below). With the
         // switch ON the removal ends it, so that is read first.
-        $endSessions  = (bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false);
-        $sessionStart = $endSessions ? JwtToken::presentedSessionStartedAt($userId) : null;
+        $endSessions = (bool) get_option(self::UNLINK_REVOKES_SESSIONS_OPTION, false);
+        $session     = $endSessions ? JwtToken::presentedSession($userId) : null;
 
         // The removal itself, one at a time per member: the check that the
         // member keeps a way to sign in, the revoke of the wallet's claims,
@@ -237,9 +237,9 @@ class WalletController
         // Otherwise it is gone, or it was never the caller's: we do NOT 404
         // on a foreign id (see above re: leaking existence), it answers
         // removed=false like an absent one.
-        $existing   = $result['wallet'];
-        $removed    = $existing !== null;
-        $freshToken = null;
+        $existing = $result['wallet'];
+        $removed  = $existing !== null;
+        $fresh    = null;
 
         // Audit only on a true state transition (own-wallet deletion) — a
         // double-tap unlink against an already-gone row yields removed=false
@@ -295,11 +295,11 @@ class WalletController
             // (F-253): an unlink is not a sign-in, so it must not move
             // auth_time forward (else a wallet linked mid-session would count
             // as linked before it).
-            $sessionStart ??= JwtToken::presentedSessionStartedAt($userId);
-            $freshToken = JwtToken::encodeContinuation(
+            $session ??= JwtToken::presentedSession($userId);
+            $fresh = JwtToken::encodeContinuation(
                 $userId,
                 (string) get_user_meta($userId, HandleService::META_HANDLE, true),
-                $sessionStart
+                $session
             );
         }
 
@@ -311,9 +311,9 @@ class WalletController
             'id'      => $walletLinkId,
             'removed' => $removed,
         ];
-        if ($freshToken !== null) {
-            $payload['token']      = $freshToken;
-            $payload['expires_in'] = JwtToken::TTL_SECONDS;
+        if ($fresh !== null) {
+            $payload['token']      = $fresh['token'];
+            $payload['expires_in'] = $fresh['expires_in'];
             $payload['token_type'] = 'Bearer';
         }
         $resp = ApiResponse::ok($payload);

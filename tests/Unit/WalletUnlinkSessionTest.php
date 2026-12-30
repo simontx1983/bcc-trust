@@ -92,7 +92,7 @@ final class WalletUnlinkSessionTest extends TestCase
     /** A session of the owner that began at $start, presented with the next request. */
     private static function present(int $start): string
     {
-        $token = JwtToken::encodeContinuation(self::OWNER, 'handle' . self::OWNER, $start);
+        $token = JwtToken::encodeContinuation(self::OWNER, 'handle' . self::OWNER, ['started_at' => $start, 'ends_at' => 0])['token'];
         $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
 
         return $token;
@@ -155,6 +155,7 @@ final class WalletUnlinkSessionTest extends TestCase
         $GLOBALS['__bcc_ph']['options'][WalletController::UNLINK_REVOKES_SESSIONS_OPTION] = '1';
         $walletLoginSession = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
         self::assertNull(self::decodeError($walletLoginSession), 'control: valid before the unlink');
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . JwtToken::encodeNewSession(self::OWNER, 'handle' . self::OWNER);
 
         $data = self::unlink(501);
 
@@ -179,11 +180,13 @@ final class WalletUnlinkSessionTest extends TestCase
 
     public function testWithTheSwitchOffByDefaultNothingIsRevokedButATokenIsReturned(): void
     {
-        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER);
+        $session = JwtToken::encode(self::OWNER, 'handle' . self::OWNER, ['exp' => time() + 86400]);
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $session;
 
         $data = self::unlink(501);
 
         self::assertTrue($data['removed']);
+        self::assertEqualsWithDelta(86400, $data['expires_in'], 5, 'no longer than the token it follows');
         self::assertNull(self::decodeError($session), 'default OFF: other sessions survive (frontend may not store the token yet)');
         self::assertNull(self::decodeError((string) ($data['token'] ?? '')), 'the token is returned regardless of the switch');
     }
@@ -285,6 +288,19 @@ final class WalletUnlinkSessionTest extends TestCase
 
         self::assertTrue($fresh['ok']);
         self::assertSame($start, $fresh['payload']['auth_time'], 'the same session, not a new sign-in');
+    }
+
+    /** With the switch on, the sign-in is read before the removal ends it, so its end is still known. */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testTheNewTokenEndsWithTheSignInWhateverTheSwitch(bool $on): void
+    {
+        if ($on) {
+            self::switchOn();
+        }
+        self::present(time() - JwtToken::MAX_SESSION_SECONDS + 3 * 3600);
+
+        self::assertEqualsWithDelta(3 * 3600, self::unlink(501)['expires_in'], 5);
     }
 
     public function testWithTheSwitchOnTheLastWayInIsStillRefusedAndNobodyIsSignedOut(): void
