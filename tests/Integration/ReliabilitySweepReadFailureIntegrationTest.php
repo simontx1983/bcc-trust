@@ -28,7 +28,9 @@ use PHPUnit\Framework\TestCase;
  * pages they vouched for, who vouched after them, and the row saved last
  * time. Each answered "nothing there" when it failed, and the job saved a row
  * from that answer. Now the member is counted as failed, their old row stays,
- * and the job goes on with the next member.
+ * and the job goes on with the next member. A row that can't be saved counts
+ * as failed too, and a member who withdrew everything is still visited until
+ * their row has settled.
  *
  * Runs the REAL job and the REAL SQL; one read at a time is broken, both with
  * a database error and in wpdb's silent way (false, no error text, the
@@ -51,6 +53,7 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
     private const VOUCHES   = '/SELECT id, target_kind, target_id, kind, .+ WHERE attestor_user_id = 971001 /s';
     private const DISPUTES  = '/SELECT (d\.)?page_id, (d\.)?status, (d\.)?resolved_at FROM /';
     private const FOLLOWERS = '/SELECT COUNT\(DISTINCT attestor_user_id\) .+ AND attestor_user_id != 971001 /s';
+    private const SAVE      = '/INSERT INTO .+attestor_reliability_cache.+VALUES \(971001,/s';
     private const SAVED_ROW = '/SELECT user_id, operator_reliability, .+ WHERE user_id = 971001 /s';
 
     protected function setUp(): void
@@ -273,6 +276,115 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
         self::assertSame('softening', $row['trend']);
     }
 
+    private function withdrawEverything(int $member): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . TableRegistry::trustAttestations() . '` SET revoked_at = UTC_TIMESTAMP() WHERE attestor_user_id = %d',
+            $member
+        ));
+        self::assertSame('', $wpdb->last_error);
+    }
+
+    public function testAMemberWhoWithdrewEverythingIsVisitedUntilTheRowHasSettled(): void
+    {
+        $this->seed();
+        $this->withdrawEverything(self::MEMBER);
+
+        self::assertSame(['processed' => 2, 'failed' => 0], $this->runJob());
+        $row = $this->savedRow(self::MEMBER);
+        self::assertNotNull($row);
+        self::assertSame(0, (int) $row['attestation_count']);
+        self::assertEqualsWithDelta(0.0, (float) $row['operator_reliability'], 0.0001);
+        self::assertSame('softening', $row['trend']);
+
+        // A week later the comparison figure rolls on and the trend is steady.
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->update(TableRegistry::attestorReliabilityCache(), ['baseline_at' => gmdate('Y-m-d H:i:s', time() - 8 * 86400)], ['user_id' => self::MEMBER]);
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        Logger::reset();
+        self::assertSame(['processed' => 2, 'failed' => 0], $this->runJob());
+        self::assertSame('steady', $this->savedRow(self::MEMBER)['trend'] ?? null);
+
+        Logger::reset();
+        self::assertSame(['processed' => 1, 'failed' => 0], $this->runJob(), 'nothing left to settle');
+    }
+
+    /** One list from two sources: in order, nobody twice, page by page. */
+    public function testTheListPagesThroughBothSourcesInOrder(): void
+    {
+        $this->vouch(self::MEMBER, self::PAGE, '2026-10-01 00:00:00');
+        $this->vouch(self::MEMBER, self::QUIET, '2026-10-01 00:00:00');
+        $this->vouch(971005, self::PAGE, '2026-10-01 00:00:00');
+        foreach ([
+            [971001, 2, 'steady'],
+            [971003, 1, 'steady'],
+            [971004, 0, 'softening'],
+            [971006, 0, 'steady'],
+        ] as [$member, $count, $trend]) {
+            $this->insert(TableRegistry::attestorReliabilityCache(), [
+                'user_id'           => $member,
+                'attestation_count' => $count,
+                'trend'             => $trend,
+                'computed_at'       => '2026-10-20 00:00:00',
+            ]);
+        }
+        $repo = new AttestationRepository();
+
+        self::assertSame([971001, 971003], $repo->listDistinctAttestorIdsAfter(0, 2));
+        self::assertSame([971004, 971005], $repo->listDistinctAttestorIdsAfter(971003, 2));
+        self::assertSame([], $repo->listDistinctAttestorIdsAfter(971005, 2));
+        self::assertSame([971001, 971003, 971004, 971005], $repo->listDistinctAttestorIdsAfter(0, 200));
+    }
+
+    #[DataProvider('bothWaysToFail')]
+    public function testARowThatIsNotSavedCountsAsFailed(bool $silent): void
+    {
+        $this->seed();
+        $before = $this->savedRow(self::MEMBER);
+        $wpdb   = $GLOBALS['wpdb'];
+        if ($silent) {
+            $wpdb->failSilentlyMatching = self::SAVE;
+        } else {
+            $wpdb->failQueriesMatching = self::SAVE;
+        }
+
+        $result = $this->runJob();
+
+        self::assertSame(1, $silent ? $wpdb->silentFailures : $wpdb->injectedFailures, 'exactly this save must have failed');
+        $wpdb->clearFaultInjection();
+        self::assertSame(['processed' => 1, 'failed' => 1], $result);
+        self::assertSame($before, $this->savedRow(self::MEMBER));
+        self::assertNotNull($this->savedRow(self::NEXT), 'the next member is still done');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function bothWaysToFail(): iterable
+    {
+        yield 'with an error' => [false];
+        yield 'silently'      => [true];
+    }
+
+    /** Account deletion: no list of backed pages, so no vouch may go yet. */
+    #[DataProvider('bothWaysToFail')]
+    public function testAccountDeletionKeepsTheVouchesWhenTheyCannotBeRead(bool $silent): void
+    {
+        $this->seed();
+        $wpdb = $GLOBALS['wpdb'];
+        if ($silent) {
+            $wpdb->failSilentlyMatching = self::VOUCHES;
+        } else {
+            $wpdb->failQueriesMatching = self::VOUCHES;
+        }
+
+        $purged = Plugin::instance()->userLifecycleService()->purgeAttestationsFor(self::MEMBER);
+
+        self::assertSame(1, $silent ? $wpdb->silentFailures : $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertFalse($purged);
+        self::assertCount(2, (new AttestationRepository())->listActiveByAttestor(self::MEMBER));
+    }
+
     public function testTheNextNightCatchesUp(): void
     {
         $this->seed();
@@ -290,8 +402,8 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
     }
 
     /**
-     * Everybody else who asks (a member's own page, vouching, account
-     * deletion) keeps the answer they have today: a failed read looks empty.
+     * Everybody else who asks (a member's own page, vouching) keeps the
+     * answer they have today: a failed read looks empty.
      */
     #[DataProvider('failedReads')]
     public function testOtherCallersAreNotStopped(string $sql, bool $silent): void

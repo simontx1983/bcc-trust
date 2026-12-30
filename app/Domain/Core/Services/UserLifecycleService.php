@@ -280,6 +280,12 @@ class UserLifecycleService
      * attestations, a deleted user's vouches must stop counting
      * immediately, not at the next nightly decay sweep.
      *
+     * When that list can't be read, NOTHING is deleted and the answer is
+     * false. Deleted without it, the vouches would be gone while the targets
+     * kept their points, with no row left to find them by. The rows that stay
+     * are what `wp bcc-trust attestations prune-orphans` looks for, and it
+     * runs this same cleanup.
+     *
      * The repository answers per leg (and logs each failed one):
      *   - CAST leg did not run: the rows the user cast still count, so
      *     there is nothing to recompute. Answers false and skips it;
@@ -291,8 +297,18 @@ class UserLifecycleService
     {
         $plugin = Plugin::instance();
 
+        try {
+            $activeCasts = $plugin->attestationRepository()->listActiveByAttestor($userId, 5000, true);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] user-delete attestation purge skipped: the backed targets could not be read', [
+                'user_id' => $userId,
+                'error'   => $e->getMessage(),
+            ]);
+            return false;
+        }
+
         $castTargets = [];
-        foreach ($plugin->attestationRepository()->listActiveByAttestor($userId) as $row) {
+        foreach ($activeCasts as $row) {
             $castTargets[$row->target_kind . ':' . $row->target_id] = [$row->target_kind, $row->target_id];
         }
 

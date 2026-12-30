@@ -137,6 +137,9 @@ final class AttestorReliabilityCacheRepository
      * Bumps the cache generation after the write so the next getByUserId
      * for this user re-reads from the DB.
      *
+     * Answers whether the row was saved. False: the row they had stays, and
+     * the caller must not count the member as done.
+     *
      * @param array{
      *   targets_disputed_and_upheld: int,
      *   targets_disputed_and_dismissed: int,
@@ -156,14 +159,14 @@ final class AttestorReliabilityCacheRepository
         string $computedAtMysqlUtc,
         float $consensusReliability,
         float $earlyReadAccuracy
-    ): void {
+    ): bool {
         if ($userId <= 0) {
-            return;
+            return false;
         }
 
         global $wpdb;
 
-        $wpdb->query(
+        $saved = $wpdb->query(
             $wpdb->prepare(
                 "INSERT INTO {$this->table}
                     (user_id, operator_reliability, reliability_standing,
@@ -204,8 +207,12 @@ final class AttestorReliabilityCacheRepository
                 $computedAtMysqlUtc
             )
         );
+        if ($saved === false) {
+            return false;
+        }
 
         $this->bumpCacheGeneration($userId);
+        return true;
     }
 
     /**

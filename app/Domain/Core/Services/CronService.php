@@ -425,7 +425,8 @@ class CronService
      * The AttestationOutcomeClassifier is expensive per operator, so the
      * /me/reliability + standing read paths memoize it in
      * bcc_attestor_reliability_cache. This sweep recomputes every active
-     * attestor's row nightly: it pages forward by attestor user_id
+     * attestor's row nightly, and the row of a member who has withdrawn
+     * everything until it has settled: it pages forward by attestor user_id
      * (cursor option), classifies each operator, derives the §J.3.2
      * standing via ReliabilityStandingComputer::fromReliability, computes
      * the week-over-week trend, and upserts.
@@ -610,8 +611,9 @@ class CronService
      * that baseline within a ±$epsilon dead-band (steady), above
      * (improving), below (softening) — the §J.5 contract enum.
      *
-     * A failed read throws before anything is saved, so the member keeps
-     * the row they had; the sweep counts and logs it and goes on.
+     * A failed read throws before anything is saved, and so does a failed
+     * save, so the member keeps the row they had; the sweep counts and logs
+     * it and goes on.
      */
     private function recomputeAttestorReliabilityRow(
         int $userId,
@@ -700,7 +702,7 @@ class CronService
             $trend = 'softening';
         }
 
-        $cacheRepo->upsert(
+        $saved = $cacheRepo->upsert(
             $userId,
             $reliability,
             $standing,
@@ -713,6 +715,9 @@ class CronService
             $consensusReliability,
             $earlyReadAccuracy
         );
+        if (!$saved) {
+            throw new \RuntimeException('the reliability row was not saved');
+        }
     }
 
     // ── Process flagged recalculations (every 5 min) ────────────────────

@@ -18,6 +18,8 @@ namespace {
     {
         /** @var array<int, list<object{target_kind: string, target_id: int}>> attestor => active rows */
         public static array $active = [];
+        /** @var list<int> users whose vouches can't be read */
+        public static array $listFails = [];
         /** @var list<int> users whose deleteForUser() CAST leg fails */
         public static array $deleteFails = [];
         /** @var list<int> users whose deleteForUser() TARGETED leg fails */
@@ -63,8 +65,14 @@ namespace BCC\Trust\Core {
             {
                 return new class {
                     /** @return list<object> */
-                    public function listActiveByAttestor(int $userId): array
+                    public function listActiveByAttestor(int $userId, int $limit = 5000, bool $throwOnReadFailure = false): array
                     {
+                        if (in_array($userId, \OrphanWorld::$listFails, true)) {
+                            if ($throwOnReadFailure) {
+                                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('AttestationRepository', 'listActiveByAttestor', 'gone away');
+                            }
+                            return [];
+                        }
                         return \OrphanWorld::$active[$userId] ?? [];
                     }
 
