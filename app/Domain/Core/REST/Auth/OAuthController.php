@@ -77,7 +77,8 @@ final class OAuthController
                         'required'          => false,
                         'type'              => 'string',
                         'default'           => '',
-                        'sanitize_callback' => 'sanitize_email',
+                        // As sent: oauthLogin() decides whether it is a plain address.
+                        'sanitize_callback' => static fn ($value): string => is_string($value) ? $value : '',
                     ],
                     'display_name' => [
                         'required'          => false,
@@ -203,6 +204,18 @@ final class OAuthController
     }
 
     /**
+     * The address exactly as the provider confirmed it, or ''.
+     *
+     * An address counts only when WordPress's own cleaning leaves it as it
+     * is. Any other one is no address here, as for a provider that sends
+     * none: /auth/oauth-complete then asks for one, and a code confirms it.
+     */
+    private static function plainEmail(string $email): string
+    {
+        return sanitize_email($email) === $email ? $email : '';
+    }
+
+    /**
      * POST /auth/oauth — OAuth SSO login bridge.
      *
      * Called by the Next.js `signIn` callback after a successful Google/Twitter
@@ -228,7 +241,7 @@ final class OAuthController
 
         $provider    = (string) $request->get_param('provider');
         $providerId  = (string) $request->get_param('provider_id');
-        $email       = sanitize_email((string) $request->get_param('email'));
+        $email       = self::plainEmail((string) $request->get_param('email'));
 
         if (!in_array($provider, ['google', 'twitter', 'github'], true)) {
             return ApiResponse::error('bcc_invalid_request', 'Unsupported OAuth provider.', 400);
