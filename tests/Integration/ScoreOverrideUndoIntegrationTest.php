@@ -15,6 +15,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
+
 /**
  * F-113: an admin score override can be UNDONE, and a manual Elite grant
  * STICKS until it is removed. The REAL ModerationService against the REAL
@@ -33,6 +35,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(ModerationService::class)]
 final class ScoreOverrideUndoIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const OWNER = 987001;
     /** An ENTITY page id: below MemberSelfPageService::ID_BASE (1e9), so the pin uses post meta. */
     private const PAGE  = 270000001;
@@ -60,6 +64,14 @@ final class ScoreOverrideUndoIntegrationTest extends TestCase
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $disputes)) !== $disputes) {
             \BCC\Trust\Disputes\Repositories\DisputeRepository::install();
         }
+        // The Elite count reads the vouches, and PeepSo's member table for a
+        // banned giver. A failed read is not "no vouches".
+        $attestations = \BCC\Trust\Core\Database\TableRegistry::trustAttestations();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $attestations)) !== $attestations) {
+            require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
+            bcc_trust_create_trust_attestations_table();
+        }
+        $this->ensurePeepSoUsersTable();
         $this->deleteRow();
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_trust_page_scores', [
             'page_id' => self::PAGE, 'page_owner_id' => self::OWNER,
@@ -98,6 +110,7 @@ final class ScoreOverrideUndoIntegrationTest extends TestCase
     protected function tearDown(): void
     {
         $this->deleteRow();
+        $this->dropPeepSoUsersTable();
     }
 
     public function testAnOverrideIsUndoneExactly(): void

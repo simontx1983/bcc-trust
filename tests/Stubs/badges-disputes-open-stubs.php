@@ -14,7 +14,8 @@ declare(strict_types=1);
  *  - bcc-core doubles: DB::table, Logger, PeepSoBlockRepository (no blocks),
  *    PeepSoMessageRepository (a fixed unread count).
  *
- * Script it with $GLOBALS['__bcc_bd'] = ['open' => int, 'mode' => 'ok'|'error'|'silent'].
+ * Script it with $GLOBALS['__bcc_bd'] = ['open' => int, 'mode' => 'ok'|'error'|'silent'],
+ * plus 'blocks' => 'unknown' for a block list that can't be read.
  */
 
 namespace {
@@ -151,7 +152,7 @@ namespace BCC\Core\Repositories {
             /** @return list<int> */
             public static function getBlockedIdsOrUnknown(int $userId, int $limit = 0): ?array
             {
-                return [];
+                return ($GLOBALS['__bcc_bd']['blocks'] ?? 'ok') === 'unknown' ? null : [];
             }
 
             /** @return list<int> */

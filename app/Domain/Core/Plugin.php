@@ -360,7 +360,8 @@ final class Plugin
             $this->attestationRepository(),
             $this->reputationRepository(),
             $this->scoreRepository(),
-            $this->memberSelfPageService()
+            $this->memberSelfPageService(),
+            new Services\Vote\VoteWeightCalculator($this->rankScoringConfig())
         );
     }
 
@@ -1243,6 +1244,17 @@ final class Plugin
         );
     }
 
+    private ?Services\Feed\RemovedReviewThread $removedReviewThread = null;
+    public function removedReviewThread(): Services\Feed\RemovedReviewThread
+    {
+        return $this->removedReviewThread ??= new Services\Feed\RemovedReviewThread(
+            $this->voteRepository(),
+            $this->peepSoActivityWriter(),
+            $this->hiddenActivityRepository(),
+            new Repositories\ReviewReplyRepository()
+        );
+    }
+
     /** §D6 PR-A — bridges WP's transition_post_status into BCC events for blog posts. */
     private ?Services\Feed\BlogStatusTransitionHandler $blogStatusTransitionHandler = null;
     public function blogStatusTransitionHandler(): Services\Feed\BlogStatusTransitionHandler
@@ -2103,18 +2115,24 @@ final class Plugin
 
         // ── Suspension fanout ──────────────────────────────────────────
         //
-        // Suspending/unsuspending a user changes their votes' and endorsements'
-        // effective weight (suspended weight → 0). Scheduled async from
-        // UserInfoRepository::suspendUser / unsuspendUser so admin actions
-        // don't block on potentially large fan-outs for high-volume voters.
-        add_action('bcc_trust_async_suspension_fanout', function (int $userId): void {
+        // A suspension or a PeepSo ban, its end included. The member's vouches
+        // and backs stop counting, or count again; their reviews count as
+        // before and are only marked. As a job, so staff don't wait for it.
+        add_action('bcc_user_suspension_changed', static function ($userId): void {
+            Services\SuspendedGiverRecalculation::schedule(is_numeric($userId) ? (int) $userId : 0);
+        });
+        add_action(Services\SuspendedGiverRecalculation::JOB, function (int $userId): void {
             try {
-                $repo = $this->userInfoRepository();
-                $repo->markVotedPagesForRecalculation($userId);
-                $repo->markEndorsedPagesForRecalculation($userId);
+                $this->userInfoRepository()->markVotedPagesForRecalculation($userId);
+                $targets = (new Services\SuspendedGiverRecalculation(
+                    $this->attestationRepository(),
+                    $this->attestationScoreSynthesis(),
+                    $this->eliteEligibilityService(),
+                    $this->memberSelfPageService()
+                ))->run($userId);
                 \BCC\Core\Log\Logger::info('[bcc-trust] suspension_fanout complete', [
                     'user_id' => $userId,
-                ]);
+                ] + $targets);
             } catch (\Throwable $e) {
                 \BCC\Core\Log\Logger::error('[bcc-trust] suspension_fanout failed', [
                     'user_id' => $userId,
@@ -2237,6 +2255,10 @@ final class Plugin
                 \BCC\Core\Observability\DegradationMetrics::record('validator_messaging', 'schedule_failed');
             }
         }, 30, 5);
+
+        // A member who removes their own review starts fresh when they write
+        // again. Runs before the writer below (priority 9, the writer is 10).
+        Services\Feed\RemovedReviewThread::registerHooks(fn (): Services\Feed\RemovedReviewThread => $this->removedReviewThread());
 
         add_action('bcc_review_published', function (int $authorId, int $pageId, int $voteId, string $explanation): void {
             try {
@@ -2464,6 +2486,7 @@ final class Plugin
         // report row. Moderation undo reverses the evidence (§14.1).
         // F-306: a hide upholds every pending report on the target, so each
         // of those reporters is credited too ($upheldIds, the siblings).
+        // A report that a staff member's Delete added earns nothing.
         add_action('bcc_content_hidden_by_admin', function ($targetId, $resolverUserId, $reportId, $upheldIds = []) use ($rankIngest): void {
             $ids = array_unique(array_merge([(int) $reportId], array_map('intval', (array) $upheldIds)));
             $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids): void {
@@ -2472,7 +2495,7 @@ final class Plugin
                         continue;
                     }
                     $report = $this->contentReportRepository()->findById($id);
-                    if ($report !== null) {
+                    if ($report !== null && $report->comment !== \BCC\Trust\Core\Repositories\ContentReportRepository::STAFF_DELETE_COMMENT) {
                         $i->ingest((int) $report->reporter_user_id, 'report_upheld', $id);
                     }
                 }
@@ -3022,9 +3045,9 @@ final class Plugin
 
         // Collection-stances slice — waitlist go-live bell. Fired by
         // GatedGroupProvisioningService when a verified collection's
-        // holder community is created. Dispatcher is idempotent per
-        // (user, collection) via CollectionSignalRepository.notified_at,
-        // so re-provision sweeps can't double-bell.
+        // holder community is created, once per community. The dispatcher
+        // stamps each member it told (CollectionSignalRepository.notified_at),
+        // so a collection's next community doesn't tell them again.
         add_action(
             'bcc_gated_group_provisioned',
             function (int $groupId, int $collectionId, int $chainId, string $contract): void {

@@ -1548,6 +1548,8 @@ final class CardViewService
      * The `post_name` this `:id` names, or null when it names nothing we are
      * willing to look up.
      *
+     * Also settles the slug of `/groups/:slug` and `/halls/:slug`.
+     *
      * Applies to the SLUG branch only. The numeric-post_id branch above and
      * the bcc_handle branch ({@see self::resolveHandle}) are untouched.
      *
@@ -1612,7 +1614,7 @@ final class CardViewService
      * survive production's query string today, so nothing that works is lost;
      * the mechanism was not pinned down from outside and is not asserted here.
      */
-    private static function canonicalSlugFor(string $id): ?string
+    public static function canonicalSlugFor(string $id): ?string
     {
         // Cheapness only. The bound that matters is on the CANDIDATE below, not
         // on the URL spelling: the frontend escapes every `%` as `%25`, so a
@@ -1628,7 +1630,7 @@ final class CardViewService
         // The charset floor. Repeats CardsEndpoint::ID_PATTERN because `id` is
         // ALSO reachable through the query string, which outranks the URL
         // segment, so the route pattern cannot be the only check.
-        if (preg_match('/\A[A-Za-z0-9%][A-Za-z0-9_%-]*\z/D', $id) !== 1) {
+        if (preg_match('/\A[A-Za-z0-9%_][A-Za-z0-9_%-]*\z/D', $id) !== 1) {
             return null;
         }
 
@@ -3155,12 +3157,13 @@ final class CardViewService
         return $this->writeReviewPermission($viewerId, MemberCardPrefetcher::viewerWriteReview($prefetched, $viewerId));
     }
 
+    /** @var array<int, \BCC\Trust\Core\ValueObjects\CapabilityDecision> viewer id => the write_review decision, for this request */
+    private array $writeReviewDecisions = [];
+
     /**
      * §4.4 can_review — the CapabilityResolver is authoritative since
      * the Rank Phase 5 atomic cutover (Apprentice+ AND Neutral+; New
-     * Members denied, Journeyman never required). The resolver's repo
-     * reads are memo'd per request by the underlying repositories, so
-     * per-card viewer-scoped calls stay cheap. Denials keep the
+     * Members denied, Journeyman never required). Denials keep the
      * generic `feature_locked` reason_code the FE already renders; the
      * unlock hint states the requirement (same copy as the write path
      * in PostsService::createReview).
@@ -3172,13 +3175,20 @@ final class CardViewService
      * The decision depends on the viewer alone, so a list of member cards
      * passes the one its prefetch computed for the page
      * (MemberCardPrefetcher::viewerWriteReview()); without it, it is read
-     * here.
+     * here, once per viewer and request. A decision that could not be made
+     * is not kept: the next card asks again.
      *
      * @return Permission
      */
     private function writeReviewPermission(int $viewerId, ?\BCC\Trust\Core\ValueObjects\CapabilityDecision $decided = null): array
     {
-        $decision = $decided ?? $this->capabilityResolver->can($viewerId, 'write_review');
+        $decision = $decided ?? $this->writeReviewDecisions[$viewerId] ?? null;
+        if ($decision === null) {
+            $decision = $this->capabilityResolver->can($viewerId, 'write_review');
+            if ($decision->reason !== 'unavailable') {
+                $this->writeReviewDecisions[$viewerId] = $decision;
+            }
+        }
         if ($decision->isAllowed()) {
             return self::allow();
         }

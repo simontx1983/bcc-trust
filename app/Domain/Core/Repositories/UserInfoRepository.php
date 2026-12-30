@@ -813,7 +813,9 @@ class UserInfoRepository {
      *    `bcc_user_suspension_changed` (its listener). Without it,
      *    Permissions::is_not_suspended() serves a stale answer for up to its
      *    60s TTL;
-     *  - the async re-score fanout.
+     *  - the job that scores the member's reviews, vouches and backs again: it
+     *    listens to the same event (SuspendedGiverRecalculation), because a
+     *    PeepSo ban sends that event too.
      *
      * ⚠ AFTER COMMIT ONLY (F-114). Fired inside the transaction, a read in
      * the window before COMMIT re-caches the OLD state, so a suspension goes
@@ -824,7 +826,6 @@ class UserInfoRepository {
     public function notifySuspensionChanged(int $userId): void {
         $this->invalidateCache($userId);
         do_action('bcc_user_suspension_changed', $userId);
-        $this->dispatchSuspensionFanout($userId);
     }
 
     /**
@@ -835,20 +836,6 @@ class UserInfoRepository {
     private function notifyUnlessInTransaction(int $userId): void {
         if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
             $this->notifySuspensionChanged($userId);
-        }
-    }
-
-    /**
-     * Schedule an async fanout after suspend/unsuspend so pages voted/endorsed
-     * by this user get re-scored with the new discount weight.
-     *
-     * Dedup: wp_next_scheduled with the same args prevents double-scheduling
-     * within the same 10-second window. Handler lives in Plugin::registerAsyncJobs
-     * under the `bcc_trust_async_suspension_fanout` hook.
-     */
-    private function dispatchSuspensionFanout(int $userId): void {
-        if (!wp_next_scheduled('bcc_trust_async_suspension_fanout', [$userId])) {
-            wp_schedule_single_event(time(), 'bcc_trust_async_suspension_fanout', [$userId]);
         }
     }
 
