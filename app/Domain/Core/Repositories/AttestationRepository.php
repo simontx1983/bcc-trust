@@ -1498,9 +1498,13 @@ final class AttestationRepository
      * Bounded by $limit (default 5000 — a single operator's lifetime active
      * cast count is realistically dozens to low hundreds).
      *
+     * A failed read looks like "no attestations" unless $throwOnReadFailure
+     * is set; a caller that SAVES what it computes from this must set it.
+     *
      * @return list<object{id: int, target_kind: string, target_id: int, kind: string, attestation_order_in_target: int, created_at: string}>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
-    public function listActiveByAttestor(int $attestorUserId, int $limit = 5000): array
+    public function listActiveByAttestor(int $attestorUserId, int $limit = 5000, bool $throwOnReadFailure = false): array
     {
         if ($attestorUserId <= 0) {
             return [];
@@ -1524,10 +1528,7 @@ final class AttestationRepository
             return [];
         }
 
-        $rows = $wpdb->get_results($prepared);
-        if (!is_array($rows)) {
-            return [];
-        }
+        $rows = self::runRead($prepared, __FUNCTION__, $throwOnReadFailure);
 
         $out = [];
         foreach ($rows as $row) {
@@ -2031,12 +2032,16 @@ final class AttestationRepository
      * realistically dozens; the cap is a runaway-dataset fence.
      *
      * @param string $sinceMysqlUtc UTC datetime "YYYY-MM-DD HH:MM:SS".
+     * @param bool $throwOnReadFailure false: a failed read counts 0. A caller
+     *     that saves what it computes from this must pass true.
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
     public function countDistinctAttestorsOnTargetSince(
         string $targetKind,
         int $targetId,
         int $excludeUserId,
-        string $sinceMysqlUtc
+        string $sinceMysqlUtc,
+        bool $throwOnReadFailure = false
     ): int {
         if (!in_array($targetKind, self::TARGET_KINDS, true)) {
             return 0;
@@ -2063,7 +2068,7 @@ final class AttestationRepository
             return 0;
         }
 
-        $raw = $wpdb->get_var($prepared);
+        $raw = self::runReadVar($prepared, __FUNCTION__, $throwOnReadFailure);
         return is_numeric($raw) ? (int) $raw : 0;
     }
 
