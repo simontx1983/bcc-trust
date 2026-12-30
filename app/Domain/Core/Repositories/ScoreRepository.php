@@ -2466,7 +2466,7 @@ class ScoreRepository {
      * @param int    $pageId  Target page.
      * @param string $column  Bonus column name (must be 'onchain_bonus').
      * @param float  $value   New value for the bonus column.
-     * @return bool True on success, false on failure.
+     * @return bool True when the page's rows hold the value; false on failure or without a row.
      */
     public function applyBonusColumn(int $pageId, string $column, float $value): bool
     {
@@ -2511,15 +2511,17 @@ class ScoreRepository {
             $pageId
         ));
 
-        // SECURITY: distinguish DB error (false) from "no rows matched" (0).
-        // 0 rows affected means the page has no score row yet — the bonus
-        // would be silently lost. Return false so the caller can create
-        // the row and retry (see ScoreContributorService).
+        // SECURITY: distinguish a DB error (false) from "no row changed" (0).
+        // 0 is one of two things. The page has no score row: the bonus would
+        // be silently lost, so return false and let the caller create the row
+        // and retry (see ScoreContributorService). Or the rows already hold
+        // exactly these values, as when the same bonus is written twice within
+        // one second (last_calculated_at counts whole seconds): that is done.
         if ($result === false) {
             return false;
         }
 
-        if ($result > 0) {
+        if ($result > 0 || $this->holdsBonus($pageId, $column, $roundedValue)) {
             // Mirror the (possibly changed) self-page tier into user_info, as
             // applyAttestationBonus / applyPenalty do — otherwise an onchain
             // bonus on a member self-page leaves the user_info tier denorm
@@ -2529,6 +2531,34 @@ class ScoreRepository {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Has the page a score row, and does every one of its rows hold $value in
+     * $column? A read that failed answers false: not known to be written.
+     *
+     * @param string $column A column {@see applyBonusColumn()} has already checked.
+     */
+    private function holdsBonus(int $pageId, string $column, float $value): bool
+    {
+        global $wpdb;
+
+        try {
+            // MIN over no row is NULL.
+            $all = self::runReadVar(
+                (string) $wpdb->prepare(
+                    "SELECT MIN({$column} = %f) FROM {$this->table} WHERE page_id = %d",
+                    $value,
+                    $pageId
+                ),
+                __FUNCTION__,
+                true
+            );
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return false; // logged by runReadVar()
+        }
+
+        return (string) $all === '1';
     }
 
     /**
