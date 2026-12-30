@@ -719,6 +719,8 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// Ends PeepSo bans whose end date is reached.
+add_action(\BCC\Trust\Core\Integration\PeepSoBanExpiry::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoBanExpiry::class, 'runScheduled']);
 // F-618: the background run the admin "Run now" button queues. A one-shot
 // hook of its own, because DigestScheduler::apply()/realign() both call
 // wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending
@@ -727,6 +729,10 @@ add_action(
     \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
     [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
 );
+// The mail for one feedback message, and once a day those that failed or
+// did not fit into the day.
+add_action(\BCC\Trust\Core\Services\FeedbackMailer::HOOK, [\BCC\Trust\Core\Services\FeedbackMailer::class, 'run']);
+add_action('bcc_trust_daily_cleanup', [\BCC\Trust\Core\Services\FeedbackMailer::class, 'runDaily']);
 // F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:
@@ -1785,6 +1791,7 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // (auth, appeal, prefs, push unsubscribe, blocks, password change); see
 // SuspendedWriteGate.
 \BCC\Trust\Core\Security\SuspendedWriteGate::register();
+\BCC\Trust\Core\Integration\PeepSoBanListener::register(); // a ban in PeepSo counts as a suspension
 
 // Security review 2026-11-18: non-admins may call BCC's own REST namespaces
 // only, reads included (signed out: also RestRouteAllowlist::EXEMPT_ROUTES,
@@ -2875,6 +2882,8 @@ if (is_admin()) {
     // banners with one summary banner + a dedicated page.
     \BCC\Trust\Core\Admin\AdminMenus::register();
     \BCC\Trust\Core\Admin\NotificationCenter::register();
+    // What members send from the feedback form.
+    \BCC\Trust\Core\Admin\FeedbackPage::register();
 
     // Phase 3 deferred items — Wallet audit + Sessions surfaces.
     // Both diagnostic-grade (read-only); destructive wallet actions
@@ -2889,4 +2898,7 @@ if (is_admin()) {
     // screen. Staff-only and never on your own account — the class docblock
     // carries the three gates.
     \BCC\Trust\Core\Admin\PublicExclusionUserField::register();
+
+    // wp-admin › Users: one word per account, the handle, two roles.
+    \BCC\Trust\Core\Admin\UsersScreen::register();
 }

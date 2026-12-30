@@ -1,6 +1,6 @@
 <?php
 /**
- * WordPressFrontEndGateTest doubles: the two WordPress functions the gate
+ * WordPressFrontEndGateTest doubles: the WordPress functions the gate
  * calls that wp-signin-gate-stubs.php and the stubs it builds on (loaded
  * first) do not define. State lives in $GLOBALS['__bcc_sig'] beside theirs:
  *   - 'feed'     is_feed()
@@ -57,6 +57,14 @@ namespace {
         function is_robots(): bool
         {
             return (bool) ($GLOBALS['__bcc_sig']['robots'] ?? false);
+        }
+    }
+
+    // 'is_admin' answers is_admin(): true on wp-admin's screens and in admin-ajax.php.
+    if (!function_exists('is_admin')) {
+        function is_admin(): bool
+        {
+            return (bool) ($GLOBALS['__bcc_sig']['is_admin'] ?? false);
         }
     }
 

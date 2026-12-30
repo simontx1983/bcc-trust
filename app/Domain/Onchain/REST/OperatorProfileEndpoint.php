@@ -156,6 +156,9 @@ final class OperatorProfileEndpoint
         if ($userId <= 0) {
             return self::unauthorized();
         }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
+        }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
         }
@@ -196,6 +199,9 @@ final class OperatorProfileEndpoint
         if ($userId <= 0) {
             return self::unauthorized();
         }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
+        }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
         }
@@ -234,6 +240,9 @@ final class OperatorProfileEndpoint
         $userId = get_current_user_id();
         if ($userId <= 0) {
             return self::unauthorized();
+        }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
         }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
@@ -325,6 +334,9 @@ final class OperatorProfileEndpoint
         $userId = get_current_user_id();
         if ($userId <= 0) {
             return self::unauthorized();
+        }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
         }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
@@ -609,6 +621,14 @@ final class OperatorProfileEndpoint
     private static function unauthorized(): WP_REST_Response
     {
         return self::privateError('bcc_unauthorized', 'Sign in to manage your operator profile.', 401);
+    }
+
+    /** Per-ACCOUNT limit on cheap self-scoped writes (F-134). The logo upload has its own limit. */
+    private static function refuseIfTooFast(int $userId): ?WP_REST_Response
+    {
+        return \BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $userId)
+            ? null
+            : self::privateError('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
     }
 
     /**

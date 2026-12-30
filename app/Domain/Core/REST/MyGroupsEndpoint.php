@@ -306,11 +306,15 @@ final class MyGroupsEndpoint
         );
         // F-271: a PeepSo ban is a moderator removal. Say so (403) instead
         // of the writer's refusal surfacing as a 503 "unavailable".
+        // `reason_code` as the delegator join sends it for the same refusal
+        // (ValidatorGroupsEndpoint::translateFailure; F-662, private
+        // tracker): the frontend branches on the code, never on the message.
         if ($priorStatus === 'banned') {
             return ApiResponse::error(
                 'bcc_permission_denied',
                 'A moderator removed you from this community, so you cannot rejoin it.',
-                403
+                403,
+                ['reason_code' => 'opt_out_active']
             );
         }
         $wasAlreadyMember = $priorStatus !== null;

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Support;
 
+use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Core\ValueObjects\CapabilityDecision;
 use ReflectionClass;
 use ReflectionObject;
 
@@ -49,9 +51,10 @@ trait PageListCardHarness
      *
      * @param list<object> $validatorRows the page's rows, as
      *        ValidatorRepository::findCardRowsByPageIds() answers them
+     * @param array<string, mixed> $prefetch bundle keys this case answers itself
      * @return array<string, mixed>
      */
-    protected function pageListCard(int $pageId, array $validatorRows = []): array
+    protected function pageListCard(int $pageId, array $validatorRows = [], int $viewerId = 0, array $prefetch = []): array
     {
         $service = (new ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
 
@@ -71,11 +74,24 @@ trait PageListCardHarness
                 ->newInstanceWithoutConstructor()
         );
 
+        if ($viewerId > 0) {
+            require_once dirname(__DIR__) . '/Stubs/card-signed-in-viewer-stubs.php';
+        }
+
+        // Only a signed-in viewer's card asks it (may this member review?).
+        $this->inject($service, 'capabilityResolver', new class extends CapabilityResolver {
+            public function can(int $userId, string $key, array $context = []): CapabilityDecision
+            {
+                return CapabilityDecision::allowed('feature_access');
+            }
+        });
+
         /** @var array<string, mixed>|null $card */
-        $card = $service->getPageCardForList('validator', $pageId, 0, [
+        $card = $service->getPageCardForList('validator', $pageId, $viewerId, $prefetch + [
             'read_models'                => [],
             'claimed_pages'              => [],
             'viewer_claims'              => [],
+            'viewer_team_roles'          => [],
             'viewer_votes'               => [],
             'viewer_watches'             => [],
             // Populated for THIS page, because the prefetch branch falls

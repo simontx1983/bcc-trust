@@ -12,6 +12,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
+
 /**
  * F-340: the profile trust header's vouch line, on real rows.
  *
@@ -35,6 +37,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(ProfileVouchLineResolver::class)]
 final class ProfileVouchLineIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const OWNER  = 934001;
     private const VIEWER = 934002;
 
@@ -48,9 +52,11 @@ final class ProfileVouchLineIntegrationTest extends TestCase
     private const BACKER      = 934018; // followed, stand_behind only → never ("Vouched")
     private const REVOKED     = 934019; // followed, vouch revoked    → never
 
+    private const BANNED      = 934020; // followed, vouches, banned in PeepSo → never
+
     private const ALL_USERS = [
         self::OWNER, self::VIEWER, self::WATCHED_A, self::WATCHED_B, self::WATCHED_C, self::UNWATCHED,
-        self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::BACKER, self::REVOKED,
+        self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::BACKER, self::REVOKED, self::BANNED,
     ];
 
     /** @var list<string> */
@@ -59,6 +65,7 @@ final class ProfileVouchLineIntegrationTest extends TestCase
     protected function setUp(): void
     {
         $GLOBALS['wpdb']->clearFaultInjection();
+        $this->ensurePeepSoUsersTable();
         $this->ensureTables();
         $this->purge();
         $this->seed();
@@ -68,6 +75,7 @@ final class ProfileVouchLineIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->dropPeepSoUsersTable();
         global $wpdb;
         foreach ($this->createdTables as $table) {
             $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
@@ -78,7 +86,7 @@ final class ProfileVouchLineIntegrationTest extends TestCase
     {
         $line = $this->resolver()->forProfile(self::OWNER, self::VIEWER);
 
-        self::assertSame(4, $line['vouched_by_watched_count'], 'A, B, C and the name-hidden voucher; not the unwatched, suspended, blocked, backer or revoked rows');
+        self::assertSame(4, $line['vouched_by_watched_count'], 'A, B, C and the name-hidden voucher; not the unwatched, suspended, banned, blocked, backer or revoked rows');
         self::assertSame([], $line['top_vouchers'], 'the avatar list is for signed-out viewers only');
     }
 
@@ -137,14 +145,14 @@ final class ProfileVouchLineIntegrationTest extends TestCase
         }
 
         // The viewer follows every voucher except UNWATCHED.
-        foreach ([self::WATCHED_A, self::WATCHED_B, self::WATCHED_C, self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::BACKER, self::REVOKED] as $id) {
+        foreach ([self::WATCHED_A, self::WATCHED_B, self::WATCHED_C, self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::BACKER, self::REVOKED, self::BANNED] as $id) {
             self::assertNotFalse($wpdb->insert($p . 'peepso_user_followers', [
                 'uf_active_user_id' => self::VIEWER, 'uf_passive_user_id' => $id, 'uf_follow' => 1,
             ]), $wpdb->last_error);
         }
 
         $n = 0;
-        foreach ([self::WATCHED_A, self::WATCHED_B, self::WATCHED_C, self::UNWATCHED, self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::REVOKED] as $id) {
+        foreach ([self::WATCHED_A, self::WATCHED_B, self::WATCHED_C, self::UNWATCHED, self::SUSPENDED, self::NAME_HIDDEN, self::BLOCKED, self::REVOKED, self::BANNED] as $id) {
             $this->attest($id, 'vouch', $id === self::REVOKED ? '2026-11-02 00:00:00' : null, ++$n);
         }
         $this->attest(self::BACKER, 'stand_behind', null, ++$n);
@@ -152,6 +160,7 @@ final class ProfileVouchLineIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($p . 'bcc_trust_user_info', [
             'user_id' => self::SUSPENDED, 'user_login' => 'f340_s', 'user_email' => 's@example.test', 'display_name' => 'S', 'is_suspended' => 1,
         ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert($p . 'peepso_users', ['usr_id' => self::BANNED, 'usr_role' => 'ban']), $wpdb->last_error);
         self::assertNotFalse($wpdb->insert($wpdb->usermeta, [
             'user_id' => self::NAME_HIDDEN, 'meta_key' => 'bcc_privacy_real_name_hidden', 'meta_value' => '1',
         ]), $wpdb->last_error);
@@ -191,6 +200,7 @@ final class ProfileVouchLineIntegrationTest extends TestCase
         $ids = implode(',', array_map('intval', self::ALL_USERS));
         $wpdb->query("DELETE FROM `" . \BCC\Trust\Core\Database\TableRegistry::trustAttestations() . "` WHERE target_id = " . self::OWNER . " AND target_kind = 'user_profile'");
         $wpdb->query("DELETE FROM `{$p}peepso_user_followers` WHERE uf_active_user_id = " . self::VIEWER);
+        $wpdb->query("DELETE FROM `{$p}peepso_users` WHERE usr_id IN ({$ids})");
         $wpdb->query("DELETE FROM `{$p}peepso_blocks` WHERE blk_user_id IN ({$ids})");
         $wpdb->query("DELETE FROM `{$p}bcc_trust_user_info` WHERE user_id IN ({$ids})");
         $wpdb->query("DELETE FROM {$wpdb->usermeta} WHERE user_id IN ({$ids})");

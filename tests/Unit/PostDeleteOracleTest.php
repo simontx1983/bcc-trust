@@ -92,6 +92,28 @@ final class PostDeleteOracleTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_trashed']);
     }
 
+    // ── a post that is already in the trash ─────────────────────────
+
+    public function testAnAlreadyTrashedPostReadsAsNotFoundToItsAuthor(): void
+    {
+        CommentDeleteFakes::$activities[self::ACT]->act_status = 'trash';
+
+        $result = self::service(false)->deletePost('feed_' . self::ACT, self::OWNER);
+
+        self::assertSame(['error' => 'bcc_not_found', 'message' => 'Post not found.'], $result);
+        self::assertSame([], $GLOBALS['__bcc_trashed'], 'nothing is trashed a second time');
+    }
+
+    /** The control: an unpublished article can still be deleted. */
+    public function testADraftIsStillPutInTheTrash(): void
+    {
+        CommentDeleteFakes::$activities[self::ACT]->act_status = 'draft';
+
+        self::service(false)->deletePost('feed_' . self::ACT, self::OWNER);
+
+        self::assertSame([555], $GLOBALS['__bcc_trashed']);
+    }
+
     // ── a COMMENT act id is not a post on this route ────────────────
 
     /**

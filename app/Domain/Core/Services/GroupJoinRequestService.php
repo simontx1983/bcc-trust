@@ -314,6 +314,9 @@ final class GroupJoinRequestService
 
     /**
      * An owner's/manager's view of a group's open requests or invitations.
+     * Everyone waiting is listed, with name, handle and picture: the owner
+     * must know whom they let in. A person whose profile the actor may not
+     * open is shown with the basics only ({@see UserViewService::basicSummary()}).
      *
      * @param PeepSoGroupRepository::PENDING_* $status
      * @return Result
@@ -344,10 +347,15 @@ final class GroupJoinRequestService
         if ($userIds !== []) {
             $prefetched = MemberSummaryPrefetcher::primeFor($userIds, $actorId);
             $userView   = Plugin::instance()->userViewService();
+            // One read for the page, over the CURRENT user (this route's actor).
+            $openProfiles = array_fill_keys(\BCC\Trust\Core\Support\ProfileAccess::filterVisible($userIds, false), true);
             foreach ($rows as $row) {
                 $summary = $userView->getSummary((int) $row->user_id, $actorId, $prefetched);
                 if ($summary === null) {
                     continue; // deleted account; the count self-heals
+                }
+                if (!isset($openProfiles[(int) $row->user_id])) {
+                    $summary = UserViewService::basicSummary($summary);
                 }
                 $items[] = array_merge($summary, [
                     ($status === PeepSoGroupRepository::PENDING_REQUEST ? 'requested_at' : 'invited_at')

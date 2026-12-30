@@ -91,6 +91,11 @@ final class MeToursSeenEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
+        // Per-ACCOUNT limit on cheap self-scoped writes (F-134).
+        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $userId)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        }
+
         $tourId = trim((string) $request->get_param('tour_id'));
         if ($tourId === '' || preg_match(self::TOUR_ID_PATTERN, $tourId) !== 1) {
             // 400 (not 422) — the canonical status for bcc_invalid_request and

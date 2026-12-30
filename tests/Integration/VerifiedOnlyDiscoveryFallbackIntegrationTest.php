@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -151,7 +152,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
 
     /**
      * The row shape callers read is intact — including `follower_count`,
-     * whose correlated subquery over `wp_usermeta` only runs in the main
+     * whose subqueries over the follow rows only run in the main
      * statement. A fix that repaired the COUNT alone would pass every case
      * above and still fail here.
      */
@@ -176,7 +177,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
         self::assertSame(self::PAGE_OWNED, (int) $row->ID);
         self::assertSame('Owned By Verified', $row->post_title);
         self::assertSame(self::PLAIN, (int) $row->post_author);
-        self::assertSame(7, (int) $row->follower_count, 'the usermeta subquery ran');
+        self::assertSame(2, (int) $row->follower_count, 'the live follows of the page\'s author');
         foreach (['trust_score', 'reputation_tier', 'endorsements', 'unique_voters'] as $field) {
             self::assertObjectHasProperty($field, $row);
         }
@@ -493,6 +494,9 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
             ),
             'usermeta fixture: ' . $wpdb->last_error
         );
+
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
     }
 
     private function seed(): void
@@ -552,15 +556,17 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
             'owner meta fixture: ' . $wpdb->last_error
         );
 
-        // Feeds the follower_count subquery in the main statement.
-        self::assertNotFalse(
-            $wpdb->insert($wpdb->usermeta, [
-                'user_id'    => self::PLAIN,
-                'meta_key'   => 'peepso_followers_count',
-                'meta_value' => '7',
-            ]),
-            'usermeta fixture: ' . $wpdb->last_error
-        );
+        // Feeds follower_count in the main statement: two follow the author, one stopped.
+        foreach ([[901, 1], [902, 1], [903, 0]] as [$by, $follow]) {
+            self::assertNotFalse(
+                $wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
+                    'uf_passive_user_id' => self::PLAIN,
+                    'uf_active_user_id'  => $by,
+                    'uf_follow'          => $follow,
+                ]),
+                'follow fixture: ' . $wpdb->last_error
+            );
+        }
 
         self::assertSame(
             3,
@@ -584,6 +590,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM {$wpdb->posts}");
         $wpdb->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id IN (' . self::VERIFIED . ', ' . self::PLAIN . ')');
         $wpdb->query("DELETE FROM {$wpdb->usermeta} WHERE user_id IN (" . self::VERIFIED . ', ' . self::PLAIN . ')');
+        $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_user_followers WHERE uf_passive_user_id IN (" . self::VERIFIED . ', ' . self::PLAIN . ')');
     }
 
     /**

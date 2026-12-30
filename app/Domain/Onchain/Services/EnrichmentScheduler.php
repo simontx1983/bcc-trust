@@ -69,6 +69,7 @@ final class EnrichmentScheduler
     const API_COUNTER_KEY = 'bcc:enrichment_api_calls';
     const CACHE_GROUP     = 'bcc_enrichment';
     const LOCK_TTL        = 600;                       // 10 min lock TTL
+    const CHAIN_WINDOW    = 600;                       // a chain's calls are counted per 10 min
     // Wall-clock budget = 80% of LOCK_TTL so we always finish cleanly
     // (stats write, lock release) before the lock would expire. Up to
     // ~9s of sleep per failing HTTP call can accumulate fast under a
@@ -652,12 +653,21 @@ final class EnrichmentScheduler
         if ($chainId > 0) {
             self::$staticChainCounts[$chainId] = (self::$staticChainCounts[$chainId] ?? 0) + 1;
 
-            $chainKey = self::API_COUNTER_KEY . ':' . $chainId;
+            $chainKey = self::chainKey($chainId);
             $result   = wp_cache_incr($chainKey, 1, self::CACHE_GROUP);
             if ($result === false) {
-                wp_cache_set($chainKey, 1, self::CACHE_GROUP, self::LOCK_TTL);
+                wp_cache_set($chainKey, 1, self::CACHE_GROUP, self::CHAIN_WINDOW);
             }
         }
+    }
+
+    /**
+     * The window is part of the key, so a chain gets its places back even on
+     * a cache whose incr drops the key's lifetime (LiteSpeed's does).
+     */
+    private static function chainKey(int $chainId): string
+    {
+        return self::API_COUNTER_KEY . ':' . $chainId . ':' . intdiv(time(), self::CHAIN_WINDOW);
     }
 
     /**
@@ -671,12 +681,11 @@ final class EnrichmentScheduler
     }
 
     /**
-     * Read current per-chain API call count.
+     * Read the per-chain API call count of the current ten minutes.
      */
     public static function getChainApiCount(int $chainId): int
     {
-        $chainKey = self::API_COUNTER_KEY . ':' . $chainId;
-        $cached = (int) (wp_cache_get($chainKey, self::CACHE_GROUP) ?: 0);
+        $cached = (int) (wp_cache_get(self::chainKey($chainId), self::CACHE_GROUP) ?: 0);
         return max($cached, self::$staticChainCounts[$chainId] ?? 0);
     }
 

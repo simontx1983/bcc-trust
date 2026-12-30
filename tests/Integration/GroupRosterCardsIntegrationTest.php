@@ -13,6 +13,9 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+require_once __DIR__ . '/UserVerificationsTableFixture.php';
+
 /**
  * §4.7.7 `card` on GET /groups/{id}/members: each roster item carries the
  * member Card the /members directory shows, built for the viewer by the
@@ -33,6 +36,9 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(GroupMembersService::class)]
 final class GroupRosterCardsIntegrationTest extends TestCase
 {
+    use PeepSoBlocksTableFixture;
+    use UserVerificationsTableFixture;
+
     private const OWNER  = 956801;
     private const VIEWER = 956802; // a plain member of every fixture group
     private const HIDDEN = 956803; // a member the viewer may not see (PeepSo's privacy SQL leaves them out)
@@ -83,6 +89,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
 
         bcc_trust_create_trust_attestations_table();
         $this->ensureMembersTable();
+        $this->ensurePeepSoBlocksTable();
         $this->purge();
 
         $this->group(self::G_CLOSED, 1);
@@ -106,6 +113,8 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->removeUserVerifications(self::OWNER, self::MEMBER_BASE + 15);
+        $this->removePeepSoBlocksTable();
         if ($this->membersWasOurs) {
             global $wpdb;
             $wpdb->query("DROP TABLE IF EXISTS `{$wpdb->prefix}peepso_group_members`");
@@ -155,6 +164,35 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     }
 
     /**
+     * The tile of a member whose profile this viewer may not open carries the
+     * basics only; every other tile, and the administrator's view, carries the
+     * full summary. Real verification rows, so an empty field is a choice.
+     */
+    public function testATileCarriesOnlyTheBasicsWhereTheProfileIsClosed(): void
+    {
+        $open = self::MEMBER_BASE + 1;
+        $this->ensureUserVerificationsTable();
+        $this->seedVerification($open, 'x');
+        $this->seedVerification(self::HIDDEN, 'x');
+
+        $byId = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . $open, $byId[$open]['verifications']['x_username']);
+        self::assertSame('2026-01-01T00:00:00Z', $byId[$open]['joined_at']);
+
+        $summary = Plugin::instance()->userViewService()->getSummary(self::HIDDEN, self::VIEWER);
+        self::assertIsArray($summary);
+        self::assertSame('x_' . self::HIDDEN, $summary['verifications']['x_username'], 'there is something to leave out');
+        $tile = $byId[self::HIDDEN];
+        unset($tile['role'], $tile['role_label'], $tile['card']);
+        self::assertSame(\BCC\Trust\Core\Services\UserViewService::basicSummary($summary), $tile);
+
+        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_test_caps']   = ['manage_options'];
+        $asAdmin = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . self::HIDDEN, $asAdmin[self::HIDDEN]['verifications']['x_username']);
+    }
+
+    /**
      * An open roster leaves out the member this viewer may not see, as before;
      * the group's OWNER sees that member's tile but, like in the directory,
      * not their card.
@@ -172,6 +210,33 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         self::assertArrayHasKey(self::HIDDEN, $byId, "the group's owner sees every tile");
         self::assertNull($byId[self::HIDDEN]['card']);
         self::assertSame('member', $byId[self::VIEWER]['card']['card_kind'] ?? null);
+    }
+
+    /**
+     * `can_review` on a card says what POST /posts would answer for that
+     * member: a block in either direction closes it, whatever the viewer's own
+     * standing is, and no other card on the page changes. The viewer who may
+     * review nobody yet still reads their own requirement on the others.
+     */
+    public function testACardDoesNotOfferAReviewOfAMemberTheViewerHasABlockWith(): void
+    {
+        $blocked = self::MEMBER_BASE + 1;
+        $reasons = function (): array {
+            $out = [];
+            foreach ($this->roster(self::VIEWER, self::G_CLOSED) as $item) {
+                if (is_array($item['card'])) {
+                    $out[(int) $item['id']] = $item['card']['permissions']['can_review']['reason_code'];
+                }
+            }
+            return $out;
+        };
+        $before = $reasons();
+        self::assertNotSame('review_unavailable', $before[$blocked]);
+        self::assertSame('self_action_blocked', $before[self::VIEWER]);
+
+        $this->seedBlock($blocked, self::VIEWER);
+
+        self::assertSame(array_replace($before, [$blocked => 'review_unavailable']), $reasons());
     }
 
     /**

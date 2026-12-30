@@ -254,7 +254,7 @@ final class GroupJoinRequestServiceTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_gjr']['notes']);
     }
 
-    // ── a group without an owner (E-59) ───────────────────────────────
+    // ── a group without an owner ──────────────────────────────────────
 
     /** @return list<int> */
     private static function told(): array

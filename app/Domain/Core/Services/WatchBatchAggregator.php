@@ -9,7 +9,7 @@
  *   - At close, server emits exactly ONE watch_batch feed item.
  *   - Once emitted, the batch is frozen — subsequent unwatches don't
  *     retroactively edit, recount, or remove the feed post.
- *   - Maximum 3 cards shown in post body + "+N more".
+ *   - The post says how many cards, never which ones.
  *
  * Storage: no new table. The user's open batch is the set of
  * bcc_watch_meta rows where batch_id IS NULL belonging to that user
@@ -79,7 +79,7 @@ final class WatchBatchAggregator
      */
     public const SWEEP_INTERVAL = 'bcc_minute';
 
-    /** §C3 cap: post body shows up to 3 cards + "+N more". */
+    /** §C3: `more_count` is what a batch holds beyond this many cards. */
     public const TOP_CARDS_DISPLAY = 3;
 
     /**
@@ -198,17 +198,7 @@ final class WatchBatchAggregator
             return;
         }
 
-        $cardCount    = count($followIds);
-        $topFollowIds = array_slice($followIds, 0, self::TOP_CARDS_DISPLAY);
-        $handles      = $this->watchingRepo->findHandlesForFollowIds($topFollowIds);
-
-        $topCards = [];
-        foreach ($topFollowIds as $followId) {
-            $topCards[] = [
-                'follow_id'   => $followId,
-                'card_handle' => $handles[$followId] ?? '',
-            ];
-        }
+        $cardCount = count($followIds);
         $moreCount = max(0, $cardCount - self::TOP_CARDS_DISPLAY);
 
         Logger::info('[WatchBatchAggregator] batch emitted', [
@@ -227,10 +217,10 @@ final class WatchBatchAggregator
          * @param int    $userId    The watching user.
          * @param string $batchId   Deterministic identifier; also stamped on every watch_meta row in the batch.
          * @param int    $cardCount Total cards in the batch.
-         * @param list<array{follow_id: int, card_handle: string}> $topCards  First TOP_CARDS_DISPLAY items, enriched with handle so subscribers can render without re-fetching.
-         * @param int    $moreCount cardCount - count(topCards), for the "+N more" affordance.
+         * @param array{} $topCards always empty: the batch names no watched account.
+         * @param int    $moreCount cards beyond TOP_CARDS_DISPLAY, for the "+N more" affordance.
          */
-        do_action('bcc_watch_batch_emitted', $userId, $batchId, $cardCount, $topCards, $moreCount);
+        do_action('bcc_watch_batch_emitted', $userId, $batchId, $cardCount, [], $moreCount);
     }
 
     /**

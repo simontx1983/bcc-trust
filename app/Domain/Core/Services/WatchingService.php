@@ -963,6 +963,7 @@ final class WatchingService
         if ($result['inserted']) {
             // Canonical watch event — subscribers attach here.
             do_action('bcc_card_watched', $viewerId, $result['id'], $targetKind, $targetId);
+            PageReadModelSync::markDirty($targetId);
         }
 
         $row = $this->pageFollowRepo->findById($result['id']);
@@ -1108,6 +1109,7 @@ final class WatchingService
             $this->watchMetaRepo->insert($followId, $tierAtWatch, null /* batch_id — owned by WatchBatchAggregator */);
             // Canonical watch event — subscribers attach here.
             do_action('bcc_card_watched', $viewerId, $followId, $targetKind, $targetId);
+            PageReadModelSync::onWatchersChanged($followeeId);
         }
 
         $row = $this->watchingRepo->findItemByFollowId($viewerId, $followId);
@@ -1162,6 +1164,7 @@ final class WatchingService
             if ($deleted === false || $deleted === 0) {
                 return ['error' => 'bcc_internal_error', 'message' => 'Failed to remove follow.'];
             }
+            PageReadModelSync::markDirty((int) $row->page_id);
 
             return ['status' => 'unwatched', 'follow_id' => $followId];
         }
@@ -1179,6 +1182,7 @@ final class WatchingService
 
         // §C2 cascade: bcc_watch_meta does not outlive its follow.
         $this->watchMetaRepo->delete($followId);
+        PageReadModelSync::onWatchersChanged($followeeId);
 
         return ['status' => 'unwatched', 'follow_id' => $followId];
     }
@@ -1230,6 +1234,7 @@ final class WatchingService
             $removed++;
             // §C2 cascade: bcc_watch_meta does not outlive its follow.
             $this->watchMetaRepo->delete($followId);
+            PageReadModelSync::onWatchersChanged($passive);
         }
         return $removed;
     }

@@ -662,8 +662,8 @@ final class PageDiscoveryRepository
      * Projects the joined `bcc_trust_page_scores` columns under friendlier
      * aliases (`trust_score` for `total_score`, `endorsements` for
      * `endorsement_count`) so the consuming buildCard() method can use
-     * UI-facing names directly. `follower_count` comes from a correlated
-     * subquery against wp_usermeta.
+     * UI-facing names directly. `follower_count` is
+     * PageFollowRepository::watcherCountSql().
      *
      * @param string[] $types
      * @return array{rows: list<object>, total: int, pages: int, page: int}
@@ -803,11 +803,7 @@ final class PageDiscoveryRepository
             default        => ['ranking_score DESC', ", {$fallback_ranking} AS ranking_score"],
         };
 
-        $follower_select = "(SELECT CAST(um.meta_value AS UNSIGNED)
-            FROM {$wpdb->usermeta} um
-            WHERE um.user_id = COALESCE(p.post_author)
-            AND um.meta_key = 'peepso_followers_count'
-            LIMIT 1) AS follower_count";
+        $follower_select = PageFollowRepository::watcherCountSql('p') . ' AS follower_count';
 
         $where_clause = implode(' AND ', $where);
 

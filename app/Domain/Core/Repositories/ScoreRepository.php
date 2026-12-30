@@ -248,12 +248,12 @@ class ScoreRepository {
     }
 
     /**
-     * Atomically bump the cache generation for a page score.
+     * Bump the cache generation for a page score.
      *
-     * With persistent object cache: CacheGeneration::bump() (atomic incr,
-     * re-seeded from the clock when the key was evicted).
+     * With persistent object cache: CacheGeneration::bump() (a new number
+     * from the clock).
      * Without: INSERT ... ON DUPLICATE KEY UPDATE gen = gen + 1 in wp_options.
-     * Both paths are atomic under concurrency.
+     * Neither loses a change when two requests bump at the same moment.
      */
     private function bumpCacheGeneration(int $pageId): void
     {
@@ -1000,7 +1000,7 @@ class ScoreRepository {
         $neutralScore = (float) BCC_TRUST_NEUTRAL_SCORE;
 
         // INSERT IGNORE: no-op if the row already exists (duplicate key).
-        $wpdb->query($wpdb->prepare(
+        $created = $wpdb->query($wpdb->prepare(
             "INSERT IGNORE INTO {$this->table}
                 (page_id, category_id, page_owner_id, total_score,
                  positive_score, negative_score, vote_count, unique_voters,
@@ -1016,13 +1016,38 @@ class ScoreRepository {
             $now
         ));
 
-        // Row now definitely exists — fetch and return it.
-        $existing = $this->getByPageId($pageId);
-        if (!$existing) {
+        // The row exists now, so it is read from the table and never from the
+        // cache: "no row" may be stored there for up to CACHE_TTL. In share
+        // mode, so a row another request has just committed is seen as well.
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT " . self::columns() . " FROM {$this->table} WHERE page_id = %d LIMIT 1 LOCK IN SHARE MODE",
+            $pageId
+        ), __FUNCTION__, true);
+        /** @var ScoreRow|null $row */
+        $row = $rows[0] ?? null;
+        if (!$row) {
             throw new Exception('Failed to create or retrieve score for page ' . $pageId);
         }
+        if ($created) {
+            $this->invalidateCache($pageId); // no later read answers "no row"
+        }
 
-        return $existing;
+        return PageScore::fromDatabaseRow($row);
+    }
+
+    /**
+     * A page somebody owns has a score row afterwards. A page nobody owns
+     * gets none, and that is no failure.
+     */
+    public function ensureRowForOwnedPage(int $pageId): void
+    {
+        if ($this->existsForPage($pageId)) {
+            return;
+        }
+        $ownerId = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
+        if ($ownerId > 0) {
+            $this->createIfNotExists($pageId, $ownerId);
+        }
     }
 
     /**

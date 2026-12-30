@@ -60,6 +60,28 @@ final class UserSyncRepository
         ];
     }
 
+    /**
+     * Save who may see a member's profile: this column and no other. The
+     * row's other columns, the role among them, belong to staff and to PeepSo,
+     * and may change while a member saves a setting. PeepSo's own
+     * `update_peepso_user()` writes every column as it was read, so it is not
+     * for a single setting.
+     *
+     * @return bool whether the database took it (an unchanged value counts)
+     */
+    public static function writeProfileAccess(int $userId, int $level): bool
+    {
+        global $wpdb;
+
+        return $wpdb->update(
+            $wpdb->prefix . 'peepso_users',
+            ['usr_profile_acc' => $level],
+            ['usr_id' => $userId],
+            ['%d'],
+            ['%d']
+        ) !== false;
+    }
+
     /** The one live hide-from-listings flag (PrivacySettings::HIDE_FROM_LISTING_META). */
     public const LISTING_OPTOUT_KEY = 'peepso_is_hide_profile_from_user_listing';
 
@@ -238,6 +260,21 @@ final class UserSyncRepository
         global $wpdb;
 
         return self::publicExclusionSql($wpdb->users . '.ID');
+    }
+
+    /**
+     * TRUE for a member who has no block with the viewer, in either
+     * direction, for a WP_User_Query. The rule itself is
+     * {@see CommentRepository::withoutBlockedSql()}, the one the comment
+     * lists use. '' for a signed-out viewer, who has no blocks.
+     */
+    public static function withoutBlockedSqlForUserQuery(int $viewerId): string
+    {
+        global $wpdb;
+
+        [$sql, $params] = CommentRepository::withoutBlockedSql($wpdb->users . '.ID', $viewerId);
+
+        return $sql === '' ? '' : '(' . (string) $wpdb->prepare($sql, ...$params) . ')';
     }
 
     /**

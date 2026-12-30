@@ -159,6 +159,7 @@ final class RankPromotionTransitionSemanticsTest extends TestCase
                     ],
                     'target'             => $this->fakeTarget,
                     'suspension_unknown' => $this->fakeSuspensionUnknown,
+                    'banned_only'        => false,
                     'findings_unknown'   => false,
                 ];
             }

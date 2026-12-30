@@ -318,8 +318,9 @@ class PageReadModelRepository
      * Upsert a single page's read model from the current source-of-truth tables.
      *
      * Pulls trust score, votes, endorsements from bcc_trust_page_scores,
-     * owner from PageOwnerResolver, followers from usermeta, page_type
-     * from postmeta, verified status from user_info.
+     * owner from PageOwnerResolver, watchers from the follow rows
+     * (PageFollowRepository), page_type from postmeta, verified status
+     * from user_info.
      *
      * @throws \Throwable when the sync did not complete. Nothing was written:
      *                    a score read that did not run is never mistaken for
@@ -359,12 +360,11 @@ class PageReadModelRepository
         // shared score-row locks while WordPress resolves meta caches.
         $pageType = self::effectivePageTypeFromMeta(get_post_meta($pageId, '_bcc_page_type', true));
 
-        // Pre-resolve owner so we can fetch follower count before locking.
         $resolver = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver();
         $preOwnerId = $resolver->getPageOwner($pageId);
-        $followerCount = $preOwnerId
-            ? (int) get_user_meta($preOwnerId, 'peepso_followers_count', true)
-            : 0;
+
+        // null: could not be read, so the upsert below keeps the stored number.
+        $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
 
         // Wrap the entire read-compute-write in a transaction to prevent
         // a concurrent vote/endorsement from landing between the source
@@ -430,12 +430,6 @@ class PageReadModelRepository
         $ownerId = $score ? (int) $score->page_owner_id : 0;
         if (!$ownerId) {
             $ownerId = $preOwnerId;
-        }
-
-        // If the authoritative owner differs from the pre-resolved one,
-        // re-fetch follower count for the correct user.
-        if ($ownerId && $ownerId !== $preOwnerId) {
-            $followerCount = (int) get_user_meta($ownerId, 'peepso_followers_count', true);
         }
 
         // ── Verified status ─────────────────────────────────────────────
@@ -542,7 +536,7 @@ class PageReadModelRepository
                 vote_count          = VALUES(vote_count),
                 unique_voters       = VALUES(unique_voters),
                 endorsement_count   = VALUES(endorsement_count),
-                follower_count      = VALUES(follower_count),
+                follower_count      = IF(%d = 1, VALUES(follower_count), follower_count),
                 page_type           = VALUES(page_type),
                 is_verified         = VALUES(is_verified),
                 has_verified_claim  = VALUES(has_verified_claim),
@@ -566,7 +560,7 @@ class PageReadModelRepository
             $score ? (int) $score->vote_count : 0,
             $score ? (int) $score->unique_voters : 0,
             $score ? (int) $score->endorsement_count : 0,
-            $followerCount,
+            $followerCount ?? 0,
             $pageType,
             $isVerified,
             $hasVerifiedClaim,
@@ -576,7 +570,8 @@ class PageReadModelRepository
             $xFollowers,
             $hasWallet,
             $score && !empty($score->last_vote_at) ? $score->last_vote_at : null,
-            $lastEndorsementAt
+            $lastEndorsementAt,
+            $followerCount === null ? 0 : 1
         ));
 
         // The write fails closed too. An unchecked failed upsert used to let

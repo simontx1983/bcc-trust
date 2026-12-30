@@ -301,8 +301,9 @@ final class StoredPictureRemovalService
      * The shared part of every upload name in a text, each once.
      *
      * Read from the NAME, not from the whole address: the same file is reached through more than one (a resized
-     * version, an image proxy). The name is random and the lookup asks for the member's own attachment, so a
-     * foreign address cannot point at someone's picture.
+     * version, a proxy that keeps the path readable). An address whose slashes are encoded (`%2Fcover-…`) is not
+     * recognised, so a picture shown only through such a proxy is kept. The name is random and the lookup asks for
+     * the member's own attachment, so a foreign address cannot point at someone's picture.
      *
      * @return list<string>
      */

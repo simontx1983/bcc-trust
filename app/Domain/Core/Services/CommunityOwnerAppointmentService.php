@@ -18,9 +18,11 @@
  *
  * SECRET COMMUNITIES — OWNER RULING (2026-12-22): administrators see a secret
  * community in this list, by name and marked secret, only while it has no
- * owner, and can appoint a member. Its posts and member list stay closed to
- * them. Once it has an owner it is hidden again: both routes then answer
- * exactly as for a community that does not exist (hidden()).
+ * owner, and can appoint a member. Its address is not sent (`slug` and
+ * `links.self` are null, also when the privacy can't be read), and its posts
+ * and member list stay closed to them. Once it has an owner it is hidden
+ * again: both routes then answer exactly as for a community that does not
+ * exist (hidden()).
  *
  * @package BCC\Trust\Core\Services
  */
@@ -51,14 +53,14 @@ if (!defined('ABSPATH')) {
  * @phpstan-type Member array{user_id: int, handle: string, display_name: string, avatar_url: string|null}
  * @phpstan-type OwnerlessCommunity array{
  *   id: int,
- *   slug: string,
+ *   slug: string|null,
  *   name: string,
  *   kind: string|null,
  *   privacy: string|null,
  *   member_count: int,
  *   can_appoint: array{allowed: bool, reason_code: 'kind_not_supported'|'kind_unknown'|'several_owners'|null},
  *   unfinished_for: Member|null,
- *   links: array{self: string}
+ *   links: array{self: string|null}
  * }
  * @phpstan-type AppointmentError array{error: string, message: string, data?: array<string, int|string>}
  * @phpstan-type Appointment array{group_id: int, owner: Member|null, audit_degraded: bool}
@@ -115,6 +117,7 @@ final class CommunityOwnerAppointmentService
                 return $unreadable;
             }
             $context = $contexts[$id] ?? null;
+            $slug    = self::hidden($context) ? null : (string) $row->post_name;
             $living  = $owners[$id]['living_rows'];
             $reason  = match (true) {
                 $context === null             => 'kind_unknown',
@@ -124,7 +127,7 @@ final class CommunityOwnerAppointmentService
             };
             $items[] = [
                 'id'             => $id,
-                'slug'           => (string) $row->post_name,
+                'slug'           => $slug,
                 'name'           => (string) $row->post_title,
                 'kind'           => $context?->type->value,
                 'privacy'        => $context?->privacy->value,
@@ -132,7 +135,7 @@ final class CommunityOwnerAppointmentService
                 'can_appoint'    => ['allowed' => $reason === null, 'reason_code' => $reason],
                 // An appointment that stopped halfway: only this member can finish it.
                 'unfinished_for' => count($living) === 1 ? ($started[$living[0]] ?? null) : null,
-                'links'          => ['self' => CardUrlMap::groupUrl((string) $context?->type->value, (string) $row->post_name)],
+                'links'          => ['self' => $slug === null ? null : CardUrlMap::groupUrl((string) $context?->type->value, $slug)],
             ];
         }
 
@@ -225,7 +228,10 @@ final class CommunityOwnerAppointmentService
                 self::startWait($userId, $groupId);
             }
 
-            return self::appointment($groupId, $userId, !self::audit(self::AUDIT_APPOINTED, $groupId, $userId, $removed, $adminId));
+            $audited = self::audit(self::AUDIT_APPOINTED, $groupId, $userId, $removed, $adminId);
+            Plugin::instance()->notificationDispatcher()->onCommunityOwnerAppointed($userId, $groupId);
+
+            return self::appointment($groupId, $userId, !$audited);
         }
         if ($outcome === PeepSoGroupWriter::OUTCOME_REFUSED) {
             return self::ineligible($groupId, $userId, $adminId, 'refused_by_writer');
@@ -259,6 +265,8 @@ final class CommunityOwnerAppointmentService
             return self::unavailable("The member couldn't be checked just now. Nothing was changed.");
         }
         if ($status === null || !str_starts_with($status, 'member') || get_userdata($userId) === false) {
+            self::logRefusal($context->groupId, $userId, $adminId, 'not_a_member');
+
             return self::error('bcc_invalid_request', 'The new owner must already be a member of this community.', 'not_a_member');
         }
         if ($status === 'member_readonly') {
@@ -333,7 +341,8 @@ final class CommunityOwnerAppointmentService
     /**
      * A secret community that HAS an owner does not exist for administrators
      * outside it, as everywhere on the site (GroupsService::
-     * resolveGroupAccess()). Unreadable privacy reads as secret.
+     * resolveGroupAccess()). Without one, only its address stays unsaid.
+     * Unreadable privacy reads as secret.
      */
     private static function hidden(?GroupContext $context): bool
     {
@@ -409,14 +418,19 @@ final class CommunityOwnerAppointmentService
      */
     private static function ineligible(int $groupId, int $userId, int $adminId, string $trueReason): array
     {
+        self::logRefusal($groupId, $userId, $adminId, $trueReason);
+
+        return self::error('bcc_forbidden', "This member can't receive a community right now.", 'receiver_ineligible');
+    }
+
+    private static function logRefusal(int $groupId, int $userId, int $adminId, string $trueReason): void
+    {
         Logger::info('[bcc-trust] community owner appointment denied — member ineligible', [
             'group_id'    => $groupId,
             'admin_id'    => $adminId,
             'user_id'     => $userId,
             'true_reason' => $trueReason,
         ]);
-
-        return self::error('bcc_forbidden', "This member can't receive a community right now.", 'receiver_ineligible');
     }
 
     /** @return AppointmentError */

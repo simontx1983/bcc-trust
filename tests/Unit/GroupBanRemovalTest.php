@@ -154,7 +154,7 @@ final class GroupBanRemovalTest extends TestCase
     public function testThePlainJoinAndTheHallJoinRefuseABanAsARemovalBeforeTheWriter(): void
     {
         $plain = self::source('app/Domain/Core/REST/MyGroupsEndpoint.php');
-        $ban   = strpos($plain, "if (\$priorStatus === 'banned') { return ApiResponse::error( 'bcc_permission_denied', 'A moderator removed you from this community, so you cannot rejoin it.', 403 ); }");
+        $ban   = strpos($plain, "if (\$priorStatus === 'banned') { return ApiResponse::error( 'bcc_permission_denied', 'A moderator removed you from this community, so you cannot rejoin it.', 403, ['reason_code' => 'opt_out_active'] ); }");
         self::assertNotFalse($ban);
         self::assertLessThan(strpos($plain, 'PeepSoGroupWriter::join($userId, $groupId)'), $ban);
 

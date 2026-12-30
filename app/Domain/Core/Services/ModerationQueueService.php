@@ -36,7 +36,9 @@ use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Support\CardUrlMap;
+use BCC\Trust\Core\Support\PlainTextFields;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -1314,6 +1316,8 @@ final class ModerationQueueService
         }
         $gifByPostId = $statusPostIds === [] ? [] : $this->gifRepo->findByPostIds($statusPostIds);
 
+        $shownByPostId = self::shownTexts($statusPostIds);
+
         // Hidden-set probe is a single cached call.
         $hiddenSet = [];
         foreach ($this->hiddenRepo->getAllHiddenIds() as $hid) {
@@ -1359,11 +1363,32 @@ final class ModerationQueueService
                 'comment'         => is_string($row->comment) ? $row->comment : '',
                 'created_at'      => self::toIso8601((string) $row->created_at),
                 'reporter'        => $users[$reporterId] ?? self::fallbackUser($reporterId),
-                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId),
+                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId, $shownByPostId),
                 'currently_hidden'=> isset($hiddenSet[$actId]),
             ];
         }
         return $items;
+    }
+
+    /**
+     * The status and GIF posts' texts with the mentions as readers get them
+     * (§3.3.12), one lookup for the page. Done on the whole text: a preview is
+     * cut to length afterwards, so a cut can't fall inside a stored name.
+     *
+     * @param list<int> $postIds
+     * @return array<int, array{text: string, mentions: list<array<string, mixed>>}>
+     */
+    private static function shownTexts(array $postIds): array
+    {
+        $texts = [];
+        foreach ($postIds as $postId) {
+            $post = get_post($postId);
+            if ($post instanceof \WP_Post) {
+                $texts[$postId] = $post->post_excerpt !== '' ? $post->post_excerpt : $post->post_content;
+            }
+        }
+
+        return $texts === [] ? [] : (new MentionOverlayService())->forTexts($texts);
     }
 
     /**
@@ -1439,6 +1464,8 @@ final class ModerationQueueService
      *   target_id: int|numeric-string
      * } $report
      * @param array<int, string> $gifByPostId peepso_giphy map (post_id → url)
+     * @param array<int, array{text: string, mentions: list<array<string, mixed>>}> $shownByPostId
+     *        the status and GIF posts' texts ({@see MentionOverlayService::forTexts()})
      * @return array<string, mixed>
      */
     private static function shapeTarget(
@@ -1446,7 +1473,8 @@ final class ModerationQueueService
         ?object $activity,
         string $authorHandle = '',
         ?string $shortCode = null,
-        array $gifByPostId = []
+        array $gifByPostId = [],
+        array $shownByPostId = []
     ): array {
         $base = [
             'target_kind' => (string) $report->target_kind,
@@ -1507,7 +1535,12 @@ final class ModerationQueueService
             if ($post instanceof \WP_Post) {
                 $excerpt = (string) $post->post_excerpt;
                 $content = (string) $post->post_content;
-                $base['preview'] = $excerpt !== '' ? $excerpt : self::truncate($content, 240);
+                if ($feedKind === 'blog_excerpt') {
+                    $excerpt = PlainTextFields::textFromStored($excerpt);
+                    $content = PlainTextFields::textFromStored($content);
+                }
+                $text = $shownByPostId[$postId]['text'] ?? ($excerpt !== '' ? $excerpt : $content);
+                $base['preview'] = $excerpt !== '' ? $text : self::truncate($text, 240);
             }
         }
 

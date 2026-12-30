@@ -51,10 +51,13 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\CountPrivacy;
+use BCC\Trust\Core\Support\MemberCardPrefetcher;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\Permission as PermissionShape;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReputationTierMap;
@@ -574,7 +577,7 @@ final class CardViewService
                 $rep['reputation_tier'],
                 self::resolvePageAvatarUrl($pageId, $validatorRows, $validatorLogo, $operatorProfileLogo)
             ),
-            'stats'               => self::buildPageStats($trustScore, $rm),
+            'stats'               => self::buildPageStats($trustScore, $rm, PrivacySettings::flag((int) $post->post_author, CountPrivacy::FLAG_FOLLOWERS)),
             // Where a message to this entity would GO — the frontend
             // must not infer claim lifecycle from is_claimed (which
             // cannot tell never-claimed from previously-claimed).
@@ -2449,9 +2452,11 @@ final class CardViewService
 
     /**
      * @param PageReadModelRow|null $rm
+     * @param bool $watchersHidden the page's owner hides their number of watchers: it is left out, for
+     *                             every viewer, because a 0 would be a false number
      * @return list<Stat>
      */
-    private static function buildPageStats(int $trustScore, ?object $rm): array
+    private static function buildPageStats(int $trustScore, ?object $rm, bool $watchersHidden): array
     {
         $followers    = $rm !== null ? (int) $rm->follower_count : 0;
         $reviews      = $rm !== null ? (int) $rm->vote_count : 0;
@@ -2459,7 +2464,7 @@ final class CardViewService
 
         return [
             ['key' => 'trust',        'label' => 'Trust',        'value' => (string) $trustScore, 'raw' => $trustScore,  'format' => 'score'],
-            ['key' => 'followers',    'label' => 'Followers',    'value' => (string) $followers,  'raw' => $followers,    'format' => 'count'],
+            ...($watchersHidden ? [] : [['key' => 'followers', 'label' => 'Followers', 'value' => (string) $followers, 'raw' => $followers, 'format' => 'count']]),
             ['key' => 'reviews',      'label' => 'Reviews',      'value' => (string) $reviews,    'raw' => $reviews,      'format' => 'count'],
             ['key' => 'endorsements', 'label' => 'Vouches', 'value' => (string) $endorsements, 'raw' => $endorsements, 'format' => 'count'],
         ];
@@ -2643,9 +2648,14 @@ final class CardViewService
      *                 competing claims exist, and no claimant identity
      *                 is ever emitted for them.
      *
+     * Who the operator is goes to signed-in members only, as the handle and
+     * nothing else; a signed-out reader gets `operator: null` beside the same
+     * destination. A refusal (messages off, a block, a suspension) shows in
+     * can_message alone: destination and handle stay as they are.
+     *
      * @param array<string, mixed>|null $prefetched
      * @return array{
-     *     messaging: array{destination: string, operator: array{handle: string, name: string}|null},
+     *     messaging: array{destination: string, operator: array{handle: string}|null},
      *     can_message: array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
      * }
      */
@@ -2689,10 +2699,7 @@ final class CardViewService
             return [
                 'messaging'   => [
                     'destination' => 'operator',
-                    // Claimer identity is already public surface (the
-                    // claim transfers page authorship and the discovery
-                    // read exposes claimer names).
-                    'operator'    => self::buildOperatorMini($operatorId),
+                    'operator'    => $viewerId > 0 ? self::buildOperatorMini($operatorId) : null,
                 ],
                 'can_message' => $perm,
             ];
@@ -2719,7 +2726,7 @@ final class CardViewService
     }
 
     /**
-     * @return array{handle: string, name: string}|null
+     * @return array{handle: string}|null
      */
     private static function buildOperatorMini(int $userId): ?array
     {
@@ -2727,12 +2734,8 @@ final class CardViewService
         if ($user === false) {
             return null;
         }
-        $identity = \BCC\Trust\Core\Support\PublicIdentity::forUser($user);
 
-        return [
-            'handle' => $identity['handle'],
-            'name'   => $identity['display_name'],
-        ];
+        return ['handle' => \BCC\Trust\Core\Support\PublicIdentity::forUser($user)['handle']];
     }
 
     /**
@@ -2782,7 +2785,7 @@ final class CardViewService
                 'can_watch'          => $isSelf ? self::deny(null, 'self_action_blocked') : self::allow(),
                 'can_review'         => $isSelf
                     ? self::deny(null, 'self_action_blocked')
-                    : $this->writeReviewPermission($viewerId, \BCC\Trust\Core\Support\MemberCardPrefetcher::viewerWriteReview($prefetched, $viewerId)),
+                    : $this->memberReviewPermission($targetUserId, $viewerId, $prefetched),
                 // §4.4 can_open_dispute — members are full trust subjects:
                 // a member viewing their OWN self-page can open a dispute
                 // when the self-page carries a contestable active downvote
@@ -2946,6 +2949,32 @@ final class CardViewService
             'can_edit_bio'       => $sign,
             'can_edit_image'     => self::deny(null, 'not_applicable'),
         ];
+    }
+
+    /**
+     * can_review on a MEMBER card: the member first (MemberTargetAccess, the
+     * rule POST /posts applies to a review of them), then the viewer's own
+     * capability (writeReviewPermission()). The member comes first so a
+     * viewer who may not review them is never told what to unlock.
+     *
+     * The hint names no reason. A list reads both from its prefetch
+     * (MemberCardPrefetcher); a single card asks here.
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @return Permission
+     */
+    private function memberReviewPermission(int $targetUserId, int $viewerId, ?array $prefetched): array
+    {
+        $access = MemberCardPrefetcher::reviewAccess($prefetched, $viewerId, $targetUserId)
+            ?? MemberTargetAccess::check($viewerId, $targetUserId);
+        if ($access === MemberTargetAccess::UNAVAILABLE) {
+            return self::deny(MemberTargetAccess::UNAVAILABLE_MESSAGE, 'unavailable');
+        }
+        if ($access !== MemberTargetAccess::OPEN) {
+            return self::deny("You can't review this member.", 'review_unavailable');
+        }
+
+        return $this->writeReviewPermission($viewerId, MemberCardPrefetcher::viewerWriteReview($prefetched, $viewerId));
     }
 
     /**

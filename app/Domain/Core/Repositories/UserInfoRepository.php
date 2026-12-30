@@ -1461,7 +1461,10 @@ class UserInfoRepository {
     }
 
     /**
-     * Get distinct active user IDs from the activity log within a time window.
+     * Accounts with activity in the last $days days, by id.
+     *
+     * The activity log keeps the record of a closed account, so an id counts
+     * only while its account exists.
      *
      * @return int[]
      */
@@ -1476,10 +1479,11 @@ class UserInfoRepository {
         // successive cron runs instead of re-picking the same stable-heap
         // subset forever.
         return array_map('intval', $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT user_id FROM {$activityTable}
-             WHERE created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
-               AND user_id > %d
-             ORDER BY user_id ASC
+            "SELECT DISTINCT a.user_id FROM {$activityTable} a
+             INNER JOIN {$wpdb->users} u ON u.ID = a.user_id
+             WHERE a.created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
+               AND a.user_id > %d
+             ORDER BY a.user_id ASC
              LIMIT %d",
             $days, $afterUserId, $limit
         )));
@@ -1529,7 +1533,8 @@ class UserInfoRepository {
     }
 
     /**
-     * Get suspended user IDs from a set of user IDs.
+     * Get suspended user IDs from a set of user IDs: suspended by BCC or
+     * banned in PeepSo. A failed read counts as nobody.
      *
      * @param int[] $userIds
      * @return int[]
@@ -1544,15 +1549,25 @@ class UserInfoRepository {
 
         $safe = implode(',', array_map('intval', $userIds));
 
-        return array_map('intval', $wpdb->get_col(
+        $suspended = array_map('intval', $wpdb->get_col(
             "SELECT user_id FROM {$this->table}
              WHERE is_suspended = 1
                AND user_id IN ({$safe})"
         ));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong(array_map('intval', array_values($userIds)));
+        } catch (RepositoryException) {
+            $banned = []; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
     }
 
     /**
-     * Which of $userIds are suspended, or NULL when that could not be READ.
+     * Which of $userIds are suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ. The same rule as
+     * {@see \BCC\Trust\Core\Application\TrustReadService::isSuspended()}, so
+     * a list and a profile agree about a member.
      *
      * getSuspendedUserIds() above answers `[]` on a database error
      * (`get_col()` never returns null), which reads as "nobody is suspended";
@@ -1590,8 +1605,15 @@ class UserInfoRepository {
             ]);
             return null;
         }
+        $suspended = array_map('intval', $wpdb->get_col(null));
 
-        return array_values(array_map('intval', $wpdb->get_col(null)));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong($ids);
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
     }
 
     /**

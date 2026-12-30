@@ -48,6 +48,7 @@ return [
         'bcc_trust_elite_eligibility_sweep'     => ['interval' => 'daily',                        'description' => '§J.12 elite-eligibility gate recompute (tenure crossings + dispute-window expiry)'],
         'bcc_trust_feed_hot_warm'               => ['interval' => 'bcc_one_minute',               'description' => 'anon /feed/hot first-page payload warm'],
         'bcc_trust_peepso_upkeep'               => ['interval' => 'bcc_five_minutes',             'description' => 'PeepSo upkeep BCC depends on: hashtags, expired mayfly rows, registration-avatar temp files'],
+        'bcc_trust_peepso_ban_expiry'           => ['interval' => 'hourly',                       'description' => 'ends PeepSo bans whose end date is reached'],
         // Onchain domain
         'bcc_onchain_daily_refresh'             => ['interval' => 'daily',                        'description' => 'onchain holdings refresh sweep'],
         'bcc_onchain_retry_bonus'               => ['interval' => 'hourly',                       'description' => 'onchain bonus-application retry'],
@@ -113,6 +114,8 @@ return [
         // otherwise report a one-shot as permanently MISSING. Carries no
         // args, so wp_clear_scheduled_hook() alone clears it.
         'bcc_trust_digest_run_now',
+        // The mail for one feedback message. Fire-once, with the entry's number.
+        'bcc_feedback_mail',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.

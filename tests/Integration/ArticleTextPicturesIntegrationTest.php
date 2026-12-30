@@ -14,6 +14,7 @@ use BCC\Trust\Core\Services\Feed\BlogStatusTransitionHandler;
 use BCC\Trust\Core\Services\PostsService;
 use BCC\Trust\Core\Services\StoredPictureRemovalService;
 use BCC\Trust\Core\Announcements\AnnouncementPostType;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -87,6 +88,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id IN ({$in})");
         $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID IN ({$in})");
         $wpdb->query('DELETE FROM ' . bcc_onchain_operator_profiles_table() . ' WHERE user_id = ' . self::OTHER);
+        $wpdb->query('DELETE FROM ' . DisputeRepository::disputes_table() . ' WHERE reporter_id = ' . self::OTHER);
         unset($GLOBALS['__bcc_current_user']);
     }
 
@@ -250,6 +252,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         return array_combine($uses = [
             'published article', 'draft', 'trashed article', 'resized in an article', 'excerpt of an article', 'comment text',
             'comment picture', 'cover of an article', 'page picture', 'announcement', 'announcement summary', 'operator logo',
+            'evidence of a dispute', 'evidence through an image proxy',
         ], array_map(static fn (string $u): array => [$u], $uses));
     }
 
@@ -274,6 +277,8 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
             'announcement'          => $user = $this->row(AnnouncementPostType::POST_TYPE, $image),
             'announcement summary'  => $user = $this->row(AnnouncementPostType::POST_TYPE, 'body', excerpt: $image),
             'operator logo'         => self::assertNotFalse($wpdb->insert(bcc_onchain_operator_profiles_table(), ['user_id' => self::OTHER, 'bio' => '', 'logo_attachment_id' => $picture])),
+            'evidence of a dispute' => $this->dispute(self::address('a')),
+            'evidence through an image proxy' => $this->dispute('https://proxy.example.test/image?url=' . rawurlencode(self::address('a')) . '&w=640'),
         };
         $article = $this->article($image);
 
@@ -294,6 +299,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
             $wpdb->delete($wpdb->postmeta, ['post_id' => $user]);
         } else {
             $wpdb->delete(bcc_onchain_operator_profiles_table(), ['user_id' => self::OTHER]);
+            $wpdb->delete(DisputeRepository::disputes_table(), ['reporter_id' => self::OTHER]);
         }
         wp_delete_post($this->article($image), true);
         $this->assertDeleted([$picture]);
@@ -308,6 +314,7 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
             'the kind of post' => ["/_bcc_activity_module/", 'the kind of post could not be read'],
             'the lookup'       => ['/post_name IN/', 'could not be looked up'],
             'the usage check'  => ["/post_type NOT IN \('attachment', 'revision'\)/", 'usage_unreadable'],
+            'the evidence links' => ['/evidence_url LIKE/', 'usage_unreadable'],
         ];
     }
 
@@ -674,5 +681,29 @@ final class ArticleTextPicturesIntegrationTest extends TestCase
         PeepSoActivitiesTable::ensure();
         require_once dirname(__DIR__, 2) . '/includes/database/schema-hidden-activities.php';
         bcc_trust_create_hidden_activities_table();
+
+        // The installer reads DB_NAME, which wp-config defines and the harness does not.
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        $disputes = DisputeRepository::disputes_table();
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $disputes)) !== $disputes) {
+            DisputeRepository::install();
+        }
+    }
+
+    /** A closed dispute whose evidence is this link. */
+    private function dispute(string $evidence): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
+            'vote_id'      => self::OTHER,
+            'page_id'      => 1,
+            'reporter_id'  => self::OTHER,
+            'voter_id'     => self::AUTHOR,
+            'reason'       => 'a reason',
+            'evidence_url' => $evidence,
+            'status'       => 'dismissed',
+        ]), $wpdb->last_error);
     }
 }

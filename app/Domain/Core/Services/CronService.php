@@ -86,6 +86,7 @@ class CronService
         // content_reports cleanup never touches pending rows.
         Plugin::instance()->scoreEventRepository()->cleanupOld();
         Plugin::instance()->contentReportRepository()->cleanupResolved();
+        (new \BCC\Trust\Core\Repositories\FeedbackRepository())->cleanUp();
 
         // GitHub / X link flow: drop expired states and parked results (an
         // abandoned flow must not leave an encrypted token in user meta).
@@ -978,6 +979,8 @@ class CronService
             // BCC because PeepSo's own maintenance bundle is not run here.
             // See Integration\PeepSoUpkeep for what it does and never does.
             'bcc_trust_peepso_upkeep'          => 'bcc_five_minutes',
+            // Ends PeepSo bans whose end date is reached (Integration\PeepSoBanExpiry).
+            'bcc_trust_peepso_ban_expiry'      => 'hourly',
         ];
 
         /**
