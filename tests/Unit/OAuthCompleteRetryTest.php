@@ -229,14 +229,17 @@ final class OAuthCompleteRetryTest extends TestCase
         self::complete();
 
         // The token's lock encloses the identity's lock (taken for the account
-        // write, see OAuthIdentity), and both are released.
+        // write, see OAuthIdentity), that one the address's, and all are released.
         $locks = $GLOBALS['__bcc_ph']['locks'];
-        self::assertCount(4, $locks);
+        self::assertCount(6, $locks);
         self::assertStringStartsWith('acquire:bcc_oauth_complete_', $locks[0]);
         self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[1]);
-        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[2]);
-        self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[3]);
+        self::assertStringStartsWith('acquire:bcc_address_', $locks[2]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[2]), $locks[3]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[4]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[0]), $locks[5]);
         self::assertStringNotContainsString(self::TOKEN, $locks[0], 'keyed on a hash, never the token');
+        self::assertStringNotContainsString('example.test', $locks[2], 'keyed on a hash, never the address');
     }
 
     // ── a GitHub sign-up: the identity is checked inside its lock ───────
@@ -275,7 +278,7 @@ final class OAuthCompleteRetryTest extends TestCase
         // The identity's lock enclosed the account write and was released.
         $locks = $GLOBALS['__bcc_ph']['locks'];
         self::assertStringStartsWith('acquire:bcc_oauth_id_', $locks[1]);
-        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[2]);
+        self::assertSame(str_replace('acquire:', 'release:', $locks[1]), $locks[4]);
     }
 
     public function testASignUpForAnIdentityAnotherMemberAlreadyHoldsCreatesNothing(): void
@@ -412,12 +415,32 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame(self::taken('That handle is already taken.', 'handle_taken'), self::refusal('alice'));
         self::assertSame(self::taken('An account with that email already exists.', 'email_taken'), self::refusal('newcomer'));
 
-        // The handle is free, but the member's sign-up login still has that name.
+        // Renamed since: the member's sign-up login still has that name.
         $GLOBALS['__bcc_ph']['meta'][901][HandleService::META_HANDLE] = 'renamed';
         self::assertSame(self::taken('That handle is already taken.', 'handle_taken'), self::refusal('alice'));
 
         self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'nothing created');
         self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN), 'the token is intact for the next try');
+    }
+
+    /** Free when asked, taken when the account is written: the answer still names the right one of the two. */
+    public function testARefusalWhileTheAccountIsWrittenNamesWhatIsTaken(): void
+    {
+        foreach ([
+            'handle_taken' => [AuthSupport::deriveLogin('newcomer'), 'somebody@example.test', 'That handle is already taken.'],
+            'email_taken'  => ['u_somebody', 'newcomer@example.test', 'An account with that email already exists.'],
+        ] as $reason => [$login, $email, $message]) {
+            $GLOBALS['__bcc_ph']['users']      = [];
+            $GLOBALS['__bcc_ph']['on_acquire'] = static function (string $key) use ($login, $email): void {
+                if (str_starts_with($key, 'bcc_address_')) {
+                    $GLOBALS['__bcc_ph']['users'][902] = ['email' => $email, 'login' => $login, 'display' => 'x'];
+                }
+            };
+
+            self::assertSame(self::taken($message, $reason), self::refusal('newcomer'));
+            self::assertCount(1, $GLOBALS['__bcc_ph']['users'], 'nothing created');
+        }
+        unset($GLOBALS['__bcc_ph']['on_acquire']);
     }
 
     /** It never says what state the account that has the address is in. */
@@ -457,7 +480,7 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame(self::taken('That handle is already taken.', null), self::refusal('alice', 'typed', 'alice@example.test'));
         self::assertSame(self::taken('An account with that email already exists.', null), self::refusal('birdie', 'typed', 'alice@example.test'));
 
-        // The handle is free, but the member's sign-up login still has that name.
+        // Renamed since: the member's sign-up login still has that name.
         $GLOBALS['__bcc_ph']['meta'][901][HandleService::META_HANDLE] = 'renamed';
         self::assertSame(self::taken('That handle is already taken.', null), self::refusal('alice', 'typed', 'free@example.test'));
     }
@@ -518,7 +541,8 @@ final class OAuthCompleteRetryTest extends TestCase
 
         self::assertSame(201, $res['status']);
         $id = (int) $res['data']['user_id'];
-        self::assertSame('odd@example.test', $GLOBALS['__bcc_ph']['users'][$id]['email']);
+        self::assertSame('odd@example.test', $GLOBALS['__bcc_ph']['meta'][$id]['bcc_pending_signup_email'] ?? null);
+        self::assertStringStartsWith('signup-', $GLOBALS['__bcc_ph']['users'][$id]['email'], 'a stand-in address until then');
         self::assertSame('0', $GLOBALS['__bcc_ph']['meta'][$id][AuthSupport::META_EMAIL_VERIFIED] ?? null, 'the typed address still has to be proven');
     }
 }
