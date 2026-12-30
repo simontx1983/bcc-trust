@@ -3,11 +3,13 @@
  * Attestor Reliability Cache Repository — §J.3.2 self-mirror memoization
  * (Slice 3).
  *
- * DB access layer for bcc_attestor_reliability_cache. Per §1 this is the
- * ONLY file that touches the table via $wpdb. The daily
- * `bcc_attestor_reliability_sweep` cron owns all writes (upsert); the
- * read paths (/me/reliability, ReliabilityStandingComputer) call
- * getByUserId() read-only and fall back to a live compute on cache miss.
+ * DB access layer for bcc_attestor_reliability_cache. One other file reads
+ * the table: AttestationRepository::listDistinctAttestorIdsAfter(), the
+ * sweep's work list. The daily `bcc_attestor_reliability_sweep` cron is the
+ * only one that saves rows (upsert); deleting an account deletes its row
+ * (deleteForUser). The read paths (/me/reliability,
+ * ReliabilityStandingComputer) call getByUserId() read-only and fall back to
+ * a live compute on cache miss.
  *
  * §5 cache invalidation: getByUserId is generation-keyed (the generation
  * counter is bumped atomically on every upsert), mirroring

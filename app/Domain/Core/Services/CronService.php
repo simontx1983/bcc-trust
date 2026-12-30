@@ -463,7 +463,18 @@ class CronService
 
         try {
             do {
-                $userIds = $attestRepo->listDistinctAttestorIdsAfter($cursor, $batchSize);
+                try {
+                    $userIds = $attestRepo->listDistinctAttestorIdsAfter($cursor, $batchSize);
+                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+                    // Not the end of the list: the next run starts at the beginning.
+                    update_option($cursorOption, 0, false);
+                    \BCC\Core\Log\Logger::error('[bcc-trust] reliability sweep stopped: the list of members could not be read', [
+                        'processed' => $processed,
+                        'failed'    => $failed,
+                        'error'     => $e->getMessage(),
+                    ]);
+                    return; // finally releases the lock
+                }
                 if ($userIds === []) {
                     // End of cursor — wrap to 0 so the next tick restarts.
                     if ($cursor > 0) {

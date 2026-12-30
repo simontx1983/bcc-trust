@@ -53,6 +53,7 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
     private const VOUCHES   = '/SELECT id, target_kind, target_id, kind, .+ WHERE attestor_user_id = 971001 /s';
     private const DISPUTES  = '/SELECT (d\.)?page_id, (d\.)?status, (d\.)?resolved_at FROM /';
     private const FOLLOWERS = '/SELECT COUNT\(DISTINCT attestor_user_id\) .+ AND attestor_user_id != 971001 /s';
+    private const MEMBERS   = '/SELECT DISTINCT attestor_user_id AS user_id/';
     private const SAVE      = '/INSERT INTO .+attestor_reliability_cache.+VALUES \(971001,/s';
     private const SAVED_ROW = '/SELECT user_id, operator_reliability, .+ WHERE user_id = 971001 /s';
 
@@ -335,6 +336,34 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
         self::assertSame([971004, 971005], $repo->listDistinctAttestorIdsAfter(971003, 2));
         self::assertSame([], $repo->listDistinctAttestorIdsAfter(971005, 2));
         self::assertSame([971001, 971003, 971004, 971005], $repo->listDistinctAttestorIdsAfter(0, 200));
+    }
+
+    /** An unreadable list is an error, not the end of the list. */
+    #[DataProvider('bothWaysToFail')]
+    public function testAnUnreadableMemberListIsAnErrorAndNotComplete(bool $silent): void
+    {
+        $this->seed();
+        $before = $this->savedRow(self::MEMBER);
+        update_option('bcc_attestor_reliability_cursor', self::MEMBER - 1, false);
+        $wpdb = $GLOBALS['wpdb'];
+        if ($silent) {
+            $wpdb->failSilentlyMatching = self::MEMBERS;
+        } else {
+            $wpdb->failQueriesMatching = self::MEMBERS;
+        }
+
+        (new CronService(new VoteRepository(), new ScoreRepository()))->sweepAttestorReliability();
+
+        self::assertSame(1, $silent ? $wpdb->silentFailures : $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        $messages = array_column(Logger::$lines, 'message');
+        self::assertCount(1, preg_grep('/reliability sweep stopped/', $messages) ?: []);
+        self::assertSame([], preg_grep('/reliability sweep complete/', $messages));
+        self::assertSame($before, $this->savedRow(self::MEMBER));
+        self::assertSame(0, (int) get_option('bcc_attestor_reliability_cursor'), 'the next run starts at the beginning');
+
+        Logger::reset();
+        self::assertSame(['processed' => 2, 'failed' => 0], $this->runJob(), 'and the lock was released');
     }
 
     #[DataProvider('bothWaysToFail')]

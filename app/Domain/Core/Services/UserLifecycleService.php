@@ -288,7 +288,9 @@ class UserLifecycleService
      * line names it.
      *
      * The account's saved reliability row goes too, once its own vouches are
-     * gone. Before that the nightly job would only write it again.
+     * gone. Before that the nightly job would only write it again. If only
+     * that row stays, prune-orphans doesn't find the account again (it looks
+     * for vouches); the nightly job sets the row to zero.
      *
      * The repository answers per leg (and logs each failed one):
      *   - CAST leg did not run: the rows the user cast still count, so

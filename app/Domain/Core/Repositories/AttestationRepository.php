@@ -1982,6 +1982,8 @@ final class AttestationRepository
      * the cursor wraps cleanly on a short final batch.
      *
      * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *     read did not run: an empty list means the sweep has reached its end
      */
     public function listDistinctAttestorIdsAfter(int $afterUserId, int $limit): array
     {
@@ -2014,11 +2016,9 @@ final class AttestationRepository
             return [];
         }
 
-        $rows = $wpdb->get_col($prepared);
-
         $out = [];
-        foreach ($rows as $id) {
-            $intId = (int) $id;
+        foreach (self::runRead($prepared, __FUNCTION__, true) as $row) {
+            $intId = isset($row->user_id) ? (int) $row->user_id : 0;
             if ($intId > 0) {
                 $out[] = $intId;
             }
