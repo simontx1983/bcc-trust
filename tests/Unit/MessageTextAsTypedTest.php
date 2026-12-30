@@ -90,11 +90,30 @@ final class MessageTextAsTypedTest extends TestCase
         self::assertSame('one & two three', self::previewInTheInbox("one &amp; two\nthree"));
     }
 
-    /** Decoded once: a typed "&lt;" that was kept as text must not turn into "<". */
-    public function testTheTextIsDecodedOnlyOnce(): void
+    /**
+     * Decoded once: "&lt;" or "&amp;" typed on purpose and kept as text stays
+     * what it is. (PeepSo itself turns a typed "&amp;" into "&" while it saves;
+     * then "&amp;" is stored, and nobody can tell it from a typed "&".)
+     *
+     * @return array<string, array{string, string}> stored, typed
+     */
+    public static function typedOnPurpose(): array
     {
-        self::assertSame('write &lt; here', self::bodyInTheThread('write &amp;lt; here'));
-        self::assertSame('write &lt; here', self::previewInTheInbox('write &amp;lt; here'));
+        return [
+            '"&lt;"'          => ['write &amp;lt; here', 'write &lt; here'],
+            '"&amp;"'         => ['write &amp;amp; here', 'write &amp; here'],
+            'a tag in it'     => ['&amp;lt;b&amp;gt; is bold', '&lt;b&gt; is bold'],
+            'twice encoded'   => ['&amp;amp;lt;b', '&amp;lt;b'],
+            'another one'     => ['&amp;copy; 2026 &amp;amp; co', '&copy; 2026 &amp; co'],
+            'both in one'     => ['Tom &amp; Jerry, or &amp;amp;', 'Tom & Jerry, or &amp;'],
+        ];
+    }
+
+    #[DataProvider('typedOnPurpose')]
+    public function testTheTextIsDecodedOnlyOnce(string $stored, string $typed): void
+    {
+        self::assertSame($typed, self::bodyInTheThread($stored));
+        self::assertSame($typed, self::previewInTheInbox($stored));
     }
 
     /** The cut counts what is read, so it never leaves half of an "&amp;". */
