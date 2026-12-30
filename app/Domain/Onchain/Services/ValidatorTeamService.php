@@ -1014,7 +1014,7 @@ final class ValidatorTeamService
             }
         }
 
-        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $lastAppended, 'primary_event_id' => $appended['id'], 'cancelled' => $cancelled];
+        return ['membership_id' => $member['membership_id'], 'user_id' => $member['user_id'], 'role' => $member['role'], 'appended' => $lastAppended, 'primary_event_id' => $appended['id'], 'lost_place' => $member['status'] === ClaimStatus::ACTIVE, 'cancelled' => $cancelled];
     }
 
     /**
@@ -1049,9 +1049,11 @@ final class ValidatorTeamService
 
     /**
      * After the commit of memberships the system ended: per membership, the
-     * audit row and the change hook (actor 0, 'system'). Never throws.
+     * audit row and the change hook (actor 0, 'system'). `lost_place` marks
+     * the accepted members who lost their place (an invite nobody accepted
+     * has none to lose); they are told, each once per log event. Never throws.
      *
-     * @param list<array{membership_id: int, user_id: int, role: string}> $ended
+     * @param list<array{membership_id: int, user_id: int, role: string, lost_place?: bool, appended?: array{id: int, seq: int, row_hash: string}}> $ended
      */
     public static function announceSystemEnds(int $pageId, array $ended, string $reason): void
     {
@@ -1064,7 +1066,7 @@ final class ValidatorTeamService
                 \BCC\Core\Log\Logger::warning('[bcc-trust] validator team audit failed', ['event' => 'removed', 'error' => $e->getMessage()]);
             }
             try {
-                do_action('bcc_validator_team_changed', 'removed', $pageId, $one['user_id'], 0, 'system', $one['membership_id'], $one['role']);
+                do_action('bcc_validator_team_changed', 'removed', $pageId, $one['user_id'], 0, 'system', $one['membership_id'], $one['role'], $one['appended']['id'] ?? 0, $one['lost_place'] ?? false);
             } catch (\Throwable $e) {
                 \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
                 \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => 'removed', 'error' => $e->getMessage()]);
@@ -1166,7 +1168,8 @@ final class ValidatorTeamService
     /**
      * After a team change COMMITTED: the audit row and the change hook
      * (the owner's email listens to every event; on 'invited' the invited
-     * member's bell and email listen too). Never fails the change.
+     * member's bell and email listen too, and on 'removed' the bell of a
+     * member who had accepted). Never fails the change.
      *
      * @param array<string, mixed> $done
      * @return array{ok: true, membership_id: int}
@@ -1184,7 +1187,7 @@ final class ValidatorTeamService
             $appended = $done['appended'] ?? null;
             $primaryEventId = $done['primary_event_id'] ?? null;
             $eventId = is_int($primaryEventId) ? $primaryEventId : (is_array($appended) ? (int) ($appended['id'] ?? 0) : 0);
-            do_action('bcc_validator_team_changed', $event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role, $eventId);
+            do_action('bcc_validator_team_changed', $event, $pageId, $memberId, $actorId, $actorKind, $membershipId, $role, $eventId, (bool) ($done['lost_place'] ?? false));
         } catch (\Throwable $e) {
             \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'followup_failed');
             \BCC\Core\Log\Logger::warning('[bcc-trust] validator team change listener failed', ['event' => $event, 'error' => $e->getMessage()]);
