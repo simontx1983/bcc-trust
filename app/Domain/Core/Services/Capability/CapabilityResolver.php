@@ -447,9 +447,9 @@ class CapabilityResolver
      * (resolveCustodyAcquisition / cooldownActive) so the matrix test
      * exercises the real math against faked facts.
      *
-     * ⚠ NULL means the owned-group count could not be READ (F-503). It is
-     * not "owns none" and not "no cap" — the caller must refuse rather than
-     * compare against a number it does not have.
+     * ⚠ NULL means the owned-group count (F-503) or the last custody event
+     * could not be READ. It is not "owns none", "no cap" or "never" — the
+     * caller must refuse rather than compare against a fact it does not have.
      *
      * @return array{owned: int, cap: int, last_event_ts: int|null, cooldown_seconds: int}|null
      */
@@ -465,7 +465,11 @@ class CapabilityResolver
         $rank = $row !== null ? (string) $row->rank_slug : 'apprentice';
         $cap  = $config->communityCaps[$rank] ?? $config->communityCaps['apprentice'];
 
-        $lastAt = $plugin->communityOwnershipLogRepository()->lastCustodyEventAt($userId);
+        try {
+            $lastAt = $plugin->communityOwnershipLogRepository()->lastCustodyEventAtOrFail($userId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return null;
+        }
         $lastTs = null;
         if ($lastAt !== null) {
             // Ledger datetimes are UTC (written via gmdate) — pin the

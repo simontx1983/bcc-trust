@@ -24,6 +24,8 @@ declare(strict_types=1);
 namespace BCC\Trust\Rank\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -31,6 +33,8 @@ if (!defined('ABSPATH')) {
 
 class CommunityOwnershipLogRepository
 {
+    use GuardsReadFailures;
+
     /** The only custody events the ledger accepts. */
     public const EVENT_CREATE       = 'create';
     public const EVENT_RECEIVE      = 'receive';
@@ -105,8 +109,13 @@ class CommunityOwnershipLogRepository
      * transferred a community. Single row off idx_user_created —
      * bounded by construction. Drives the §21.2 30-day global cooldown
      * in CapabilityResolver::custodyState.
+     *
+     * FAIL-CLOSED: null means "never" and nothing else. Read as "never", a
+     * failed read would skip the wait before a grant that stays.
+     *
+     * @throws RepositoryReadFailure when the read did not run
      */
-    public function lastCustodyEventAt(int $userId): ?string
+    public function lastCustodyEventAtOrFail(int $userId): ?string
     {
         if ($userId <= 0) {
             return null;
@@ -114,14 +123,14 @@ class CommunityOwnershipLogRepository
 
         global $wpdb;
 
-        $value = $wpdb->get_var($wpdb->prepare(
+        $value = self::runReadVar((string) $wpdb->prepare(
             "SELECT created_at FROM {$this->table}
               WHERE user_id = %d
               ORDER BY created_at DESC, id DESC
               LIMIT 1",
             $userId
-        ));
+        ), __FUNCTION__, true);
 
-        return is_string($value) && $value !== '' ? $value : null;
+        return $value !== '' ? $value : null;
     }
 }
