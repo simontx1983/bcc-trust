@@ -759,6 +759,8 @@ class DisputeRepository
      * or changed one:
      *   - `accepted`: staff found a downvote unfair, also when it was already
      *     gone by the time that was carried out;
+     *   - `members_only`: one was accepted before staff confirmed results, and
+     *     staff never found one unfair. That stops nothing;
      *   - `open`: a dispute still runs;
      *   - `next_review_at` (UTC): the member deleted a disputed review and
      *     waits until then; null when they don't.
@@ -779,7 +781,7 @@ class DisputeRepository
      * waits for staff has to stay locked too. More rows than one read returns
      * counts as "could not be read", never as "no".
      *
-     * @return array{accepted: bool, open: bool, next_review_at: string|null}
+     * @return array{accepted: bool, members_only: bool, open: bool, next_review_at: string|null}
      * @throws RepositoryReadFailure
      */
     public static function aboutReviewOf(int $voterId, int $pageId, bool $lock): array
@@ -789,13 +791,18 @@ class DisputeRepository
         }
 
         global $wpdb;
-        $table = self::disputes_table();
-        $until = 'review_deleted_at + INTERVAL ' . self::REVIEW_WAIT_DAYS . ' DAY';
+        $table     = self::disputes_table();
+        $decisions = DisputeDecisionRepository::decisions_table();
+        $until     = 'd.review_deleted_at + INTERVAL ' . self::REVIEW_WAIT_DAYS . ' DAY';
 
-        // LOCK IN SHARE MODE, not FOR SHARE: MariaDB has only the first.
+        // LOCK IN SHARE MODE, not FOR SHARE: MariaDB has only the first. A
+        // JOIN and not a subquery: the lock, and so the newest state, covers
+        // the staff decision too.
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT status, IF({$until} > UTC_TIMESTAMP(), {$until}, NULL) AS next_review_at FROM {$table}
-              WHERE page_id = %d AND voter_id = %d
+            "SELECT d.status, x.id AS decision_id, IF({$until} > UTC_TIMESTAMP(), {$until}, NULL) AS next_review_at
+               FROM {$table} d
+               LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+              WHERE d.page_id = %d AND d.voter_id = %d
               LIMIT %d" . ($lock ? ' LOCK IN SHARE MODE' : ''),
             $pageId,
             $voterId,
@@ -807,9 +814,12 @@ class DisputeRepository
 
         $statuses = array_map(static fn (object $row): string => (string) ($row->status ?? ''), $rows);
         $waits    = array_filter(array_map(static fn (object $row): string => (string) ($row->next_review_at ?? ''), $rows));
+        $accepted = array_filter($rows, static fn (object $row): bool => ($row->status ?? '') === DisputeStatus::ACCEPTED);
+        $byStaff  = array_filter($accepted, static fn (object $row): bool => (int) ($row->decision_id ?? 0) > 0);
 
         return [
-            'accepted'       => in_array(DisputeStatus::ACCEPTED, $statuses, true),
+            'accepted'       => $byStaff !== [],
+            'members_only'   => $accepted !== [] && $byStaff === [],
             'open'           => array_filter($statuses, DisputeStatus::isOpen(...)) !== [],
             'next_review_at' => $waits === [] ? null : max($waits),
         ];
@@ -988,10 +998,28 @@ class DisputeRepository
         ];
     }
 
-    /** SQL condition on a dispute `d`: its downvote can't be disputed again. */
+    /**
+     * SQL condition on a dispute `d`: its downvote can't be disputed again.
+     * Only a staff decision closes that for good, as in aboutReviewOf(): who
+     * may give a new downvote must also have one that can be disputed.
+     */
     private static function disputedSql(): string
     {
-        return '(d.status IN (' . DisputeStatus::OPEN_SQL . ") OR (d.status = 'accepted' AND " . self::countsForSomeoneSql() . '))';
+        return '(d.status IN (' . DisputeStatus::OPEN_SQL . ") OR (d.status = 'accepted' AND EXISTS (SELECT 1 FROM "
+            . DisputeDecisionRepository::decisions_table()
+            . " x WHERE x.dispute_id = d.id AND (x.downvote_result IS NULL OR x.downvote_result <> '" . DisputeDecisionDTO::DOWNVOTE_GONE . "'))))";
+    }
+
+    /**
+     * SQL condition on a vote: no dispute in which staff found it unfair.
+     *
+     * @param string $votes the votes table's name in the query around it
+     */
+    public static function notFoundUnfairSql(string $votes): string
+    {
+        return "NOT ({$votes}.vote_type = -1 AND EXISTS (SELECT 1 FROM " . self::disputes_table() . ' d INNER JOIN '
+            . DisputeDecisionRepository::decisions_table()
+            . " x ON x.dispute_id = d.id WHERE d.vote_id = {$votes}.id AND d.status = 'accepted'))";
     }
 
     /**
@@ -1006,11 +1034,12 @@ class DisputeRepository
     }
 
     /**
-     * Return vote IDs (from a given set) that have an open or accepted dispute.
+     * Return vote IDs (from a given set) that have an open dispute, or one
+     * that staff accepted.
      *
      * An accepted dispute whose downvote was already gone doesn't count: the
      * row is used again when the member gives the downvote again, and nothing
-     * was decided about that one.
+     * was decided about that one. Nor does one that staff never decided.
      *
      * @param int[] $voteIds
      * @return array<int, true>  vote_id => true for disputed votes.

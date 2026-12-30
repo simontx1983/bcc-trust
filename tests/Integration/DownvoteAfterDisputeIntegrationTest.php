@@ -18,6 +18,7 @@ use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -28,8 +29,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * After an accepted dispute about their downvote a member can't downvote that
- * page again, whether the dispute removed the downvote or the member had
+ * After staff accepted a dispute about their downvote a member can't downvote
+ * that page again, whether the dispute removed the downvote or the member had
  * already taken it back. An upvote always stays possible, and it counts only
  * for itself: the removed downvote never comes back.
  *
@@ -71,7 +72,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         DisputeRepository::install();
         self::assertSame('', $wpdb->last_error);
         $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bcc\\_rl\\_%'");
-        foreach ([TableRegistry::votes(), TableRegistry::scores(), TableRegistry::userInfo(), TableRegistry::scoreVelocity(), DisputeRepository::disputes_table()] as $table) {
+        foreach ([TableRegistry::votes(), TableRegistry::scores(), TableRegistry::userInfo(), TableRegistry::scoreVelocity(), DisputeRepository::disputes_table(), DisputeDecisionRepository::decisions_table()] as $table) {
             self::assertNotFalse($wpdb->query("TRUNCATE TABLE `{$table}`"), $wpdb->last_error);
         }
 
@@ -136,6 +137,34 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         $this->leaveBehind('removed');
 
         $this->assertRefused(fn () => $this->cast($this->page, -1));
+    }
+
+    /**
+     * Accepted by members alone, before staff confirmed results: nothing is
+     * blocked for good. The new downvote counts, and its owner can dispute it.
+     */
+    #[DataProvider('leftovers')]
+    public function testWhatStaffNeverDecidedLeavesTheDownvoteAndTheNextDisputePossible(string $leftover): void
+    {
+        $this->leaveBehind($leftover);
+        $this->dispute('accepted', byStaff: false);
+
+        $this->gates($this->page, -1);
+        $this->cast($this->page, -1);
+
+        self::assertSame([[-1, 1]], $this->votes());
+        self::assertEqualsWithDelta(0.5, $this->score()['negative'], 0.0001);
+        $vote = (int) $GLOBALS['wpdb']->get_var('SELECT id FROM `' . TableRegistry::votes() . '`');
+        self::assertSame(1, $vote, 'the row the dispute was about');
+        self::assertSame([], DisputeRepository::getDisputedVoteIds([$vote]));
+        self::assertNull(DisputeRepository::openingRefusal($this->page, self::OWNER), 'the owner can dispute it');
+
+        // Once staff found one unfair, that stays the answer.
+        $this->dispute('accepted');
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        $this->assertRefused(fn () => $this->gates($this->page, -1));
+        $this->assertRefused(fn () => $this->cast($this->page, -1));
+        self::assertSame([$vote => true], DisputeRepository::getDisputedVoteIds([$vote]));
     }
 
     public function testARefusalDoesNotUseUpADownvoteOfTheDay(): void
@@ -237,7 +266,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
 
     public function testAFailedReadNeverLetsAReviewThrough(): void
     {
-        $GLOBALS['wpdb']->failQueriesMatching = '/^SELECT status, IF/';
+        $GLOBALS['wpdb']->failQueriesMatching = '/^SELECT d\.status, x\.id AS decision_id/';
 
         foreach ([
             fn () => $this->gates($this->page, -1), fn () => $this->cast($this->page, -1),
@@ -255,6 +284,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     public function testADecisionBetweenTheEarlyCheckAndTheWriteStillRefuses(): void
     {
         $id = $this->dispute('rejected');
+        $this->decision($id);
         $this->gates($this->page, -1);
         $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'accepted' WHERE id = {$id}");
 
@@ -294,6 +324,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->query("SET SESSION TRANSACTION ISOLATION LEVEL {$level}");
         $id   = $this->dispute('awaiting_staff');
+        $this->decision($id);
         $peer = $this->peerConnection();
         self::assertTrue($peer->query('START TRANSACTION'));
         self::assertTrue($peer->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'accepted' WHERE id = {$id}"));
@@ -378,15 +409,20 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         $this->dispute('accepted');
         $wpdb  = $GLOBALS['wpdb'];
         $table = DisputeRepository::disputes_table();
-        $wpdb->query("ANALYZE TABLE `{$table}`");
+        $decisions = DisputeDecisionRepository::decisions_table();
+        $wpdb->query("ANALYZE TABLE `{$table}`, `{$decisions}`");
 
         self::assertTrue(DisputeRepository::aboutReviewOf(self::VOTER, $this->page, false)['accepted']);
         // The same conditions as in aboutReviewOf().
-        $plan = $wpdb->get_row("EXPLAIN SELECT status FROM {$table} WHERE page_id = {$this->page} AND voter_id = " . self::VOTER . " LIMIT 500");
-        self::assertNotNull($plan, $wpdb->last_error);
+        $plan = $wpdb->get_results("EXPLAIN SELECT d.status, x.id FROM {$table} d LEFT JOIN {$decisions} x ON x.dispute_id = d.id
+            WHERE d.page_id = {$this->page} AND d.voter_id = " . self::VOTER . ' LIMIT 500');
+        self::assertCount(2, $plan, $wpdb->last_error);
 
-        self::assertStringContainsString('idx_page', (string) $plan->key);
-        self::assertLessThan(10, (int) $plan->rows);
+        self::assertStringContainsString('idx_page', (string) $plan[0]->key);
+        self::assertSame('uq_dispute', (string) $plan[1]->key);
+        foreach ($plan as $step) {
+            self::assertLessThan(10, (int) $step->rows);
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
@@ -417,14 +453,27 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         self::assertEqualsWithDelta(0.0, $this->score()['negative'], 0.0001, 'precondition');
     }
 
-    private function dispute(string $status, int $voter = self::VOTER, ?int $page = null): int
+    private function dispute(string $status, int $voter = self::VOTER, ?int $page = null, bool $byStaff = true): int
     {
         $wpdb = $GLOBALS['wpdb'];
         self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
             'vote_id' => 1, 'page_id' => $page ?? $this->page, 'reporter_id' => self::OWNER,
             'voter_id' => $voter, 'reason' => 'fixture', 'status' => $status, 'created_at' => '2026-01-01 00:00:00',
         ]), $wpdb->last_error);
-        return (int) $wpdb->insert_id;
+        $id = (int) $wpdb->insert_id;
+        if ($status === 'accepted' && $byStaff) {
+            $this->decision($id);
+        }
+        return $id;
+    }
+
+    /** Stored before it is carried out: the dispute's status changes later. */
+    private function decision(int $disputeId): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
+            'dispute_id' => $disputeId, 'decided_by' => 9, 'decided_at' => '2026-01-20 00:00:00', 'decision' => 'accepted', 'vote_outcome' => 'passed',
+        ]), $wpdb->last_error);
     }
 
     /** Cached "eligible" is the state a repeated attempt runs in. */

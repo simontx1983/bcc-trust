@@ -36,3 +36,11 @@ if (!function_exists('wp_mail')) {
         return (bool) ($GLOBALS['__bcc_mail_ok'] ?? true);
     }
 }
+
+if (!function_exists('add_query_arg')) {
+    /** @param array<string, string|int> $args */
+    function add_query_arg(array $args, string $url): string
+    {
+        return $url . '?' . http_build_query($args);
+    }
+}

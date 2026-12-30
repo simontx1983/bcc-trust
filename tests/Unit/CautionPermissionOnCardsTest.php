@@ -101,8 +101,11 @@ final class CautionPermissionOnCardsTest extends TestCase
         self::assertSame(['allowed' => false, 'unlock_hint' => "This review is disputed, so it can't be changed until the dispute ends.", 'reason_code' => 'review_disputed', 'next_action_at' => null], $card['permissions']['can_review']);
         self::assertSame('review_disputed', $card['permissions']['can_review_caution']['reason_code']);
 
-        // Deleted before the rule existed: there is no review of theirs here.
-        self::assertFalse($this->ownCard(false)['viewer_review_disputed']);
+        // Deleted before the rule existed: there is no review of theirs here
+        // that could be disputed, but one can't be written yet either.
+        $gone = $this->ownCard(false);
+        self::assertArrayNotHasKey('viewer_review_disputed', $gone);
+        self::assertSame('review_disputed', $gone['permissions']['can_review']['reason_code']);
     }
 
     public function testTheWaitIsSaidBeforeTheyWrite(): void

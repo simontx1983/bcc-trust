@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\DTO\VoteEligibilityCacheEntry;
+use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
@@ -363,6 +364,90 @@ final class DisputedReviewIntegrationTest extends TestCase
         self::assertSame('reviewing', $wpdb->get_var('SELECT status FROM `' . DisputeRepository::disputes_table() . '`'));
     }
 
+    /** @return array<string, array{int}> */
+    public static function grades(): array
+    {
+        return ['the same grade' => [-1], 'the other grade' => [1]];
+    }
+
+    /**
+     * The same moment for a write: the dispute comes after the first look,
+     * before the vote row is locked. As production runs it: with REPEATABLE
+     * READ the first look already makes the new dispute wait.
+     */
+    #[DataProvider('grades')]
+    public function testAWriteDoesNotMissADisputeOpenedInTheLastMoment(int $type): void
+    {
+        $this->write(-1, 'the disputed text');
+        $before = $this->votesTable();
+        $GLOBALS['wpdb']->query('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $votes = new class ($this->peer(), $this->disputeSql()) extends VoteRepository {
+            public function __construct(private readonly \mysqli $peer, private readonly string $sql)
+            {
+                parent::__construct();
+            }
+
+            public function upsertRaw(array $data, bool $membersOnly = false): array
+            {
+                TestCase::assertTrue($this->peer->query($this->sql), $this->peer->error);
+                return parent::upsertRaw($data, $membersOnly);
+            }
+        };
+
+        try {
+            $this->write($type, 'another text', $votes);
+            self::fail('the review is disputed');
+        } catch (VoteEligibilityException $refusal) {
+            self::assertSame('review_disputed', $refusal->reason());
+        }
+        self::assertSame($before, $this->votesTable(), 'neither the grade nor the text');
+    }
+
+    /** The other order: once the row is locked, the dispute waits, and is about the finished review. */
+    public function testADisputeOpenedDuringAWriteIsAboutTheFinishedReview(): void
+    {
+        $this->write(-1, 'first text');
+        $peer = $this->peer();
+        $peer->query('SET SESSION innodb_lock_wait_timeout = 1');
+        $lock  = 'SELECT explanation FROM `' . TableRegistry::votes() . '` WHERE id = ' . $this->voteId() . ' AND status = 1 FOR UPDATE';
+        $votes = new class ($peer, $lock) extends VoteRepository {
+            public function __construct(private readonly \mysqli $peer, private readonly string $lock)
+            {
+                parent::__construct();
+            }
+
+            public function setExplanation(int $voteId, string $explanation): int
+            {
+                // createDispute() locks the vote row like this before it stores the dispute.
+                TestCase::assertFalse($this->peer->query($this->lock), 'it has to wait before the text is stored');
+                $rows = parent::setExplanation($voteId, $explanation);
+                TestCase::assertFalse($this->peer->query($this->lock), 'and until the write is over');
+                return $rows;
+            }
+        };
+
+        $this->write(-1, 'second text', $votes);
+
+        $seen = $peer->query($lock);
+        self::assertInstanceOf(\mysqli_result::class, $seen);
+        self::assertSame('second text', $seen->fetch_row()[0]);
+    }
+
+    public function testATextThatCouldNotBeStoredLeavesNoHalfReview(): void
+    {
+        $this->write(-1, 'first text');
+        $before                               = $this->everything();
+        $GLOBALS['wpdb']->failQueriesMatching = '/SET `explanation`=/';
+
+        try {
+            $this->write(1, 'second text');
+            self::fail('a text that was not stored must not pass for one that was');
+        } catch (RepositoryException) {
+            $GLOBALS['wpdb']->clearFaultInjection();
+            self::assertSame($before, $this->everything());
+        }
+    }
+
     // ── the owner ────────────────────────────────────────────────────────
 
     public function testItDoesNotUseUpOneOfTheOwnersThree(): void
@@ -562,7 +647,12 @@ final class DisputedReviewIntegrationTest extends TestCase
 
     private function cast(int $voteType): void
     {
-        (new VoteWriter(new VoteRepository(), new ScoreRepository(), new UserInfoRepository()))->write(
+        $this->write($voteType, null);
+    }
+
+    private function write(int $voteType, ?string $text, ?VoteRepository $votes = null): void
+    {
+        (new VoteWriter($votes ?? new VoteRepository(), new ScoreRepository(), new UserInfoRepository()))->write(
             self::WRITER,
             $this->page,
             0,
@@ -570,8 +660,14 @@ final class DisputedReviewIntegrationTest extends TestCase
             $voteType,
             new VoteWeight(0.5, 1.0, [], 0.5, 0.5, 'neutral'),
             (new VoteRepository())->get(self::WRITER, $this->page) === null,
-            null
+            null,
+            explanation: $text
         );
+    }
+
+    private function votesTable(): string
+    {
+        return (string) json_encode($GLOBALS['wpdb']->get_results('SELECT id, vote_type, status, explanation FROM `' . TableRegistry::votes() . '`'));
     }
 
     /** @param array<string, int|string> $row */

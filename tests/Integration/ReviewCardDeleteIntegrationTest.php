@@ -19,6 +19,7 @@ use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\ModerationQueueService;
 use BCC\Trust\Core\Services\PostsService;
 use BCC\Trust\Core\Services\VoteService;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -76,6 +77,10 @@ final class ReviewCardDeleteIntegrationTest extends TestCase
                 $this->addedPostColumns[] = $column;
             }
         }
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install(); // A review asks for disputes about it.
         $this->purge();
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_trust_page_scores', [
             'page_id' => $this->page, 'category_id' => 0, 'page_owner_id' => self::OWNER, 'positive_score' => 5, 'vote_count' => 1, 'unique_voters' => 1,

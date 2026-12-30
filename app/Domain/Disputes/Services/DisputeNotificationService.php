@@ -4,9 +4,11 @@ namespace BCC\Trust\Disputes\Services;
 
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_User;
 
 if (!defined('ABSPATH')) {
@@ -198,9 +200,32 @@ class DisputeNotificationService
         }
     }
 
-    /** Number and link only: nothing about the case leaves the site. */
+    /**
+     * Has the dispute left these statuses by the time its mail goes out? The
+     * writer can end it at any moment by deleting the review. When it can't
+     * be read, no: a mail too many is better than one too few.
+     *
+     * @param list<string> $statuses
+     */
+    private static function hasLeft(int $disputeId, array $statuses): bool
+    {
+        try {
+            return !in_array(DisputeRepository::currentStatusOrFail($disputeId), $statuses, true);
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
+    }
+
+    /**
+     * Number and link only: nothing about the case leaves the site. Not sent
+     * when nothing waits for staff any more.
+     */
     public static function emailStaffWaiting(int $dispute_id): void
     {
+        if (self::hasLeft($dispute_id, [DisputeStatus::AWAITING_STAFF])) {
+            return;
+        }
+
         $sent = wp_mail(
             (string) get_option('admin_email'),
             sprintf('[BCC] Dispute #%d needs a staff decision', $dispute_id),
@@ -222,12 +247,13 @@ class DisputeNotificationService
     /**
      * Open notice to the disputed voter — their downvote is under dispute
      * and the members' vote has opened. Courtesy-only path: fired once
-     * from submit, no claim marker, no reconcile sweep. NO tallies.
+     * from submit, no claim marker, no reconcile sweep. NO tallies. Not sent
+     * once the dispute has ended.
      */
     public static function emailVoterDisputeOpened(int $dispute_id, int $voter_id, int $page_id): void
     {
         $user = get_userdata($voter_id);
-        if (!$user || !$user->user_email) {
+        if (!$user || !$user->user_email || self::hasLeft($dispute_id, [DisputeStatus::REVIEWING, DisputeStatus::AWAITING_STAFF])) {
             return;
         }
 

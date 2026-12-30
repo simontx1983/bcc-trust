@@ -573,22 +573,15 @@ final class PostsService
     /**
      * Create a §D2 review on the target page.
      *
-     * Two-step write so the security-critical castPageVote pipeline
-     * (fraud detection / fan-in / sybil / idempotency / vesting)
-     * stays untouched:
-     *
-     *   1. VoteService::castPageVote(...) — registers the trust
-     *      signal (vote_type + weight). Fires `bcc_trust_vote_cast`
-     *      on the §A3 bus.
-     *   2. VoteRepository::setExplanation(...) — attaches the
-     *      long-form review body.
-     *   3. `bcc_review_published` event — ActivityStreamWriter
+     *   1. VoteService::castPageVote(...) — stores the trust signal
+     *      (vote_type + weight) and the review's text in one
+     *      transaction. Fires `bcc_trust_vote_cast` on the §A3 bus.
+     *   2. `bcc_review_published` event — ActivityStreamWriter
      *      subscribes and inserts the peepso_activities row so the
      *      review surfaces in the feed (single graph rule §C2).
      *
-     * If step 1 fails (eligibility / fraud / rate limit), nothing
-     * is written. If step 2 fails the vote still stands as a bare
-     * trust signal — degraded but not orphaned.
+     * If step 1 fails (eligibility / fraud / rate limit / database),
+     * nothing is written.
      *
      * Permission gate (Rank Phase 5 final policy): Apprentice+ AND
      * reputation tier ≥ Neutral, enforced server-side via
@@ -665,16 +658,17 @@ final class PostsService
             ];
         }
 
-        // ── Step 1: trust signal write (full security pipeline) ─────────
+        // ── Step 1: trust signal and text (full security pipeline) ──────
         $voteId = 0;
         try {
-            $result = $this->voteService->castPageVote($pageId, $voteType);
+            $result = $this->voteService->castPageVote($pageId, $voteType, explanation: $trimmed);
             $voteId = (int) ($result['vote_id'] ?? 0);
         } catch (\BCC\Trust\Core\Exceptions\VoteEligibilityException $e) {
             return self::reviewVoteRefusal($e);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure | \BCC\Trust\Core\Exceptions\RepositoryException $e) {
             // F-469: a check the review depends on (the voter's standing)
-            // could not run. Retryable, and never a refusal.
+            // could not run, or the text could not be stored. Retryable, and
+            // never a refusal.
             return [
                 'error'   => 'bcc_unavailable',
                 'message' => 'Review could not be saved. Try again.',
@@ -699,10 +693,7 @@ final class PostsService
             ];
         }
 
-        // ── Step 2: long-form body ──────────────────────────────────────
-        $this->voteRepository->setExplanation($voteId, $trimmed);
-
-        // ── Step 3: §A3 event — ActivityStreamWriter subscribes. ────────
+        // ── Step 2: §A3 event — ActivityStreamWriter subscribes. ────────
         do_action('bcc_review_published', $authorId, $pageId, $voteId, $trimmed);
 
         return [

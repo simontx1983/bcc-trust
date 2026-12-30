@@ -14,6 +14,7 @@ use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\TrustScoreService;
 use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
 use BCC\Trust\Core\Services\VotingPoints;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -58,7 +59,7 @@ final class VotingPointsIntegrationTest extends TestCase
         \bcc_trust_create_user_verifications_table();
         self::assertSame('', $wpdb->last_error);
         $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE option_name LIKE '\\_transient\\_bcc\\_rl\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bcc\\_rl\\_%'");
-        foreach ([TableRegistry::votes(), TableRegistry::scores(), TableRegistry::userInfo(), TableRegistry::polls(), TableRegistry::userVerifications(), DisputeRepository::disputes_table()] as $table) {
+        foreach ([TableRegistry::votes(), TableRegistry::scores(), TableRegistry::userInfo(), TableRegistry::polls(), TableRegistry::userVerifications(), DisputeRepository::disputes_table(), DisputeDecisionRepository::decisions_table()] as $table) {
             self::assertNotFalse($wpdb->query("TRUNCATE TABLE `{$table}`"), $wpdb->last_error);
         }
         self::assertNotFalse($wpdb->insert(TableRegistry::userInfo(), [
@@ -167,6 +168,10 @@ final class VotingPointsIntegrationTest extends TestCase
             self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
                 'vote_id' => 1, 'page_id' => self::PAGE, 'reporter_id' => self::OTHER, 'voter_id' => self::VOTER,
                 'reason' => 'fixture', 'status' => 'accepted', 'created_at' => '2026-01-01 00:00:00',
+            ]), $wpdb->last_error);
+            self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
+                'dispute_id' => $wpdb->insert_id, 'decided_by' => self::OTHER, 'decided_at' => '2026-01-02 00:00:00',
+                'decision' => 'accepted', 'vote_outcome' => 'passed',
             ]), $wpdb->last_error);
         }
 

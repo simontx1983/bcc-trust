@@ -74,6 +74,7 @@ class VoteWriter {
      * @param bool|null   $incrementUniqueVoter When non-null, controls unique_voters increment
      *                                          independently of $isNewVoter. Pass true only for
      *                                          the first category to prevent over-counting.
+     * @param string|null $explanation     The review's text, or null when there is none to store.
      *
      * @return array{vote_id: int, was_inserted: bool, vote_type_changed: bool, weight_changed: bool, capped_weight: float|null}
      * @throws \Exception  Propagated from TransactionManager on failure; triggers rollback.
@@ -88,7 +89,8 @@ class VoteWriter {
         bool       $isNewVoter,
         ?string    $downvoteReason,
         ?float     $preCappedWeight = null,
-        ?bool      $incrementUniqueVoter = null
+        ?bool      $incrementUniqueVoter = null,
+        ?string    $explanation = null
     ): array {
         // Page-scoped advisory lock. Matches the key used by
         // VoteService::recalculateScore so a concurrent new-category
@@ -106,13 +108,13 @@ class VoteWriter {
             function () use (
                 $voterId, $pageId, $categoryId, $ownerId,
                 $voteType, $weight, $downvoteReason, $preCappedWeight,
-                $incrementUniqueVoter
+                $incrementUniqueVoter, $explanation
             ) {
                 // ── Before any lock: what a dispute about this review stops ────
                 // First, so the disputes are locked before the vote row, in
                 // the order a staff decision and the member's own deletion
                 // take them.
-                VoteEligibilityChecker::assertNoDisputeAgainst($voterId, $pageId, $voteType, true);
+                $disputes = VoteEligibilityChecker::assertNoDisputeAgainst($voterId, $pageId, $voteType, true);
 
                 // ── Step 0: ensure score row exists ───────────────────────────
                 // INSERT IGNORE on (page_id, category_id=0). Guarantees the
@@ -126,8 +128,20 @@ class VoteWriter {
 
                 // ── Step 1: upsert vote row (acquires FOR UPDATE lock) ────────
                 $upsert = $this->voteRepo->upsertRaw(
-                    $this->buildVoteData($voterId, $pageId, $categoryId, $voteType, $weight, $downvoteReason)
+                    $this->buildVoteData($voterId, $pageId, $categoryId, $voteType, $weight, $downvoteReason),
+                    $disputes['members_only']
                 );
+
+                // Asked again now that the vote row is locked: opening a
+                // dispute locks that row before it is stored, so none can
+                // have come in between, and none can come before the commit.
+                VoteEligibilityChecker::assertNoDisputeAgainst($voterId, $pageId, $voteType, true);
+
+                // Here for the same reason: a dispute opened right after this
+                // is about the finished review.
+                if ($explanation !== null) {
+                    $this->voteRepo->setExplanation($upsert['vote_id'], $explanation);
+                }
 
                 // ── Step 1b: reset vesting on material vote change ────────
                 // When a user flips vote direction or the vote weight changes,

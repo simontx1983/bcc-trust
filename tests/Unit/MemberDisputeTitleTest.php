@@ -67,7 +67,8 @@ final class MemberDisputeTitleTest extends TestCase
 
     public function testTheMailAboutANewDisputeSaysWhoOpenedIt(): void
     {
-        // No database here at all: the job brings what the words need.
+        // Only the status is read: the job brings what the words need.
+        $this->databaseAnswers([(object) ['status' => 'reviewing']]);
         [$page, $member, $queuedBefore] = $this->mailsOf(
             'bcc_disputes_email_voter_opened',
             [[42, 31, 77], [43, 31, MemberSelfPageService::selfPageId(self::MEMBER)], [44, 31]]
@@ -80,24 +81,8 @@ final class MemberDisputeTitleTest extends TestCase
 
     public function testTheResultMailToTheWriterSaysWhoOpenedIt(): void
     {
-        require_once CoreSibling::require('src/DB/DB.php');
         // Reads a decision, and finds none.
-        $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $last_error = '';
-            /** @var list<object> */
-            public array $last_result = [];
-
-            public function prepare(string $sql, mixed ...$args): string
-            {
-                return vsprintf($sql, $args);
-            }
-
-            public function query(string $sql): int
-            {
-                return 0;
-            }
-        };
+        $this->databaseAnswers([]);
 
         [$page, $member, $queuedBefore] = $this->mailsOf(
             'bcc_disputes_email_voter_result',
@@ -107,6 +92,31 @@ final class MemberDisputeTitleTest extends TestCase
         self::assertStringContainsString('A page owner disputed a downvote you gave. Your downvote stays.', $page);
         self::assertStringContainsString('A page owner disputed', $queuedBefore, 'a job from before this change');
         self::assertStringContainsString('The member you reviewed disputed a downvote you gave. Your downvote stays.', $member);
+    }
+
+    /** @param list<object> $rows the answer to every read */
+    private function databaseAnswers(array $rows): void
+    {
+        require_once CoreSibling::require('src/DB/DB.php');
+        $GLOBALS['wpdb'] = new class ($rows) {
+            public string $prefix = 'wp_';
+            public string $last_error = '';
+
+            /** @param list<object> $last_result */
+            public function __construct(public array $last_result)
+            {
+            }
+
+            public function prepare(string $sql, mixed ...$args): string
+            {
+                return vsprintf($sql, $args);
+            }
+
+            public function query(string $sql): int
+            {
+                return count($this->last_result);
+            }
+        };
     }
 
     /**

@@ -254,7 +254,8 @@ final class CardViewService
      * with `next_action_at` when a date ends that.
      *
      * When it could not be read, the field is absent and `can_review` stays:
-     * the write asks again.
+     * the write asks again. It is absent too when a dispute runs about a
+     * review that isn't there any more.
      *
      * @param array<string, mixed> $card
      * @return array<string, mixed>
@@ -270,7 +271,9 @@ final class CardViewService
             return $card;
         }
 
-        $card['viewer_review_disputed'] = $hasReviewed && $own['disputed'];
+        if ($hasReviewed || !$own['disputed']) {
+            $card['viewer_review_disputed'] = $own['disputed'];
+        }
         if ($own['refusal'] !== null && $card['permissions']['can_review']['allowed']) {
             $card['permissions']['can_review'] = self::deny($own['refusal']->getMessage(), $own['refusal']->reason() ?? 'not_allowed')
                 + ['next_action_at' => $own['refusal']->nextActionAt];

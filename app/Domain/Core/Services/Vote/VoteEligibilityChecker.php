@@ -139,26 +139,30 @@ class VoteEligibilityChecker {
 
     /**
      * What disputes about the member's own review of this page stop:
-     *   - after an accepted one, a new downvote, for good;
+     *   - after one that staff accepted, a new downvote, for good;
      *   - after deleting a disputed review, every review, for a while;
      *   - while one is open, every change, whatever the grade.
      *
-     * Asked twice: here for an early answer, and by VoteWriter inside the
-     * vote's transaction ($lock = true), which is the check that decides. A
-     * read that did not run throws past both, and the member is told to try
-     * again.
+     * Asked for an early answer, and by VoteWriter inside the vote's
+     * transaction ($lock = true), before and after it locks the vote row.
+     * The last one decides. A read that did not run throws past all of them,
+     * and the member is told to try again.
      *
+     * @return array{accepted: bool, members_only: bool, open: bool, next_review_at: string|null} what was read
      * @throws VoteEligibilityException
      * @throws RepositoryReadFailure
      */
-    public static function assertNoDisputeAgainst(int $voterId, int $pageId, int $voteType, bool $lock): void {
-        $refusal = self::disputeRefusal(DisputeRepository::aboutReviewOf($voterId, $pageId, $lock), $voteType);
+    public static function assertNoDisputeAgainst(int $voterId, int $pageId, int $voteType, bool $lock): array {
+        $about   = DisputeRepository::aboutReviewOf($voterId, $pageId, $lock);
+        $refusal = self::disputeRefusal($about, $voteType);
         if ($refusal !== null) {
             throw $refusal;
         }
+
+        return $about;
     }
 
-    /** @param array{accepted: bool, open: bool, next_review_at: string|null} $about */
+    /** @param array{accepted: bool, members_only: bool, open: bool, next_review_at: string|null} $about */
     private static function disputeRefusal(array $about, int $voteType): ?VoteEligibilityException {
         return match (true) {
             $voteType === -1 && $about['accepted'] => VoteEligibilityException::downvoteAfterDispute(),

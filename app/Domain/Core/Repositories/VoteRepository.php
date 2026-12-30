@@ -455,18 +455,14 @@ class VoteRepository {
     /**
      * Set the long-form `explanation` body on a single vote row.
      *
-     * Per §D2 reviews this is the persistence path for the review's
-     * paragraph-of-text — VoteService's castPageVote / VoteWriter
-     * write the gated trust signal (vote_type + weight + reason)
-     * inside a security-critical transaction, then PostsService
-     * follows up with this method to attach the long-form body.
-     *
-     * Two-step write rationale: keeping castPageVote untouched
-     * preserves its fraud / fan-in / sybil / idempotency invariants.
-     * If this update fails, the vote still stands as a degraded
-     * signal (a bare upvote/downvote) — recoverable from the UI.
+     * VoteWriter::write() calls it inside the vote's own transaction,
+     * while the vote row is locked: a dispute opened at
+     * that moment is about the finished review, and the text of a review
+     * never changes after its dispute was opened.
      *
      * Returns the number of rows affected (0 = vote_id not found).
+     *
+     * @throws RepositoryException when the write failed
      */
     public function setExplanation(int $voteId, string $explanation): int
     {
@@ -482,12 +478,15 @@ class VoteRepository {
             ['%s'],
             ['%d']
         );
+        if ($rows === false) {
+            throw new RepositoryException('VoteRepository::setExplanation failed: ' . $wpdb->last_error);
+        }
 
         // Bust the per-vote cache so subsequent getById reflects the
         // new body without waiting for the 60s TTL.
-        wp_cache_delete("vote_{$voteId}", self::CACHE_GROUP);
+        $this->bustVoteCache($voteId);
 
-        return is_int($rows) ? $rows : 0;
+        return $rows;
     }
 
     // lockForUpdate() removed — dead code. lockAllForUpdate() is the live method.
@@ -604,9 +603,10 @@ class VoteRepository {
      * breaking atomicity with the score update.
      *
      * @param array<string, mixed> $data
+     * @param bool $membersOnly the disputes say that only members, never staff, found the removed downvote unfair
      * @return array{vote_id:int,was_inserted:bool,vote_type_changed:bool,weight_changed:bool,previous_vote_type:int|null,previous_weight:float,previous_applied_weight:float}
      */
-    public function upsertRaw( array $data ): array {
+    public function upsertRaw( array $data, bool $membersOnly = false ): array {
         // Runtime assertion: this method's FOR UPDATE lock is only
         // meaningful inside an outer transaction. In autocommit mode the
         // row lock releases immediately, re-opening the double-insert
@@ -631,7 +631,7 @@ class VoteRepository {
         $now      = current_time( 'mysql' );
         $voteData = $this->normaliseVoteData( $data );
 
-        return $this->executeUpsert( $voteData, $now );
+        return $this->executeUpsert( $voteData, $now, $membersOnly );
     }
 
     /**
@@ -2041,7 +2041,7 @@ class VoteRepository {
      * @param array<string, mixed> $voteData
      * @return array{vote_id:int,was_inserted:bool,vote_type_changed:bool,weight_changed:bool,previous_vote_type:int|null,previous_weight:float,previous_applied_weight:float}
      */
-    private function executeUpsert( array $voteData, string $now ): array {
+    private function executeUpsert( array $voteData, string $now, bool $membersOnly ): array {
         global $wpdb;
 
         // ① Acquire row-level write lock on the vote row (active or soft-deleted).
@@ -2053,7 +2053,8 @@ class VoteRepository {
         // Three outcomes are handled:
         //   A. Active row   (status = 1) → idempotent update or type-change update.
         //   B. Deleted row  (status = 0) → restore as a fresh vote (was_inserted = true).
-        //      A dispute-removed row (status = 2) too, but only for an upvote.
+        //      A dispute-removed row (status = 2) too, but after a staff
+        //      decision only for an upvote.
         //   C. No row at all             → insert (was_inserted = true).
         $existing = $wpdb->get_row(
             $wpdb->prepare(
@@ -2105,8 +2106,10 @@ class VoteRepository {
         // An accepted dispute removed this member's downvote. They can't
         // downvote the page again; VoteWriter already asked the disputes, and
         // this is the same rule for a row whose dispute is not found. An
-        // upvote is a new vote and goes on to Case B.
+        // upvote is a new vote and goes on to Case B, and so does a downvote
+        // when staff never found the old one unfair.
         if ( $existing
+            && ! $membersOnly
             && (int) $existing->status === self::STATUS_DISPUTE_REMOVED
             && (int) $voteData['vote_type'] === -1
         ) {
@@ -2125,7 +2128,7 @@ class VoteRepository {
             );
         }
 
-        // ── Case B: Soft-deleted row exists (status = 0, or 2 for an upvote) ─
+        // ── Case B: Soft-deleted row exists (status = 0, or 2 as above) ──────
         // Restore it as a brand-new vote. The score delta must be applied as if
         // this were an insertion, so was_inserted = true: what the old vote added
         // to the score was taken off when it was removed. The row's created_at is
@@ -2751,7 +2754,8 @@ class VoteRepository {
      *
      * The `status = $fromStatus` predicate is load-bearing: a row that is no
      * longer in the expected state (e.g. dispute-removed, or already
-     * restored) is never touched.
+     * restored) is never touched. A restore also leaves out a downvote that
+     * staff found unfair while it was removed.
      *
      * @param list<int> $voteIds
      * @return int Rows changed.
@@ -2763,6 +2767,9 @@ class VoteRepository {
         $ids     = self::positiveIds($voteIds);
         $changed = 0;
         $now     = current_time('mysql');
+        $fair    = $fromStatus === self::STATUS_MODERATION_REMOVED && $toStatus === self::STATUS_ACTIVE
+            ? ' AND ' . DisputeRepository::notFoundUnfairSql($this->table)
+            : '';
 
         foreach (array_chunk($ids, self::BULK_CHUNK) as $chunk) {
             $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
@@ -2770,7 +2777,7 @@ class VoteRepository {
             $sql = self::preparedOrThrow($wpdb->prepare(
                 "UPDATE {$this->table}
                     SET status = %d, updated_at = %s
-                  WHERE id IN ({$placeholders}) AND status = %d",
+                  WHERE id IN ({$placeholders}) AND status = %d{$fair}",
                 ...array_merge([$toStatus, $now], $chunk, [$fromStatus])
             ), __METHOD__);
 
@@ -2791,7 +2798,8 @@ class VoteRepository {
     /**
      * How many of a voter's votes are moderation-removed and not yet purged —
      * exactly what VoteRemovalService::restoreModeratedVotesCastBy() would
-     * bring back. (cleanupOldDeleted() purges them once they are older than
+     * bring back, so without the downvotes staff found unfair.
+     * (cleanupOldDeleted() purges them once they are older than
      * MODERATION_RESTORE_WINDOW_DAYS.)
      *
      * @throws RepositoryException on database failure
@@ -2806,7 +2814,8 @@ class VoteRepository {
         $sql = self::preparedOrThrow($wpdb->prepare(
             "SELECT COUNT(*) FROM {$this->table}
               WHERE voter_user_id = %d
-                AND status = %d",
+                AND status = %d
+                AND " . DisputeRepository::notFoundUnfairSql($this->table),
             $voterId,
             self::STATUS_MODERATION_REMOVED
         ), __METHOD__);
@@ -3001,7 +3010,7 @@ class VoteRepository {
      * Called from every mutation path (correctWeight, deletes) so
      * getById() can never return a stale row for up to CACHE_TTL seconds.
      */
-    private function bustVoteCache(int $voteId): void
+    public function bustVoteCache(int $voteId): void
     {
         wp_cache_delete("vote_{$voteId}", self::CACHE_GROUP);
     }

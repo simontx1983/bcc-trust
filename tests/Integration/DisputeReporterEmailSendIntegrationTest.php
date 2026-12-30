@@ -9,6 +9,7 @@ use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -148,6 +149,41 @@ final class DisputeReporterEmailSendIntegrationTest extends TestCase
         foreach ($GLOBALS['__bcc_mail'] as $mail) {
             self::assertStringContainsString('The member you reviewed disputed a downvote you gave.', $mail['message']);
         }
+    }
+
+    /** @return array<string, array{string, int, int}> status, mails to the writer, mails to staff */
+    public static function statuses(): array
+    {
+        return [
+            'being voted on'     => ['reviewing', 1, 0],
+            'waiting for staff'  => ['awaiting_staff', 1, 1],
+            'ended by deletion'  => ['dismissed', 0, 0],
+            'decided'            => ['rejected', 0, 0],
+        ];
+    }
+
+    /** The mails go out a little later, and the writer can end the dispute at any moment. */
+    #[DataProvider('statuses')]
+    public function testNobodyIsAskedAboutADisputeThatHasEnded(string $status, int $writer, int $staff): void
+    {
+        $GLOBALS['__bcc_users'][9] = 'voter@example.test';
+        $id                        = $this->insertCompleted(self::REPORTER, $status);
+
+        DisputeNotificationService::emailVoterDisputeOpened($id, 9, 1);
+        self::assertCount($writer, $GLOBALS['__bcc_mail']);
+
+        $GLOBALS['__bcc_mail'] = [];
+        DisputeNotificationService::emailStaffWaiting($id);
+        self::assertCount($staff, $GLOBALS['__bcc_mail']);
+    }
+
+    public function testStaffAreToldEvenWhenTheDisputeCannotBeRead(): void
+    {
+        $GLOBALS['wpdb']->query("DROP TABLE `{$this->disputes}`");
+
+        DisputeNotificationService::emailStaffWaiting(1);
+
+        self::assertCount(1, $GLOBALS['__bcc_mail']);
     }
 
     public function testASecondDeliveryOfTheSameHookSendsNothing(): void

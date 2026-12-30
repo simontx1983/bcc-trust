@@ -623,8 +623,15 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame('no_contestable_downvote', DisputeRepository::openingRefusal($page, self::VIEWER)['reason_code'] ?? null);
 
         foreach (['reviewing', 'awaiting_staff', 'accepted'] as $status) {
-            $this->filed($this->dispute($page, 1, status: $status), 1);
+            $this->filed($last = $this->dispute($page, 1, status: $status), 1);
         }
+        // Accepted without staff, as before they confirmed results: that downvote can be disputed.
+        self::assertSame([false, true, true], array_column($this->disputable($page)->get_data()['data'], 'already_disputed'));
+
+        $this->insert(DisputeDecisionRepository::decisions_table(), [
+            'dispute_id' => $last, 'decided_by' => self::FILER, 'decided_at' => $this->filedAt(0),
+            'decision' => 'accepted', 'vote_outcome' => 'passed',
+        ]);
         self::assertSame(['reason_code' => 'already_disputed', 'next_action_at' => null], DisputeRepository::openingRefusal($page, self::VIEWER));
         self::assertSame([true, true, true], array_column($this->disputable($page)->get_data()['data'], 'already_disputed'), 'as the list says');
 

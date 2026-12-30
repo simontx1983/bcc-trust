@@ -169,6 +169,7 @@ class VoteService {
      * via VoteJobDispatcher after the transaction commits.
      *
      * @param array<string, mixed>|null $fingerprintData
+     * @param string|null $explanation the review's text; stored together with the vote, or neither is
      * @return array<string, mixed>
      */
     public function castPageVote(
@@ -176,7 +177,8 @@ class VoteService {
         int    $voteType,
         ?array $fingerprintData = null,
         ?string $reason = null,
-        string $idempotencyKey = ''
+        string $idempotencyKey = '',
+        ?string $explanation = null
     ): array {
         $voterId = get_current_user_id();
 
@@ -297,7 +299,7 @@ class VoteService {
 
         $writeResults = TransactionManager::run(function () use (
             $voterId, $pageId, $categoryIds, $pageOwnerId, $voteType, $weight,
-            $preCheckIsNewVoter, $downvoteReason
+            $preCheckIsNewVoter, $downvoteReason, $explanation
         ) {
             // Velocity cap is NO LONGER applied pre-emptively here. Doing so
             // consumed daily budget on idempotent retries (tab races) where
@@ -323,7 +325,8 @@ class VoteService {
                     $preCheckIsNewVoter,
                     $downvoteReason,
                     $preCappedWeight,
-                    $preCheckIsNewVoter && $isFirst  // only increment unique_voters on first category
+                    $preCheckIsNewVoter && $isFirst,  // only increment unique_voters on first category
+                    $isFirst ? $explanation : null
                 );
 
                 // Propagate the capped weight to subsequent category writes so
@@ -342,6 +345,8 @@ class VoteService {
         });
 
         $firstWriteResult = $writeResults[0];
+        // Again after the commit: a read in between could have kept the old row.
+        $this->voteRepo->bustVoteCache($firstWriteResult['vote_id']);
         $isNewVoter       = $firstWriteResult['was_inserted'];
 
         // ── Sync the read model BEFORE invalidating downstream caches ─────
