@@ -451,7 +451,7 @@ class DisputeRepository
      * per 30-day window).
      *
      * A failed read looks like "no disputes" unless $throwOnReadFailure is
-     * set; a caller that SAVES what it computes from this must set it.
+     * set; the nightly reliability sweep sets it, because it saves the result.
      *
      * @param list<int> $pageIds
      * @return array<int, list<object{status: string, resolved_at: string}>>

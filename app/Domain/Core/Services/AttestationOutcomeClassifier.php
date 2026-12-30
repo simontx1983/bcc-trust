@@ -207,7 +207,7 @@ final class AttestationOutcomeClassifier
             return $empty;
         }
 
-        $attestations = $this->attestationRepo->listActiveByAttestor($userId, throwOnReadFailure: $throwOnReadFailure);
+        $attestations = $this->attestationRepo->listActiveByAttestor($userId, 5000, $throwOnReadFailure);
         if ($attestations === []) {
             return $empty;
         }

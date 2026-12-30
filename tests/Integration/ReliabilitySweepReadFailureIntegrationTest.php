@@ -49,7 +49,7 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
     private const QUIET  = 971102;
 
     private const VOUCHES   = '/SELECT id, target_kind, target_id, kind, .+ WHERE attestor_user_id = 971001 /s';
-    private const DISPUTES  = '/SELECT page_id, status, resolved_at FROM /';
+    private const DISPUTES  = '/SELECT (d\.)?page_id, (d\.)?status, (d\.)?resolved_at FROM /';
     private const FOLLOWERS = '/SELECT COUNT\(DISTINCT attestor_user_id\) .+ AND attestor_user_id != 971001 /s';
     private const SAVED_ROW = '/SELECT user_id, operator_reliability, .+ WHERE user_id = 971001 /s';
 
@@ -218,10 +218,13 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
         $this->seed();
         $before = $this->savedRow(self::MEMBER);
         $wpdb   = $GLOBALS['wpdb'];
-        // The disputes are read for each member, so only the first read
-        // (MEMBER's, the smaller id) may fail; the others name the member.
+        // The disputes are read for each member, so only the read that names
+        // PAGE (MEMBER's) may fail; the other reads name the member.
+        if ($sql === self::DISPUTES) {
+            $sql = substr($sql, 0, -1) . '.+' . self::PAGE . '/s';
+        }
         if ($silent) {
-            $wpdb->failSilentlyMatching = $sql === self::DISPUTES ? '/SELECT page_id, status, resolved_at .+971101/s' : $sql;
+            $wpdb->failSilentlyMatching = $sql;
         } else {
             $wpdb->failQueriesMatching = $sql;
             $wpdb->failQueriesLimit    = 1;
@@ -234,6 +237,40 @@ final class ReliabilitySweepReadFailureIntegrationTest extends TestCase
         self::assertSame($before, $this->savedRow(self::MEMBER), 'the old row must stay as it was');
         self::assertSame(['processed' => 1, 'failed' => 1], $result);
         self::assertNotNull($this->savedRow(self::NEXT), 'the next member is still done');
+    }
+
+    /**
+     * A vouch can be withdrawn between the job's list of members and the
+     * member's own read. That is an answer ("none"), not a failure: the row
+     * is saved. The per-member step is called directly, because the list no
+     * longer contains the member once the vouches are gone.
+     */
+    public function testAMemberWithNothingLeftStillGetsTheirRow(): void
+    {
+        $this->seed();
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . TableRegistry::trustAttestations() . '` SET revoked_at = UTC_TIMESTAMP() WHERE attestor_user_id = %d',
+            self::MEMBER
+        ));
+        self::assertSame('', $wpdb->last_error);
+
+        (new \ReflectionMethod(CronService::class, 'recomputeAttestorReliabilityRow'))->invoke(
+            new CronService(new VoteRepository(), new ScoreRepository()),
+            self::MEMBER,
+            Plugin::instance()->attestationOutcomeClassifier(),
+            new AttestorReliabilityCacheRepository(),
+            BCC_RELIABILITY_HIGHLY_MIN,
+            BCC_RELIABILITY_CONSISTENT_MIN,
+            BCC_RELIABILITY_MIN_FOR_STANDING,
+            BCC_RELIABILITY_TREND_EPSILON
+        );
+
+        $row = $this->savedRow(self::MEMBER);
+        self::assertNotNull($row);
+        self::assertSame(0, (int) $row['attestation_count']);
+        self::assertEqualsWithDelta(0.0, (float) $row['operator_reliability'], 0.0001);
+        self::assertSame('softening', $row['trend']);
     }
 
     public function testTheNextNightCatchesUp(): void

@@ -1499,7 +1499,7 @@ final class AttestationRepository
      * cast count is realistically dozens to low hundreds).
      *
      * A failed read looks like "no attestations" unless $throwOnReadFailure
-     * is set; a caller that SAVES what it computes from this must set it.
+     * is set; the nightly reliability sweep sets it, because it saves the result.
      *
      * @return list<object{id: int, target_kind: string, target_id: int, kind: string, attestation_order_in_target: int, created_at: string}>
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
@@ -2032,8 +2032,8 @@ final class AttestationRepository
      * realistically dozens; the cap is a runaway-dataset fence.
      *
      * @param string $sinceMysqlUtc UTC datetime "YYYY-MM-DD HH:MM:SS".
-     * @param bool $throwOnReadFailure false: a failed read counts 0. A caller
-     *     that saves what it computes from this must pass true.
+     * @param bool $throwOnReadFailure false: a failed read counts 0. The
+     *     nightly reliability sweep passes true, because it saves the result.
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
     public function countDistinctAttestorsOnTargetSince(
