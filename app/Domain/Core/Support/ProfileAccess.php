@@ -13,14 +13,13 @@
  * that made an access decision — `PeepSoUser::is_accessible*` was called
  * zero times anywhere in this plugin. The setting was inert.
  *
- * ── Why this delegates instead of implementing the ladder ────────────
+ * ── PeepSo's ladder, and the one step this gate replaces ─────────────
  *
- * PeepSo already owns the ladder, and it already encodes two rules this
- * codebase would otherwise have to restate. `PeepSoUser::is_accessible_static`
- * (peepso/classes/user.php) does, in order:
+ * `PeepSoUser::is_accessible_static` (peepso/classes/user.php) does, in
+ * order:
  *
  *   1. TRUE when `get_current_user_id() === $userId`  — OWNER EXEMPT
- *   2. TRUE when `PeepSo::is_admin()`                 — ADMIN EXEMPT
+ *   2. PeepSo's own staff step (replaced here, see below)
  *   3. switch: 0 and ACCESS_PUBLIC (10) → TRUE;
  *      ACCESS_MEMBERS (20) → `is_user_logged_in()`;
  *      ACCESS_PRIVATE (40) → FALSE
@@ -34,11 +33,14 @@
  * ⚠ 30 is `PeepSoFriendsPlugin::ACCESS_FRIENDS` — defined in
  * peepso-friends, NOT in PeepSo core, which declares only 10, 20 and 40.
  *
- * So delegating buys owner-exempt, admin-exempt and friends-aware 30 for
- * free, and — more importantly — guarantees this gate cannot DISAGREE
- * with the gates PeepSo applies on its own surfaces (messages, user
- * search, the friends list). A reimplementation would be one refactor
- * away from drifting.
+ * {@see levelAdmits()} runs steps 1, 3 and 4 as PeepSo does, filter
+ * included, so this gate stays on the same rungs as the gates PeepSo
+ * applies on its own surfaces (messages, user search, the friends list).
+ *
+ * ⚠ STAFF IS THE ONE STEP REPLACED. Private profiles and lists are open to
+ * site administrators only (`manage_options`), and
+ * {@see viewerIsExemptFromVisibility()} is the one definition. Every other
+ * viewer is judged on steps 1, 3 and 4.
  *
  * ── Relationship to PeepSoAlbumAccess ───────────────────────────────
  *
@@ -160,6 +162,8 @@ final class ProfileAccess
      */
     public const LEVEL_PUBLIC = 10; // PeepSo::ACCESS_PUBLIC
 
+    private const LEVEL_MEMBERS = 20; // PeepSo::ACCESS_MEMBERS
+
     /**
      * PeepSo `usr_role` values a LIST never shows: banned, registered but
      * not activated, 'verified', and `''` — which is what PeepSo answers
@@ -201,8 +205,8 @@ final class ProfileAccess
      *
      * ── The two exemptions PeepSo's SQL does NOT make ───────────────
      *
-     * ⚠ `is_accessible_static()` exempts the OWNER and ADMINS before it
-     * consults the ladder. PeepSo's `pre_user_query` does NOT: its
+     * ⚠ The profile gate exempts the OWNER and site administrators before
+     * it consults the ladder. PeepSo's `pre_user_query` does NOT: its
      * `usr_profile_acc <> ACCESS_PRIVATE` clause is unconditional, so a
      * private user is absent from their own result set and admins do not
      * see them either. Left to itself that would make this helper
@@ -251,8 +255,8 @@ final class ProfileAccess
 
         $viewerId = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
 
-        // Admin exemption, mirroring is_accessible_static().
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin($viewerId > 0 ? $viewerId : null)) {
+        // Site administrators see everyone, as in every other gate here.
+        if (self::viewerIsExemptFromVisibility()) {
             return self::inOriginalOrder($userIds, $unique);
         }
 
@@ -267,12 +271,16 @@ final class ProfileAccess
         // ⚠ ALWAYS A FRESH READ. WordPress keeps a user search's result until a
         // user, user meta or a role changes; the profile level and blocks are
         // in PeepSo's own tables, whose writes don't clear it. The total is not
-        // used here, so it is not counted: one query per call.
+        // used here, so it is not counted: one query per call. Ordered by
+        // username because PeepSo's default order reads every member's name
+        // (slow with many members); the caller's order is restored below.
         $args = [
             'include'       => $ids,
             'number'        => count($ids),
             'cache_results' => false,
             'count_total'   => false,
+            'orderby'       => 'username',
+            'order'         => 'ASC',
         ];
         if (!$applySearchOptOut) {
             $args[PrivacySettings::ARG_IGNORE_SEARCH_OPTOUT] = true;
@@ -501,6 +509,10 @@ final class ProfileAccess
     /**
      * Does $ownerId's PROFILE LEVEL admit the current viewer? Null when the
      * level cannot be read. canViewProfile()'s privacy rung, on its own.
+     *
+     * Private profiles are open to site administrators only
+     * ({@see viewerIsExemptFromVisibility()}); every other viewer is judged
+     * on the rungs. A level that cannot be read is null for both.
      */
     private static function profileLevelAdmitsOrUnknown(int $ownerId): ?bool
     {
@@ -515,10 +527,27 @@ final class ProfileAccess
         // Snapped to a canonical rung first — see
         // canonicalProfileLevel() for why a raw value cannot be trusted
         // and why the feed and this gate would otherwise disagree.
-        return (bool) \PeepSoUser::is_accessible_static(
-            self::canonicalProfileLevel((int) $acc),
-            $ownerId
-        );
+        $level = self::canonicalProfileLevel((int) $acc);
+
+        return self::viewerIsExemptFromVisibility() || self::levelAdmits($level, $ownerId);
+    }
+
+    /**
+     * PeepSo's ladder (`PeepSoUser::is_accessible_static()`) without its staff
+     * step: the owner, then the rung, then the filter peepso-friends answers
+     * level 30 through.
+     */
+    private static function levelAdmits(int $level, int $ownerId): bool
+    {
+        $viewerId = (int) get_current_user_id();
+        if ($viewerId === $ownerId) {
+            return true;
+        }
+
+        $admits = $level === self::LEVEL_PUBLIC
+            || ($level === self::LEVEL_MEMBERS && $viewerId > 0);
+
+        return (bool) apply_filters('peepso_user_is_accessible', $admits, $level, $ownerId);
     }
 
     /**
@@ -1025,10 +1054,9 @@ final class ProfileAccess
      * later drifted apart would produce exactly the listed-but-unopenable
      * state F-02 exists to remove.
      *
-     * ⚠ "Admin" is `Permissions::is_admin()` = `manage_options`, NARROWER
-     * than the `PeepSo::is_admin()` the privacy ladder uses (which also
-     * admits the PeepSo role `admin`). Deliberately not widened: it errs
-     * toward hiding.
+     * ⚠ "Admin" is a site administrator: `Permissions::is_admin()` =
+     * `manage_options`. Profile gate, lists, member search and suspension
+     * all ask this method.
      *
      * ⚠ bcc-core's list gates hold NO capability check, by design, so an
      * admin read is expressed by the CALLER passing `enforce = false`.
@@ -1117,13 +1145,9 @@ final class ProfileAccess
      * anyone opens such a profile — the wrong message, on a read path,
      * at read-path volume.
      *
-     * ⚠ "Admin" here is `Permissions::is_admin()` = `manage_options`,
-     * which is NARROWER than the `PeepSo::is_admin()` used by the
-     * privacy ladder (manage_options OR the PeepSo role `admin`). A
-     * PeepSo-role admin without `manage_options` can therefore see a
-     * PRIVATE profile but not a SUSPENDED one. Deliberately not widened:
-     * it errs toward hiding, and `Permissions` is how the rest of this
-     * codebase decides who is exempt from a suspension gate.
+     * ⚠ "Admin" here is `Permissions::is_admin()` = `manage_options`, the
+     * same rule the privacy rungs use
+     * ({@see viewerIsExemptFromVisibility()}).
      *
      * ⚠⚠ THIS GATE FAILS OPEN, BY DECISION. An unreadable suspension
      * state counts as "not suspended", so the profile stays visible: it
@@ -1256,11 +1280,9 @@ final class ProfileAccess
      * profile always agree: admins see everyone, and the viewer always
      * sees themselves.
      *
-     * ⚠ "Admin" is `Permissions::is_admin()` (`manage_options`), NOT
-     * `PeepSo::is_admin()` (which also admits the PeepSo role `admin`).
-     * That is the same narrower notion the profile gate uses, and the
-     * agreement is the point: using the broader one here would list rows
-     * whose profiles then answered 403.
+     * ⚠ "Admin" is `Permissions::is_admin()` (`manage_options`), the same
+     * rule the profile gate uses, and the agreement is the point: a row
+     * that is listed must have a profile that opens.
      *
      * ⚠ The parameter is TYPED rather than guarded at runtime. An
      * earlier version took `$query` untyped and defended with

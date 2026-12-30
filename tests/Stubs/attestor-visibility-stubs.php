@@ -181,29 +181,6 @@ namespace {
             }
 
             /**
-             * PeepSo's ladder, the rungs this suite uses: the owner and admins always;
-             * 10 (public) anyone; 20 (members) any signed-in viewer; 40
-             * (only me) nobody else. Admins are exempted by the caller.
-             */
-            public static function is_accessible_static(int $level, int $ownerId): bool
-            {
-                $viewer = (int) ($GLOBALS['__bcc_pg']['viewer'] ?? 0);
-                if ($viewer > 0 && $viewer === $ownerId) {
-                    return true;
-                }
-                // PeepSo exempts admins before the ladder, as it does the owner.
-                if ($viewer > 0 && in_array('manage_options', (array) ($GLOBALS['__bcc_test_caps'] ?? []), true)) {
-                    return true;
-                }
-
-                return match (true) {
-                    $level <= 10 => true,
-                    $level <= 20 => $viewer > 0,
-                    default      => false,
-                };
-            }
-
-            /**
              * Profile CHROME the /users/:handle composer reads (avatar,
              * names, cover, ...) has no bearing on which groups are shown,
              * so any other method answers '' and is recorded, rather than

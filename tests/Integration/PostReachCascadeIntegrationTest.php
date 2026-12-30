@@ -67,6 +67,7 @@ final class PostReachCascadeIntegrationTest extends TestCase
         // PeepSo-owned table, in the form the other PeepSo fixtures use (not a BCC declaration).
         $wpdb->query("CREATE TABLE IF NOT EXISTS `{$wpdb->prefix}peepso_users` (
             usr_id BIGINT UNSIGNED NOT NULL,
+            usr_role VARCHAR(32) NOT NULL DEFAULT 'member',
             usr_profile_acc TINYINT NOT NULL DEFAULT 10,
             PRIMARY KEY (usr_id)
         )");

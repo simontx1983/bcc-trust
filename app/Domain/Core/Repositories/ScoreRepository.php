@@ -351,6 +351,25 @@ class ScoreRepository {
     }
 
     /**
+     * {@see getPageIdForOwner()} for a caller that must know the difference
+     * between "no page" (0) and "could not read".
+     *
+     * @throws RepositoryReadFailure
+     */
+    public function getPageIdForOwnerOrThrow(int $userId): int {
+        global $wpdb;
+
+        return (int) self::runReadVar(
+            (string) $wpdb->prepare(
+                "SELECT page_id FROM {$this->table} WHERE page_owner_id = %d ORDER BY page_id ASC LIMIT 1",
+                $userId
+            ),
+            __FUNCTION__,
+            true
+        );
+    }
+
+    /**
      * Pages this owner's score rows belong to, in bonus-page order: entity
      * pages oldest first, then the self-page. Bounded by $limit (1–200).
      * A read failure answers [], like a missing owner.
@@ -981,7 +1000,7 @@ class ScoreRepository {
         $neutralScore = (float) BCC_TRUST_NEUTRAL_SCORE;
 
         // INSERT IGNORE: no-op if the row already exists (duplicate key).
-        $wpdb->query($wpdb->prepare(
+        $created = $wpdb->query($wpdb->prepare(
             "INSERT IGNORE INTO {$this->table}
                 (page_id, category_id, page_owner_id, total_score,
                  positive_score, negative_score, vote_count, unique_voters,
@@ -997,13 +1016,38 @@ class ScoreRepository {
             $now
         ));
 
-        // Row now definitely exists — fetch and return it.
-        $existing = $this->getByPageId($pageId);
-        if (!$existing) {
+        // The row exists now, so it is read from the table and never from the
+        // cache: "no row" may be stored there for up to CACHE_TTL. In share
+        // mode, so a row another request has just committed is seen as well.
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT " . self::columns() . " FROM {$this->table} WHERE page_id = %d LIMIT 1 LOCK IN SHARE MODE",
+            $pageId
+        ), __FUNCTION__, true);
+        /** @var ScoreRow|null $row */
+        $row = $rows[0] ?? null;
+        if (!$row) {
             throw new Exception('Failed to create or retrieve score for page ' . $pageId);
         }
+        if ($created) {
+            $this->invalidateCache($pageId); // no later read answers "no row"
+        }
 
-        return $existing;
+        return PageScore::fromDatabaseRow($row);
+    }
+
+    /**
+     * A page somebody owns has a score row afterwards. A page nobody owns
+     * gets none, and that is no failure.
+     */
+    public function ensureRowForOwnedPage(int $pageId): void
+    {
+        if ($this->existsForPage($pageId)) {
+            return;
+        }
+        $ownerId = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
+        if ($ownerId > 0) {
+            $this->createIfNotExists($pageId, $ownerId);
+        }
     }
 
     /**

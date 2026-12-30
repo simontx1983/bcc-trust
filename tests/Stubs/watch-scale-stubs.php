@@ -5,6 +5,7 @@
  * The harness has real tables but no WordPress post API and no PeepSo:
  *   - WP_Post / get_post() / _prime_post_caches(): read `wp_posts` through
  *     the real $wpdb, so page resolution runs on the seeded rows;
+ *   - do_action(): nobody listens;
  *   - PeepSoUserFollower: the slice of PeepSo's class that bcc-core's
  *     PeepSoFollowWriter::unfollow() uses (load the pair, `is_follower`,
  *     `follow`, set('follow', 0)), writing the real `peepso_user_followers`
@@ -48,6 +49,12 @@ if (!function_exists('get_post')) {
     }
 }
 
+if (!function_exists('do_action')) {
+    function do_action(string $hook, mixed ...$args): void
+    {
+    }
+}
+
 if (!function_exists('_prime_post_caches')) {
     function _prime_post_caches(array $ids, bool $updateTermCache = true, bool $updateMetaCache = true): void
     {
@@ -75,17 +82,20 @@ if (!class_exists('PeepSoUserFollower', false)) {
             }
         }
 
-        public function set(string $key, int $value): void
+        /** As PeepSo: null without a row to change, otherwise what the update answered. */
+        public function set(string $key, int $value): int|false|null
         {
             global $wpdb;
-            if ($key === 'follow') {
-                $wpdb->update(
-                    $wpdb->prefix . 'peepso_user_followers',
-                    ['uf_follow' => $value],
-                    ['uf_active_user_id' => $this->active, 'uf_passive_user_id' => $this->passive]
-                );
-                $this->follow = $value;
+            if (!$this->is_follower || $key !== 'follow') {
+                return null;
             }
+            $this->follow = $value;
+
+            return $wpdb->update(
+                $wpdb->prefix . 'peepso_user_followers',
+                ['uf_follow' => $value],
+                ['uf_active_user_id' => $this->active, 'uf_passive_user_id' => $this->passive]
+            );
         }
     }
 }

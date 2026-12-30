@@ -59,6 +59,7 @@ final class HotFeedAuthoredPeekTest extends TestCase
         // runs. It answers: nobody.
         $GLOBALS['wpdb'] = new class () {
             public string $prefix     = 'wp_';
+            public string $usermeta   = 'wp_usermeta';
             public string $last_error = '';
 
             public function query(string $sql): int

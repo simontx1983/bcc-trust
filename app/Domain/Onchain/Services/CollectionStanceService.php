@@ -10,6 +10,7 @@ use BCC\Trust\Onchain\Repositories\CollectionSignalRepository;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
 use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSpamContractRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
@@ -63,9 +64,11 @@ final class CollectionStanceService
      *
      *   complete    — every source this user has finished. An empty list is
      *                 TRUSTWORTHY: they hold no verified collections.
-     *   partial     — at least one source finished and at least one did not.
+     *   partial     — at least one source did not finish, or cannot say what
+     *                 is missing: a stored index without a row for the wallet,
+     *                 or a chain that is not calculated.
      *                 Anything present is real; ABSENCE PROVES NOTHING.
-     *   unavailable — no source finished. Nothing can be concluded at all.
+     *   unavailable — every source failed. Nothing can be concluded at all.
      *
      * ⚠ `null` is not a member of this set. A nullable status would smuggle
      * the old ambiguity back in under a new name. The field may be ABSENT
@@ -84,20 +87,23 @@ final class CollectionStanceService
     ];
 
     /**
-     * Chain types whose holdings BCC has already stored locally, so the
-     * panel reads rows instead of asking a provider.
+     * Chain types whose collections are NOT CALCULATED here: no row, no
+     * stance and no provider call.
      *
-     * Everything else (Cosmos today) is read on demand, over the chain's
-     * own LCD, bounded to verified collections — never a marketplace.
+     * A stored Solana row carries the address of ONE NFT, not of its
+     * collection, so it cannot name a collection. Chain types with a usable
+     * stored index are {@see CollectionDemandService::isIndexedChainType()};
+     * everything else (Cosmos today) is read on demand, over the chain's own
+     * LCD, bounded to verified collections — never a marketplace.
      *
      * @var list<string>
      */
-    private const STORED_INDEX_CHAIN_TYPES = ['evm', 'solana'];
+    private const NOT_CALCULATED_CHAIN_TYPES = ['solana'];
 
-    /** PURE. Does this chain type answer from the stored holdings index? */
-    private static function readsFromStoredIndex(string $chainType): bool
+    /** PURE. Is this chain type left out of the panel and of stances? */
+    private static function isNotCalculated(string $chainType): bool
     {
-        return in_array($chainType, self::STORED_INDEX_CHAIN_TYPES, true);
+        return in_array($chainType, self::NOT_CALCULATED_CHAIN_TYPES, true);
     }
 
     /**
@@ -115,18 +121,26 @@ final class CollectionStanceService
      * matters because the frontend renders `unavailable` as a blanket
      * "temporarily unavailable" and would hide rows the user does hold.
      *
+     * @param  int  $sourcesUnproven sources that answered, but whose silence
+     *         proves nothing (see STATUS_PARTIAL)
      * @param  bool $hasEvidence at least one collection was resolved
      * @return self::STATUS_* the vocabulary is CLOSED. A fourth value must
      *         be added to the constants, the shared contract fixture and
      *         both repositories' drift tests — PHPStan fails here first.
      */
-    private static function resolveStatus(int $sourcesOk, int $sourcesFailed, bool $hasEvidence): string
-    {
-        if ($sourcesFailed === 0) {
+    private static function resolveStatus(
+        int $sourcesOk,
+        int $sourcesUnproven,
+        int $sourcesFailed,
+        bool $hasEvidence
+    ): string {
+        if ($sourcesFailed === 0 && $sourcesUnproven === 0) {
             return self::STATUS_COMPLETE;
         }
 
-        return ($sourcesOk > 0 || $hasEvidence) ? self::STATUS_PARTIAL : self::STATUS_UNAVAILABLE;
+        return ($sourcesOk > 0 || $sourcesUnproven > 0 || $hasEvidence)
+            ? self::STATUS_PARTIAL
+            : self::STATUS_UNAVAILABLE;
     }
 
     public static function spamSoftHideThreshold(): int
@@ -153,6 +167,12 @@ final class CollectionStanceService
         $chain = ChainRepository::getById($chainId);
         if ($chain === null) {
             return ['ok' => false, 'error' => 'bcc_invalid_request'];
+        }
+
+        // The panel shows no row for these chains, so there is no evidence
+        // to take a stance on. "Could not verify", never "not held".
+        if (self::isNotCalculated((string) ($chain->chain_type ?? ''))) {
+            return ['ok' => false, 'error' => 'bcc_unavailable'];
         }
 
         // Holder gate: a stance is testimony about a collection you hold
@@ -273,10 +293,15 @@ final class CollectionStanceService
      * stance on known junk. The viewer's own current stance rides each
      * row so the UI renders toggles, not one-way buttons.
      *
-     * Sources: the stored holdings index for EVM/Solana, and for Cosmos a
-     * bounded LCD `tokens{owner}` walk over VERIFIED collections only. The
+     * Sources: the stored holdings index for EVM, and for Cosmos a bounded
+     * LCD `tokens{owner}` walk over VERIFIED collections only. Solana is not
+     * calculated ({@see NOT_CALCULATED_CHAIN_TYPES}). The
      * cached Stargaze marketplace rollup this sentence used to name is gone
      * (PR 7.12) — no wallet address leaves BCC for a third party here.
+     *
+     * The stored index records transfers from the moment it runs, and its
+     * reader answers a failed read with an empty list. So it proves what a
+     * wallet holds, never that a wallet holds nothing.
      *
      * Every source reports whether it COMPLETED. `items` alone cannot say
      * WHY it is empty, so the envelope carries `holdings_status`: only
@@ -312,18 +337,36 @@ final class CollectionStanceService
         /** @var array<int, array<string, array{name: ?string, image_url: ?string}>> $byChain */
         $byChain    = [];
         $chainSlugs = [];
-        $sourcesOk     = 0;
-        $sourcesFailed = 0;
+        $sourcesOk       = 0;
+        $sourcesUnproven = 0;
+        $sourcesFailed   = 0;
+        $readsIndex      = false;
 
-        foreach (WalletRepository::getForUser($userId) as $wallet) {
+        // Fail-closed: "no wallets" is an answer, a failed read is not.
+        try {
+            $wallets = WalletRepository::getForUserOrThrow($userId);
+        } catch (RepositoryReadFailure) {
+            return ['items' => [], 'holdings_status' => self::STATUS_UNAVAILABLE];
+        }
+
+        foreach ($wallets as $wallet) {
             $chain = ChainRepository::getById((int) $wallet->chain_id);
             if ($chain === null) {
+                // The wallet is linked, so its chain exists: this wallet was
+                // not looked at.
+                $sourcesFailed++;
                 continue;
             }
             $chainId              = (int) $chain->id;
             $chainSlugs[$chainId] = (string) $chain->slug;
+            $chainType            = (string) ($chain->chain_type ?? '');
 
-            if (!self::readsFromStoredIndex((string) ($chain->chain_type ?? ''))) {
+            if (self::isNotCalculated($chainType)) {
+                $sourcesUnproven++;
+                continue;
+            }
+
+            if (!CollectionDemandService::isIndexedChainType($chainType)) {
                 // Cosmos and anything else without a persistent holdings
                 // index: a BOUNDED, MARKETPLACE-FREE on-chain read —
                 // `tokens{owner}` over VERIFIED collections only, through
@@ -369,10 +412,12 @@ final class CollectionStanceService
                 continue;
             }
 
-            // Indexed chains (EVM, Solana): the persistent holdings rows
-            // already carry collection names/images from enrichment. This
-            // is a local read of stored evidence — unchanged by PR 7.12.
-            foreach (NftHoldingsRepository::findVisibleForWallet((int) $wallet->id, $chainId) as $row) {
+            // Indexed chains (EVM): the persistent holdings rows already
+            // carry collection names/images from enrichment. This is a local
+            // read of stored evidence — unchanged by PR 7.12.
+            $readsIndex = true;
+            $stored     = NftHoldingsRepository::findVisibleForWallet((int) $wallet->id, $chainId);
+            foreach ($stored as $row) {
                 $contract = strtolower((string) $row->contract_address);
                 if ($contract === '') {
                     continue;
@@ -382,13 +427,17 @@ final class CollectionStanceService
                     'image_url' => is_string($row->image_url ?? null) ? $row->image_url : null,
                 ];
             }
-            $sourcesOk++;
+            if ($stored === []) {
+                $sourcesUnproven++;
+            } else {
+                $sourcesOk++;
+            }
         }
 
         // `$byChain !== []` is the "we resolved something positive" signal:
         // a walk that failed AFTER finding collections still hands the
         // caller real rows, and calling that `unavailable` would hide them.
-        $status = self::resolveStatus($sourcesOk, $sourcesFailed, $byChain !== []);
+        $status = self::resolveStatus($sourcesOk, $sourcesUnproven, $sourcesFailed, $byChain !== []);
 
         if ($byChain === []) {
             return ['items' => [], 'holdings_status' => $status];
@@ -450,6 +499,12 @@ final class CollectionStanceService
                     'viewer_stance'       => $viewerStance,
                 ];
             }
+        }
+
+        // Every row was left out above. The list is empty again, and an
+        // index cannot say there is nothing else.
+        if ($rows === [] && $readsIndex && $status === self::STATUS_COMPLETE) {
+            $status = self::STATUS_PARTIAL;
         }
 
         // Live communities first (one click from joining), then by

@@ -137,4 +137,29 @@ final class CollectionLookupContractIntegrationTest extends TestCase
         self::assertSame([], CollectionRepository::findManyByIds([]));
         self::assertSame('', (string) $GLOBALS['wpdb']->last_error);
     }
+
+    /** The note "same name as another collection" looks at verified collections only, on every chain. */
+    public function testAnotherVerifiedCollectionWithTheSameNameIsFound(): void
+    {
+        $wpdb  = $GLOBALS['wpdb'];
+        $mine  = $this->insertCollection(self::CONTRACT_A, 'Alpha');
+        $other = $this->insertCollection(self::CONTRACT_B, 'Alpha');
+        $find  = static fn (string $name): bool => CollectionRepository::hasOtherVerifiedNamed($name, $mine);
+
+        self::assertFalse($find('Alpha'), 'an unverified collection is no reason to warn');
+
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . CollectionRepository::table() . '` SET is_verified = 1 WHERE id = %d',
+            $mine
+        ));
+        self::assertFalse($find('Alpha'), 'a collection is not its own twin');
+
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . CollectionRepository::table() . '` SET is_verified = 1 WHERE id = %d',
+            $other
+        ));
+        self::assertTrue($find('Alpha'));
+        self::assertTrue($find('alpha'), 'a copy that only changes the case is a twin too');
+        self::assertFalse($find('Alph%'));
+    }
 }

@@ -26,6 +26,7 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
+use BCC\Trust\Core\Support\CountPrivacy;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -52,9 +53,77 @@ final class PageFollowRepository
 
     private string $table;
 
+    /** A read that did not run is logged once per process: a full sync asks for every page. */
+    private static bool $unreadableCountLogged = false;
+
     public function __construct()
     {
         $this->table = TableRegistry::pageFollows();
+    }
+
+    /**
+     * How many watchers a page shows, as SQL for a query over `wp_posts`
+     * under the alias `$posts`. The one definition of that number:
+     *
+     *  - a page with an owner: the owner's live PeepSo follows, because
+     *    watching the page is following its `post_author`
+     *    ({@see \BCC\Trust\Core\Services\ViewerWatchResolver::pageFollowee()});
+     *  - a page without an owner: its rows in this table;
+     *  - 0 when the owner hides their number of watchers. The card then
+     *    leaves the number out
+     *    ({@see \BCC\Trust\Core\Services\CardViewService::buildPageStats()}).
+     *
+     * No `%` in it, so it is safe inside prepare().
+     */
+    public static function watcherCountSql(string $posts): string
+    {
+        global $wpdb;
+        if (preg_match('/\A[a-z_]+\z/', $posts) !== 1) {
+            throw new \InvalidArgumentException('watcherCountSql() takes a table alias.');
+        }
+
+        $own    = TableRegistry::pageFollows();
+        $peepso = $wpdb->prefix . 'peepso_user_followers';
+        $hidden = 'bcc_privacy_' . CountPrivacy::FLAG_FOLLOWERS;
+        $on     = "'" . implode("','", UserSyncRepository::LISTING_OPTOUT_TRUTHY) . "'";
+
+        return "CASE
+            WHEN {$posts}.post_author = 0 THEN
+                (SELECT COUNT(*) FROM {$own} bcc_w WHERE bcc_w.page_id = {$posts}.ID)
+            WHEN EXISTS (SELECT 1 FROM {$wpdb->usermeta} bcc_h
+                          WHERE bcc_h.user_id = {$posts}.post_author
+                            AND bcc_h.meta_key = '{$hidden}'
+                            AND bcc_h.meta_value IN ({$on})) THEN 0
+            ELSE
+                (SELECT COUNT(*) FROM {$peepso} bcc_f
+                  WHERE bcc_f.uf_passive_user_id = {$posts}.post_author AND bcc_f.uf_follow = 1)
+        END";
+    }
+
+    /** {@see watcherCountSql()} for one page; null when it could not be read. */
+    public static function watcherCountOrUnknown(int $pageId): ?int
+    {
+        global $wpdb;
+
+        $wpdb->last_error = '';
+        $ran   = $wpdb->query((string) $wpdb->prepare(
+            'SELECT ' . self::watcherCountSql('p') . " AS watchers FROM {$wpdb->posts} p WHERE p.ID = %d",
+            $pageId
+        ));
+        $error = self::lastReadError();
+        if ($ran === false || $error !== '') {
+            if (!self::$unreadableCountLogged) {
+                self::$unreadableCountLogged = true;
+                \BCC\Core\Log\Logger::error('[bcc-trust] the watchers of a page could not be counted, the stored number stays', [
+                    'db_error' => $error,
+                ]);
+            }
+
+            return null;
+        }
+        $row = $wpdb->last_result[0] ?? null;
+
+        return is_object($row) ? (int) ($row->watchers ?? 0) : null;
     }
 
     /**

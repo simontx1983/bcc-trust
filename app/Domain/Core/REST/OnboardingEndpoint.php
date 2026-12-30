@@ -270,6 +270,8 @@ final class OnboardingEndpoint
         // resolving. A no-op when $handle was never retired.
         delete_user_meta($userId, HandleService::META_HANDLE_RETIRED, $handle);
 
+        self::moveNameWithHandle($userId, $current, $handle);
+
         Logger::audit('handle_changed', [
             'user_id'        => $userId,
             'previous'       => $current,
@@ -286,6 +288,31 @@ final class OnboardingEndpoint
         ]);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
+    }
+
+    /**
+     * A display name left empty at sign-up is stored as the handle, so it
+     * follows the handle. A name the member chose stays as it is. The row is
+     * read fresh, because the stored name decides here.
+     *
+     * The handle is already changed here, so a failed write is logged and
+     * does not fail the request; the member can set the name in Settings.
+     */
+    private static function moveNameWithHandle(int $userId, string $previous, string $handle): void
+    {
+        wp_cache_delete($userId, 'users');
+        $user = get_userdata($userId);
+        if ($user === false || strcasecmp(trim((string) $user->display_name), $previous) !== 0) {
+            return;
+        }
+
+        $result = wp_update_user(['ID' => $userId, 'display_name' => $handle]);
+        if (is_wp_error($result)) {
+            Logger::error('[bcc-trust] display name did not follow the handle', [
+                'user_id' => $userId,
+                'error'   => $result->get_error_code(),
+            ]);
+        }
     }
 
     public function suggestions(WP_REST_Request $request): WP_REST_Response

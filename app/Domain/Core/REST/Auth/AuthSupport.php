@@ -1534,7 +1534,7 @@ final class AuthSupport
     // ── OAuth provider-token helpers ──────────────────────────────────
 
     /**
-     * @param array{provider: string, provider_id: string, email: string, display_name: string} $data
+     * @param array{provider: string, provider_id: string, email: string, email_verified: bool} $data
      */
     public static function storeOauthProviderToken(string $token, array $data): void
     {

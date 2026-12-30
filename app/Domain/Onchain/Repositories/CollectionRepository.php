@@ -1147,6 +1147,19 @@ final class CollectionRepository
     }
 
     /**
+     * Take a removed wallet's link off the collections that point at it. The rows
+     * themselves stay: they are the site's, not the member's.
+     *
+     * Only for a link that is gone (the caller has looked). Whether it
+     * worked is read back with {@see WalletRepository::linkDataLeftOrThrow()}.
+     */
+    public static function forgetWalletLink(int $walletLinkId): void
+    {
+        global $wpdb;
+        $wpdb->update(self::table(), ['wallet_link_id' => null], ['wallet_link_id' => $walletLinkId], ['%d'], ['%d']);
+    }
+
+    /**
      * Check whether any collection rows exist for a given wallet_link.
      * Used by WalletSeedService to skip redundant API calls.
      */
@@ -1977,6 +1990,30 @@ final class CollectionRepository
         return $rows;
     }
 
+
+    /**
+     * Does another verified collection already carry this name, on any chain?
+     *
+     * A name is display text the contract's maker chose, so this decides
+     * nothing: it is a note for the administrator who compares contracts.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function hasOtherVerifiedNamed(string $name, int $exceptId): bool
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $sql = (string) $wpdb->prepare(
+            "SELECT id FROM {$table}
+              WHERE is_verified = 1 AND collection_name = %s AND id <> %d
+              LIMIT 1",
+            $name,
+            $exceptId
+        );
+
+        return self::runReadRow($sql, __FUNCTION__, true) !== null;
+    }
 
     /**
      * Verification map for a bounded set of contracts on one chain:

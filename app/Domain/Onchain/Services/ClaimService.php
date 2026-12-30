@@ -99,7 +99,7 @@ class ClaimService {
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
     public const REVOKE_REASONS = [
-        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted',
+        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'wallet_unlinked', 'account_deleted',
         // Validator relationship changes (ValidatorRelationshipService):
         // a staff revoke's reasons, a staff link cancelled, a staff owner
         // replaced by a wallet proof, and a Solana node-key owner replaced by

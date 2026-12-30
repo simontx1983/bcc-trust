@@ -704,9 +704,10 @@ final class UsersEndpoint
         $restrictedSets = [];
 
         if ($type !== '') {
-            $typeIds = PeepSoPageRepository::getUserIdsOwningPagesOfType($type);
+            // Only owners who show the pages they run, for every viewer, as the chips count them.
+            $typeIds = \BCC\Trust\Core\Support\MemberDirectoryTypeCounts::ownersOrUnknown($type) ?? [];
             if ($typeIds === []) {
-                // Nobody owns a listable page of this type, whatever the other filters: its chip is 0.
+                // Nobody can be listed under this type, whatever the other filters: its chip is 0.
                 return self::membersEmptyResponse($page, $perPage, \BCC\Trust\Core\Support\MemberDirectoryTypeCounts::withListedTotal($typeCounts, $type, 0));
             }
             $restrictedSets[] = $typeIds;
@@ -774,6 +775,8 @@ final class UsersEndpoint
             'order'   => 'DESC',
             'fields'  => 'ID',
             'count_total' => true,
+            // Rows and total by the current settings (see ProfileAccess::filterVisible()).
+            'cache_results' => false,
         ];
         if ($typeRestrictedIds !== null) {
             $args['include'] = $typeRestrictedIds;

@@ -23,9 +23,16 @@ class WalletSignalWriteService implements WalletSignalWriteInterface
         string $contractAddress = '',
         array  $extra = []
     ): void {
-        SignalRepository::upsertTrustSignal(
+        $written = SignalRepository::upsertTrustSignal(
             $userId, $chain, $walletAddress, $role, $contractAddress, $extra
         );
+
+        // The wallet's row, points included, came from another member: neither
+        // page's bonus is right until both are recomputed.
+        if ($written['moved_from'] > 0) {
+            BonusService::recomputeForMember($written['moved_from']);
+            BonusService::recomputeForMember($userId);
+        }
     }
 
     public function saveCollections(

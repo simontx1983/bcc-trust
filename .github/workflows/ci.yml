@@ -13,8 +13,84 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  php:
-    name: PHP — PHPStan L8 · PHPUnit · guardrails
+  # The PHP checks run as two halves side by side, php-unit and php-static.
+  # The `php` job below them carries the check name that main requires, and
+  # is green only when both halves are.
+  php-unit:
+    name: PHP unit tests
+    runs-on: ubuntu-latest
+    # Composer's script timeout is off (process-timeout 0), so cap the job
+    # here instead of GitHub's 360-minute default.
+    timeout-minutes: 45
+    # Checked out INTO the WordPress plugins layout so arch-guardrails.sh
+    # resolves its sibling-plugin paths (scripts/../../<plugin>).
+    defaults:
+      run:
+        working-directory: app/public/wp-content/plugins/bcc-trust
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: app/public/wp-content/plugins/bcc-trust
+
+      # bcc-trust's phpstan.neon scans ../bcc-core/src for cross-plugin type
+      # resolution (ServiceLocator, DB helpers, logging). Check out the public
+      # sibling into the WP layout so the path resolves.
+      - uses: actions/checkout@v7
+        with:
+          repository: simontx1983/bcc-core
+          path: app/public/wp-content/plugins/bcc-core
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          # gmp is required by simplito/elliptic-php (on-chain crypto).
+          #
+          # ⚠ imagick is here for ONE suite, and its absence does not fail
+          # that suite — it SKIPS it. CoverImageMetadataStripBehaviourTest is the
+          # only place the cover-image EXIF/GPS strip is proven to remove
+          # BYTES rather than merely to have been attempted, and the Imagick
+          # branch is the only one reachable without loading WordPress. Drop
+          # this extension and the privacy control silently stops being
+          # tested, which is why the step below re-runs that suite with
+          # --fail-on-skipped.
+          extensions: gmp, mbstring, intl, imagick
+          tools: composer:v2
+          coverage: none
+
+      # `install`, not `update` — see the note in php-static below (#379).
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Unit tests
+        run: composer test
+
+      # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
+      # skips itself when imagick is absent — correct on a developer machine,
+      # wrong here, because this job is the only place that strip is proven to
+      # remove BYTES rather than merely to have been attempted.
+      #
+      # TWO flags, closing two DIFFERENT false greens, both measured:
+      #
+      #   --fail-on-skipped          without imagick the suite prints
+      #                              "OK, but some tests were skipped!" and
+      #                              exits 0. Measured: plain 0, flagged 1.
+      #   --fail-on-empty-test-suite a --filter that matches NOTHING prints
+      #                              "No tests executed!" and also exits 0,
+      #                              so renaming or deleting the class would
+      #                              silently retire this guard. Measured:
+      #                              bogus filter 0 plain, 1 flagged.
+      #
+      # Neither flag substitutes for the other: a real filter with no imagick
+      # still exits 0 under --fail-on-empty-test-suite alone.
+      - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
+        run: |
+          vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
+            --fail-on-skipped --fail-on-empty-test-suite
+
+  # The mutation controls write planted defects into the real source files,
+  # so they must never share a checkout with the unit tests above.
+  php-static:
+    name: PHP static checks and controls
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
@@ -39,17 +115,9 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
-          #
-          # ⚠ imagick is here for ONE suite, and its absence does not fail
-          # that suite — it SKIPS it. CoverImageMetadataStripBehaviourTest is the
-          # only place the cover-image EXIF/GPS strip is proven to remove
-          # BYTES rather than merely to have been attempted, and the Imagick
-          # branch is the only one reachable without loading WordPress. Drop
-          # this extension and the privacy control silently stops being
-          # tested, which is why the step below re-runs that suite with
-          # --fail-on-skipped.
+          # Same extensions as php-unit, so both halves run the same PHP.
           extensions: gmp, mbstring, intl, imagick
           tools: composer:v2
           coverage: none
@@ -77,32 +145,6 @@ jobs:
 
       - name: PHPStan (level 8)
         run: composer phpstan
-
-      - name: Unit tests
-        run: composer test
-
-      # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
-      # skips itself when imagick is absent — correct on a developer machine,
-      # wrong here, because this job is the only place that strip is proven to
-      # remove BYTES rather than merely to have been attempted.
-      #
-      # TWO flags, closing two DIFFERENT false greens, both measured:
-      #
-      #   --fail-on-skipped          without imagick the suite prints
-      #                              "OK, but some tests were skipped!" and
-      #                              exits 0. Measured: plain 0, flagged 1.
-      #   --fail-on-empty-test-suite a --filter that matches NOTHING prints
-      #                              "No tests executed!" and also exits 0,
-      #                              so renaming or deleting the class would
-      #                              silently retire this guard. Measured:
-      #                              bogus filter 0 plain, 1 flagged.
-      #
-      # Neither flag substitutes for the other: a real filter with no imagick
-      # still exits 0 under --fail-on-empty-test-suite alone.
-      - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
-        run: |
-          vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
-            --fail-on-skipped --fail-on-empty-test-suite
 
       - name: Architecture guardrails (incl. PHP syntax)
         run: bash scripts/arch-guardrails.sh bcc-trust
@@ -243,6 +285,31 @@ jobs:
             exit 1
           fi
 
+  # ⚠ This job's NAME is a required check on main. Keep it.
+  #
+  # ⚠ `if: always()` and the comparison with `success` belong together. When a
+  # half fails, a job that only `needs` it is SKIPPED, and GitHub counts a
+  # skipped required check as passed. So this job always runs, and anything
+  # but `success` (failure, cancelled, skipped) turns it red.
+  php:
+    name: PHP — PHPStan L8 · PHPUnit · guardrails
+    needs: [php-unit, php-static]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        env:
+          UNIT: ${{ needs.php-unit.result }}
+          STATIC: ${{ needs.php-static.result }}
+        run: |
+          echo "PHP unit tests                 : $UNIT"
+          echo "PHP static checks and controls : $STATIC"
+          if [ "$UNIT" != "success" ] || [ "$STATIC" != "success" ]; then
+            echo "::error::Both halves must end in success. See the job that did not."
+            exit 1
+          fi
+
   integration:
     name: PHP integration (MySQL)
     runs-on: ubuntu-latest
@@ -259,6 +326,7 @@ jobs:
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval=5s --health-timeout=5s --health-retries=15
+          --tmpfs /var/lib/mysql
     defaults:
       run:
         working-directory: app/public/wp-content/plugins/bcc-trust
@@ -283,11 +351,11 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       # F-96: --fail-on-skipped, in CI only. A fresh CI database trips none of
@@ -333,7 +401,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -388,7 +456,7 @@ jobs:
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, intl, mbstring, mysqli
           tools: composer:v2
           coverage: none
@@ -454,11 +522,11 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: Integration tests — MariaDB compatibility group

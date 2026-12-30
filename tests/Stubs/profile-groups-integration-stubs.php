@@ -110,6 +110,14 @@ namespace {
         }
     }
 
+    if (!function_exists('is_email')) {
+        /** @return string|false */
+        function is_email(string $email)
+        {
+            return filter_var($email, FILTER_VALIDATE_EMAIL) === false ? false : $email;
+        }
+    }
+
     if (!function_exists('user_can')) {
         /**
          * Same rule as the harness's current_user_can(): the capabilities
@@ -176,12 +184,6 @@ namespace {
             public function get_profile_accessibility(): int
             {
                 return 10;
-            }
-
-            /** PeepSo's ladder, public rung only (all this suite uses). */
-            public static function is_accessible_static(int $level, int $ownerId): bool
-            {
-                return $level <= 10;
             }
 
             /**
