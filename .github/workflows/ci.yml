@@ -61,8 +61,10 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
+      # The same tests as `composer test`, in four parts at the same time on this
+      # one machine. Red too when a test on PHPUnit's own list didn't run.
       - name: Unit tests
-        run: composer test
+        run: php scripts/unit-tests-in-parts.php 4
 
       # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
       # skips itself when imagick is absent — correct on a developer machine,
