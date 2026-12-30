@@ -166,11 +166,11 @@ final class DisputeDecisionPanelTest extends TestCase
         self::assertStringContainsString('Members voted', $page);
     }
 
-    /** Staff see how many votes were left out for too few points, and nobody's name. */
-    public function testVotesLeftOutForTooFewPointsAreCounted(): void
+    /** Staff see how many votes were left out because of the voter, and nobody's name. */
+    public function testVotesLeftOutBecauseOfTheVoterAreCounted(): void
     {
         $this->service->downvote = self::downvote();
-        self::assertStringNotContainsString('too few points', $this->page('awaiting_staff'), 'no line when there are none');
+        self::assertStringNotContainsString('Left out', $this->page('awaiting_staff'), 'no line when there are none');
 
         // weight of its own, linked group, counted
         foreach ([[1.0, null, true], [1.0, null, false], [0.5, null, false], [0.0, null, false], [1.0, 9, false]] as $i => [$weight, $group, $counted]) {
@@ -183,7 +183,7 @@ final class DisputeDecisionPanelTest extends TestCase
 
         $page = $this->page('awaiting_staff');
         self::assertStringContainsString('>Votes that counted</th><td>1</td>', $page);
-        self::assertStringContainsString('>Left out, too few points</th><td>2</td>', $page);
+        self::assertStringContainsString('>Left out, too few points or suspended</th><td>2</td>', $page);
     }
 
     /** Someone who is part of the case sees only that it waits. */

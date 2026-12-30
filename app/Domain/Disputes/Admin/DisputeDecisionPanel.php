@@ -167,9 +167,9 @@ final class DisputeDecisionPanel
         if ($vote !== null) {
             self::row(__('Members voted', 'bcc-disputes'), self::voteLabel($vote['outcome']));
             self::row(__('Votes that counted', 'bcc-disputes'), (string) $vote['counted_voters']);
-            if ($vote['below_points'] > 0) {
+            if ($vote['not_eligible'] > 0) {
                 // No number of points here: the minimum may have been changed since.
-                self::row(__('Left out, too few points', 'bcc-disputes'), (string) $vote['below_points']);
+                self::row(__('Left out, too few points or suspended', 'bcc-disputes'), (string) $vote['not_eligible']);
             }
             self::row(
                 __('Weight', 'bcc-disputes'),

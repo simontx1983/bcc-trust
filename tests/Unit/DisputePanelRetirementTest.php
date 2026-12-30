@@ -13,6 +13,7 @@ use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
 use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
+use BCC\Trust\Tests\Stubs\StubSuspensions;
 use BCC\Trust\Tests\Stubs\TestableDisputeVoteService;
 use BCC\Trust\Tests\Stubs\TestPollService;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -78,7 +79,8 @@ final class DisputePanelRetirementTest extends TestCase
                 $this->ballots,
                 new StubClusterFindingsRepository(),
                 $config,
-                StoredPointsRepository::enoughForAll()->points()
+                StoredPointsRepository::enoughForAll()->points(),
+                new StubSuspensions()
             ),
             $this->polls,
             $config

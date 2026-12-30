@@ -686,7 +686,8 @@ final class Plugin
             $this->ballotRepository(),
             $this->clusterFindingsRepository(),
             $this->rankScoringConfig(),
-            $this->votingPoints()
+            $this->votingPoints(),
+            $this->userInfoRepository()
         );
     }
 

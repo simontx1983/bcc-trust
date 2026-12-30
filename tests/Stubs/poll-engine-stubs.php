@@ -24,6 +24,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Stubs;
 
+use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Rank\Repositories\BallotRepository;
 use BCC\Trust\Rank\Repositories\ClusterFindingsRepository;
 use BCC\Trust\Rank\Repositories\PollRepository;
@@ -364,6 +365,29 @@ class StubClusterFindingsRepository extends ClusterFindingsRepository
             }
         }
         return $map;
+    }
+}
+
+/** Who is suspended when a vote is counted. */
+class StubSuspensions extends UserInfoRepository
+{
+    /** @var list<int> */
+    public array $suspended = [];
+
+    public bool $unreadable = false;
+
+    /** @var list<list<int>> the ids of every read */
+    public array $reads = [];
+
+    public function __construct()
+    {
+    }
+
+    public function suspendedAmongOrUnknown(array $userIds): ?array
+    {
+        $this->reads[] = $userIds;
+
+        return $this->unreadable ? null : array_values(array_intersect($userIds, $this->suspended));
     }
 }
 

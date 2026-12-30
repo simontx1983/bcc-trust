@@ -316,7 +316,7 @@ class BallotRepository
      * There is deliberately NO reason column. Why an excluded ballot
      * (counted = 0) was excluded is derived from these columns plus the
      * confirmed finding's representative — see PollService::exclusionReason()
-     * ('cluster_member' | 'zero_weight' | 'below_points') and
+     * ('cluster_member' | 'zero_weight' | 'not_eligible') and
      * closureExclusionReasons().
      */
     public function recordClosureAudit(

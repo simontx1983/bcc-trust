@@ -13,6 +13,7 @@ use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
 use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
+use BCC\Trust\Tests\Stubs\StubSuspensions;
 use BCC\Trust\Tests\Stubs\TestableDisputeVoteService;
 use BCC\Trust\Tests\Stubs\TestPollService;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -48,7 +49,7 @@ final class DisputeVotePointsTest extends TestCase
         $config        = RankScoringConfig::fromDefaultFile();
 
         $this->service = new TestableDisputeVoteService(
-            new TestPollService($this->polls, $this->ballots, new StubClusterFindingsRepository(), $config, $this->scores->points()),
+            new TestPollService($this->polls, $this->ballots, new StubClusterFindingsRepository(), $config, $this->scores->points(), new StubSuspensions()),
             $this->polls,
             $config
         );

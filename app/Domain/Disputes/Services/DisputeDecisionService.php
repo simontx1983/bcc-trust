@@ -45,7 +45,7 @@ if (!defined('ABSPATH')) {
  *     weight_uphold: float,
  *     weight_reject: float,
  *     quorum_met: bool,
- *     below_points: int
+ *     not_eligible: int
  * }
  * @phpstan-type StaffCase array{
  *     dispute: DisputeCoreDTO,
@@ -256,7 +256,7 @@ class DisputeDecisionService
             'weight_uphold'  => 0.0,
             'weight_reject'  => 0.0,
             'quorum_met'     => false,
-            'below_points'   => 0,
+            'not_eligible'   => 0,
         ];
 
         $poll = $this->polls->getLatestBySubjectOrFail(
@@ -277,8 +277,8 @@ class DisputeDecisionService
 
         foreach ($this->ballots->listActiveForPollOrFail((int) $poll->id) as $ballot) {
             if ((int) $ballot->counted !== 1) {
-                if (PollService::exclusionReason($ballot, null) === PollService::EXCLUDED_BELOW_POINTS) {
-                    $facts['below_points']++;
+                if (PollService::exclusionReason($ballot, null) === PollService::EXCLUDED_NOT_ELIGIBLE) {
+                    $facts['not_eligible']++;
                 }
                 continue;
             }

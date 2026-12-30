@@ -11,6 +11,7 @@ use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
 use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
+use BCC\Trust\Tests\Stubs\StubSuspensions;
 use BCC\Trust\Tests\Stubs\TestPollService;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -65,6 +66,8 @@ final class PollEngineTest extends TestCase
 
     private StoredPointsRepository $scores;
 
+    private StubSuspensions $suspensions;
+
     private TestPollService $service;
 
     protected function setUp(): void
@@ -75,12 +78,14 @@ final class PollEngineTest extends TestCase
         $this->ballots  = new InMemoryBallotRepository();
         $this->clusters = new StubClusterFindingsRepository();
         $this->scores   = StoredPointsRepository::enoughForAll();
+        $this->suspensions = new StubSuspensions();
         $this->service  = new TestPollService(
             $this->polls,
             $this->ballots,
             $this->clusters,
             RankScoringConfig::fromDefaultFile(),
-            $this->scores->points()
+            $this->scores->points(),
+            $this->suspensions
         );
     }
 
@@ -187,7 +192,8 @@ final class PollEngineTest extends TestCase
             $this->ballots,
             $this->clusters,
             RankScoringConfig::fromDefaultFile(),
-            $this->scores->points()
+            $this->scores->points(),
+            $this->suspensions
         );
 
         self::assertSame(1, $service->open('dispute', 'vote', 5, $this->at(self::T0)));
@@ -384,7 +390,8 @@ final class PollEngineTest extends TestCase
             $this->ballots,
             $this->clusters,
             RankScoringConfig::fromDefaultFile(),
-            $this->scores->points()
+            $this->scores->points(),
+            $this->suspensions
         );
 
         $pollId = $service->open('dispute', 'vote', 123, $this->at(self::T0));
@@ -882,7 +889,8 @@ final class PollEngineTest extends TestCase
             $this->ballots,
             $clusters,
             RankScoringConfig::fromDefaultFile(),
-            $this->scores->points()
+            $this->scores->points(),
+            $this->suspensions
         );
 
         // Three independent subjects, each with a decisive quorum, all due
@@ -939,6 +947,63 @@ final class PollEngineTest extends TestCase
         self::assertSame(10, $this->service->viewerState($pollId, 1)['tally']['counted_voters'] ?? null);
     }
 
+    public function testAVoterSuspendedWhenTheVoteIsCountedIsNotCounted(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 10), 'for', 1.0);
+        $this->suspensions->suspended = [10, 99];
+
+        self::assertSame(['closed' => 0, 'inconclusive' => 0], $this->service->closeDuePolls($this->at(self::SWEEP_AT)));
+        self::assertSame('open', $this->polls->rows[$pollId]->status, 'nine counted voters are one too few');
+        self::assertSame([range(1, 10)], $this->suspensions->reads, 'one read for the whole vote');
+
+        // Lifted before the next count: the same vote counts again.
+        $this->suspensions->suspended = [];
+        self::assertSame(['closed' => 1, 'inconclusive' => 0], $this->service->closeDuePolls($this->at(self::SWEEP_AT)));
+        self::assertSame(10, $this->service->viewerState($pollId, 1)['tally']['counted_voters'] ?? null);
+    }
+
+    /** It takes their weight out of the result too, and says why. */
+    public function testASuspendedVotersWeightDoesNotDecide(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 10), 'for', 1.0);
+        $this->castMany($pollId, [11, 12, 13, 14, 15, 16, 17, 18], 'against', 1.75);
+        $this->suspensions->suspended = [11, 12, 13, 14, 15, 16, 17, 18];
+
+        $this->service->closeDuePolls($this->at(self::SWEEP_AT));
+
+        self::assertSame('passed', $this->polls->rows[$pollId]->outcome);
+        self::assertSame(
+            ['counted_voters' => 10, 'weight_for' => 10.0, 'weight_against' => 0.0],
+            $this->service->viewerState($pollId, 1)['tally'] ?? null
+        );
+        self::assertSame(
+            array_fill(1, 10, null) + array_fill(11, 8, PollService::EXCLUDED_NOT_ELIGIBLE),
+            $this->reasonsByVoter($pollId)
+        );
+    }
+
+    /** The close is final: who is suspended must be known, also at the end of the 90 days. */
+    public function testAnUnreadableSuspensionClosesNothingEvenPastExpiry(): void
+    {
+        $pollId = $this->openPoll();
+        $this->castMany($pollId, $this->voterRange(1, 10), 'for', 1.0);
+        $this->suspensions->unreadable = true;
+
+        try {
+            $this->service->closeDuePolls($this->at(self::EXPIRED_SWEEP_AT));
+            self::fail('the vote was counted without knowing who is suspended');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        }
+
+        self::assertSame('open', $this->polls->rows[$pollId]->status);
+        self::assertSame([], RankUnitWpFakes::firedHooks());
+
+        $this->suspensions->unreadable = false;
+        self::assertSame(['closed' => 1, 'inconclusive' => 0], $this->service->closeDuePolls($this->at(self::EXPIRED_SWEEP_AT)));
+    }
+
     public function testTheReasonOfALeftOutBallotCanBeReadBack(): void
     {
         $pollId = $this->openPoll();
@@ -954,8 +1019,8 @@ final class PollEngineTest extends TestCase
         foreach ($this->service->closureExclusionReasons($pollId) as $ballotId => $reason) {
             $byVoter[(int) $this->ballots->rows[$ballotId]->voter_user_id] = $reason;
         }
-        self::assertSame(PollService::EXCLUDED_BELOW_POINTS, $byVoter[1]);
-        self::assertSame(PollService::EXCLUDED_BELOW_POINTS, $byVoter[2]);
+        self::assertSame(PollService::EXCLUDED_NOT_ELIGIBLE, $byVoter[1]);
+        self::assertSame(PollService::EXCLUDED_NOT_ELIGIBLE, $byVoter[2]);
         self::assertSame(PollService::EXCLUDED_CLUSTER_MEMBER, $byVoter[3]);
         self::assertNull($byVoter[4], 'the group\'s representative counts');
         self::assertSame(PollService::EXCLUDED_ZERO_WEIGHT, $byVoter[14]);
@@ -979,7 +1044,7 @@ final class PollEngineTest extends TestCase
         }
         self::assertSame([21 => null, 22 => '8'], $stored);
         self::assertSame(
-            [21 => PollService::EXCLUDED_BELOW_POINTS, 22 => PollService::EXCLUDED_ZERO_WEIGHT],
+            [21 => PollService::EXCLUDED_NOT_ELIGIBLE, 22 => PollService::EXCLUDED_ZERO_WEIGHT],
             $this->reasonsByVoter($pollId)
         );
     }
