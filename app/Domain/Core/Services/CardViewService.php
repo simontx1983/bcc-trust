@@ -420,13 +420,16 @@ final class CardViewService
 
         $operatorProfile = null;
         $ownerMethods    = [];
+        $pageOperator    = null;
         if ($kind === 'validator') {
             if ($prefetched !== null && isset($prefetched['operator_profiles'])) {
                 $operatorProfile = $prefetched['operator_profiles'][$pageId] ?? null;
                 $ownerMethods    = $prefetched['owner_methods'][$pageId] ?? [];
+                $pageOperator    = $prefetched['page_operators'][$pageId] ?? null;
             } else {
                 $resolved        = ClaimRepository::resolveVerifiedOperatorsWithMethodsForPages([$pageId]);
                 $ownerMethods    = $resolved['methods'][$pageId] ?? [];
+                $pageOperator    = $resolved['operators'][$pageId] ?? null;
                 $operatorProfile = (new OperatorProfileRepository())
                     ->findPublicForResolvedPages($resolved['operators'])[$pageId] ?? null;
             }
@@ -459,7 +462,13 @@ final class CardViewService
             $name = self::preferMoniker($moniker, $name);
         }
 
-        $claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);
+        $claimTarget = self::resolveClaimTarget(
+            $kind,
+            $pageId,
+            $isClaimed,
+            $validatorRows,
+            self::ownerMayStillProve($viewerId, $pageOperator, $ownerMethods)
+        );
 
         $card = [
             'id'                  => $pageId,
@@ -1756,6 +1765,10 @@ final class CardViewService
      * already claimed (no claim flow needed) or when no on-chain
      * entity backs the page (claim flow has nothing to verify).
      *
+     * One claimed page has it: the owner's own view of it, while they may
+     * still bring a stronger proof ($ownerMayProve, from
+     * {@see ownerMayStillProve()}) and the validator can be proven at all.
+     *
      * V1: validator only. Creator (NFT collection) claims layer on
      * later via the same shape — different `entity_type`, different
      * resolver. Project pages don't claim (they aggregate validators).
@@ -1775,9 +1788,9 @@ final class CardViewService
      * @phpstan-param list<ValidatorCardRow>|null $validatorRows
      * @return array{entity_type: string, entity_id: int, chain_slug: string, claimable: bool, unclaimable_reason_code: string|null, unclaimable_hint: string|null}|null
      */
-    private static function resolveClaimTarget(string $kind, int $pageId, bool $isClaimed, ?array $validatorRows = null): ?array
+    private static function resolveClaimTarget(string $kind, int $pageId, bool $isClaimed, ?array $validatorRows = null, bool $ownerMayProve = false): ?array
     {
-        if ($isClaimed || $kind !== 'validator') {
+        if (($isClaimed && !$ownerMayProve) || $kind !== 'validator') {
             return null;
         }
         $row = $validatorRows !== null
@@ -1795,6 +1808,9 @@ final class CardViewService
             (string) $row->operator_address,
             (string) ($row->vote_account ?? '')
         );
+        if ($isClaimed && !$support['claimable']) {
+            return null;
+        }
         return [
             'entity_type'             => 'validator',
             'entity_id'               => (int) $row->validator_id,
@@ -1803,6 +1819,32 @@ final class CardViewService
             'unclaimable_reason_code' => $support['reason_code'],
             'unclaimable_hint'        => $support['hint'],
         ];
+    }
+
+    /**
+     * Is the viewer this page's one verified owner, with nothing stronger
+     * than a staff link or a node key so far? Then the claim takes a wallet
+     * proof from them, by the same rule
+     * ({@see \BCC\Trust\Onchain\Services\ClaimService::upgradableByProof()}).
+     * A display flag: the claim itself decides again.
+     *
+     * @param array{state: string, user_id: int|null}|null $operator the page's resolved operator
+     * @param list<string> $ownerMethods how that owner's claims were proven
+     */
+    private static function ownerMayStillProve(int $viewerId, ?array $operator, array $ownerMethods): bool
+    {
+        if ($viewerId <= 0 || $ownerMethods === [] || $operator === null
+            || $operator['state'] !== ClaimRepository::OPERATOR_RESOLVED || $operator['user_id'] !== $viewerId
+        ) {
+            return false;
+        }
+        foreach ($ownerMethods as $method) {
+            if (!\BCC\Trust\Onchain\Services\ClaimService::upgradableByProof('validator', $method)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
