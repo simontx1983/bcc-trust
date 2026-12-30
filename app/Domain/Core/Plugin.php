@@ -1243,6 +1243,17 @@ final class Plugin
         );
     }
 
+    private ?Services\Feed\RemovedReviewThread $removedReviewThread = null;
+    public function removedReviewThread(): Services\Feed\RemovedReviewThread
+    {
+        return $this->removedReviewThread ??= new Services\Feed\RemovedReviewThread(
+            $this->voteRepository(),
+            $this->peepSoActivityWriter(),
+            $this->hiddenActivityRepository(),
+            new Repositories\ReviewReplyRepository()
+        );
+    }
+
     /** §D6 PR-A — bridges WP's transition_post_status into BCC events for blog posts. */
     private ?Services\Feed\BlogStatusTransitionHandler $blogStatusTransitionHandler = null;
     public function blogStatusTransitionHandler(): Services\Feed\BlogStatusTransitionHandler
@@ -2238,6 +2249,10 @@ final class Plugin
             }
         }, 30, 5);
 
+        // A member who removes their own review starts fresh when they write
+        // again. Runs before the writer below (priority 9, the writer is 10).
+        Services\Feed\RemovedReviewThread::registerHooks(fn (): Services\Feed\RemovedReviewThread => $this->removedReviewThread());
+
         add_action('bcc_review_published', function (int $authorId, int $pageId, int $voteId, string $explanation): void {
             try {
                 $this->activityStreamWriter()->handleReviewPublished(
@@ -2464,6 +2479,7 @@ final class Plugin
         // report row. Moderation undo reverses the evidence (§14.1).
         // F-306: a hide upholds every pending report on the target, so each
         // of those reporters is credited too ($upheldIds, the siblings).
+        // A report that a staff member's Delete added earns nothing.
         add_action('bcc_content_hidden_by_admin', function ($targetId, $resolverUserId, $reportId, $upheldIds = []) use ($rankIngest): void {
             $ids = array_unique(array_merge([(int) $reportId], array_map('intval', (array) $upheldIds)));
             $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids): void {
@@ -2472,7 +2488,7 @@ final class Plugin
                         continue;
                     }
                     $report = $this->contentReportRepository()->findById($id);
-                    if ($report !== null) {
+                    if ($report !== null && $report->comment !== \BCC\Trust\Core\Repositories\ContentReportRepository::STAFF_DELETE_COMMENT) {
                         $i->ingest((int) $report->reporter_user_id, 'report_upheld', $id);
                     }
                 }

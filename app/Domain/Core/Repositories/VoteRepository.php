@@ -291,6 +291,34 @@ class VoteRepository {
     }
 
     /**
+     * A member's own rows on one page, WHATEVER their status, read from the
+     * table and never from the cache. Normally one row; older pages can have
+     * one per category.
+     *
+     * @return list<array{id: int, status: int, created_at: string}>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function findRowsOfMemberOnPage(int $voterId, int $pageId): array
+    {
+        global $wpdb;
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT id, status, created_at FROM {$this->table}
+              WHERE voter_user_id = %d AND page_id = %d
+              ORDER BY id ASC
+              LIMIT 50",
+            $voterId,
+            $pageId
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): array => [
+            'id'         => (int) ($row->id ?? 0),
+            'status'     => (int) ($row->status ?? -1),
+            'created_at' => (string) ($row->created_at ?? ''),
+        ], $rows);
+    }
+
+    /**
      * Lock the vote row FOR UPDATE and report whether it is still active.
      *
      * IMPORTANT: uses SELECT … FOR UPDATE and therefore MUST be called from
