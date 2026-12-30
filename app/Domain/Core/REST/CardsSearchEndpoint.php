@@ -189,9 +189,6 @@ final class CardsSearchEndpoint
                 : [];
         }
 
-        // Batch-resolve on-chain claim-verified status for every result
-        // page in a SINGLE bounded query (autocomplete tops out at
-        // bcc-search's page cap) so per-row buildSuggestion() stays N+1-free.
         $resultPageIds = [];
         foreach ($rows as $row) {
             $rowArr = is_array($row) ? $row : (array) $row;
@@ -200,9 +197,6 @@ final class CardsSearchEndpoint
                 $resultPageIds[] = $pid;
             }
         }
-        $claimVerifiedMap = $resultPageIds !== []
-            ? \BCC\Trust\Onchain\Repositories\ClaimRepository::getVerifiedPagesMap($resultPageIds)
-            : [];
 
         // Prime the WP post + post-meta object caches in ONE batch so the
         // per-row get_post()/get_post_meta('_bcc_page_type') in buildSuggestion()
@@ -218,7 +212,7 @@ final class CardsSearchEndpoint
         $items = [];
         foreach ($rows as $row) {
             $rowArr = is_array($row) ? $row : (array) $row;
-            $suggestion = self::buildSuggestion($rowArr, $claimVerifiedMap);
+            $suggestion = self::buildSuggestion($rowArr);
             if ($suggestion !== null) {
                 $items[] = $suggestion;
             }
@@ -571,8 +565,6 @@ final class CardsSearchEndpoint
      * a card kind in V1 per §C1).
      *
      * @param array<string, mixed> $row
-     * @param array<int, true> $claimVerifiedMap page_id => true for pages
-     *        with a verified on-chain operator/creator claim.
      * @return array{
      *   id: int,
      *   name: string,
@@ -586,7 +578,7 @@ final class CardsSearchEndpoint
      *   href: string
      * }|null
      */
-    private static function buildSuggestion(array $row, array $claimVerifiedMap = []): ?array
+    private static function buildSuggestion(array $row): ?array
     {
         $pageId = isset($row['page_id']) ? (int) $row['page_id'] : 0;
         if ($pageId <= 0) {
@@ -629,9 +621,9 @@ final class CardsSearchEndpoint
         $name = isset($row['page_name']) && is_string($row['page_name']) ? $row['page_name'] : '';
         $isVerified = isset($row['verified']) ? (bool) $row['verified'] : false;
         // On-chain claim-verified (operator/creator) — distinct from the
-        // owner-EMAIL `is_verified` above. Sourced from the pre-batched map
-        // so no per-suggestion query fires.
-        $isClaimVerified = isset($claimVerifiedMap[$pageId]);
+        // owner-EMAIL `is_verified` above. The stored page row decides it
+        // (PageReadModelRepository), and bcc-search ranks by the same flag.
+        $isClaimVerified = (bool) ($row['is_claim_verified'] ?? false);
 
         return [
             'id'                  => $pageId,

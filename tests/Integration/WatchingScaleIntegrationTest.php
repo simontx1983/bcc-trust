@@ -97,17 +97,14 @@ final class WatchingScaleIntegrationTest extends TestCase
         self::assertSame('peepso', $handle['source']);
         self::assertSame($this->followIdOf($member), $handle['follow_id']);
 
-        // A page this member owns IS watched too: watching a claimed page
-        // is following its owner (the same rule watch() writes with).
-        $pageHandle = $resolver->forPages(self::VIEWER, [self::OWNED_PAGE])[self::OWNED_PAGE] ?? null;
-        self::assertSame($handle, $pageHandle);
+        self::assertSame([], $resolver->forPages(self::VIEWER, [self::OWNED_PAGE]), 'following a member watches no page of theirs');
 
         $result = $this->service()->unwatch(self::VIEWER, $handle['follow_id'], $handle['source']);
         self::assertSame('unwatched', $result['status'] ?? null, print_r($result, true));
 
         self::assertSame([], $resolver->forMembers(self::VIEWER, [$member]), 'no longer watched');
         self::assertSame(self::MEMBERS - 1, (new WatchingRepository())->countItemsForUser(self::VIEWER));
-        self::assertSame([self::OWNED_PAGE], $this->pagesToSync(), 'the number on the page this member owns is counted again');
+        self::assertSame([], $this->pagesToSync(), 'and changes no page\'s number');
     }
 
     public function testThe105thPageCardKnowsItIsWatchedAndUnwatches(): void

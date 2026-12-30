@@ -102,6 +102,8 @@ final class SuspendedWriteGateTest extends TestCase
             'push sub, not delete' => ['POST', '/bcc/v1/me/push-subscriptions/9'],
             'claim a page'         => ['POST', '/bcc/v1/pages/12/claim'],
             'post'                 => ['POST', '/bcc/v1/posts'],
+            'page picture'         => ['POST', '/bcc/v1/pages/12/avatar'],
+            'operator profile'     => ['POST', '/bcc/v1/me/operator-profile/pages/12'],
             'photo post'           => ['POST', '/bcc/v1/posts/photo'],
             'new conversation'     => ['POST', '/bcc/v1/me/conversations'],
             'message'              => ['POST', '/bcc/v1/me/conversations/5/messages'],

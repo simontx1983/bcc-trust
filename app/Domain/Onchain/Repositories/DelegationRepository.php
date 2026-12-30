@@ -139,6 +139,16 @@ final class DelegationRepository
         }
     }
 
+    /**
+     * Delete a removed wallet's delegations. Whether they are gone is for
+     * the caller to read back ({@see WalletRepository::linkDataLeftOrThrow()}).
+     */
+    public static function deleteForWalletLink(int $walletLinkId): void
+    {
+        global $wpdb;
+        $wpdb->delete(self::table(), ['wallet_link_id' => $walletLinkId], ['%d']);
+    }
+
     public static function existsForWalletLink(int $walletLinkId): bool
     {
         global $wpdb;

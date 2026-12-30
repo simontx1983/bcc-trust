@@ -228,10 +228,12 @@ final class PendingEmailChangeTest extends TestCase
     {
         $before = JwtToken::encode(self::USER, 'handle' . self::USER);
         self::patch('new@example.com');
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . JwtToken::encode(self::USER, 'handle' . self::USER, ['exp' => time() + 86400]);
 
         [$status, $data] = self::verify(self::lastCodeTo('new@example.com'));
 
         self::assertSame(200, $status);
+        self::assertEqualsWithDelta(86400, $data['expires_in'], 5, 'no longer than the token it follows');
         self::assertSame('new@example.com', self::email(self::USER));
         self::assertSame('1', self::flag(self::USER), 'the new address is proven');
         self::assertSame('new@example.com', $data['email']);
