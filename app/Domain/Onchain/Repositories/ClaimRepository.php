@@ -1329,7 +1329,7 @@ class ClaimRepository {
                 throw new \RuntimeException('START TRANSACTION failed');
             }
             $claimsRemoved  = self::deleteByUserAndWallet($userId, $walletAddress, $chainId);
-            $signalsDeleted = SignalRepository::deleteByWallet($walletAddress, $chainSlug);
+            $signalsDeleted = SignalRepository::deleteByWallet($userId, $walletAddress, $chainSlug);
             // deleteByWallet returns int on success, false on DB error.
             // A false return MUST abort so the claim delete rolls back —
             // otherwise we'd leave the claim revoked but the signal row

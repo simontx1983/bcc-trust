@@ -8,8 +8,6 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\CollectionSignalRepository;
 use BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository;
-use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
-use BCC\Trust\Onchain\Repositories\SignalRepository;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -41,7 +39,6 @@ final class OnchainFailedReadNotCachedIntegrationTest extends TestCase
         delete_option(self::SIZE_OPTION);
 
         $wpdb = $GLOBALS['wpdb'];
-        $wpdb->query('DELETE FROM `' . SignalRepository::table() . '` WHERE user_id = ' . self::USER);
         $wpdb->query('DELETE FROM `' . HeliusSeenSignaturesRepository::table() . '`');
         $wpdb->query($wpdb->prepare('DELETE FROM `' . CollectionRepository::table() . '` WHERE contract_address = %s', self::CONTRACT));
         $wpdb->query($wpdb->prepare('DELETE FROM `' . CollectionSignalRepository::table() . '` WHERE contract_address = %s', self::CONTRACT));
@@ -72,10 +69,7 @@ final class OnchainFailedReadNotCachedIntegrationTest extends TestCase
                 $installer();
             }
         }
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', SignalRepository::table())) !== SignalRepository::table()) {
-            SignalRepository::install_own_table();
-        }
-        foreach ([HeliusSeenSignaturesRepository::table(), CollectionSignalRepository::table(), SignalRepository::table(),
+        foreach ([HeliusSeenSignaturesRepository::table(), CollectionSignalRepository::table(),
                   CollectionRepository::table(), ChainRepository::table()] as $t) {
             self::assertSame($t, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)), "{$t} must be installed");
         }
@@ -107,28 +101,8 @@ final class OnchainFailedReadNotCachedIntegrationTest extends TestCase
         self::assertNotFalse($wpdb->insert($table, $row), $wpdb->last_error);
     }
 
-    // ── SignalRepository::getByUser: feeds the bonus WRITERS ─────────────
-
-    public function testAFailedSignalReadThrowsAndCachesNothing(): void
-    {
-        $this->insert(SignalRepository::table(), [
-            'user_id' => self::USER, 'wallet_address' => 'cosmos1f101', 'chain' => 'cosmos',
-            'score_contribution' => 2.5, 'fetched_at' => gmdate('Y-m-d H:i:s'),
-        ]);
-
-        $this->break(SignalRepository::table());
-        try {
-            SignalRepository::getByUser(self::USER);
-            self::fail('a failed signal read must throw: its callers SET onchain_bonus from it');
-        } catch (RepositoryReadFailure) {
-        }
-        self::assertFalse(get_transient('bcc_signals_u' . self::USER), 'nothing may reach the shared transient');
-        $this->restore(SignalRepository::table());
-
-        $rows = SignalRepository::getByUser(self::USER);
-        self::assertCount(1, $rows, 'the failure was not cached');
-        self::assertSame('cosmos1f101', $rows[0]['wallet_address'], 'rows keep the ARRAY_A shape');
-    }
+    // SignalRepository::get_for_page feeds the bonus writers and is never cached:
+    // its failed read is pinned in PointsFollowTheWalletLinkIntegrationTest.
 
     // ── ChainRepository::getAllCached ────────────────────────────────────
 

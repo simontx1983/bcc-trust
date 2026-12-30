@@ -127,15 +127,21 @@ final class BonusService
         // Must include BOTH signal scores AND remaining claim bonuses
         // (from other wallets the user still has connected).
         // Idempotent: if anything below fails, the next refresh recomputes.
-        $pageId = \BCC\Core\ServiceLocator::resolvePageOwnerResolver()->getPageForOwner($userId);
-        if ($pageId) {
-            self::recomputeAndApply($pageId, $userId);
-        }
+        self::recomputeForMember($userId);
 
         if ($deleted && class_exists('BCC\\Core\\Log\\Logger')) {
             \BCC\Core\Log\Logger::info('[bcc-onchain] claims revoked on wallet disconnect', [
                 'user_id' => $userId, 'wallet' => $walletAddress, 'claims_deleted' => $deleted,
             ]);
+        }
+    }
+
+    /** Recompute the bonus on this member's page; nothing to do without one. */
+    public static function recomputeForMember(int $userId): void
+    {
+        $pageId = \BCC\Core\ServiceLocator::resolvePageOwnerResolver()->getPageForOwner($userId);
+        if ($pageId) {
+            self::recomputeAndApply($pageId, $userId);
         }
     }
 
