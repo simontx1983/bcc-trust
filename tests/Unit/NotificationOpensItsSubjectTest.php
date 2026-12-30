@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\NotificationPlaces;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PushPayload;
@@ -71,7 +72,7 @@ final class NotificationOpensItsSubjectTest extends TestCase
             'not_timestamp'    => '2026-12-29 10:00:00',
             'not_read'         => 0,
         ];
-        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row);
+        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row, [], [], [], NotificationPlaces::forRows([$row], self::READER));
         self::assertIsArray($shaped);
 
         return $shaped['link'];

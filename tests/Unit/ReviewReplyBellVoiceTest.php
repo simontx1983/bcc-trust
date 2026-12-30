@@ -6,6 +6,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\DigestService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\NotificationPlaces;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -34,6 +35,10 @@ final class ReviewReplyBellVoiceTest extends TestCase
         parent::setUp();
         require_once dirname(__DIR__) . '/Stubs/notification-actor-handle-stubs.php';
         require_once dirname(__DIR__) . '/Stubs/page-title-post-stubs.php';
+        require_once dirname(__DIR__) . '/Stubs/secret-page-list-stubs.php';
+        \bcc_spl_load_core();
+        $GLOBALS['wpdb']      = new \BccSecretPageListWpdb();
+        $GLOBALS['__bcc_spl'] = [];
         $GLOBALS['__bcc_nah'] = [
             'users' => [self::REPLIER => ['login' => 'u7', 'display' => 'Hidden Operator']],
             'meta'  => [self::REPLIER => ['bcc_handle' => 'hiddenop']],
@@ -59,7 +64,7 @@ final class ReviewReplyBellVoiceTest extends TestCase
     /** @return array<string, mixed> */
     private static function shape(object $row): array
     {
-        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row);
+        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row, [], [], [], NotificationPlaces::forRows([$row], self::REVIEWER));
         self::assertIsArray($shaped);
         return $shaped;
     }

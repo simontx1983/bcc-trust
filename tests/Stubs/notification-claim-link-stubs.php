@@ -1,15 +1,17 @@
 <?php
 /**
- * Doubles for NotificationOpensItsSubjectTest: the two claim reads the bell
- * uses, get_post(), get_post_status() and get_post_meta(), and the Plugin
- * with the real GroupsService over a group resolver answering from the
- * fixture. The groups themselves: notification-join-request-link-stubs.php.
+ * Doubles for the tests of a bell's link (NotificationPlaces): the two claim
+ * reads, get_post(), get_post_status(), get_post_meta() and
+ * _prime_post_caches(), and the Plugin with a group resolver answering from
+ * the fixture. The communities: notification-join-request-link-stubs.php.
  *
  *   $GLOBALS['__ncl_claims'] = claim id => ['entity_type' => …, 'entity_id' => …]
  *   $GLOBALS['__ncl_pages']  = 'type:entity id' => list of page ids
- *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …]
+ *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …, 'title' => …]
  *   $GLOBALS['__ncl_privacy'] = group id => stored privacy, 0 unless given;
  *                              null = it could not be read
+ *   $GLOBALS['__ncl_kinds']  = group id => GroupType, Nft unless given
+ *   $GLOBALS['__ncl_reads']  = list of [what, ids]: one entry per read of a list
  *   $GLOBALS['__ncl_status'] = post id => status, 'publish' unless given
  *   $GLOBALS['__ncl_fail']   = the name of the claim read that fails
  *
@@ -24,18 +26,22 @@ namespace {
         {
             public int $ID = 0;
             public string $post_name = '';
+            public string $post_title = '';
             public int $post_author = 0;
         }
     }
     if (!function_exists('get_post')) {
         function get_post(int $id): ?WP_Post
         {
-            if (!isset($GLOBALS['__ncl_posts'][$id])) {
+            $page  = $GLOBALS['__ncl_posts'][$id] ?? null;
+            $group = $GLOBALS['__njr_groups'][$id] ?? null;
+            if ($page === null && $group === null) {
                 return null;
             }
-            $post            = new WP_Post();
-            $post->ID        = $id;
-            $post->post_name = $GLOBALS['__ncl_posts'][$id]['name'];
+            $post             = new WP_Post();
+            $post->ID         = $id;
+            $post->post_name  = $page['name'] ?? $group->post_name;
+            $post->post_title = $page['title'] ?? '';
 
             return $post;
         }
@@ -44,6 +50,13 @@ namespace {
         function get_post_status(int $id): string
         {
             return $GLOBALS['__ncl_status'][$id] ?? 'publish';
+        }
+    }
+    if (!function_exists('_prime_post_caches')) {
+        /** @param list<int> $ids */
+        function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void
+        {
+            $GLOBALS['__ncl_reads'][] = ['posts', $ids];
         }
     }
     if (!function_exists('get_post_meta')) {
@@ -62,6 +75,7 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function claimEntityStrict(int $claimId): ?array
             {
                 self::failIfAsked(__FUNCTION__);
+                $GLOBALS['__ncl_reads'][] = ['claim', [$claimId]];
 
                 return $GLOBALS['__ncl_claims'][$claimId] ?? null;
             }
@@ -92,8 +106,27 @@ namespace BCC\Trust\Core\Services {
     if (!class_exists(GroupContextResolver::class, false)) {
         final class GroupContextResolver
         {
-            /** Null for a group that is gone or not published, as the real one. */
-            public function forGroup(int $groupId): ?GroupContext
+            /**
+             * Without a group that is gone or not published, as the real one.
+             *
+             * @param list<int> $groupIds
+             * @return array<int, GroupContext>
+             */
+            public function forManyGroups(array $groupIds): array
+            {
+                $GLOBALS['__ncl_reads'][] = ['groups', $groupIds];
+                $out = [];
+                foreach ($groupIds as $groupId) {
+                    $context = self::contextOf($groupId);
+                    if ($context !== null) {
+                        $out[$groupId] = $context;
+                    }
+                }
+
+                return $out;
+            }
+
+            private static function contextOf(int $groupId): ?GroupContext
             {
                 if (!isset($GLOBALS['__njr_groups'][$groupId]) || get_post_status($groupId) !== 'publish') {
                     return null;
@@ -102,7 +135,7 @@ namespace BCC\Trust\Core\Services {
 
                 return new GroupContext(
                     $groupId,
-                    GroupType::Nft,
+                    $GLOBALS['__ncl_kinds'][$groupId] ?? GroupType::Nft,
                     PeepSoPrivacy::fromStoredValue(array_key_exists($groupId, $privacy) ? $privacy[$groupId] : 0),
                     false,
                     null,
@@ -126,13 +159,6 @@ namespace BCC\Trust\Core {
             public function groupContextResolver(): Services\GroupContextResolver
             {
                 return new Services\GroupContextResolver();
-            }
-
-            public function groupsService(): Services\GroupsService
-            {
-                $scores = (new \ReflectionClass(Repositories\ReputationRepository::class))->newInstanceWithoutConstructor();
-
-                return new Services\GroupsService($scores, $this->groupContextResolver());
             }
         }
     }

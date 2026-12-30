@@ -69,15 +69,15 @@ final class HallLinksToCommunitiesTest extends TestCase
 
     public function testAHallPostBellRowLinksToTheHallOrTheHallsList(): void
     {
-        require_once __DIR__ . '/../Stubs/hall-link-group-repo-stubs.php';
-        $GLOBALS['__bcc_hall_rows'] = [7 => 'cosmos-hub-hall', 9 => ''];
+        require_once __DIR__ . '/../Stubs/notification-claim-link-stubs.php';
+        $GLOBALS['__njr_groups'] = [7 => (object) ['post_name' => 'cosmos-hub-hall'], 9 => (object) ['post_name' => '']];
 
         $resolve = new \ReflectionMethod(NotificationViewService::class, 'resolveHallLink');
 
         self::assertSame('/communities/cosmos-hub-hall', $resolve->invoke(null, 7));
-        self::assertSame(CardUrlMap::HALLS_LIST_URL, $resolve->invoke(null, 8), 'not a Hall (or gone)');
+        self::assertSame(CardUrlMap::HALLS_LIST_URL, $resolve->invoke(null, 8), 'gone');
         self::assertSame(CardUrlMap::HALLS_LIST_URL, $resolve->invoke(null, 9), 'a Hall with no slug');
-        self::assertSame(CardUrlMap::HALLS_LIST_URL, $resolve->invoke(null, 0), 'no group id');
+        self::assertSame(CardUrlMap::HALLS_LIST_URL, $resolve->invoke(null, 0), 'not a Hall the reader can open (NotificationPlaces::hall())');
     }
 
     public function testNoServerCodeSpellsTheOldHallsRoute(): void

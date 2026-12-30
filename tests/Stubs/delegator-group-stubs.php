@@ -271,6 +271,13 @@ namespace {
         }
     }
 
+    if (!function_exists('_prime_post_caches')) {
+        /** No object cache here; every read goes to the engine. */
+        function _prime_post_caches(array $ids, bool $updateTermCache = true, bool $updateMetaCache = true): void
+        {
+        }
+    }
+
     if (!function_exists('get_avatar_url')) {
         function get_avatar_url($userId)
         {

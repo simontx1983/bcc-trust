@@ -341,6 +341,7 @@ return array(
     'BCC\\Trust\\Core\\Services\\NewEntityReputationVelocityCap' => $baseDir . '/app/Domain/Core/Services/NewEntityReputationVelocityCap.php',
     'BCC\\Trust\\Core\\Services\\NoMoreMessagesService' => $baseDir . '/app/Domain/Core/Services/NoMoreMessagesService.php',
     'BCC\\Trust\\Core\\Services\\NotificationDispatcher' => $baseDir . '/app/Domain/Core/Services/NotificationDispatcher.php',
+    'BCC\\Trust\\Core\\Services\\NotificationPlaces' => $baseDir . '/app/Domain/Core/Services/NotificationPlaces.php',
     'BCC\\Trust\\Core\\Services\\NotificationViewService' => $baseDir . '/app/Domain/Core/Services/NotificationViewService.php',
     'BCC\\Trust\\Core\\Services\\OAuthIdentity' => $baseDir . '/app/Domain/Core/Services/OAuthIdentity.php',
     'BCC\\Trust\\Core\\Services\\OAuthLinkCallback' => $baseDir . '/app/Domain/Core/Services/OAuthLinkCallback.php',
