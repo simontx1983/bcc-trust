@@ -138,6 +138,9 @@ final class FeedRankingService
      */
     private const BLOCK_REFILL_PAGES = 3;
 
+    /** How many of a member's last posts {@see newestVisibleModules()} looks at. */
+    private const NEWEST_VISIBLE_AMONG = 5;
+
     public function __construct(
         private readonly ActivityFeedService $activityFeed,
         private readonly ReputationRepository $reputationRepo,
@@ -1691,11 +1694,91 @@ final class FeedRankingService
      */
     public function getActivityForAuthor(int $authorId, int $viewerId, ?string $cursor = null, int $limit = 20): array
     {
-        // F-438 / F-455: a list that could not be read throws (503), never
-        // an unfiltered or silently emptied page; see viewerExclusions().
+        // ⚠ F-54: EXACT mutual-block filter over each page's authors (the
+        // exclusion list in the read is a cheap pre-filter and is NOT
+        // sufficient — see keepUnblockedOrNull()), and every other page
+        // filter: a SECRET page's announcements leave its operator's wall
+        // for a viewer the page does not admit. A page they empty is read
+        // past (F-297), which a wall now needs too: an operator's recent
+        // activity can be a run of notices on a secret page.
+        $payload = self::fetchPastBlockedPages(
+            $this->authorPages($authorId, $viewerId, $this->viewerExclusions($viewerId), $limit),
+            $cursor,
+            $viewerId
+        );
+
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
+        return $payload;
+    }
+
+    /**
+     * For each of these members, the module of the newest post $viewerId may
+     * see on that member's Activity tab: the same read and the same page
+     * filters as {@see getActivityForAuthor()}. Null when none of the
+     * member's last NEWEST_VISIBLE_AMONG listed posts may be seen.
+     *
+     * One activity read per member and no further pages, and each filter's
+     * reads once for all of them: for a handful of members at a time.
+     *
+     * @param list<int> $authorIds
+     * @return array<int, int|null> member id => module id
+     * @throws ActivityReadFailedException when a list, the posts or a filter's own read could not be read: never "nothing visible"
+     */
+    public function newestVisibleModules(array $authorIds, int $viewerId): array
+    {
+        if ($authorIds === []) {
+            return [];
+        }
+
         $exclusions = $this->viewerExclusions($viewerId);
-        $excluded   = $exclusions->excludedAuthorIds();
-        $hidden     = $exclusions->hiddenActivityIds();
+        $items      = [];
+        $listOf     = [];
+        foreach ($authorIds as $authorId) {
+            foreach ($this->authorPages($authorId, $viewerId, $exclusions, self::NEWEST_VISIBLE_AMONG)(null)['items'] as $item) {
+                $items[]                      = $item;
+                $listOf[(string) $item['id']] = $authorId;
+            }
+        }
+
+        // Every filter once, over all these members' posts together.
+        $kept = self::filterPage($items, $viewerId, self::pageFilters());
+        if ($kept === null) {
+            throw new ActivityReadFailedException(
+                '[bcc-trust] FeedRankingService: a page filter could not be read for a newest-post check. That is NOT "nothing visible".'
+            );
+        }
+
+        $out = array_fill_keys($authorIds, null);
+        // Newest first, so a member's first post here decides; the later ones
+        // are left alone, also when that post has no module of its own.
+        $decided = [];
+        foreach ($kept as $item) {
+            $authorId = $listOf[(string) $item['id']];
+            if (isset($decided[$authorId])) {
+                continue;
+            }
+            $decided[$authorId] = true;
+            $kind               = $item['post_kind'] ?? null;
+            $out[$authorId]     = is_string($kind) ? (self::moduleIdsForKinds([$kind])[0] ?? null) : null;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Reads one member's Activity tab page by page, as $viewerId may see it,
+     * before the page filters.
+     *
+     * F-438 / F-455: $exclusions comes from {@see viewerExclusions()}, where
+     * a list that could not be read throws (503), never an unfiltered or
+     * silently emptied page.
+     *
+     * @return callable(?string): array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     */
+    private function authorPages(int $authorId, int $viewerId, ViewerExclusions $exclusions, int $limit): callable
+    {
+        $excluded = $exclusions->excludedAuthorIds();
+        $hidden   = $exclusions->hiddenActivityIds();
 
         // Group posts: as on the main feed, no exclusion list. A wall is a
         // one-author slice of the same stream, gated in bcc-core's
@@ -1712,31 +1795,17 @@ final class FeedRankingService
         // null = every public module, the unchanged query.
         $moduleIds = self::wallModuleIds($authorId, $viewerId);
 
-        // ⚠ F-54: EXACT mutual-block filter over each page's authors (the
-        // `$excluded` list above is a cheap pre-filter and is NOT
-        // sufficient — see keepUnblockedOrNull()), and every other page
-        // filter: a SECRET page's announcements leave its operator's wall
-        // for a viewer the page does not admit. A page they empty is read
-        // past (F-297), which a wall now needs too: an operator's recent
-        // activity can be a run of notices on a secret page.
-        $payload = self::fetchPastBlockedPages(
-            fn (?string $pageCursor): array => $this->activityFeed->getActivityForAuthor(
-                $authorId,
-                $viewerId,
-                $pageCursor,
-                $limit,
-                $excluded === [] ? null : $excluded,
-                $hidden === []   ? null : $hidden,
-                viewerFriendIds: $friendIds,
-                enforcePostVisibility: $enforceF02,
-                moduleIds: $moduleIds
-            ),
-            $cursor,
-            $viewerId
+        return fn (?string $pageCursor): array => $this->activityFeed->getActivityForAuthor(
+            $authorId,
+            $viewerId,
+            $pageCursor,
+            $limit,
+            $excluded === [] ? null : $excluded,
+            $hidden === []   ? null : $hidden,
+            viewerFriendIds: $friendIds,
+            enforcePostVisibility: $enforceF02,
+            moduleIds: $moduleIds
         );
-
-        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
-        return $payload;
     }
 
     /**

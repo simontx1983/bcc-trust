@@ -204,7 +204,10 @@ namespace BCC\Core\Feed {
              */
             public function getActivityForAuthor(int $authorId, int $viewerId, ?string $cursor, int $limit, ...$rest): array
             {
-                return self::page('getActivityForAuthor', $cursor);
+                $page          = self::page('getActivityForAuthor', $cursor);
+                $page['items'] = array_slice($page['items'], 0, $limit);
+
+                return $page;
             }
 
             /**
