@@ -85,7 +85,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         // The entity pages' owner, as the resolver holds it. bcc-core's
         // PeepSo::get_page_owner() asks this same resolver.
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
+        $owners->setValue(null, [self::OLDER => [self::OWNER], self::NEWER => [self::OWNER]]);
 
         $this->purge();
         $this->ownerSignals();
@@ -315,7 +315,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     public function testAPageJustTakenOverGetsTheSameBonus(): void
     {
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => 0]);
+        $owners->setValue(null, [self::OLDER => [self::OWNER], self::NEWER => []]);
         $this->row(self::OLDER, self::OWNER, 50.0);
         $this->row(self::NEWER, self::OWNER, 50.0);
 

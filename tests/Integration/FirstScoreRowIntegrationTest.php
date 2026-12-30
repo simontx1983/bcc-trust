@@ -71,7 +71,7 @@ final class FirstScoreRowIntegrationTest extends TestCase
         $GLOBALS['__bcc_test_object_cache']     = [];
         $GLOBALS['__bcc_test_ext_object_cache'] = true;
         (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))
-            ->setValue(null, [self::PAGE => self::OWNER, self::NOBODY => 0]);
+            ->setValue(null, [self::PAGE => [self::OWNER], self::NOBODY => []]);
 
         // Somebody looked at both pages before: "no row" is remembered.
         foreach ([self::PAGE, self::NOBODY] as $pageId) {
