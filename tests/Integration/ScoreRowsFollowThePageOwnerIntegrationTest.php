@@ -133,6 +133,26 @@ final class ScoreRowsFollowThePageOwnerIntegrationTest extends TestCase
         self::assertSame([[0, 0.0, 62.0, 'neutral']], self::rows(self::PAGE), 'and nothing comes back');
     }
 
+    /** Their claim has ended but the page can't be freed yet: it is still theirs, with the bonus, until it is. */
+    public function testAPageThatCannotBeFreedYetLosesTheBonusWithItsOwner(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $this->insert($wpdb->prefix . 'peepso_page_members', ['pm_user_id' => self::FORMER, 'pm_page_id' => self::PAGE, 'pm_user_status' => 'banned']);
+
+        self::assertSame(A::OUTCOME_MISALIGNED, A::align(self::PAGE));
+        BonusService::recomputeForMember(self::FORMER);
+        self::assertSame([[self::FORMER, 4.0, 66.0, 'trusted']], self::rows(self::PAGE));
+        self::assertSame(1, self::endedClaims(), 'the record that lets a later run free it');
+
+        $wpdb->delete($wpdb->prefix . 'peepso_page_members', ['pm_page_id' => self::PAGE]);
+        self::assertSame(A::OUTCOME_ALIGNED, A::align(self::PAGE));
+        BonusService::recomputeForMember(self::FORMER);
+
+        self::assertSame([[0, 0.0, 62.0, 'neutral']], self::rows(self::PAGE));
+        self::assertSame([[self::FORMER, 4.0, 66.0, 'trusted']], self::rows(self::OWN));
+        self::assertSame(0, self::endedClaims());
+    }
+
     /** Every row of the page moves, not only the first. */
     public function testEveryCategoryRowFollows(): void
     {

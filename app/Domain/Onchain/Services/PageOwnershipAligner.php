@@ -106,9 +106,14 @@ final class PageOwnershipAligner
             return self::OUTCOME_LOCKED; // another run has it; the sweep retries
         }
         try {
-            $outcome = self::alignLocked($pageId);
+            $outcome    = self::alignLocked($pageId);
+            $handedOver = $outcome === self::OUTCOME_ALIGNED;
             if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
-                $outcome = self::withScoreRows($pageId, $outcome);
+                $settled = self::withScoreRows($pageId, $outcome);
+                // Null: this run handed the page over, and the next one may
+                // find everything right and have nothing to say about it.
+                $handedOver = $settled === self::OUTCOME_ALIGNED || ($settled === null && $handedOver);
+                $outcome    = $settled ?? self::OUTCOME_UNKNOWN;
             }
         } finally {
             AdvisoryLock::release($lock);
@@ -122,15 +127,21 @@ final class PageOwnershipAligner
             self::recordNotAligned($outcome);
         }
         ClaimRepository::deleteRowsOfFormerAuthors($pageId);
-        if ($outcome === self::OUTCOME_ALIGNED) {
+        if ($handedOver) {
+            $author = self::author($pageId);
             RelationshipLogWriter::appendStandalone([
                 'action'          => 'owner_aligned',
                 'page_id'         => $pageId,
                 'subject_user_id' => null,
                 'actor_kind'      => 'system',
                 'actor_user_id'   => null,
-                'payload'         => ['author' => self::author($pageId)],
+                'payload'         => ['author' => $author],
             ]);
+            // The page takes its new owner's bonus, as after a wallet claim.
+            // A released page was cleared in alignLocked().
+            if ($author > 0) {
+                BonusService::recomputeAndApply($pageId, $author);
+            }
         }
 
         return $outcome;
@@ -249,14 +260,23 @@ final class PageOwnershipAligner
      * that aligned the page.
      *
      * @param self::OUTCOME_ALIGNED|self::OUTCOME_NOOP $outcome
+     * @return string|null null when it could not be read whom they name; a
+     *         run that could not move them answers "unknown", and the one
+     *         that does is the one that aligned the page
      */
-    private static function withScoreRows(int $pageId, string $outcome): string
+    private static function withScoreRows(int $pageId, string $outcome): ?string
     {
         $scores = \BCC\Trust\Core\Plugin::instance()->scoreRepository();
         try {
             if (!$scores->namesAnotherThanTheAuthor($pageId)) {
                 return $outcome;
             }
+        } catch (\Throwable $e) {
+            self::scoreRowsNotSettled($pageId, $e);
+
+            return null;
+        }
+        try {
             $otherOwner = PeepSoQueryRepository::otherPageOwnerId($pageId, self::author($pageId));
             if ($otherOwner !== null && $otherOwner > 0) {
                 return self::OUTCOME_MISALIGNED; // two owners are named: not ours to decide
@@ -266,11 +286,7 @@ final class PageOwnershipAligner
             }
             $scores->followTheAuthor($pageId);
         } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] page ownership align: score rows not moved to the page\'s author; the sweep tries again', [
-                'page_id' => $pageId,
-                'error'   => $e->getMessage(),
-            ]);
-            self::remember($pageId); // discovery looks for authors, so it would not find a freed page again
+            self::scoreRowsNotSettled($pageId, $e);
 
             return self::OUTCOME_UNKNOWN;
         }
@@ -279,6 +295,15 @@ final class PageOwnershipAligner
         }
 
         return self::OUTCOME_ALIGNED;
+    }
+
+    private static function scoreRowsNotSettled(int $pageId, \Throwable $e): void
+    {
+        \BCC\Core\Log\Logger::error('[bcc-trust] page ownership align: score rows not moved to the page\'s author; the sweep tries again', [
+            'page_id' => $pageId,
+            'error'   => $e->getMessage(),
+        ]);
+        self::remember($pageId); // discovery looks for authors, so it would not find a freed page again
     }
 
     /**
