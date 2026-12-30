@@ -7,7 +7,6 @@ namespace BCC\Trust\Core\Services;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Core\Repositories\ScoreRepository;
-use BCC\Trust\Core\Support\VotingPointsSettings;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -20,7 +19,7 @@ if (!defined('ABSPATH')) {
  *
  * Read from the member's own score row (their self-page, category 0). What
  * counts is {@see TrustScoreService::earnedPoints()}, how many are needed
- * {@see VotingPointsSettings}. A member without a score row has 0 points.
+ * BCC_TRUST_MIN_POINTS_TO_VOTE. A member without a score row has 0 points.
  *
  * A read that did not run THROWS. Callers answer "try again" and write
  * nothing: it must never look like 0 points, and never like enough.
@@ -51,7 +50,7 @@ final class VotingPoints
                 $score->getPenaltyAdjustment(),
                 $score->getContributionBonus()
             ),
-            VotingPointsSettings::minimum()
+            BCC_TRUST_MIN_POINTS_TO_VOTE
         );
     }
 
@@ -64,8 +63,7 @@ final class VotingPoints
      */
     public function forMembers(array $userIds): array
     {
-        $rows    = $this->scores->earnedPartsOrFail(array_map(MemberSelfPageService::selfPageId(...), $userIds));
-        $minimum = VotingPointsSettings::minimum();
+        $rows = $this->scores->earnedPartsOrFail(array_map(MemberSelfPageService::selfPageId(...), $userIds));
 
         $points = [];
         foreach ($userIds as $userId) {
@@ -79,7 +77,7 @@ final class VotingPoints
                     (float) $row->penalty_adjustment,
                     (float) $row->contribution_bonus
                 ),
-                $minimum
+                BCC_TRUST_MIN_POINTS_TO_VOTE
             );
         }
 

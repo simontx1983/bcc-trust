@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\DTO\VotingPointsDTO;
-use BCC\Trust\Core\Support\VotingPointsSettings;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -30,11 +29,6 @@ final class VotingPointsTest extends TestCase
     {
         require_once __DIR__ . '/../Stubs/voting-points-stubs.php';
         $this->scores = new StoredPointsRepository();
-    }
-
-    private static function setOption(mixed $value): void
-    {
-        $GLOBALS['__voting_points_options'][VotingPointsSettings::OPTION] = $value;
     }
 
     /** @return array<string, array{array<string, float>, float, float, bool}> parts, exact points, shown points, enough */
@@ -112,50 +106,11 @@ final class VotingPointsTest extends TestCase
         $this->scores->points()->forMember(self::MEMBER);
     }
 
-    public function testTheMinimumIsReadEachTime(): void
+    /** 0 would switch the rule off, and above 15 it would ask more than Trusted does. */
+    public function testTheMinimumIsAUsableNumber(): void
     {
-        $this->scores->parts[self::MEMBER] = ['attestation_bonus' => 3.4];
-        $points = $this->scores->points();
-        self::assertTrue($points->forMember(self::MEMBER)->enough);
-
-        self::setOption(['minimum' => '3.5', 'changed_at' => '2026-12-24 10:00:00', 'changed_by' => 7]);
-
-        self::assertFalse($points->forMember(self::MEMBER)->enough);
-        self::assertSame(['points' => 3.4, 'minimum' => 3.5], $points->forMembers([self::MEMBER])[self::MEMBER]->toArray());
-        self::assertSame(['at' => '2026-12-24 10:00:00', 'by' => 7], VotingPointsSettings::lastChange());
-    }
-
-    /** @return array<string, array{mixed}> */
-    public static function damaged(): array
-    {
-        return [
-            'nothing stored' => [[]],
-            'not an array'   => ['3.5'],
-            'false'          => [false],
-            'zero'           => [['minimum' => '0']],
-            'too high'       => [['minimum' => '16']],
-            'text'           => [['minimum' => 'abc']],
-            'a nested array' => [['minimum' => ['4']]],
-        ];
-    }
-
-    #[DataProvider('damaged')]
-    public function testADamagedSettingIsThree(mixed $stored): void
-    {
-        self::setOption($stored);
-
-        self::assertSame(3.0, VotingPointsSettings::minimum());
-        self::assertNull(VotingPointsSettings::lastChange());
-    }
-
-    public function testOnlyANumberInTheRangeIsTaken(): void
-    {
-        foreach (['1' => 1.0, '3.5' => 3.5, ' 4 ' => 4.0, '15' => 15.0, '15.0' => 15.0] as $text => $number) {
-            self::assertSame($number, VotingPointsSettings::parse((string) $text));
-        }
-        foreach (['0', '0.9', '15.1', '16', '100', '', 'three', '3,5', '3.55', '-3', '1e1', "3\n4", null, 3.0, ['3']] as $refused) {
-            self::assertNull(VotingPointsSettings::parse($refused));
-        }
+        self::assertGreaterThan(0.0, BCC_TRUST_MIN_POINTS_TO_VOTE);
+        self::assertLessThanOrEqual(15.0, BCC_TRUST_MIN_POINTS_TO_VOTE);
     }
 
     public function testAnEntryCarriesTheNumbersOrSaysTheyWereNotRead(): void

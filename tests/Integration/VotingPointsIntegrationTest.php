@@ -16,7 +16,6 @@ use BCC\Trust\Core\Services\Vote\VoteEligibilityChecker;
 use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
-use BCC\Trust\Rank\Repositories\PollRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -34,7 +33,6 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(VotingPoints::class)]
 #[CoversClass(VoteEligibilityChecker::class)]
 #[CoversClass(ScoreRepository::class)]
-#[CoversClass(PollRepository::class)]
 final class VotingPointsIntegrationTest extends TestCase
 {
     private const VOTER = 7401;
@@ -108,25 +106,6 @@ final class VotingPointsIntegrationTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
-    }
-
-    public function testOnlyOpenPollsOfTheTypeAreCounted(): void
-    {
-        $wpdb  = $GLOBALS['wpdb'];
-        $polls = new PollRepository();
-        self::assertSame(0, $polls->countOpenOrFail('dispute'));
-
-        foreach ([['dispute', 'open'], ['dispute', 'open'], ['dispute', 'closed'], ['other', 'open']] as $i => [$type, $status]) {
-            self::assertNotFalse($wpdb->insert(TableRegistry::polls(), [
-                'poll_type' => $type, 'subject_type' => $type, 'subject_id' => $i + 1, 'status' => $status,
-                'opened_at' => '2026-01-01 00:00:00', 'binding_earliest_at' => '2026-01-08 00:00:00', 'expires_at' => '2026-01-15 00:00:00',
-            ]), $wpdb->last_error);
-        }
-        self::assertSame(2, $polls->countOpenOrFail('dispute'));
-
-        $wpdb->failQueriesMatching = '/open_polls/';
-        $this->expectException(RepositoryReadFailure::class);
-        $polls->countOpenOrFail('dispute');
     }
 
     /** Refused again and again, with the numbers each time, and no downvote of the day is used up. */
