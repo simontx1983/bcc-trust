@@ -59,6 +59,10 @@ function bcc_ci_compare(array $f): string
     if ($f['ci_tree_before'] !== $f['ci_tree_now']) {
         return 'the pull request changed .github/';
     }
+    // The run used the .github/ of its own branch, merged with main's.
+    if (!in_array($f['ci_tree_head'], $f['ci_trees_main'], true)) {
+        return 'the pull request\'s branch has a .github/ that main never had';
+    }
 
     $run = $f['run'];
     if ($run === null) {
@@ -200,6 +204,21 @@ function bcc_ci_notes(string $log): array
     return $notes;
 }
 
+/**
+ * The .github/ of each commit. A commit without one is left out.
+ *
+ * @param list<string> $commits
+ * @return list<string>
+ */
+function bcc_ci_trees(string $trust, array $commits): array
+{
+    $trees = [];
+    foreach ($commits as $commit) {
+        array_push($trees, ...bcc_ci_lines(['git', '-C', $trust, 'ls-tree', '--object-only', $commit, '.github']));
+    }
+    return $trees;
+}
+
 /** @return array<string, mixed> */
 function bcc_ci_gather(string $trust, string $core, string $before): array
 {
@@ -214,6 +233,10 @@ function bcc_ci_gather(string $trust, string $core, string $before): array
         'parents'        => $parents,
         'ci_tree_now'    => $git('rev-parse', 'HEAD:.github'),
         'ci_tree_before' => $parents === [] ? '' : $git('rev-parse', $parents[0] . ':.github'),
+        'ci_tree_head'   => count($parents) !== 2 ? '' : bcc_ci_trees($trust, [$parents[1]])[0] ?? '',
+        'ci_trees_main'  => count($parents) !== 2 ? [] : bcc_ci_trees($trust, bcc_ci_lines(
+            ['git', '-C', $trust, 'rev-list', '--first-parent', $parents[0], '--', '.github']
+        )),
         'now'            => bcc_ci_inputs('main', $trust, $core),
         'run'            => null,
         'pulls'          => ['total' => 0, 'list' => []],
