@@ -78,10 +78,28 @@ final class OnchainCircuitBreakerRepository
      * Delete the per-chain failure counter row. Bounded by the option_name
      * unique key. The next failure re-creates it from 1 via
      * incrementFailureCounter()'s INSERT … ON DUPLICATE KEY UPDATE.
+     *
+     * Every successful provider request ends here, and nearly all of them
+     * find no counter. So this looks first, and writes only when there is a
+     * row to delete.
+     *
+     * It asks the table and not get_option() or the breaker's cached state:
+     * the counter is written past the options cache, and another worker's
+     * failures may not have reached this one's copy of the state. Only a
+     * read that ran and found nothing skips the delete; `false` (the read
+     * failed) deletes.
      */
     public static function deleteCounter(string $optionName): void
     {
         global $wpdb;
+
+        $found = $wpdb->query($wpdb->prepare(
+            "SELECT 1 FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+            $optionName
+        ));
+        if ($found === 0) {
+            return;
+        }
 
         $wpdb->query($wpdb->prepare(
             "DELETE FROM {$wpdb->options} WHERE option_name = %s",

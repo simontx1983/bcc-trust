@@ -9,6 +9,7 @@ use BCC\Trust\Core\REST\Auth\PasswordAuthController;
 use BCC\Trust\Core\REST\OnboardingEndpoint;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Support\UserSlugResolver;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -103,6 +104,11 @@ final class HandleRenameIdentityTest extends TestCase
     private static function handleOf(int $userId): string
     {
         return (string) get_user_meta($userId, HandleService::META_HANDLE, true);
+    }
+
+    private static function nameOf(int $userId): string
+    {
+        return (string) $GLOBALS['__bcc_ph']['users'][$userId]['display'];
     }
 
     public function testTheNewHandleSignsInAfterARename(): void
@@ -239,6 +245,65 @@ final class HandleRenameIdentityTest extends TestCase
         self::assertNull($same->get_data()['data']['next_change_at'], 'nothing changed, nothing armed');
         self::assertSame([], self::retired(self::ALICE));
         self::assertSame(429, $other->get_status(), 'a real change is still held by the cooldown');
+    }
+
+    // ── The display name after a rename ─────────────────────────────────
+
+    /** @return iterable<string, array{string, string}> stored name => name after alice became bob */
+    public static function namesAfterARename(): iterable
+    {
+        yield 'left empty at sign-up'        => ['alice', 'bob'];
+        yield 'the handle in capitals'       => ['Alice', 'bob'];
+        yield 'the handle with spaces'       => [' alice ', 'bob'];
+        yield 'a chosen name'                => ['Alice Example', 'Alice Example'];
+        yield 'a name that has the handle in it' => ['alice2', 'alice2'];
+        yield 'no name'                      => ['', ''];
+    }
+
+    #[DataProvider('namesAfterARename')]
+    public function testANameThatIsTheHandleFollowsAndAChosenOneStays(string $stored, string $after): void
+    {
+        $GLOBALS['__bcc_ph']['users'][self::ALICE]['display'] = $stored;
+
+        self::assertSame(200, self::rename(self::ALICE, 'bob')->get_status());
+
+        self::assertSame($after, self::nameOf(self::ALICE));
+        self::assertSame('Carol', self::nameOf(self::CAROL), 'nobody else is touched');
+    }
+
+    public function testTheStoredNameDecidesNotAnOutdatedCacheEntry(): void
+    {
+        $GLOBALS['__bcc_ph']['users'][self::ALICE]['display'] = 'Alice Example';
+        $GLOBALS['__bcc_ph']['cached_display'][self::ALICE]   = 'alice';
+
+        self::rename(self::ALICE, 'bob');
+
+        self::assertSame('Alice Example', self::nameOf(self::ALICE));
+    }
+
+    public function testResubmittingTheCurrentHandleLeavesTheNameAlone(): void
+    {
+        self::assertSame(200, self::rename(self::ALICE, 'alice')->get_status());
+
+        self::assertSame('Alice', self::nameOf(self::ALICE));
+    }
+
+    public function testARefusedRenameLeavesTheNameAlone(): void
+    {
+        self::assertSame(409, self::rename(self::ALICE, 'carol')->get_status());
+
+        self::assertSame('Alice', self::nameOf(self::ALICE));
+    }
+
+    public function testANameThatCannotBeWrittenDoesNotFailTheRename(): void
+    {
+        $GLOBALS['__bcc_ph']['fail_user_update'] = true;
+
+        self::assertSame(200, self::rename(self::ALICE, 'bob')->get_status());
+
+        self::assertSame('bob', self::handleOf(self::ALICE));
+        self::assertSame('Alice', self::nameOf(self::ALICE));
+        self::assertCount(1, $GLOBALS['__bcc_ph']['log_errors'], 'and it is logged');
     }
 
     public function testEmailSignInIsUnchanged(): void
