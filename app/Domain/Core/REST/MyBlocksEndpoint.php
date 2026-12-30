@@ -218,7 +218,13 @@ final class MyBlocksEndpoint
             return ApiResponse::error('bcc_invalid_request', 'Target user is required.', 400);
         }
 
+        // null = the delete failed, so the block may still stand. Saying
+        // "unblocked" then would leave the member with a block they think
+        // is gone.
         $deleted = PeepSoBlockWriter::unblock($viewerId, $targetId);
+        if ($deleted === null) {
+            return ApiResponse::error('bcc_unavailable', 'Could not remove the block.', 503);
+        }
 
         // Audit only the state transition (an actual row deletion); a
         // double-tap unblock against a no-longer-existing row yields

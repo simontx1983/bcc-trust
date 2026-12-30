@@ -74,10 +74,13 @@ final class TransactionGuardWiringTest extends TestCase
      *     commit" contract (run() callers notify after it returns).
      *   - readProvisioningRow: takes FOR UPDATE only inside a run(); a choice
      *     of lock, not a refusal.
+     *   - deleteUnlinkedRow: calls run() itself and must be its outermost
+     *     call. A transaction somebody else opened is refused by run().
      */
     private const COUNTER_READERS = [
         'app/Domain/Core/Repositories/UserInfoRepository.php'      => 'notifyUnlessInTransaction',
         'app/Domain/Onchain/Repositories/CollectionRepository.php' => 'readProvisioningRow',
+        'app/Domain/Onchain/Repositories/SignalRepository.php'     => 'deleteUnlinkedRow',
     ];
 
     private static function root(): string

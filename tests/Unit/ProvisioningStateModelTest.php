@@ -239,6 +239,7 @@ final class ProvisioningStateModelTest extends TestCase
                 'awaiting_metadata',
                 'not_verified',
                 'owner_unresolved',
+                'standard_unsupported',
             ],
             ProvisioningFailureCode::all()
         );
