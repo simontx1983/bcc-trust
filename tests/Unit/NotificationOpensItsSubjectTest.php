@@ -8,6 +8,7 @@ use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PushPayload;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -30,9 +31,13 @@ final class NotificationOpensItsSubjectTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        foreach (['notification-actor-handle', 'notification-join-request-link', 'notification-claim-link'] as $stubs) {
+        foreach (['notification-actor-handle', 'notification-join-request-link', 'notification-claim-link', 'secret-page-list'] as $stubs) {
             require_once dirname(__DIR__) . "/Stubs/{$stubs}-stubs.php";
         }
+        bcc_spl_load_core();
+        require_once CoreSibling::require('src/Repositories/PeepSoGroupPrivacy.php');
+        $GLOBALS['wpdb']      = new \BccSecretPageListWpdb();
+        $GLOBALS['__bcc_spl'] = [];
         $GLOBALS['__bcc_nah'] = [
             'users' => [
                 self::READER   => ['login' => 'u9', 'display' => 'Nine'],
@@ -48,6 +53,8 @@ final class NotificationOpensItsSubjectTest extends TestCase
         $GLOBALS['__ncl_pages']  = ['validator:12' => [self::PAGE]];
         $GLOBALS['__ncl_posts']  = [self::PAGE => ['name' => 'anvil-node', 'type' => 'validator']];
         $GLOBALS['__ncl_status'] = [];
+        $GLOBALS['__ncl_privacy'] = [];
+        $GLOBALS['__njr_statuses'] = [];
         $GLOBALS['__ncl_fail']   = '';
     }
 
@@ -120,6 +127,73 @@ final class NotificationOpensItsSubjectTest extends TestCase
         $GLOBALS['__ncl_pages']['validator:12'] = [641, self::PAGE];
         $GLOBALS['__ncl_posts'][641]            = ['name' => 'old-page', 'type' => 'validator'];
         $GLOBALS['__ncl_status'][641]           = 'trash';
+
+        self::assertSame('/v/anvil-node', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM));
+    }
+
+    /** A secret community, or one whose privacy can't be read, opens only for somebody inside or invited. */
+    public function testASecretCommunityIsLinkedOnlyForThoseWhoMayOpenIt(): void
+    {
+        $open = '/communities/anvil-holders';
+        foreach ([2, null] as $privacy) {
+            $GLOBALS['__ncl_privacy'] = [self::GROUP => $privacy];
+            foreach ([
+                [null, '/communities'],
+                ['banned', '/communities'],
+                ['pending_admin', '/communities'],
+                ['pending_user', $open],
+                ['member', $open],
+                ['member_readonly', $open],
+                ['member_owner', $open],
+            ] as [$status, $link]) {
+                $GLOBALS['__njr_statuses'] = $status === null ? [] : [self::READER . ':' . self::GROUP => $status];
+                self::assertSame($link, self::linkOf(NotificationType::HOLDER_COMMUNITY_LIVE, self::GROUP), var_export([$privacy, $status], true));
+            }
+        }
+    }
+
+    public function testAClosedCommunityIsLinkedForEveryone(): void
+    {
+        $GLOBALS['__ncl_privacy'] = [self::GROUP => 1];
+
+        self::assertSame('/communities/anvil-holders', self::linkOf(NotificationType::HOLDER_COMMUNITY_LIVE, self::GROUP));
+    }
+
+    /** Taken down is taken down, for a member and for an invited one too. */
+    public function testATakenDownCommunityIsLinkedForNobody(): void
+    {
+        $GLOBALS['__ncl_status'] = [self::GROUP => 'draft'];
+        foreach (['member', 'pending_user'] as $status) {
+            $GLOBALS['__njr_statuses'] = [self::READER . ':' . self::GROUP => $status];
+            self::assertSame('/communities', self::linkOf(NotificationType::HOLDER_COMMUNITY_LIVE, self::GROUP), $status);
+        }
+    }
+
+    public function testASecretPageIsLinkedOnlyForThoseWhoMaySeeIt(): void
+    {
+        $GLOBALS['__bcc_spl'] = ['secret' => [self::PAGE => true]];
+        self::assertSame('/', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM), 'an outsider');
+
+        $GLOBALS['__bcc_spl']['statuses'] = [self::PAGE => [self::READER => ['member']]];
+        self::assertSame('/v/anvil-node', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM), 'a member of the page');
+
+        $GLOBALS['__bcc_spl']['statuses'] = [self::PAGE => [self::REVIEWER => ['member']]];
+        self::assertSame('/', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM), 'somebody else is the member');
+    }
+
+    public function testAPageWhosePrivacyCannotBeReadIsNotLinked(): void
+    {
+        $GLOBALS['__bcc_spl'] = ['fail_batch' => true, 'fail_single' => true];
+
+        self::assertSame('/', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM));
+    }
+
+    /** A claim's secret page is skipped for the one the reader may see. */
+    public function testASecretPageDoesNotHideTheOtherPageOfAClaim(): void
+    {
+        $GLOBALS['__ncl_pages']['validator:12'] = [641, self::PAGE];
+        $GLOBALS['__ncl_posts'][641]            = ['name' => 'secret-page', 'type' => 'validator'];
+        $GLOBALS['__bcc_spl']                   = ['secret' => [641 => true]];
 
         self::assertSame('/v/anvil-node', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM));
     }
