@@ -20,8 +20,10 @@ if (!defined('ABSPATH')) {
  *   V under I                      its ordinary figures
  *   V under another identity       waits for staff; its own figures go on,
  *                                  without the other identity's name
- *   V's history is not the stored  takes nothing, checked with two services;
- *                                  over when a list shows the stored one again
+ *   V's history is not the stored  takes nothing, checked with two services.
+ *                                  A suspicion is over when a list shows the
+ *                                  stored one again; once both services have
+ *                                  confirmed it, only when both show it
  *   V gone, I names nothing        it has left the list
  *   V gone or unknown, I names     held, staff decide; a row nothing hangs on
  *     one other account              (no page, claim or wallet) takes it

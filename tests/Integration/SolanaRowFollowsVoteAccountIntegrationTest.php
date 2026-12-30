@@ -440,6 +440,23 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertSame([[null, null], 200.0], [self::case_($id), $this->row($id)[3]]);
     }
 
+    /** ⭐ A confirmed other history ends only when the list and both services show the stored one again. */
+    public function testAConfirmedOtherHistoryEndsOnlyWithBothServices(): void
+    {
+        $id   = $this->stored('J', 'V', ['case_kind' => 'history', 'case_state' => 'held', 'seen_identity' => self::a('J'), 'seen_vote' => self::a('V'), 'case_since' => $this->now]);
+        $list = [$this->entry('J', 'V')];
+
+        self::services('V', 'J', self::HISTORY, self::OTHER_HISTORY);
+        $this->run_($list);
+        self::assertSame([['history', 'held'], 100.0], [self::case_($id), $this->row($id)[3]], 'one service is not enough');
+
+        self::services('V', 'J', self::HISTORY, self::HISTORY);
+        $this->run_($list);
+        self::assertSame([[null, null], 100.0], [self::case_($id), $this->row($id)[3]]);
+        $this->run_($list);
+        self::assertSame(200.0, $this->row($id)[3], 'and the next run writes its figures');
+    }
+
     /** The health block says how many histories the last clean run could not read. */
     public function testTheHealthBlockCountsUnreadableHistories(): void
     {
