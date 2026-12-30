@@ -8,6 +8,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\REST\MeBadgesEndpoint;
 use BCC\Trust\Core\REST\MeGreetingEndpoint;
+use BCC\Trust\Core\Support\PrivacySettings;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -110,7 +111,7 @@ final class ViewerCardTest extends TestCase
 
     public function testAMemberWhoHidesTheirNameStillSeesItThemselves(): void
     {
-        $GLOBALS['__bcc_bc_meta'][self::VIEWER]['bcc_real_name_hidden'] = '1';
+        self::assertTrue(PrivacySettings::flag(self::VIEWER, 'real_name_hidden'), 'the harness hides it');
 
         self::assertSame('Dana Reed', self::me('badges')['display_name']);
     }
@@ -192,6 +193,17 @@ final class ViewerCardTest extends TestCase
         $GLOBALS['__bcc_vc']['fail'] = [];
         self::newRequest();
         self::assertSame(['Trusted', 'Journeyman'], [self::me('badges')['reputation_tier_label'], self::me('badges')['rank_label']]);
+    }
+
+    public function testAFailedReadOnHomeLeavesTheBellWhatItKnew(): void
+    {
+        $known = self::me('badges');
+        $GLOBALS['__bcc_vc']['fail'] = ['tier', 'rank'];
+        self::newRequest();
+        self::assertNull(self::me('greeting')['rank_label']);
+
+        self::newRequest();
+        self::assertSame($known, self::me('badges'));
     }
 
     #[DataProvider('answers')]
