@@ -646,6 +646,8 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(__NAMESPACE__ . '\\NftHoldingsRepository', false)) {
         final class NftHoldingsRepository
         {
+            public const MAX_BALANCE = 4294967295;
+
             /** @var list<object{chain_id: string, contract_address: string, wallets: string}> */
             public static array $walletCounts = [];
 

@@ -19,6 +19,7 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\WalletSignalRepository;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -78,6 +79,7 @@ class PageReadModelRepository
     private const FAILURE_FALLBACK_READ  = 'fallback_score_read_failed';
     private const FAILURE_UPSERT         = 'read_model_upsert_failed';
     private const FAILURE_PAGE_LIST_READ = 'page_list_read_failed';
+    private const FAILURE_CLAIM_READ     = 'verified_claim_read_failed';
     private const FAILURE_OTHER          = 'sync_failed';
 
     /** @var string Explicit column list — must match schema-project.php. */
@@ -315,6 +317,39 @@ class PageReadModelRepository
     }
 
     /**
+     * The claim mark: does the page's owner hold the verified owner claim on
+     * what the page stands for, and nobody else?
+     *
+     * A validator page is answered by its verified operators, however the page
+     * is tied to its validator, as every operator decision is: a page two
+     * members hold is contested and carries no mark. Any other page follows
+     * the collection rule of the picture route. Neither carries it while
+     * somebody else holds an owner row on the page itself.
+     *
+     * @throws RepositoryException|RepositoryReadFailure when a read failed: a
+     *         stored mark must not go because it could not be read
+     */
+    private static function ownerAloneHoldsTheClaim(int $ownerId, int $pageId): bool
+    {
+        $operators = array_column(ClaimRepository::ownerClaimsForPageStrict($pageId, false), 'user_id');
+        if ($operators === []) {
+            $GLOBALS['wpdb']->last_error = '';
+            $holds = ClaimRepository::userHasVerifiedClaimOnPage($ownerId, $pageId);
+            if (strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
+                throw new RepositoryException(self::FAILURE_CLAIM_READ);
+            }
+        } else {
+            $holds = array_diff($operators, [$ownerId]) === [];
+        }
+        if (!$holds) {
+            return false;
+        }
+        $owners = array_column(ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $pageId), 'user_id');
+
+        return array_diff($owners, [$ownerId]) === [];
+    }
+
+    /**
      * Upsert a single page's read model from the current source-of-truth tables.
      *
      * Pulls trust score, votes, endorsements from bcc_trust_page_scores,
@@ -362,6 +397,7 @@ class PageReadModelRepository
 
         $resolver = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver();
         $preOwnerId = $resolver->getPageOwner($pageId);
+        $authorId   = (int) $post->post_author;
 
         // null: could not be read, so the upsert below keeps the stored number.
         $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
@@ -373,7 +409,7 @@ class PageReadModelRepository
         // calls become SAVEPOINTs (callers inside an outer TX will not
         // silently auto-commit via raw START TRANSACTION).
         try {
-            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount) {
+            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $authorId, $followerCount) {
                 global $wpdb;
 
                 $scores_table    = TableRegistry::scores();
@@ -443,14 +479,11 @@ class PageReadModelRepository
         }
 
         // ── On-chain claim-verified status ──────────────────────────────
-        // "Claim-verified" = this page has at least one verified
-        // operator/creator claim (validator or collection), resolved via
-        // the same filter ClaimRepository::getPrimaryClaimsByPageIds uses.
         // Distinct from is_verified (owner EMAIL verification) — this is
-        // on-chain ownership. A single bounded batch call for one page.
-        $hasVerifiedClaim = \BCC\Trust\Onchain\Repositories\ClaimRepository::getPrimaryClaimsByPageIds([$pageId]) !== []
-            ? 1
-            : 0;
+        // on-chain ownership. The page's author must be that owner too: the
+        // score row can still name a former one. A page without an author
+        // asks nothing.
+        $hasVerifiedClaim = $authorId > 0 && $authorId === $ownerId && self::ownerAloneHoldsTheClaim($ownerId, $pageId) ? 1 : 0;
 
         // ── Social verification + wallet data ──────────────────────────
         $ghUsername  = null;
@@ -736,7 +769,7 @@ class PageReadModelRepository
     private static function failureReason(\Throwable $e): string
     {
         if ($e instanceof RepositoryException
-            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT], true)
+            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT, self::FAILURE_CLAIM_READ], true)
         ) {
             return $e->getMessage();
         }

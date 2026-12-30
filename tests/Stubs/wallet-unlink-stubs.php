@@ -1,6 +1,7 @@
 <?php
 /**
- * Stubs for WalletUnlinkSessionTest — loaded BEFORE account-prehijack-stubs.php
+ * Stubs for WalletUnlinkSessionTest and WalletRemovalKeepsAWayInTest,
+ * loaded BEFORE account-prehijack-stubs.php
  * so these fake FQN classes win over the autoloader.
  *
  * Subprocess-only (RunTestsInSeparateProcesses). In-memory wallet links in
@@ -8,9 +9,20 @@
  *   wallets      array<int, object{id, user_id, chain_id, chain_slug, wallet_address, verified_at}>
  *   current_user int    get_current_user_id()
  *   read_fails   bool   getForUserOrThrow() throws
- *   get_fails    bool   getById() answers null, as a failed read does
+ *   get_fails    bool   getByIdOrThrow() throws, as a failed read does
  *   revoke_throws bool  ClaimService::revokeAllForUser() throws
- *   side_effects list<string>  claim revoke / delete / NFT cleanup / audit / mail, in order
+ *   during_revoke callable|null  runs once inside revokeAllForUser(): the
+ *                       moment between the check and the delete
+ *   inactive_chains list<int>  switched-off chains: no wallet sign-in there
+ *   count_fails  bool   countOtherSignInWallets() answers null
+ *   delete_fails bool   delete() removes nothing
+ *   during_delete callable|null  runs once in delete(), before the wallet goes
+ *   job_refused  bool   WordPress doesn't take the clean-up job
+ *   job_waiting  bool   the same job is already waiting
+ *   points_unreadable bool  the wallet's points rows can't be read
+ *   locks        array<string, true>  held advisory locks
+ *   lock_log     list<string>  acquire / busy / release, in order
+ *   side_effects list<string>  clean-up job / claim revoke / delete / NFT cleanup / audit / mail, in order
  *
  * The real WalletRepository against a real table is covered by
  * tests/Integration/WalletUnlinkLoginLookupIntegrationTest.php.
@@ -18,15 +30,90 @@
 
 declare(strict_types=1);
 
+namespace {
+    if (!defined('DB_NAME')) {
+        define('DB_NAME', 'bcc_unit');
+    }
+
+    // The clean-up job: AsyncDispatcher (bcc-core's own) ends in these two.
+    if (!function_exists('wp_schedule_single_event')) {
+        /** @param array<int, mixed> $args */
+        function wp_schedule_single_event(int $at, string $hook, array $args = []): bool
+        {
+            if (!empty($GLOBALS['__bcc_wu']['job_refused'])) {
+                return false;
+            }
+            $GLOBALS['__bcc_wu']['side_effects'][] = 'job:' . $hook . ':' . json_encode($args);
+
+            return true;
+        }
+    }
+    if (!function_exists('wp_next_scheduled')) {
+        /** @param array<int, mixed> $args */
+        function wp_next_scheduled(string $hook, array $args = []): int|false
+        {
+            return empty($GLOBALS['__bcc_wu']['job_waiting']) ? false : 1;
+        }
+    }
+}
+
+namespace BCC\Core\DB {
+    /**
+     * One holder at a time, whoever asks. MySQL lets the SAME connection in
+     * twice; this one does not, so a removal started inside another one
+     * behaves like a removal on another connection.
+     */
+    if (!class_exists(AdvisoryLock::class, false)) {
+        class AdvisoryLock
+        {
+            public static function acquire(string $key, int $timeout = 0): bool
+            {
+                if (isset($GLOBALS['__bcc_wu']['locks'][$key])) {
+                    $GLOBALS['__bcc_wu']['lock_log'][] = 'busy:' . $key;
+                    return false;
+                }
+                $GLOBALS['__bcc_wu']['locks'][$key] = true;
+                $GLOBALS['__bcc_wu']['lock_log'][]  = 'acquire:' . $key;
+                return true;
+            }
+
+            public static function release(string $key): void
+            {
+                unset($GLOBALS['__bcc_wu']['locks'][$key]);
+                $GLOBALS['__bcc_wu']['lock_log'][] = 'release:' . $key;
+            }
+        }
+    }
+}
+
 namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(WalletRepository::class, false)) {
         final class WalletRepository
         {
-            public static function getById(int $id): ?object
+            public static function table(): string
             {
-                // The real read is a plain get_row(): a failed query answers null.
-                if (!empty($GLOBALS['__bcc_wu']['get_fails'])) {
+                return 'wp_bcc_wallet_links';
+            }
+
+            public static function countOtherSignInWallets(int $userId, int $exceptWalletLinkId): ?int
+            {
+                if (!empty($GLOBALS['__bcc_wu']['count_fails'])) {
                     return null;
+                }
+                $off = $GLOBALS['__bcc_wu']['inactive_chains'] ?? [];
+                return count(array_filter(
+                    $GLOBALS['__bcc_wu']['wallets'],
+                    static fn(object $w): bool => (int) $w->user_id === $userId
+                        && (int) $w->id !== $exceptWalletLinkId
+                        && !empty($w->verified_at)
+                        && !in_array((int) $w->chain_id, $off, true)
+                ));
+            }
+
+            public static function getByIdOrThrow(int $id): ?object
+            {
+                if (!empty($GLOBALS['__bcc_wu']['get_fails'])) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'fixture');
                 }
                 return $GLOBALS['__bcc_wu']['wallets'][$id] ?? null;
             }
@@ -34,8 +121,13 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function delete(int $id, int $userId): bool
             {
                 $w = $GLOBALS['__bcc_wu']['wallets'][$id] ?? null;
-                if ($w === null || (int) $w->user_id !== $userId) {
+                if ($w === null || (int) $w->user_id !== $userId || !empty($GLOBALS['__bcc_wu']['delete_fails'])) {
                     return false;
+                }
+                $during = $GLOBALS['__bcc_wu']['during_delete'] ?? null;
+                if ($during !== null) {
+                    $GLOBALS['__bcc_wu']['during_delete'] = null;
+                    $during();
                 }
                 unset($GLOBALS['__bcc_wu']['wallets'][$id]);
                 $GLOBALS['__bcc_wu']['side_effects'][] = 'delete:' . $id;
@@ -81,6 +173,21 @@ namespace BCC\Trust\Onchain\Repositories {
         }
     }
 
+    if (!class_exists(SignalRepository::class, false)) {
+        final class SignalRepository
+        {
+            /** @return list<int> */
+            public static function idsForWalletOrThrow(int $userId, string $address, string $chain): array
+            {
+                if (!empty($GLOBALS['__bcc_wu']['points_unreadable'])) {
+                    throw new \RuntimeException('read did not run');
+                }
+
+                return [77];
+            }
+        }
+    }
+
     if (!class_exists(NftHoldingsRepository::class, false)) {
         final class NftHoldingsRepository
         {
@@ -118,6 +225,11 @@ namespace BCC\Trust\Onchain\Services {
                 $GLOBALS['__bcc_wu']['side_effects'][] = 'revoke:' . $reason . ':' . $walletAddress . ':' . $chainId;
                 if (!empty($GLOBALS['__bcc_wu']['revoke_throws'])) {
                     throw new \RuntimeException('revoke failed');
+                }
+                $during = $GLOBALS['__bcc_wu']['during_revoke'] ?? null;
+                if ($during !== null) {
+                    $GLOBALS['__bcc_wu']['during_revoke'] = null;
+                    $during();
                 }
                 return 1;
             }

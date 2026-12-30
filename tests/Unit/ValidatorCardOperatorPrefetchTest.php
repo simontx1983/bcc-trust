@@ -288,7 +288,7 @@ final class ValidatorCardOperatorPrefetchTest extends TestCase
         // signed-in grid pays for a surface that is switched off.
         self::assertSame(
             1,
-            preg_match('/if\s*\(([^{]*)\)\s*\{\s*\$operatorIds\s*=\s*\[\]/', $primeFor, $gate),
+            preg_match('/if\s*\(([^{]*)\)\s*\{\s*\$byUser\s*=\s*MessagesService::canMessageMany\(/', $primeFor, $gate),
             'the message-eligibility batch is still there'
         );
         self::assertStringContainsString('$messagingArmed', $gate[1], 'and runs only when messaging is armed');

@@ -228,10 +228,12 @@ final class PendingEmailChangeTest extends TestCase
     {
         $before = JwtToken::encode(self::USER, 'handle' . self::USER);
         self::patch('new@example.com');
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . JwtToken::encode(self::USER, 'handle' . self::USER, ['exp' => time() + 86400]);
 
         [$status, $data] = self::verify(self::lastCodeTo('new@example.com'));
 
         self::assertSame(200, $status);
+        self::assertEqualsWithDelta(86400, $data['expires_in'], 5, 'no longer than the token it follows');
         self::assertSame('new@example.com', self::email(self::USER));
         self::assertSame('1', self::flag(self::USER), 'the new address is proven');
         self::assertSame('new@example.com', $data['email']);
@@ -287,6 +289,28 @@ final class PendingEmailChangeTest extends TestCase
         [$status] = self::verify($code);
         self::assertSame(200, $status);
         self::assertSame('new@example.com', self::email(self::USER));
+    }
+
+    /** ⭐ A member who can't be read is not a member without an old address: nothing changes, and the code still works. */
+    public function testAMemberWhoCannotBeReadKeepsTheirAddressAndTheCode(): void
+    {
+        self::patch('new@example.com');
+        $code = self::lastCodeTo('new@example.com');
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [self::USER];
+        [$status, $body] = self::verify($code);
+
+        self::assertSame(500, $status);
+        self::assertSame('Could not update email. Please try again.', $body['error']['message'] ?? null);
+        self::assertSame(self::OLD, self::email(self::USER));
+        self::assertSame([], $GLOBALS['__bcc_ph']['canary']);
+        self::assertNotContains('account_email_changed', $GLOBALS['__bcc_ph']['audit']);
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [];
+        [$status] = self::verify($code);
+
+        self::assertSame(200, $status);
+        self::assertSame(['emailChanged:' . self::OLD . '>new@example.com'], $GLOBALS['__bcc_ph']['canary']);
     }
 
     public function testANewRequestSupersedesTheOldOne(): void

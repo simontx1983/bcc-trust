@@ -268,10 +268,10 @@ final class MyAccountEndpoint
         // ERR_REVOKED. (Same order and reason as patchPassword.) The fresh
         // token CONTINUES this session (F-253): read when it began before
         // the revoke invalidates the presented token.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         \BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId);
         $handle     = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // Account-state mutation — log after the write commits.
         AuditLogger::log('account_email_changed', $userId, [], 'user', $userId);
@@ -289,8 +289,8 @@ final class MyAccountEndpoint
         $resp = ApiResponse::ok([
             'ok'         => true,
             'email'      => $newEmail,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
@@ -379,7 +379,7 @@ final class MyAccountEndpoint
         // The new token is returned below so the caller's own session stays
         // alive. [audit H-2] It CONTINUES this session (F-253): read when it
         // began before the revoke.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         if (\BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId) === null) {
             return \BCC\Trust\Core\Support\BearerAuth::unavailableResponse(self::PASSWORD_UNAVAILABLE_MESSAGE);
         }
@@ -391,7 +391,7 @@ final class MyAccountEndpoint
         wp_set_password($newPassword, $userId);
 
         $handle    = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // A rotation cuts off every other token, so it must also cut off
         // every device's push subscription — including the caller's own,
@@ -407,8 +407,8 @@ final class MyAccountEndpoint
 
         $resp = ApiResponse::ok([
             'ok'         => true,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
@@ -473,14 +473,22 @@ final class MyAccountEndpoint
             require_once ABSPATH . 'wp-admin/includes/user.php';
         }
 
-        // Capture the email + display name BEFORE wp_delete_user so the
-        // side-channel security email can still be sent — after deletion
-        // the wp_users row is gone and get_userdata() returns false.
-        $deletingUser = get_userdata($userId);
-        $deletingEmail = $deletingUser instanceof \WP_User ? (string) $deletingUser->user_email : '';
-        $deletingName  = $deletingUser instanceof \WP_User ? (string) $deletingUser->display_name : '';
-
+        // The security email goes to the address on the very record that is
+        // deleted: wp_delete_user() reads the member first, deletes nothing
+        // when it can't, and hands the record to `delete_user`. So a deleted
+        // account always has its address here; a read of our own could fail
+        // where that one works.
+        $deletingEmail = '';
+        $deletingName  = '';
+        $keepRecord    = static function (int $id, mixed $reassign = null, ?\WP_User $user = null) use ($userId, &$deletingEmail, &$deletingName): void {
+            if ($id === $userId && $user !== null) {
+                $deletingEmail = (string) $user->user_email;
+                $deletingName  = (string) $user->display_name;
+            }
+        };
+        add_action('delete_user', $keepRecord, 10, 3);
         $deleted = wp_delete_user($userId);
+        remove_action('delete_user', $keepRecord, 10);
         if ($deleted !== true) {
             return ApiResponse::error(
                 'bcc_internal_error',

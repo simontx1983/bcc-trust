@@ -15,9 +15,9 @@ use PHPUnit\Framework\TestCase;
  * removed: counts come from BCC's own holdings index ONLY, and every state
  * the page renders is truthful.
  *
- *   - EVM/SOL counts pass through from the index, keyed case-insensitively.
- *   - Cosmos (any non-indexed chain type) is NOT CALCULATED — never zero,
- *     even if the index somehow held a row for it.
+ *   - EVM counts pass through from the index, keyed case-insensitively.
+ *   - Any other chain type is NOT CALCULATED — never zero, even when the
+ *     index holds a row for it, as it does for Solana.
  *   - A FAILED index read is UNAVAILABLE for every indexed row.
  *   - A TRUNCATED read is unavailable for every indexed row WITHOUT a count,
  *     while positive counts still show.
@@ -98,11 +98,9 @@ final class CollectionDemandServiceTest extends TestCase
         self::assertFalse($demand['available']);
         self::assertFalse($demand['complete']);
         self::assertSame([], $demand['counts']);
-        foreach (['evm', 'solana'] as $type) {
-            $cell = D::rowState($demand, $type, 1, '0xabc');
-            self::assertSame(D::STATE_UNAVAILABLE, $cell['state'], $type);
-            self::assertNull($cell['count'], $type);
-        }
+        $cell = D::rowState($demand, 'evm', 1, '0xabc');
+        self::assertSame(D::STATE_UNAVAILABLE, $cell['state']);
+        self::assertNull($cell['count']);
     }
 
     /**
@@ -153,11 +151,26 @@ final class CollectionDemandServiceTest extends TestCase
         self::assertSame(['state' => D::STATE_NOT_CALCULATED, 'count' => null], $cell);
     }
 
+    /**
+     * Solana rows exist, but each carries the address of ONE NFT. A count per
+     * address would be the holders of that NFT, not of a collection.
+     */
+    public function testSolanaIsNotCalculatedAlthoughTheIndexHasRows(): void
+    {
+        $mint = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+        $this->index([[20, $mint, 1]]);
+
+        self::assertSame(
+            ['state' => D::STATE_NOT_CALCULATED, 'count' => null],
+            D::rowState(D::linkedHolderCounts(), 'solana', 20, $mint)
+        );
+    }
+
     public function testNonIndexedChainTypesAreNotCalculatedEvenWhenTheReadFailed(): void
     {
         \BCC\Trust\Onchain\Repositories\NftHoldingsRepository::$readFails = true;
 
-        foreach (['cosmos', 'thorchain', 'polkadot', 'near', 'utxo', ''] as $type) {
+        foreach (['cosmos', 'solana', 'thorchain', 'polkadot', 'near', 'utxo', ''] as $type) {
             self::assertSame(D::STATE_NOT_CALCULATED, D::rowState(D::linkedHolderCounts(), $type, 8, 'x')['state'], $type);
         }
     }
@@ -166,7 +179,7 @@ final class CollectionDemandServiceTest extends TestCase
     {
         // Changing this list changes which chains may show a count at all;
         // it must be a decision with a writer behind it, not a drive-by.
-        self::assertSame(['evm', 'solana'], D::INDEXED_CHAIN_TYPES);
+        self::assertSame(['evm'], D::INDEXED_CHAIN_TYPES);
     }
 
     public function testRowsReportingZeroWalletsAreNotCounted(): void

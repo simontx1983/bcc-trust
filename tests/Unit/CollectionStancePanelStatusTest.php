@@ -46,6 +46,9 @@ final class CollectionStancePanelStatusTest extends TestCase
     private const HUB_CONTRACT = 'cosmos1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzz';
     private const EVM_CONTRACT = '0xfeed000000000000000000000000000000000001';
 
+    private const SOLANA_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+    private const SOLANA_MINT   = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+
     /**
      * A wallet on a chain family with NO driver at all. `FetcherFactory::
      * has_driver()` is false for it, which is the ONLY way
@@ -70,6 +73,7 @@ final class CollectionStancePanelStatusTest extends TestCase
         \BCC\Trust\Onchain\Repositories\ChainRepository::$byId = [
             8 => (object) ['id' => 8, 'slug' => 'cosmos', 'chain_type' => 'cosmos', 'name' => 'Cosmos Hub', 'rest_url' => 'https://lcd.invalid'],
             1 => (object) ['id' => 1, 'slug' => 'ethereum', 'chain_type' => 'evm', 'name' => 'Ethereum', 'rpc_url' => 'https://rpc.invalid'],
+            20 => (object) ['id' => 20, 'slug' => 'solana', 'chain_type' => 'solana', 'name' => 'Solana', 'rpc_url' => 'https://rpc.invalid'],
         ];
     }
 
@@ -82,6 +86,19 @@ final class CollectionStancePanelStatusTest extends TestCase
     private static function hubWallet(int $id = 11): object
     {
         return (object) ['id' => $id, 'chain_id' => 8, 'wallet_address' => self::HUB_WALLET, 'post_id' => 0];
+    }
+
+    private static function solanaWallet(int $id = 13): object
+    {
+        return (object) ['id' => $id, 'chain_id' => 20, 'wallet_address' => self::SOLANA_WALLET, 'post_id' => 0];
+    }
+
+    /** One stored Solana row: its address is the single NFT's, as the webhook delivers it. */
+    private static function storeSolanaRow(int $walletLinkId = 13): void
+    {
+        \BCC\Trust\Onchain\Repositories\NftHoldingsRepository::$visible[$walletLinkId . '|20'] = [
+            (object) ['contract_address' => self::SOLANA_MINT, 'collection_name' => null, 'image_url' => null],
+        ];
     }
 
     private static function evmWallet(int $id = 12): object
@@ -329,6 +346,140 @@ final class CollectionStancePanelStatusTest extends TestCase
 
         self::assertSame($expected, $contracts);
         self::assertSame(CollectionStanceService::STATUS_COMPLETE, $panel['holdings_status']);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  a stored index proves what it holds, never what it lacks
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * The index records transfers from the moment it runs, and its reader
+     * answers a failed read with an empty list as well. So an empty answer
+     * says nothing about the wallet.
+     */
+    public function testAnEmptyStoredIndexIsPartialNeverComplete(): void
+    {
+        $this->linkWallets([self::evmWallet()]);
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items']);
+        self::assertSame(CollectionStanceService::STATUS_PARTIAL, $panel['holdings_status']);
+    }
+
+    /** One wallet's rows, or another chain's finished walk, prove nothing about an empty neighbour. */
+    public function testAnEmptyStoredIndexIsNotHiddenByAnotherSource(): void
+    {
+        $this->linkWallets([self::hubWallet(), self::evmWallet(12), self::evmWallet(14)]);
+        self::hubWalk(complete: true, withCollection: false);
+        self::storeEvmRow(12);
+
+        $panel = $this->panel();
+
+        self::assertSame([self::EVM_CONTRACT], self::contracts($panel['items']));
+        self::assertSame(CollectionStanceService::STATUS_PARTIAL, $panel['holdings_status']);
+    }
+
+    /** Hidden rows leave an empty list; the index still can't say there is nothing else. */
+    public function testAListEmptiedByHiddenCollectionsIsPartialForAnIndexedChain(): void
+    {
+        $this->linkWallets([self::evmWallet()]);
+        self::storeEvmRow();
+        \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::$rules['1|' . self::EVM_CONTRACT] = 'deny';
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items']);
+        self::assertSame(CollectionStanceService::STATUS_PARTIAL, $panel['holdings_status']);
+    }
+
+    /** The same on a chain whose finished walk IS proof: the empty list stays trustworthy. */
+    public function testAListEmptiedByHiddenCollectionsStaysCompleteAfterAFinishedWalk(): void
+    {
+        $this->linkWallets([self::hubWallet()]);
+        self::hubWalk(complete: true, withCollection: true);
+        \BCC\Trust\Onchain\Repositories\NftSpamContractRepository::$rules['8|' . self::HUB_CONTRACT] = 'deny';
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items']);
+        self::assertSame(CollectionStanceService::STATUS_COMPLETE, $panel['holdings_status']);
+    }
+
+    public function testAFailedWalletReadIsUnavailableNotAMemberWithoutWallets(): void
+    {
+        $this->linkWallets([self::hubWallet()]);
+        self::hubWalk(complete: true, withCollection: true);
+        \BCC\Trust\Onchain\Repositories\WalletRepository::$readFails = true;
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items']);
+        self::assertSame(CollectionStanceService::STATUS_UNAVAILABLE, $panel['holdings_status']);
+    }
+
+    /** A linked wallet whose chain can't be read was not looked at. */
+    public function testAnUnreadableChainIsAFailedSource(): void
+    {
+        $this->linkWallets([self::hubWallet()]);
+        self::hubWalk(complete: true, withCollection: true);
+        unset(\BCC\Trust\Onchain\Repositories\ChainRepository::$byId[8]);
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items']);
+        self::assertSame(CollectionStanceService::STATUS_UNAVAILABLE, $panel['holdings_status']);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  Solana is not calculated: a stored row names one NFT, no collection
+    // ═══════════════════════════════════════════════════════════════════
+
+    public function testAStoredSolanaRowIsNeverShownAsACollection(): void
+    {
+        $this->linkWallets([self::solanaWallet()]);
+        self::storeSolanaRow();
+
+        $panel = $this->panel();
+
+        self::assertSame([], $panel['items'], "a single NFT's address is not a collection");
+        self::assertSame(CollectionStanceService::STATUS_PARTIAL, $panel['holdings_status']);
+        self::assertSame([], \BccFanOutWorld::$http, 'and nobody is asked instead');
+    }
+
+    public function testASolanaWalletKeepsTheOtherChainsRowsAndMakesTheAnswerPartial(): void
+    {
+        $this->linkWallets([self::hubWallet(), self::solanaWallet()]);
+        self::hubWalk(complete: true, withCollection: true);
+        self::storeSolanaRow();
+
+        $panel = $this->panel();
+
+        self::assertSame([self::HUB_CONTRACT], self::contracts($panel['items']));
+        self::assertSame(CollectionStanceService::STATUS_PARTIAL, $panel['holdings_status']);
+    }
+
+    /** No row is shown, so no row is evidence: nothing is stored and no provider is asked. */
+    public function testAStanceOnSolanaIsNotTakenOnAStoredRow(): void
+    {
+        $this->linkWallets([self::solanaWallet()]);
+        self::storeSolanaRow();
+
+        $result = CollectionStanceService::setStance(self::USER, 20, self::SOLANA_MINT, 'waitlist');
+
+        self::assertSame(['ok' => false, 'error' => 'bcc_unavailable'], $result);
+        self::assertSame([], \BCC\Trust\Onchain\Repositories\CollectionSignalRepository::$writes);
+        self::assertSame([], \BccFanOutWorld::$http);
+    }
+
+    /** The same request on an indexed chain is taken, so the refusal above is Solana's. */
+    public function testAStanceOnAnIndexedChainIsTakenOnItsStoredRow(): void
+    {
+        $this->linkWallets([self::evmWallet()]);
+        self::storeEvmRow();
+
+        self::assertSame(['ok' => true], CollectionStanceService::setStance(self::USER, 1, self::EVM_CONTRACT, 'waitlist'));
+        self::assertCount(1, \BCC\Trust\Onchain\Repositories\CollectionSignalRepository::$writes);
     }
 
     // ═══════════════════════════════════════════════════════════════════
