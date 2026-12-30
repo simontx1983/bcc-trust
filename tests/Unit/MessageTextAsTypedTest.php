@@ -135,8 +135,8 @@ final class MessageTextAsTypedTest extends TestCase
         self::assertSame(['I <3 you & 5 < 6, 7 > 3', 'write &lt; here'], array_column($out['items'], 'preview'));
     }
 
-    /** A blocked sender's text stays out of both answers, decoded or not. */
-    public function testABlockedSendersTextIsStillWithheld(): void
+    /** Nobody can say who is blocked, so the text stays out of both answers. An ordinary block is in BlockedSenderShapeTest. */
+    public function testNoTextIsSentWhileTheBlockListCannotBeRead(): void
     {
         \DmWorld::$blockSetFails = true;
 
