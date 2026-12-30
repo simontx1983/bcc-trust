@@ -298,6 +298,7 @@ final class SecretPageFeedProjectionTest extends TestCase
 
     public function testNothingVisibleAmongTheLastPostsIsNullWithoutReadingOn(): void
     {
+        require_once CoreSibling::require('src/Feed/FeedItemNormalizer.php');
         $GLOBALS['__bcc_spf']['pages'] = [
             ''   => \bcc_spf_page([self::secretNotice(2)], 'c2'),
             'c2' => \bcc_spf_page([self::openNotice(3)]),

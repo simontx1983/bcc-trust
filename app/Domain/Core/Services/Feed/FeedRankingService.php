@@ -38,6 +38,7 @@ use BCC\Core\Log\Logger;
 use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
@@ -46,6 +47,7 @@ use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
@@ -172,14 +174,38 @@ final class FeedRankingService
      */
     private function hydrateFeedItems(array $items, int $viewerId, array $excludedRootAuthorIds = [], bool $forSharedCache = false): array
     {
-        $items = $this->hydrationPipeline->hydrate($items, $viewerId);
+        $page = $this->repostReadSide($this->hydrationPipeline->hydrate(...), $excludedRootAuthorIds)
+            ->apply($this->hydrationPipeline->hydrate($items, $viewerId), $viewerId);
 
+        return $forSharedCache ? $page : self::keepUnsuspendedRoots($page, $viewerId);
+    }
+
+    /**
+     * Which of these posts {@see hydrateFeedItems()} would still show, by the
+     * same steps, without the reads that only decorate a post.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private function shownItems(array $items, int $viewerId, ViewerExclusions $exclusions): array
+    {
+        $page = $this->repostReadSide($this->hydrationPipeline->shown(...), exclusions: $exclusions)
+            ->withoutUnreadable($this->hydrationPipeline->shown($items, $viewerId), $viewerId);
+
+        return self::keepUnsuspendedRoots($page, $viewerId);
+    }
+
+    /**
+     * @param \Closure(list<array<string, mixed>>, int): list<array<string, mixed>> $hydrate for the roots
+     * @param list<int> $excludedRootAuthorIds
+     * @param ViewerExclusions|null $exclusions the viewer's lists, when they have been read already
+     */
+    private function repostReadSide(\Closure $hydrate, array $excludedRootAuthorIds = [], ?ViewerExclusions $exclusions = null): RepostReadSide
+    {
         // One memoised exclusions probe per page: the root loader below
         // runs the permalink ladder once per distinct root, and each run
         // would otherwise re-read the viewer's block, hide and caution lists.
-        $exclusions = null;
-
-        $page = (new RepostReadSide(
+        return new RepostReadSide(
             function (int $rootActId, int $forViewer) use (&$exclusions, $excludedRootAuthorIds): ?array {
                 $exclusions ??= $this->viewerExclusions($forViewer);
 
@@ -190,17 +216,24 @@ final class FeedRankingService
 
                 return $root;
             },
-            fn(array $roots, int $forViewer): array => $this->hydrationPipeline->hydrate($roots, $forViewer),
+            $hydrate,
             $this->repostSource ?? new PostEngagementRepostSource()
-        ))->apply($items, $viewerId);
+        );
+    }
 
+    /**
+     * @param list<array<string, mixed>> $page
+     * @return list<array<string, mixed>>
+     */
+    private static function keepUnsuspendedRoots(array $page, int $viewerId): array
+    {
         // The loader left the roots' suspension question to this line, which
         // asks it once for the whole page instead of once per root. The
         // items' own authors were judged before hydration, so a page without
         // reposts has nothing left to ask.
         $hasRoot = array_filter($page, static fn (array $item): bool => is_array($item['repost_of'] ?? null)) !== [];
 
-        return $hasRoot && !$forSharedCache ? self::keepUnsuspended($page, $viewerId) : $page;
+        return $hasRoot ? self::keepUnsuspended($page, $viewerId) : $page;
     }
 
     /**
@@ -1713,12 +1746,14 @@ final class FeedRankingService
 
     /**
      * For each of these members, the module of the newest post $viewerId may
-     * see on that member's Activity tab: the same read and the same page
-     * filters as {@see getActivityForAuthor()}. Null when none of the
-     * member's last NEWEST_VISIBLE_AMONG listed posts may be seen.
+     * see on that member's Activity tab: the same read and page filters as
+     * {@see getActivityForAuthor()}, and the steps of hydration that still
+     * drop a post ({@see shownItems()}: a removed review, a plain repost of
+     * something the viewer may not see). Null when none of the member's last
+     * NEWEST_VISIBLE_AMONG listed posts may be seen.
      *
-     * One activity read per member and no further pages, and each filter's
-     * reads once for all of them: for a handful of members at a time.
+     * One activity read per member and no further pages, and the settings and
+     * filters once for all of them: for a handful of members at a time.
      *
      * @param list<int> $authorIds
      * @return array<int, int|null> member id => module id
@@ -1730,17 +1765,26 @@ final class FeedRankingService
             return [];
         }
 
+        // One read each for all of them, instead of one per member below.
+        PrivacySettings::prime($authorIds);
+        ProfileSectionVisibility::prime($authorIds);
+        UserMetaRepository::valuesOrUnknown($authorIds, [HandleService::META_HANDLE]);
+        cache_users($authorIds);
+
         $exclusions = $this->viewerExclusions($viewerId);
         $items      = [];
-        $listOf     = [];
+        $from       = [];
         foreach ($authorIds as $authorId) {
             foreach ($this->authorPages($authorId, $viewerId, $exclusions, self::NEWEST_VISIBLE_AMONG)(null)['items'] as $item) {
-                $items[]                      = $item;
-                $listOf[(string) $item['id']] = $authorId;
+                // The module now: the last step may rename a post's kind.
+                $kind                       = $item['post_kind'] ?? null;
+                $module                     = is_string($kind) ? (self::moduleIdsForKinds([$kind])[0] ?? null) : null;
+                $items[]                    = $item;
+                $from[(string) $item['id']] = [$authorId, $module];
             }
         }
 
-        // Every filter once, over all these members' posts together.
+        // Every filter once, over all these members' posts.
         $kept = self::filterPage($items, $viewerId, self::pageFilters());
         if ($kept === null) {
             throw new ActivityReadFailedException(
@@ -1748,18 +1792,22 @@ final class FeedRankingService
             );
         }
 
-        $out = array_fill_keys($authorIds, null);
-        // Newest first, so a member's first post here decides; the later ones
-        // are left alone, also when that post has no module of its own.
-        $decided = [];
+        $waiting = [];
         foreach ($kept as $item) {
-            $authorId = $listOf[(string) $item['id']];
-            if (isset($decided[$authorId])) {
-                continue;
+            $waiting[$from[(string) $item['id']][0]][] = $item;
+        }
+
+        // Newest first: a member's next post is looked at only when the last
+        // step drops the one before it. The post that stays decides, also
+        // when it has no module of its own.
+        $out = array_fill_keys($authorIds, null);
+        while ($waiting !== []) {
+            foreach ($this->shownItems(array_column($waiting, 0), $viewerId, $exclusions) as $item) {
+                [$authorId, $module] = $from[(string) $item['id']];
+                $out[$authorId]      = $module;
+                unset($waiting[$authorId]);
             }
-            $decided[$authorId] = true;
-            $kind               = $item['post_kind'] ?? null;
-            $out[$authorId]     = is_string($kind) ? (self::moduleIdsForKinds([$kind])[0] ?? null) : null;
+            $waiting = array_filter(array_map(static fn (array $posts): array => array_slice($posts, 1), $waiting));
         }
 
         return $out;
