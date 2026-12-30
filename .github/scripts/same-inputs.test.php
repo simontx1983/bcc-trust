@@ -161,6 +161,7 @@ $closing('the comparison broke, all passed', false, 'push', '', $results('failur
 $closing('the comparison was skipped', false, 'push', '', $results('skipped', 'skipped'));
 $closing('same, but the comparison failed', false, 'push', 'same', $results('failure', 'skipped'));
 $closing('an unknown answer', false, 'push', 'maybe', $results('success', 'skipped'));
+$closing('an unknown answer, all passed', false, 'push', 'maybe', $results('success', 'success'));
 $closing('by hand, all skipped', false, 'workflow_dispatch', '', $results('skipped', 'skipped'));
 $closing('no jobs reported', false, 'push', 'same', []);
 foreach ($tests as $job) {
@@ -169,6 +170,31 @@ foreach ($tests as $job) {
     }
     $closing("same, {$job} failed", false, 'push', 'same', [$job => 'failure'] + $results('success', 'skipped'));
 }
+
+// The script itself: what decides is how it ends. bcc-core is a small local
+// repository here, so nothing asks the network.
+$core = sys_get_temp_dir() . '/bcc-core-' . bin2hex(random_bytes(6));
+bcc_ci_line(['git', 'init', '--initial-branch=main', $core]);
+bcc_ci_line(['git', '-C', $core, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'one']);
+$at   = bcc_ci_line(['git', '-C', $core, 'rev-parse', 'HEAD']);
+$ends = static function (string $name, int $exit, string $says, string $attempt, string $used, array $all, string $from) use ($check): void {
+    $needs = array_map(static fn (string $result): array => ['result' => $result, 'outputs' => []], $all);
+    $needs['inputs']['outputs'] = ['core' => $used];
+    $env = [
+        'EVENT' => 'push', 'ANSWER' => 'same', 'NEEDS' => (string) json_encode($needs), 'GITHUB_RUN_ATTEMPT' => $attempt,
+        'GIT_CONFIG_COUNT' => '1', 'GIT_CONFIG_KEY_0' => "url.{$from}.insteadOf", 'GIT_CONFIG_VALUE_0' => 'https://github.com/simontx1983/bcc-core.git',
+    ] + getenv();
+    $process = proc_open([PHP_BINARY, __DIR__ . '/main-result.php'], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null, $env);
+    $said    = $process === false ? '' : (string) stream_get_contents($pipes[1]);
+    $code    = $process === false ? -1 : proc_close($process);
+    $check("main-result.php: {$name}", $code === $exit && str_contains($said, $says), "exit {$code}: {$said}");
+};
+$same = $results('success', 'skipped');
+$ends('green ends with 0', 0, 'Main is tested.', '1', $sha('b'), $same, $core);
+$ends('red ends with 1', 1, 'php is failure', '1', $at, ['php' => 'failure'] + $same, $core);
+$ends('repeated, bcc-core still there', 0, 'Main is tested.', '2', $at, $same, $core);
+$ends('repeated, bcc-core has moved', 1, 'Re-run all jobs', '2', $sha('b'), $same, $core);
+$ends("repeated, bcc-core can't be read", 1, 'could not read', '2', $at, $same, $core . '-nowhere');
 
 // Rules about ci.yml. Read as text: PHP has no YAML reader.
 $yml  = str_replace("\r\n", "\n", (string) file_get_contents(dirname(__DIR__) . '/workflows/ci.yml'));
