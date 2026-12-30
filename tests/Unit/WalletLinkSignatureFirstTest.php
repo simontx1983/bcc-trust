@@ -38,7 +38,8 @@ final class WalletLinkSignatureFirstTest extends TestCase
         require_once CoreSibling::require('src/Wallet/WalletVerificationRequest.php');
         require_once CoreSibling::require('src/Wallet/WalletIdentityService.php');
         $GLOBALS['__bcc_ph'] = [
-            'users' => [], 'meta' => [], 'transients' => [], 'mail' => [], 'actions' => [], 'options' => [],
+            'users' => [self::ME => ['email' => 'member@example.com', 'login' => 'u42', 'display' => 'User 42']],
+            'meta' => [], 'transients' => [], 'security_mail' => [], 'actions' => [], 'options' => [],
         ];
         $GLOBALS['__bcc_lo'] = ['links' => [], 'valid' => ['evm|msg-7|good-sig', 'evm|msg-8|good-sig'], 'verified' => [], 'linked' => [], 'audit' => []];
         self::issue(7);
@@ -94,7 +95,7 @@ final class WalletLinkSignatureFirstTest extends TestCase
     {
         self::assertSame([], $GLOBALS['__bcc_lo']['linked']);
         self::assertSame([], $GLOBALS['__bcc_lo']['audit']);
-        self::assertSame([], $GLOBALS['__bcc_ph']['mail']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['security_mail']);
     }
 
     #[DataProvider('owners')]
@@ -193,5 +194,6 @@ final class WalletLinkSignatureFirstTest extends TestCase
         self::assertSame([[self::ME, 'ethereum', self::ADDR]], $GLOBALS['__bcc_lo']['linked']);
         self::assertSame(['evm|msg-7|good-sig'], $GLOBALS['__bcc_lo']['verified']);
         self::assertSame(['wallet_linked'], $GLOBALS['__bcc_lo']['audit']);
+        self::assertSame(['member@example.com'], array_column($GLOBALS['__bcc_ph']['security_mail'], 'to'), 'the member is told once');
     }
 }
