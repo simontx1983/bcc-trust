@@ -360,7 +360,8 @@ final class Plugin
             $this->attestationRepository(),
             $this->reputationRepository(),
             $this->scoreRepository(),
-            $this->memberSelfPageService()
+            $this->memberSelfPageService(),
+            new Services\Vote\VoteWeightCalculator($this->rankScoringConfig())
         );
     }
 
@@ -2103,18 +2104,24 @@ final class Plugin
 
         // ── Suspension fanout ──────────────────────────────────────────
         //
-        // Suspending/unsuspending a user changes their votes' and endorsements'
-        // effective weight (suspended weight → 0). Scheduled async from
-        // UserInfoRepository::suspendUser / unsuspendUser so admin actions
-        // don't block on potentially large fan-outs for high-volume voters.
-        add_action('bcc_trust_async_suspension_fanout', function (int $userId): void {
+        // A suspension or a PeepSo ban, its end included. The member's vouches
+        // and backs stop counting, or count again; their reviews count as
+        // before and are only marked. As a job, so staff don't wait for it.
+        add_action('bcc_user_suspension_changed', static function ($userId): void {
+            Services\SuspendedGiverRecalculation::schedule(is_numeric($userId) ? (int) $userId : 0);
+        });
+        add_action(Services\SuspendedGiverRecalculation::JOB, function (int $userId): void {
             try {
-                $repo = $this->userInfoRepository();
-                $repo->markVotedPagesForRecalculation($userId);
-                $repo->markEndorsedPagesForRecalculation($userId);
+                $this->userInfoRepository()->markVotedPagesForRecalculation($userId);
+                $targets = (new Services\SuspendedGiverRecalculation(
+                    $this->attestationRepository(),
+                    $this->attestationScoreSynthesis(),
+                    $this->eliteEligibilityService(),
+                    $this->memberSelfPageService()
+                ))->run($userId);
                 \BCC\Core\Log\Logger::info('[bcc-trust] suspension_fanout complete', [
                     'user_id' => $userId,
-                ]);
+                ] + $targets);
             } catch (\Throwable $e) {
                 \BCC\Core\Log\Logger::error('[bcc-trust] suspension_fanout failed', [
                     'user_id' => $userId,

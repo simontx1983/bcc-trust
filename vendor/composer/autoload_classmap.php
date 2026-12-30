@@ -373,6 +373,7 @@ return array(
     'BCC\\Trust\\Core\\Services\\ShiftLogService' => $baseDir . '/app/Domain/Core/Services/ShiftLogService.php',
     'BCC\\Trust\\Core\\Services\\StoredPictureRemovalService' => $baseDir . '/app/Domain/Core/Services/StoredPictureRemovalService.php',
     'BCC\\Trust\\Core\\Services\\SuggestionService' => $baseDir . '/app/Domain/Core/Services/SuggestionService.php',
+    'BCC\\Trust\\Core\\Services\\SuspendedGiverRecalculation' => $baseDir . '/app/Domain/Core/Services/SuspendedGiverRecalculation.php',
     'BCC\\Trust\\Core\\Services\\TierUpgradeListener' => $baseDir . '/app/Domain/Core/Services/TierUpgradeListener.php',
     'BCC\\Trust\\Core\\Services\\TrustScoreService' => $baseDir . '/app/Domain/Core/Services/TrustScoreService.php',
     'BCC\\Trust\\Core\\Services\\UserDisputesService' => $baseDir . '/app/Domain/Core/Services/UserDisputesService.php',
