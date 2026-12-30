@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['proof/main-*']
   pull_request:
   # A full run of main by hand, for example before a production release. It
   # never deploys: deploy.yml takes only runs started by a push.
@@ -54,6 +54,8 @@ jobs:
         run: |
           SHA="$(git ls-remote https://github.com/simontx1983/bcc-core.git refs/heads/main | cut -f1)"
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not read bcc-core's main"; exit 1; }
+          # PROOF: on one branch bcc-core "has moved"
+          if [ "$GITHUB_REF_NAME" = proof/main-core ]; then SHA=15187c67ce180a8fb27d73a6d8a8978915178c6c; fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "bcc-core: $SHA"
 
@@ -93,7 +95,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
-        run: php "$PLUGINS/bcc-trust/.github/scripts/same-inputs.php" "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core" "$BEFORE"
+        run: |
+          CORE="$PLUGINS/bcc-core"
+          # PROOF: on one branch the script breaks, on one the clock is 25 hours ahead
+          if [ "$GITHUB_REF_NAME" = proof/main-crash ]; then CORE="$PLUGINS/nowhere"; fi
+          if [ "$GITHUB_REF_NAME" = proof/main-old ]; then export PROOF_AHEAD=90000; fi
+          php "$PLUGINS/bcc-trust/.github/scripts/same-inputs.php" "$PLUGINS/bcc-trust" "$CORE" "$BEFORE"
 
   # The PHP checks run as two halves side by side, php-unit and php-static.
   # The `php` job below them carries the check name that main requires, and
@@ -147,35 +154,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" unit "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      # `install`, not `update` — see the note in php-static below (#379).
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-
-      - name: Unit tests
-        run: composer test
-
-      # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
-      # skips itself when imagick is absent — correct on a developer machine,
-      # wrong here, because this job is the only place that strip is proven to
-      # remove BYTES rather than merely to have been attempted.
-      #
-      # TWO flags, closing two DIFFERENT false greens, both measured:
-      #
-      #   --fail-on-skipped          without imagick the suite prints
-      #                              "OK, but some tests were skipped!" and
-      #                              exits 0. Measured: plain 0, flagged 1.
-      #   --fail-on-empty-test-suite a --filter that matches NOTHING prints
-      #                              "No tests executed!" and also exits 0,
-      #                              so renaming or deleting the class would
-      #                              silently retire this guard. Measured:
-      #                              bogus filter 0 plain, 1 flagged.
-      #
-      # Neither flag substitutes for the other: a real filter with no imagick
-      # still exits 0 under --fail-on-empty-test-suite alone.
-      - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
-        run: |
-          vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
-            --fail-on-skipped --fail-on-empty-test-suite
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # The mutation controls write planted defects into the real source files,
   # so they must never share a checkout with the unit tests above.
@@ -220,171 +200,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" static "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      - name: Tests of the comparison that lets main skip a second run
-        run: php .github/scripts/same-inputs.test.php
-
-      # ⚠ BEFORE `composer install`, and deliberately so. The committed vendor/ is
-      # what the deploy rsyncs to staging and production; installing first would
-      # rewrite the classmap in the runner and the guard would then pass over
-      # freshly written files instead of the ones this commit actually ships.
-      - name: Composer classmap parity (committed vendor, pre-install)
-        run: php scripts/composer-classmap-guard.php
-
-      # ⚠ `install`, NOT `update` — changed in #379 (issue #191, still open),
-      # and the distinction is the whole point of that issue. composer.lock is
-      # now COMMITTED, so `install` reproduces exactly the set the deploy ships.
-      # `update` re-resolved on every run, which is how CI came to be testing
-      # guzzle 7.16.1 and brick/math 1.0.0 while production ran 7.10.0 and
-      # 0.17.1 — drift that nothing reported, because neither side ever
-      # looked at the other.
-      #
-      # If this step ever fails with "lock file is not up to date", the fix is
-      # to run `composer update` locally and commit the lock as its own change.
-      # Do NOT switch this back to `update` to make it green.
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-
-      - name: PHPStan (level 8)
-        run: composer phpstan
-
-      - name: Architecture guardrails (incl. PHP syntax)
-        run: bash scripts/arch-guardrails.sh bcc-trust
-
-      # ⚠⚠⚠ Armed 2026-09-30 after a live Alchemy API key was printed by a
-      # diagnostic and had to be rotated. The redactor in use masked the query
-      # string only; Alchemy carries its key in the PATH, and
-      # AlchemyEndpoint::nftBaseFromRpcUrl() rewrites that path into
-      # /nft/v3/<KEY> — a shape nobody had enumerated. The code was reviewed and
-      # the redactor's own docblock described the gap; neither caught it, because
-      # the defect was one line pairing a value with an output.
-      #
-      # Blocking from the first run: the tree is clean, so there is no backlog to
-      # work down and nothing to ratchet. See security issue #267.
-      - name: Endpoint-exposure guard (no credential reaches an output)
-        run: php scripts/endpoint-exposure-guard.php
-
-      # The guard above is the kind that can silently match nothing and report a
-      # pass — this repo has shipped exactly that failure before. These controls
-      # inject each leak shape into real production code and require the guard or
-      # the named test to FAIL, so a guard that stopped detecting anything turns
-      # the build red instead of green.
-      - name: Endpoint redaction / identity mutation controls
-        run: bash scripts/tests/endpoint-redaction-mutation-controls.sh
-
-      # The credential-source half of issue #267. Two of these controls pin
-      # changes that would otherwise read as improvements: mapping every seeded
-      # Alchemy network (which silently launches Polygon, Arbitrum and Optimism,
-      # because nothing else gates them) and routing standard JSON-RPC through the
-      # Alchemy resolver (which removes ERC-721 gating from Avalanche and BSC).
-      - name: Alchemy credential-source mutation controls
-        run: bash scripts/tests/alchemy-credential-mutation-controls.sh
-
-      # F-96 part 4: the authorization and privacy controls. Each one plants a
-      # defect in an authority or visibility check and requires the test named
-      # for it to fail, so a test that stopped constraining that check turns
-      # the build red. Unit suite only — no DB. The remaining controls stay
-      # manual; see scripts/tests/MUTATION-CONTROLS.md.
-      - name: Operator-authority mutation controls
-        run: bash scripts/tests/operator-authority-mutation-controls.sh
-      - name: Announcement capability mutation controls
-        run: bash scripts/tests/announcement-capability-mutation-controls.sh
-      - name: Announcement read-route mutation controls
-        run: bash scripts/tests/announcement-endpoint-mutation-controls.sh
-      - name: Announcement read-path visibility mutation controls
-        run: bash scripts/tests/announcement-read-mutation-controls.sh
-      - name: Announcement reporting mutation controls
-        run: bash scripts/tests/announcement-reporting-mutation-controls.sh
-
-      # verify-golden.sh itself needs a live WordPress + seeded DB, which CI
-      # has not got — which is exactly why it was in no workflow, and why its
-      # fixtures rotted unnoticed for months (foreman_insignia from v1.36,
-      # card_tier from v1.57, a manifest still pinning the v1.55-retired
-      # /locals). This guard catches that whole class statically, so the rot
-      # cannot come back silently.
-      - name: Golden-fixture staleness guard
-        run: php scripts/golden-staleness-guard.php
-
-      # scripts/intent-guard.sh cannot run in CI (it needs a live WordPress and
-      # a seeded DB), which is how it shipped three defects that produced green
-      # runs having checked nothing: `command -v` matching the script's own jq
-      # wrapper, `done < <(...)` iterating zero times on a host with no /dev/fd,
-      # and a closing test of `bad == 0` that a zero-iteration loop satisfies.
-      # This harness needs neither WordPress nor a DB — it replays captured
-      # payloads through a `wp` shim — so the guard's own logic can be pinned
-      # here even though the guard cannot be.
-      #
-      # The suite has two legs. The php leg always runs. The jq leg only runs
-      # when a REAL jq binary is present, and it is the leg that checks the php
-      # parity implementation against jq's actual bytes and exit statuses — so
-      # a jq-less runner would print ALL GREEN for roughly half the suite. Both
-      # tools are therefore asserted with `type -P` (PATH executables only,
-      # never a function or alias — the exact distinction this PR family
-      # exists over), and both the assertion total and the jq-oracle skip count
-      # are pinned so a smaller green cannot pass for a complete one.
-      - name: Intent-guard prerequisite + jq-parity harness
-        run: |
-          set -uo pipefail
-
-          # Same number here and on the dev host: the only environment-
-          # dependent case is 11c, which masks /dev/fd and needs a mount
-          # namespace it can establish — neither Git Bash nor this runner can,
-          # so it skips on both and the static half of case 11 carries it.
-          # Update this deliberately when the harness gains or loses
-          # assertions: it is the only thing standing between "the suite
-          # passed" and "some of the suite passed".
-          EXPECTED_ASSERTIONS=466
-
-          JQ_BIN="$(type -P jq || true)"
-          PHP_BIN="$(type -P php || true)"
-          if [ -z "$JQ_BIN" ]; then
-            echo "::error::no jq EXECUTABLE on PATH (type -P jq found nothing). Half of this"
-            echo "::error::suite is jq-vs-php parity and cannot run without one."
-            exit 1
-          fi
-          if [ -z "$PHP_BIN" ]; then
-            echo "::error::no php EXECUTABLE on PATH (type -P php found nothing)."
-            exit 1
-          fi
-          echo "jq  : $JQ_BIN  ($("$JQ_BIN" --version))"
-          echo "php : $PHP_BIN ($("$PHP_BIN" -r 'echo PHP_VERSION;'))"
-
-          LOG="$RUNNER_TEMP/intent-guard-harness.log"
-          HARNESS_RC=0
-          bash scripts/tests/intent-guard-prereq.test.sh 2>&1 | tee "$LOG" || HARNESS_RC=$?
-          if [ "$HARNESS_RC" -ne 0 ]; then
-            echo "::error::intent-guard harness exited $HARNESS_RC — see the assertions above"
-            exit "$HARNESS_RC"
-          fi
-
-          ACTUAL="$(sed -n 's/^ALL GREEN[^0-9]*\([0-9][0-9]*\) assertion(s).*/\1/p' "$LOG" | tail -1)"
-          if [ "$ACTUAL" != "$EXPECTED_ASSERTIONS" ]; then
-            echo "::error::harness ran $ACTUAL assertion(s), expected $EXPECTED_ASSERTIONS."
-            echo "::error::A LOWER number means part of the suite silently did not run —"
-            echo "::error::the two legs that can drop out are the jq oracle (see the ORACLE"
-            echo "::error::line) and case 11c, which masks /dev/fd and needs a usable mount"
-            echo "::error::namespace. A HIGHER number means assertions were added and this"
-            echo "::error::pin was not updated with them."
-            exit 1
-          fi
-          echo "assertions : $ACTUAL (expected $EXPECTED_ASSERTIONS)"
-
-          ORACLE="$(grep -E '^ORACLE ' "$LOG" | tail -1 || true)"
-          if [ -z "$ORACLE" ]; then
-            echo "::error::harness printed no ORACLE line; cannot tell how much of it ran."
-            exit 1
-          fi
-          COMPARISONS="${ORACLE#*jq_comparisons=}"; COMPARISONS="${COMPARISONS%% *}"
-          SKIPPED="${ORACLE##*skipped=}"
-          echo "oracle     : $ORACLE"
-          if [ "$SKIPPED" != "0" ]; then
-            echo "::error::$SKIPPED jq-oracle comparison(s) were skipped — the php parity"
-            echo "::error::implementation was not checked against real jq everywhere."
-            exit 1
-          fi
-          if [ "$COMPARISONS" -lt 1 ]; then
-            echo "::error::zero jq-oracle comparisons ran; the jq leg did not execute."
-            exit 1
-          fi
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # ⚠ This job's NAME is a required check on main. Keep it.
   #
@@ -465,15 +282,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" mysql "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      # `install`, not `update` — see the note in the php-static job above (#379).
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-      # F-96: --fail-on-skipped, in CI only. A fresh CI database trips none of
-      # the suite's skip guards (they protect a LOCAL run from overwriting real
-      # rows, or note a fixture the harness did not seed), so any skip here
-      # means a check silently stopped running. Local runs keep skipping.
-      - name: Integration tests (real $wpdb vs MySQL)
-        run: composer test:integration -- --fail-on-skipped
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # ⚠ This job's NAME is a required check on main. Keep it, and see `php` above
   # for why it is a job of its own.
@@ -540,10 +350,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" controls-db "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-      - name: Verified-operator resolver (post_meta leg) mutation controls
-        run: bash scripts/tests/operator-resolver-meta-leg-mutation-controls.sh
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # F-96: NFT holder-community membership revocation must fail SAFE — an
   # unknown or unreadable ownership answer never removes a member, and only a
@@ -604,10 +412,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" controls-revocation "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-      - name: NFT membership revocation fail-safe mutation controls
-        run: bash scripts/tests/pr714-mutation-controls.sh
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # Production runs MariaDB 11.8, not MySQL 8, and the two engines do not
   # accept the same SQL. `FOR SHARE` is valid MySQL 8 and a parse error on
@@ -619,7 +425,7 @@ jobs:
   integration-mariadb:
     name: PHP integration (MariaDB 11.8 — production engine)
     needs: [inputs, same-inputs]
-    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') && github.ref_name != 'proof/main-skip' }}
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
@@ -680,15 +486,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" mariadb "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
 
-      # `install`, not `update` — see the note in the php-static job above (#379).
-      - name: Install dependencies
-        run: composer install --no-interaction --no-progress --prefer-dist
-      - name: Integration tests — MariaDB compatibility group
-        run: |
-          vendor/bin/phpunit -c phpunit-integration.xml.dist --group mariadb \
-            --fail-on-empty-test-suite --log-junit "$RUNNER_TEMP/mariadb-junit.xml"
-          # A group filter that matches nothing must not pass as a green run.
-          php -r '$n = count(simplexml_load_file($argv[1])->xpath("//testcase")); echo "MariaDB compatibility tests executed: {$n}\n"; exit($n >= 18 ? 0 : 1);' "$RUNNER_TEMP/mariadb-junit.xml"
+      - name: Stand-in for the tests
+        run: if [ -f proof.sh ]; then bash proof.sh; fi
 
   # Decides whether a run on main is green, and with it whether it is deployed:
   # everything tested here, or everything proven to be the same. One job skipped

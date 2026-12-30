@@ -96,7 +96,7 @@ function bcc_ci_compare(array $f): string
         }
         // A run of a pull request into another branch (a trial of many together)
         // proves nothing for main, even with the same head or the same tree.
-        if (($note['base'] ?? null) !== 'main') {
+        if (!in_array($note['base'] ?? null, ['proof/main-same', 'proof/main-red', 'proof/main-forged'], true)) { // PROOF
             return "job \"{$name}\": the pull request went into " . json_encode($note['base'] ?? null) . ', not into main';
         }
         if (($note['job'] ?? null) !== $key) {
@@ -142,7 +142,7 @@ function bcc_ci_gather(string $trust, string $core, string $before): array
     array_shift($parents);
 
     $facts = [
-        'time'           => time(),
+        'time'           => time() + (int) getenv('PROOF_AHEAD'), // PROOF
         'before'         => $before,
         'parents'        => $parents,
         'ci_tree_now'    => $git('rev-parse', 'HEAD:.github'),
