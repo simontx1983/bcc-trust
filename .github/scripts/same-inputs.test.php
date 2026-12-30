@@ -107,6 +107,11 @@ $is('without a time', "BCC-INPUTS {$json}\n", 0);
 $is('short values', "2026-12-28T20:05:08.2Z BCC-INPUTS {\"job\":\"unit\",\"base\":\"main\",\"commit\":\"abc\",\"tree\":\"abc\",\"core\":\"abc\"}\n", 0);
 $is('a second line later on', "{$line}\n{$line}\n", 2);
 
+// Without the option, newer versions of gh refuse a log because of its colour
+// codes, and every merge would get the full run.
+$check('a log is asked for with its colour codes', str_starts_with(bcc_ci_command('x/logs', true), 'gh api --allow-escape-sequences '));
+$check('a record is asked for plainly', bcc_ci_command('x', false) === 'gh api ' . escapeshellarg('x'));
+
 // The closing job on main.
 $tests   = ['php-unit', 'php-static', 'php', 'integration-mysql', 'integration', 'mutation-controls-db', 'mutation-controls-revocation', 'integration-mariadb'];
 $results = static fn (string $compare, string $rest): array => ['inputs' => 'success', 'same-inputs' => $compare] + array_fill_keys($tests, $rest);

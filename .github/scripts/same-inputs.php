@@ -194,10 +194,19 @@ final class BccCiNoProof extends RuntimeException
 {
 }
 
+/**
+ * A log has colour codes, and newer versions of gh refuse to pass those on, also
+ * into a pipe. Here only this script reads them, so gh is told to allow it.
+ */
+function bcc_ci_command(string $path, bool $log): string
+{
+    return 'gh api ' . ($log ? '--allow-escape-sequences ' : '') . escapeshellarg($path);
+}
+
 /** @return ($log is true ? string|null : array<string, mixed>) */
 function bcc_ci_github(string $path, bool $log = false): array|string|null
 {
-    $command = 'gh api ' . escapeshellarg($path);
+    $command = bcc_ci_command($path, $log);
     for ($try = 1; $try <= 3; $try++) {
         $pipes   = [];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', $error = (string) tempnam(sys_get_temp_dir(), 'gh'), 'w']], $pipes);
