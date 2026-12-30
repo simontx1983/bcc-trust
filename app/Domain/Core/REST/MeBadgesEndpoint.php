@@ -25,6 +25,11 @@
  * one is `no-store`: once a celebration is consumed, no cache can hand it out
  * again.
  *
+ * And `me` (ViewerCardService): the viewer's own picture, name, handle, tier
+ * and rank, so the header and the side menu need no profile read. It too is
+ * built on every request, so a new picture or name is in the next answer;
+ * null when it could not be built, and the counts are answered either way.
+ *
  * Auth: required. Anonymous → 401 envelope.
  *
  * @package BCC\Trust\Core\REST
@@ -94,6 +99,7 @@ final class MeBadgesEndpoint
         }
 
         $payload['celebration'] = self::pendingCelebration($viewerId);
+        $payload['me']          = self::me($viewerId);
 
         $resp = ApiResponse::ok($payload);
         // Browser-side dedupe so a tab that fires two badge requests
@@ -122,6 +128,22 @@ final class MeBadgesEndpoint
             return CelebrationStash::peek($viewerId);
         } catch (\Throwable $e) {
             \BCC\Core\Log\Logger::warning('[MeBadgesEndpoint] pending celebration unreadable; badges answered without it', [
+                'error_class' => get_class($e),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * @return array{handle: string, display_name: string, avatar_url: string, reputation_tier: string|null, reputation_tier_label: string|null, rank_label: string|null}|null
+     */
+    private static function me(int $viewerId): ?array
+    {
+        try {
+            return Plugin::instance()->viewerCardService()->forPoll($viewerId);
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::warning('[MeBadgesEndpoint] viewer card unreadable; badges answered without it', [
                 'error_class' => get_class($e),
             ]);
 
