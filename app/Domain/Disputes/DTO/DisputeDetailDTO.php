@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
  *   - getDisputeDetailForAdmin() (admin detail view)
  *   - getByReporterPaginated()   (reporter's own disputes list)
  *
- * Both queries select the same 13 columns in the same roles — safe to share a
+ * Both queries select the same columns in the same roles — safe to share a
  * DTO between them. Panel tally fields retired (Rank Phase 6 Wave 3, D-7):
  * vote state lives on the poll engine, C10 forbids exposing open tallies.
  *
@@ -42,6 +42,8 @@ final class DisputeDetailDTO
         public readonly ?string $page_title,
         public readonly ?string $reporter_name,
         public readonly ?string $voter_name,
+        /** The writer deleted the review while it was disputed. */
+        public readonly bool    $review_deleted = false,
     ) {
         $dto = 'DisputeDetailDTO';
         DTOAssert::positiveInt($id,          $dto, 'id');

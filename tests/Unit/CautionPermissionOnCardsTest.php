@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Services\VoteService;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -21,15 +22,23 @@ final class CautionPermissionOnCardsTest extends TestCase
     /** @var list<array{int, int}> */
     private array $asked = [];
 
+    /** @var array{disputed: bool, refusal: VoteEligibilityException|null}|null */
+    private ?array $own = ['disputed' => false, 'refusal' => null];
+
     /**
      * @param array<string, mixed> $card
      * @return array<string, mixed>
      */
     private function onCard(array $card): array
     {
-        $votes = new class (function (int $viewer, int $page): void { $this->asked[] = [$viewer, $page]; }) extends VoteService {
-            public function __construct(private readonly \Closure $heard)
+        $votes = new class (function (int $viewer, int $page): void { $this->asked[] = [$viewer, $page]; }, $this->own) extends VoteService {
+            public function __construct(private readonly \Closure $heard, private readonly ?array $own)
             {
+            }
+
+            public function ownReviewState(int $viewerId, int $pageId): ?array
+            {
+                return $this->own;
             }
 
             public function downvotePermission(int $viewerId, int $pageId): array
@@ -41,7 +50,7 @@ final class CautionPermissionOnCardsTest extends TestCase
         $cards = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(CardViewService::class, 'voteService'))->setValue($cards, $votes);
 
-        return (new \ReflectionMethod(CardViewService::class, 'withOneCardPermissions'))->invoke($cards, $card, self::VIEWER);
+        return (new \ReflectionMethod(CardViewService::class, 'withOneCardPermissions'))->invoke($cards, $card + ['viewer_has_reviewed' => false], self::VIEWER);
     }
 
     /** @return array<string, array{array<string, int>, int}> */
@@ -72,5 +81,48 @@ final class CautionPermissionOnCardsTest extends TestCase
 
         self::assertSame([], $this->asked);
         self::assertSame($review + ['points' => null, 'minimum' => null], $card['permissions']['can_review_caution']);
+        self::assertArrayNotHasKey('viewer_review_disputed', $card);
+    }
+
+    /** @return array<string, mixed> */
+    private function ownCard(bool $hasReviewed): array
+    {
+        return $this->onCard(['id' => 88, 'viewer_has_reviewed' => $hasReviewed, 'permissions' => [
+            'can_open_dispute' => ['allowed' => false], 'can_review' => ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], 'can_review_caution' => null,
+        ]]);
+    }
+
+    public function testTheWriterReadsThatTheirReviewIsDisputed(): void
+    {
+        $this->own = ['disputed' => true, 'refusal' => VoteEligibilityException::reviewDisputed()];
+        $card      = $this->ownCard(true);
+
+        self::assertTrue($card['viewer_review_disputed']);
+        self::assertSame(['allowed' => false, 'unlock_hint' => "This review is disputed, so it can't be changed until the dispute ends.", 'reason_code' => 'review_disputed', 'next_action_at' => null], $card['permissions']['can_review']);
+        self::assertSame('review_disputed', $card['permissions']['can_review_caution']['reason_code']);
+
+        // Deleted before the rule existed: there is no review of theirs here.
+        self::assertFalse($this->ownCard(false)['viewer_review_disputed']);
+    }
+
+    public function testTheWaitIsSaidBeforeTheyWrite(): void
+    {
+        $this->own = ['disputed' => false, 'refusal' => VoteEligibilityException::reviewWait((int) gmmktime(9, 30, 0, 1, 29, 2027))];
+        $card      = $this->ownCard(false);
+
+        self::assertFalse($card['viewer_review_disputed']);
+        foreach (['can_review', 'can_review_caution'] as $key) {
+            self::assertFalse($card['permissions'][$key]['allowed']);
+            self::assertSame(['review_wait', '2027-01-29T09:30:00Z'], [$card['permissions'][$key]['reason_code'], $card['permissions'][$key]['next_action_at']]);
+        }
+    }
+
+    public function testWhatCouldNotBeReadIsAbsentAndNothingIsLocked(): void
+    {
+        $this->own = null;
+        $card      = $this->ownCard(true);
+
+        self::assertArrayNotHasKey('viewer_review_disputed', $card);
+        self::assertTrue($card['permissions']['can_review']['allowed']);
     }
 }

@@ -250,6 +250,14 @@ namespace BCC\Trust\Tests\Stubs {
             return $this->databaseStatus;
         }
 
+        /** Did the writer delete the review? Null is a failed read. */
+        public ?bool $endedByDeletion = false;
+
+        protected function endedByDeletion(int $disputeId): bool
+        {
+            return $this->endedByDeletion ?? throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('DisputeRepository', 'endedByDeletion', 'gone away');
+        }
+
         protected function downvoteWasGone(int $disputeId): bool
         {
             return $this->downvoteGone

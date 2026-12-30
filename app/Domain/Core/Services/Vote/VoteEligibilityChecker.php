@@ -118,14 +118,17 @@ class VoteEligibilityChecker {
         // --- User-level checks: served from cache when available ---
         $this->assertUserLevelEligibility($voterId, $voteType);
 
+        // Before the duplicate check and every counter: a refusal here must
+        // not use up a downvote.
+        self::assertNoDisputeAgainst($voterId, $pageId, $voteType, false);
+
         // --- Vote-specific checks: always live (depend on current vote state) ---
         $existing = $this->voteRepo->get($voterId, $pageId);
         $this->assertNotDuplicate($existing, $voteType);
 
         // --- Counters: always live, never cached ---
         if ($voteType === -1) {
-            // Before the cap: these refusals must not use up a downvote.
-            self::assertNoAcceptedDispute($voterId, $pageId, false);
+            // Before the cap: this refusal must not use up a downvote.
             $this->assertEnoughPoints($voterId);
             $this->enforceDownvoteCap();
         }
@@ -135,8 +138,10 @@ class VoteEligibilityChecker {
     }
 
     /**
-     * After an accepted dispute about their downvote a member can't downvote
-     * that page again. Upvotes never come here.
+     * What disputes about the member's own review of this page stop:
+     *   - after an accepted one, a new downvote, for good;
+     *   - after deleting a disputed review, every review, for a while;
+     *   - while one is open, every change, whatever the grade.
      *
      * Asked twice: here for an early answer, and by VoteWriter inside the
      * vote's transaction ($lock = true), which is the check that decides. A
@@ -146,10 +151,37 @@ class VoteEligibilityChecker {
      * @throws VoteEligibilityException
      * @throws RepositoryReadFailure
      */
-    public static function assertNoAcceptedDispute(int $voterId, int $pageId, bool $lock): void {
-        if (DisputeRepository::acceptedAgainstVoter($voterId, $pageId, $lock)) {
-            throw VoteEligibilityException::downvoteAfterDispute();
+    public static function assertNoDisputeAgainst(int $voterId, int $pageId, int $voteType, bool $lock): void {
+        $refusal = self::disputeRefusal(DisputeRepository::aboutReviewOf($voterId, $pageId, $lock), $voteType);
+        if ($refusal !== null) {
+            throw $refusal;
         }
+    }
+
+    /** @param array{accepted: bool, open: bool, next_review_at: string|null} $about */
+    private static function disputeRefusal(array $about, int $voteType): ?VoteEligibilityException {
+        return match (true) {
+            $voteType === -1 && $about['accepted'] => VoteEligibilityException::downvoteAfterDispute(),
+            $about['next_review_at'] !== null      => VoteEligibilityException::reviewWait((int) strtotime($about['next_review_at'] . ' UTC')),
+            $about['open']                         => VoteEligibilityException::reviewDisputed(),
+            default                                => null,
+        };
+    }
+
+    /**
+     * For the page's card: is the member's own review disputed, and what
+     * would refuse a review of any grade now? Null when it could not be read.
+     *
+     * @return array{disputed: bool, refusal: VoteEligibilityException|null}|null
+     */
+    public function ownReviewState(int $voterId, int $pageId): ?array {
+        try {
+            $about = DisputeRepository::aboutReviewOf($voterId, $pageId, false);
+        } catch (RepositoryReadFailure) {
+            return null; // Logged by the read.
+        }
+
+        return ['disputed' => $about['open'], 'refusal' => self::disputeRefusal($about, 1)];
     }
 
     /**
@@ -190,7 +222,7 @@ class VoteEligibilityChecker {
             if (!defined('BCC_TRUST_TEST_MODE') || !\BCC_TRUST_TEST_MODE) {
                 $this->assertDownvoteEligibility($voterId);
             }
-            self::assertNoAcceptedDispute($voterId, $pageId, false);
+            self::assertNoDisputeAgainst($voterId, $pageId, -1, false);
             $points = $this->assertEnoughPoints($voterId);
             $entry  = Permission::allow();
         } catch (VoteEligibilityException $refusal) {

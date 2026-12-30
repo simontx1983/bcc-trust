@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
  * No read selects a count, or another member's ballot.
  *
  * @phpstan-type OpenDisputeRow array{dispute: DisputeCoreDTO, poll_id: int, reason: string, expires_at: string, choice: string|null}
- * @phpstan-type EndedVoteRow array{dispute_id: int, page_id: int, status: string, choice: string, closed_at: string|null, downvote_result: string|null}
+ * @phpstan-type EndedVoteRow array{dispute_id: int, page_id: int, status: string, choice: string, closed_at: string|null, downvote_result: string|null, review_deleted: bool}
  */
 final class DisputeRoomRepository
 {
@@ -110,7 +110,8 @@ final class DisputeRoomRepository
         $ballots   = TableRegistry::ballots();
 
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT d.id AS dispute_id, d.page_id, d.status, b.choice, p.closed_at, dd.downvote_result
+            "SELECT d.id AS dispute_id, d.page_id, d.status, b.choice, p.closed_at, dd.downvote_result,
+                    d.review_deleted_at IS NOT NULL AS review_deleted
                FROM {$ballots} b
               INNER JOIN {$polls} p ON p.id = b.poll_id
               INNER JOIN {$disputes} d ON d.id = p.subject_id
@@ -132,6 +133,7 @@ final class DisputeRoomRepository
             'choice'          => (string) ($row->choice ?? ''),
             'closed_at'       => isset($row->closed_at) ? (string) $row->closed_at : null,
             'downvote_result' => isset($row->downvote_result) ? (string) $row->downvote_result : null,
+            'review_deleted'  => (int) ($row->review_deleted ?? 0) === 1,
         ], $rows);
     }
 

@@ -29,8 +29,15 @@ class DisputeRepository
     /** How long a dispute counts against BCC_DISPUTES_MAX_PER_PAGE. */
     public const LIMIT_DAYS = 30;
 
-    /** Those disputes. UTC_TIMESTAMP(), because created_at is written in UTC. */
-    private const RECENT_ON_PAGE_SQL = 'page_id = %d AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ' . self::LIMIT_DAYS . ' DAY)';
+    /** After deleting a disputed review, its writer waits this long before a new one on that page. */
+    public const REVIEW_WAIT_DAYS = 30;
+
+    /**
+     * Those disputes. UTC_TIMESTAMP(), because created_at is written in UTC.
+     * Not a dismissed one: the review or a member was gone before anybody
+     * decided, which must not cost the owner one of theirs.
+     */
+    private const RECENT_ON_PAGE_SQL = "page_id = %d AND status <> 'dismissed' AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL " . self::LIMIT_DAYS . ' DAY)';
 
     /** The disputes that count against BCC_DISPUTES_REPORTER_MAX_ACTIVE. */
     private const OPEN_BY_MEMBER_SQL = 'reporter_id = %d AND status IN (' . DisputeStatus::OPEN_SQL . ')';
@@ -747,40 +754,46 @@ class DisputeRepository
     }
 
     /**
-     * Was a dispute about a downvote of this member on this page accepted?
-     * Then the member can't downvote the page again, also when the downvote
-     * was already gone by the time the decision was carried out.
+     * What the disputes about this member's review of this page mean for a new
+     * or changed one:
+     *   - `accepted`: staff found a downvote unfair, also when it was already
+     *     gone by the time that was carried out;
+     *   - `open`: a dispute still runs;
+     *   - `next_review_at` (UTC): the member deleted a disputed review and
+     *     waits until then; null when they don't.
      *
-     * Read from the disputes, not from the vote row: a downvote the member
+     * Read from the disputes, not from the vote row: a review the member
      * took back carries no mark, and its row is deleted after a while.
      *
      * $lock = true is the check that decides, inside the transaction that
-     * writes the vote and BEFORE it locks the vote row. That is the order the
-     * decision takes its locks in, so the two run one after the other: either
-     * this read sees "accepted", or the decision finds the new downvote and
-     * removes it. It finds it because a new vote uses the old vote's row again,
-     * and VoteRepository::cleanupOldDeleted() keeps that row while the dispute
-     * is open.
+     * writes the vote and BEFORE it locks the vote row. That is the order a
+     * staff decision and the member's own deletion take their locks in, so
+     * they run one after the other: either this read sees what they wrote, or
+     * they find the new vote. A decision finds it because a new vote uses the
+     * old vote's row again, and VoteRepository::cleanupOldDeleted() keeps that
+     * row while the dispute is open.
      *
      * The status is compared here and not in the query: under READ COMMITTED
      * a locking read keeps only the rows that match, and a dispute that still
      * waits for staff has to stay locked too. More rows than one read returns
      * counts as "could not be read", never as "no".
      *
+     * @return array{accepted: bool, open: bool, next_review_at: string|null}
      * @throws RepositoryReadFailure
      */
-    public static function acceptedAgainstVoter(int $voterId, int $pageId, bool $lock): bool
+    public static function aboutReviewOf(int $voterId, int $pageId, bool $lock): array
     {
         if ($lock && !\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
-            throw new \LogicException('DisputeRepository::acceptedAgainstVoter() locks only inside TransactionManager::run().');
+            throw new \LogicException('DisputeRepository::aboutReviewOf() locks only inside TransactionManager::run().');
         }
 
         global $wpdb;
         $table = self::disputes_table();
+        $until = 'review_deleted_at + INTERVAL ' . self::REVIEW_WAIT_DAYS . ' DAY';
 
         // LOCK IN SHARE MODE, not FOR SHARE: MariaDB has only the first.
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT status FROM {$table}
+            "SELECT status, IF({$until} > UTC_TIMESTAMP(), {$until}, NULL) AS next_review_at FROM {$table}
               WHERE page_id = %d AND voter_id = %d
               LIMIT %d" . ($lock ? ' LOCK IN SHARE MODE' : ''),
             $pageId,
@@ -791,7 +804,124 @@ class DisputeRepository
             throw new RepositoryReadFailure(self::class, __FUNCTION__, 'more disputes than one read returns');
         }
 
-        return in_array(DisputeStatus::ACCEPTED, array_column($rows, 'status'), true);
+        $statuses = array_map(static fn (object $row): string => (string) ($row->status ?? ''), $rows);
+        $waits    = array_filter(array_map(static fn (object $row): string => (string) ($row->next_review_at ?? ''), $rows));
+
+        return [
+            'accepted'       => in_array(DisputeStatus::ACCEPTED, $statuses, true),
+            'open'           => array_filter($statuses, DisputeStatus::isOpen(...)) !== [],
+            'next_review_at' => $waits === [] ? null : max($waits),
+        ];
+    }
+
+    /**
+     * On which of these pages is the member's own review disputed? One read
+     * for a whole feed page.
+     *
+     * @param list<int> $pageIds
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public static function pagesWithOpenDisputeAbout(int $voterId, array $pageIds): array
+    {
+        if ($pageIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $table = self::disputes_table();
+        $in    = implode(',', array_fill(0, count($pageIds), '%d'));
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT DISTINCT page_id FROM {$table}
+              WHERE voter_id = %d AND page_id IN ({$in}) AND status IN (" . DisputeStatus::OPEN_SQL . ')
+              LIMIT %d',
+            ...[$voterId, ...$pageIds, count($pageIds)]
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) ($row->page_id ?? 0), $rows);
+    }
+
+    /**
+     * Did this dispute end because the review was deleted?
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function endedByDeletion(int $disputeId): bool
+    {
+        global $wpdb;
+
+        return self::runReadRow((string) $wpdb->prepare(
+            'SELECT id FROM ' . self::disputes_table() . ' WHERE id = %d AND status = %s AND review_deleted_at IS NOT NULL LIMIT 1',
+            $disputeId,
+            DisputeStatus::DISMISSED
+        ), __FUNCTION__, true) !== null;
+    }
+
+    /**
+     * The open disputes about this member's review of this page, locked until
+     * the caller's transaction ends. The same rows as aboutReviewOf() reads.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public static function lockOpenAboutReviewOf(int $voterId, int $pageId): array
+    {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('DisputeRepository::lockOpenAboutReviewOf() runs only inside TransactionManager::run().');
+        }
+
+        global $wpdb;
+        $table = self::disputes_table();
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT id, status FROM {$table}
+              WHERE page_id = %d AND voter_id = %d
+              LIMIT %d FOR UPDATE",
+            $pageId,
+            $voterId,
+            self::VOTER_PAGE_LIMIT
+        ), __FUNCTION__, true);
+        if (count($rows) >= self::VOTER_PAGE_LIMIT) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'more disputes than one read returns');
+        }
+
+        $open = [];
+        foreach ($rows as $row) {
+            if (DisputeStatus::isOpen((string) ($row->status ?? ''))) {
+                $open[] = (int) ($row->id ?? 0);
+            }
+        }
+
+        return $open;
+    }
+
+    /**
+     * The writer deleted the disputed review. The dispute keeps when, for the
+     * wait before a new review, and ends without a decision. If staff have
+     * already decided, that stands and is still carried out.
+     *
+     * @throws \RuntimeException when it was not written; the caller's transaction rolls back
+     */
+    public static function endForDeletedReview(int $disputeId): void
+    {
+        global $wpdb;
+        $table     = self::disputes_table();
+        $undecided = 'NOT EXISTS (SELECT 1 FROM ' . DisputeDecisionRepository::decisions_table() . " x WHERE x.dispute_id = {$table}.id)";
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET review_deleted_at = UTC_TIMESTAMP(),
+                    resolved_at = IF({$undecided}, UTC_TIMESTAMP(), resolved_at),
+                    status = IF({$undecided}, 'dismissed', status)
+              WHERE id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ')',
+            $disputeId
+        ));
+        if ($changed !== 1) {
+            // The message carries the driver's words: TransactionManager
+            // retries a deadlock by them.
+            throw new \RuntimeException("[bcc-disputes] dispute {$disputeId} did not end with its review: " . (string) $wpdb->last_error);
+        }
     }
 
     /** The limit that stops a new dispute, as POST /disputes names it: the member's own first. */
@@ -1237,6 +1367,7 @@ class DisputeRepository
             $objects = self::runRead((string) $wpdb->prepare(
             "SELECT d.id, d.vote_id, d.page_id, d.reason, d.evidence_url, d.status,
                     d.voter_id, d.reporter_id, d.created_at, d.resolved_at,
+                    d.review_deleted_at IS NOT NULL AS review_deleted,
                     p.post_title AS page_title,
                     u.display_name AS voter_name,
                     r.display_name AS reporter_name
@@ -2152,6 +2283,7 @@ class DisputeRepository
      * - Dismisses open disputes they filed (also ones waiting for staff; a
      *   decision that was not carried out yet no longer can be)
      * - Dismisses open disputes filed against them
+     * - Forgets when they deleted a disputed review: it only made them wait
      * - Dismisses open reports filed by or against them
      *
      * The user's dispute-vote ballots live on the Rank domain's poll
@@ -2224,6 +2356,11 @@ class DisputeRepository
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$disputes} SET status = 'dismissed', resolved_at = UTC_TIMESTAMP()
                  WHERE voter_id = %d AND status IN (" . DisputeStatus::OPEN_SQL . ")",
+                $userId
+            ));
+
+            $wpdb->query($wpdb->prepare(
+                "UPDATE {$disputes} SET review_deleted_at = NULL WHERE voter_id = %d AND review_deleted_at IS NOT NULL",
                 $userId
             ));
 
@@ -2445,6 +2582,7 @@ class DisputeRepository
             resolved_emailed_at      DATETIME DEFAULT NULL,
             resolution_enqueued_at  DATETIME DEFAULT NULL,
             awaiting_staff_at        DATETIME DEFAULT NULL,
+            review_deleted_at        DATETIME DEFAULT NULL,
             PRIMARY KEY (id),
             INDEX idx_page   (page_id),
             INDEX idx_vote   (vote_id),
@@ -2542,15 +2680,23 @@ class DisputeRepository
         self::migrateResolvedEmailedAt();
 
         // Post-install migration: since when a dispute waits for staff.
-        self::migrateAwaitingStaffAt();
+        self::addDateColumn('awaiting_staff_at');
+
+        // Post-install migration: when the writer deleted the disputed review.
+        self::addDateColumn('review_deleted_at');
     }
 
     /**
-     * Add awaiting_staff_at to an existing disputes table. Idempotent. Without
-     * the column no dispute can be handed to staff: it stays 'reviewing' and
-     * the daily backstop tries again.
+     * Add an empty date column to an existing disputes table. Idempotent. A
+     * failure is logged and the next install pass tries again. Until then:
+     *   - without `awaiting_staff_at` no dispute can be handed to staff: it
+     *     stays 'reviewing' and the daily backstop tries again;
+     *   - without `review_deleted_at` nobody can say whether a member has to
+     *     wait, so every review answers "try again".
+     *
+     * @param 'awaiting_staff_at'|'review_deleted_at' $column
      */
-    private static function migrateAwaitingStaffAt(): void
+    private static function addDateColumn(string $column): void
     {
         global $wpdb;
 
@@ -2558,19 +2704,20 @@ class DisputeRepository
 
         $colExists = $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
-             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'awaiting_staff_at'",
+             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
             DB_NAME,
-            $table
+            $table,
+            $column
         ));
 
         if ((int) $colExists > 0) {
             return;
         }
 
-        $wpdb->query("ALTER TABLE {$table} ADD COLUMN awaiting_staff_at DATETIME DEFAULT NULL");
+        $wpdb->query("ALTER TABLE {$table} ADD COLUMN {$column} DATETIME DEFAULT NULL");
 
         if ($wpdb->last_error) {
-            \BCC\Core\Log\Logger::error('[bcc-disputes] Failed to add awaiting_staff_at column', [
+            \BCC\Core\Log\Logger::error("[bcc-disputes] Failed to add {$column} column", [
                 'error' => $wpdb->last_error,
             ]);
         }

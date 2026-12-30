@@ -1542,7 +1542,7 @@ class VoteRepository {
 
     /**
      * The downvotes the owner of a page may choose from to open a dispute,
-     * newest first.
+     * newest first. `weight` is what the downvote really counts for.
      *
      * @return list<array{id: int, voter_user_id: int, weight: float, reason: string, created_at: string|null}>
      * @throws RepositoryReadFailure
@@ -1551,9 +1551,9 @@ class VoteRepository {
     {
         global $wpdb;
 
-        /** @var list<object{id: numeric-string, voter_user_id: numeric-string, weight: numeric-string, reason: string|null, created_at: string|null}> $rows */
+        /** @var list<object{id: numeric-string, voter_user_id: numeric-string, vested_weight: numeric-string, reason: string|null, created_at: string|null}> $rows */
         $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT v.id, v.voter_user_id, v.weight, v.reason, v.created_at FROM {$this->table} v
+            "SELECT v.id, v.voter_user_id, v.vested_weight, v.reason, v.created_at FROM {$this->table} v
               WHERE v.page_id = %d AND " . $this->countingDownvote('v') . '
               ORDER BY v.created_at DESC, v.id DESC
               LIMIT %d OFFSET %d',
@@ -1565,7 +1565,7 @@ class VoteRepository {
         return array_map(static fn (object $row): array => [
             'id'            => (int) $row->id,
             'voter_user_id' => (int) $row->voter_user_id,
-            'weight'        => (float) $row->weight,
+            'weight'        => (float) $row->vested_weight,
             'reason'        => (string) $row->reason,
             'created_at'    => $row->created_at,
         ], $rows);

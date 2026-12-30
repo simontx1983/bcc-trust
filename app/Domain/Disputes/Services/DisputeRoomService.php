@@ -30,7 +30,7 @@ if (!defined('ABSPATH')) {
  * @phpstan-type DisputeRoom array{
  *     viewer: array{can_vote: array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}},
  *     items: list<array{id: int, page: SubjectPage, reason: string, expires_at: string|null, my_choice: string|null}>,
- *     ended: list<array{id: int, page: SubjectPage, my_choice: string|null, awaiting_staff: bool, outcome: string|null, downvote_gone: bool, closed_at: string|null}>,
+ *     ended: list<array{id: int, page: SubjectPage, my_choice: string|null, awaiting_staff: bool, outcome: string|null, downvote_gone: bool, review_deleted: bool, closed_at: string|null}>,
  *     pagination: array{next_cursor: string|null, has_more: bool}
  * }
  */
@@ -125,7 +125,7 @@ class DisputeRoomService
     /**
      * @phpstan-param list<EndedVoteRow>      $rows
      * @phpstan-param array<int, SubjectPage> $pages
-     * @return list<array{id: int, page: SubjectPage, my_choice: string|null, awaiting_staff: bool, outcome: string|null, downvote_gone: bool, closed_at: string|null}>
+     * @return list<array{id: int, page: SubjectPage, my_choice: string|null, awaiting_staff: bool, outcome: string|null, downvote_gone: bool, review_deleted: bool, closed_at: string|null}>
      */
     private static function endedItems(array $rows, array $pages): array
     {
@@ -142,6 +142,7 @@ class DisputeRoomService
                 'awaiting_staff' => DisputeStatus::isOpen($row['status']),
                 'outcome'        => $outcome,
                 'downvote_gone'  => $outcome !== null && $row['downvote_result'] === DisputeDecisionDTO::DOWNVOTE_GONE,
+                'review_deleted' => $row['review_deleted'] && $row['status'] === DisputeStatus::DISMISSED,
                 'closed_at'      => DisputeVoteService::iso($row['closed_at']),
             ];
             if (count($items) === self::ENDED_LIMIT) {

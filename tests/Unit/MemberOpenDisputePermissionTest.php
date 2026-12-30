@@ -40,7 +40,7 @@ final class MemberOpenDisputePermissionTest extends TestCase
     private function onCard(array $inList): array
     {
         $no   = ['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'self_action_blocked'];
-        $card = ['id' => self::VIEWER, 'review_target_id' => self::PAGE, 'permissions' => ['can_review' => $no, 'can_open_dispute' => $inList]];
+        $card = ['id' => self::VIEWER, 'review_target_id' => self::PAGE, 'viewer_has_reviewed' => false, 'permissions' => ['can_review' => $no, 'can_open_dispute' => $inList]];
 
         return (new \ReflectionMethod(CardViewService::class, 'withOneCardPermissions'))
             ->invoke((new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor(), $card, self::VIEWER)['permissions']['can_open_dispute'];

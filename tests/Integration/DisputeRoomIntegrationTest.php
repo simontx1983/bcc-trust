@@ -279,6 +279,10 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame([true, false, false], array_column($ended, 'awaiting_staff'));
         self::assertSame([false, true, false], array_column($ended, 'downvote_gone'));
         self::assertSame('2026-03-01T00:00:00Z', $ended[0]['closed_at']);
+        self::assertSame([false, false, false], array_column($ended, 'review_deleted'));
+
+        $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'dismissed', review_deleted_at = '2026-03-02 00:00:00' WHERE id = {$new}");
+        self::assertSame([true, false, false], array_column($this->room()['ended'], 'review_deleted'));
     }
 
     /** One dispute or twenty, secret pages and members among them: the same number of reads. */
@@ -744,6 +748,7 @@ final class DisputeRoomIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         $this->insert(TableRegistry::votes(), $vote + [
             'voter_user_id' => self::WRITER, 'page_id' => $page, 'vote_type' => -1, 'status' => 1,
+            'weight' => 2.0, 'vested_weight' => 1.0, // it counts for the second
             'reason' => 'downtime', 'explanation' => 'It was down for a week.', 'created_at' => '2026-01-01 00:00:00',
             'category_id' => (int) $wpdb->get_var('SELECT COALESCE(MAX(id), 0) + 1 FROM `' . TableRegistry::votes() . '`'),
         ]);

@@ -234,12 +234,45 @@ final class CardViewService
             $card['permissions']['can_open_dispute'] = self::openDisputePermission($pageId, $viewerId);
         }
 
+        $card = $this->withOwnReviewState($card, $viewerId, $pageId);
+
         /** @var Permission $review */
         $review = $card['permissions']['can_review'];
 
         $card['permissions']['can_review_caution'] = $review['allowed']
             ? $this->voteService->downvotePermission($viewerId, $pageId)
             : VotingPointsDTO::onEntry($review, null);
+
+        return $card;
+    }
+
+    /**
+     * `viewer_review_disputed`: only ever about the viewer's own review. And
+     * `can_review` says no when a dispute about it would refuse the write,
+     * with `next_action_at` when a date ends that.
+     *
+     * When it could not be read, the field is absent and `can_review` stays:
+     * the write asks again.
+     *
+     * @param array<string, mixed> $card
+     * @return array<string, mixed>
+     */
+    private function withOwnReviewState(array $card, int $viewerId, int $pageId): array
+    {
+        $hasReviewed = $card['viewer_has_reviewed'] === true;
+        if ($viewerId <= 0 || (!$hasReviewed && !$card['permissions']['can_review']['allowed'])) {
+            return $card;
+        }
+        $own = $this->voteService->ownReviewState($viewerId, $pageId);
+        if ($own === null) {
+            return $card;
+        }
+
+        $card['viewer_review_disputed'] = $hasReviewed && $own['disputed'];
+        if ($own['refusal'] !== null && $card['permissions']['can_review']['allowed']) {
+            $card['permissions']['can_review'] = self::deny($own['refusal']->getMessage(), $own['refusal']->reason() ?? 'not_allowed')
+                + ['next_action_at' => $own['refusal']->nextActionAt];
+        }
 
         return $card;
     }

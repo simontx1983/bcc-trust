@@ -590,6 +590,8 @@ class DisputeController
             'status'        => $d->status === DisputeStatus::AWAITING_STAFF ? DisputeStatus::REVIEWING : $d->status,
             'awaiting_staff' => $d->status === DisputeStatus::AWAITING_STAFF,
             'downvote_gone'  => $downvoteGone,
+            // Ended because the writer deleted the review, not by a decision.
+            'review_deleted' => $d->review_deleted && $d->status === DisputeStatus::DISMISSED,
             'created_at'    => $d->created_at,
             'resolved_at'   => $d->resolved_at,
         ];

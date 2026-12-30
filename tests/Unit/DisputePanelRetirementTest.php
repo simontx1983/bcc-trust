@@ -498,7 +498,20 @@ final class DisputePanelRetirementTest extends TestCase
 
         self::assertFalse($state['awaiting_staff']);
         self::assertNull($state['outcome']);
-        self::assertArrayNotHasKey('tally', $state);
+        self::assertFalse($state['review_deleted']);
+    }
+
+    public function testTheAnswerSaysWhenTheReviewWasDeleted(): void
+    {
+        $this->closedDisputePoll('inconclusive');
+        $this->service->databaseStatus  = 'dismissed';
+        $this->service->endedByDeletion = true;
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+        self::assertSame([null, true], [$state['outcome'], $state['review_deleted']]);
+
+        $this->service->endedByDeletion = null;
+        self::assertArrayNotHasKey('review_deleted', $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID));
     }
 
     // ── C10: open vote exposes no tallies ────────────────────────────

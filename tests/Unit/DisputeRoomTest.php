@@ -213,7 +213,7 @@ final class DisputeRoomTest extends TestCase
         }
         foreach ([self::NEWCOMER, self::OWNER, self::ADMIN] as $other) {
             $state = $this->see($other);
-            self::assertSame([], array_intersect(['outcome', 'tally', 'downvote_gone'], array_keys($state)), "member {$other}");
+            self::assertSame([], array_intersect(['outcome', 'tally', 'downvote_gone', 'review_deleted'], array_keys($state)), "member {$other}");
             self::assertSame('closed', $state['status']);
             self::assertSame('2026-12-01 12:00:00', $state['closed_at']);
         }
@@ -356,7 +356,7 @@ final class DisputeRoomTest extends TestCase
 
     /**
      * @param list<array{0: int, 1: int, 2?: string|null}>                 $open  dispute, page, the viewer's ballot
-     * @param list<array{0: int, 1: int, 2: string, 3?: string|null}> $ended dispute, page, status, what became of the downvote
+     * @param list<array{0: int, 1: int, 2: string, 3?: string|null, 4?: bool}> $ended dispute, page, status, what became of the downvote, was the review deleted
      */
     private function room(array $open, array $ended = []): DisputeRoomService
     {
@@ -369,7 +369,7 @@ final class DisputeRoomTest extends TestCase
         ], $open);
         $endedRows = array_map(static fn (array $row): array => [
             'dispute_id' => $row[0], 'page_id' => $row[1], 'status' => $row[2], 'choice' => 'for',
-            'closed_at'  => '2026-12-01 12:00:00', 'downvote_result' => $row[3] ?? null,
+            'closed_at'  => '2026-12-01 12:00:00', 'downvote_result' => $row[3] ?? null, 'review_deleted' => $row[4] ?? false,
         ], $ended);
 
         return new class ($this->service, $rows, $endedRows) extends DisputeRoomService {
@@ -571,15 +571,17 @@ final class DisputeRoomTest extends TestCase
         $service = $this->room([], [
             [1, self::PAGE, 'reviewing'], [2, self::PAGE, 'awaiting_staff'], [3, self::PAGE, 'accepted'],
             [4, self::PAGE, 'accepted', 'gone'], [5, self::PAGE, 'rejected', 'kept'], [6, self::PAGE, 'timeout_no_quorum'], [7, self::PAGE, 'dismissed'],
+            [8, self::PAGE, 'dismissed', null, true], [9, self::PAGE, 'accepted', 'gone', true],
         ]);
 
         $ended = $service->forMember(self::MEMBER, null, 20)['ended'];
 
-        self::assertSame(['id', 'page', 'my_choice', 'awaiting_staff', 'outcome', 'downvote_gone', 'closed_at'], array_keys($ended[0]));
+        self::assertSame(['id', 'page', 'my_choice', 'awaiting_staff', 'outcome', 'downvote_gone', 'review_deleted', 'closed_at'], array_keys($ended[0]));
         self::assertSame(['uphold', '2026-12-01T12:00:00Z'], [$ended[0]['my_choice'], $ended[0]['closed_at']]);
-        self::assertSame([true, true, false, false, false, false, false], array_column($ended, 'awaiting_staff'));
-        self::assertSame([null, null, 'upheld', 'upheld', 'rejected', 'inconclusive', null], array_column($ended, 'outcome'));
-        self::assertSame([false, false, false, true, false, false, false], array_column($ended, 'downvote_gone'));
+        self::assertSame([true, true, false, false, false, false, false, false, false], array_column($ended, 'awaiting_staff'));
+        self::assertSame([null, null, 'upheld', 'upheld', 'rejected', 'inconclusive', null, null, 'upheld'], array_column($ended, 'outcome'));
+        self::assertSame([false, false, false, true, false, false, false, false, true], array_column($ended, 'downvote_gone'));
+        self::assertSame([false, false, false, false, false, false, false, true, false], array_column($ended, 'review_deleted'), 'only when the deletion ended it');
     }
 
     public function testTheLastTenEndedVotes(): void

@@ -40,6 +40,8 @@ use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\Support\CacheManager;
 use BCC\Trust\Core\ValueObjects\PageScore;
+use BCC\Trust\Disputes\DisputesPlugin;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) exit;
 
@@ -106,6 +108,15 @@ class VoteService {
      */
     public function downvotePermission(int $viewerId, int $pageId): array {
         return $this->eligibilityChecker->downvotePermission($viewerId, $pageId);
+    }
+
+    /**
+     * Read-only: {@see VoteEligibilityChecker::ownReviewState()}
+     *
+     * @return array{disputed: bool, refusal: \BCC\Trust\Core\Exceptions\VoteEligibilityException|null}|null
+     */
+    public function ownReviewState(int $viewerId, int $pageId): ?array {
+        return $this->eligibilityChecker->ownReviewState($viewerId, $pageId);
     }
 
     /** @var string Idempotency cache group. */
@@ -438,13 +449,21 @@ class VoteService {
      * soft-deleted and the review text (`explanation`) is erased in the same
      * statement, inside the transaction below (VoteRepository::delete).
      *
+     * An open dispute about the review ends with it, in the same transaction,
+     * and the member then waits before writing a new one
+     * ({@see VoteEligibilityChecker::assertNoDisputeAgainst()}). They have to
+     * know that first: without $endDispute such a deletion is refused.
+     *
      * Locking order (must match VoteWriter::write):
-     *   1. Vote row  — FOR UPDATE via VoteRepository
-     *   2. Score row — reverseVoteDelta UPDATE
+     *   1. Disputes  — FOR UPDATE via DisputeRepository
+     *   2. Vote row  — FOR UPDATE via VoteRepository
+     *   3. Score row — reverseVoteDelta UPDATE
      *
      * @return array<string, mixed>
+     * @throws VoteEligibilityException code DELETION_ENDS_DISPUTE = ask the member first
+     * @throws \Exception               anything else: nothing was removed
      */
-    public function removePageVote(int $pageId): array {
+    public function removePageVote(int $pageId, bool $endDispute = false): array {
         $voterId = get_current_user_id();
 
         if (!$voterId) {
@@ -462,13 +481,31 @@ class VoteService {
 
         $pageOwnerId = $this->getPageOwnerId($pageId);
 
+        $openDisputes = static function () use ($voterId, $pageId, $endDispute): array {
+            $open = DisputeRepository::lockOpenAboutReviewOf($voterId, $pageId);
+            if ($open !== [] && !$endDispute) {
+                throw VoteEligibilityException::deletionEndsDispute();
+            }
+            return $open;
+        };
+
         $result = TransactionManager::run(function () use (
-            $voterId, $pageId
+            $voterId, $pageId, $openDisputes
         ) {
+            // Step 0: lock the disputes before the vote rows.
+            $openDisputes();
+
             // Step 1: acquire lock on ALL vote rows for this voter+page (FOR UPDATE)
             $lockedVotes = $this->voteRepo->lockAllForUpdate($voterId, $pageId);
             if (empty($lockedVotes)) {
                 throw new VoteEligibilityException('Vote row not found during removal.');
+            }
+
+            // Asked again: one may have been opened just before the vote rows
+            // were locked. None can be opened now.
+            $disputes = $openDisputes();
+            if ($disputes !== []) {
+                DisputesPlugin::instance()->disputeVoteService()->endForDeletedReview($disputes);
             }
 
             // Step 2: reverse score delta for each category (after vote locks are held)
@@ -499,10 +536,13 @@ class VoteService {
             // removed but the flag is not yet set for the cron to pick up.
             $this->scoreRepo->flagForRecalculation($pageId);
 
-            return ['removed' => true, 'locked_votes' => $lockedVotes];
+            return ['removed' => true, 'locked_votes' => $lockedVotes, 'disputes' => $disputes];
         });
 
         $lockedVotes = $result['locked_votes'];
+        if ($result['disputes'] !== []) {
+            DisputesPlugin::instance()->disputeVoteService()->reviewWasDeleted($result['disputes'], $voterId);
+        }
 
         // ── Sync the read model BEFORE invalidating downstream caches ─────
         // Same ordering rationale as castPageVote: PageEndpoint's cache bust

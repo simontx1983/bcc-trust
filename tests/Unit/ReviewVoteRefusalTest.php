@@ -94,6 +94,60 @@ final class ReviewVoteRefusalTest extends TestCase
         );
     }
 
+    /** The two refusals a dispute about the member's own review gives, whatever the grade. */
+    public function testADisputedReviewSaysSoAndAWaitSaysUntilWhen(): void
+    {
+        require_once __DIR__ . '/../Stubs/service-error-status-stubs.php';
+
+        $locked = ApiResponse::fromServiceError(self::refusal(VoteEligibilityException::reviewDisputed()));
+        self::assertSame(403, $locked->get_status());
+        self::assertSame("This review is disputed, so it can't be changed until the dispute ends.", $locked->get_data()['error']['message']);
+        self::assertSame(['reason' => 'review_disputed'], $locked->get_data()['error']['data']);
+
+        $wait = ApiResponse::fromServiceError(self::refusal(VoteEligibilityException::reviewWait((int) strtotime('2027-01-28 14:05:06 UTC'))));
+        self::assertSame(403, $wait->get_status());
+        self::assertSame(
+            'You deleted a disputed review here. You can write a new one from January 28, 2027, 14:05 UTC.',
+            $wait->get_data()['error']['message']
+        );
+        self::assertSame(['reason' => 'review_wait', 'next_action_at' => '2027-01-28T14:05:06Z'], $wait->get_data()['error']['data']);
+    }
+
+    /** Deleting a disputed review asks first: a 409 with its own reason, not "try again". */
+    public function testDeletingADisputedReviewAsksFirst(): void
+    {
+        require_once __DIR__ . '/../Stubs/service-error-status-stubs.php';
+        $votes = new class extends \BCC\Trust\Core\Services\VoteService {
+            /** @var list<array{int, bool}> */
+            public array $asked = [];
+
+            public function __construct()
+            {
+            }
+
+            public function removePageVote(int $pageId, bool $endDispute = false): array
+            {
+                $this->asked[] = [$pageId, $endDispute];
+                return $endDispute ? ['removed' => true] : throw VoteEligibilityException::deletionEndsDispute();
+            }
+        };
+        $class   = new \ReflectionClass(PostsService::class);
+        $service = $class->newInstanceWithoutConstructor();
+        $class->getProperty('voteService')->setValue($service, $votes);
+
+        $question = ApiResponse::fromServiceError($service->removeReview(5, 77));
+        self::assertSame(409, $question->get_status());
+        self::assertSame([
+            'code'    => 'bcc_conflict',
+            'message' => 'This review is disputed. If you delete it, the dispute ends, and you can write a new review here after 30 days.',
+            'status'  => 409,
+            'data'    => ['reason' => 'review_disputed'],
+        ], $question->get_data()['error']);
+
+        self::assertSame(['ok' => true, 'page_id' => 77], $service->removeReview(5, 77, true));
+        self::assertSame([[77, false], [77, true]], $votes->asked);
+    }
+
     /** Control: other refusals share the code, and none of them sends a reason. */
     public function testNoOtherRefusalSendsAReason(): void
     {

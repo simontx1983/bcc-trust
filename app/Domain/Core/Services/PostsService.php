@@ -726,12 +726,12 @@ final class PostsService
      * F-391: a refusal by a rate limit (the daily downvote cap, the general
      * vote limit) is bcc_rate_limited, which the endpoint answers 429. The
      * RateLimiter recorded the denial, so the Envelope adds the time left.
-     * Every other refusal stays bcc_forbidden 403. Two also send a reason, so
-     * that clients can tell them from the others: a downvote after an accepted
-     * dispute, and a downvote without enough points, which adds the member's
-     * own points and the minimum.
+     * Every other refusal stays bcc_forbidden 403. Those with a word of their
+     * own (VoteEligibilityException::reason()) also send it, so that clients
+     * can tell them from the others. Too few points adds the member's own
+     * points and the minimum, a wait adds when it ends.
      *
-     * @return array{error: string, message: string, data?: array{reason: string, points?: float, minimum?: float}}
+     * @return array{error: string, message: string, data?: array{reason: string, points?: float, minimum?: float, next_action_at?: string}}
      */
     private static function reviewVoteRefusal(\BCC\Trust\Core\Exceptions\VoteEligibilityException $e): array
     {
@@ -743,7 +743,9 @@ final class PostsService
             return [
                 'error'   => 'bcc_forbidden',
                 'message' => $e->getMessage(),
-                'data'    => ['reason' => $reason] + ($e->points?->toArray() ?? []),
+                'data'    => ['reason' => $reason]
+                    + ($e->points?->toArray() ?? [])
+                    + ($e->nextActionAt !== null ? ['next_action_at' => $e->nextActionAt] : []),
             ];
         }
         return [
@@ -770,9 +772,13 @@ final class PostsService
      * (vote_id 0). Caller can refetch the card view-model to confirm
      * `viewer_has_reviewed` flipped back to false.
      *
-     * @return array{ok: true, page_id: int}|array{error: string, message: string}
+     * A review with an open dispute goes only with $endDispute: the dispute
+     * ends with it, and the answer without it (bcc_conflict, reason
+     * `review_disputed`) says what that means.
+     *
+     * @return array{ok: true, page_id: int}|array{error: string, message: string, data?: array{reason: string}}
      */
-    public function removeReview(int $authorId, int $pageId): array
+    public function removeReview(int $authorId, int $pageId, bool $endDispute = false): array
     {
         if ($authorId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
@@ -785,8 +791,11 @@ final class PostsService
         }
 
         try {
-            $this->voteService->removePageVote($pageId);
+            $this->voteService->removePageVote($pageId, $endDispute);
         } catch (\BCC\Trust\Core\Exceptions\VoteEligibilityException $e) {
+            if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::DELETION_ENDS_DISPUTE) {
+                return ['error' => 'bcc_conflict', 'message' => $e->getMessage(), 'data' => ['reason' => (string) $e->reason()]];
+            }
             // Operator-authored, user-safe gate message — forward verbatim.
             return [
                 'error'   => 'bcc_unavailable',
@@ -837,9 +846,11 @@ final class PostsService
      * entirely — every call degrades to bcc_feature_disabled regardless
      * of viewer or ownership.
      *
-     * @return array{ok: true, feed_id: string}|array{error: string, message: string}
+     * $endDispute: only for the writer's own review, {@see self::removeReview()}.
+     *
+     * @return array{ok: true, feed_id: string}|array{error: string, message: string, data?: array{reason: string}}
      */
-    public function deletePost(string $feedId, int $viewerId): array
+    public function deletePost(string $feedId, int $viewerId, bool $endDispute = false): array
     {
         if ($viewerId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
@@ -905,7 +916,7 @@ final class PostsService
 
         $postId  = (int) $activity->act_external_id;
         if ((int) $activity->act_module_id === PeepSoActivityWriter::getNumericId('review')) {
-            $answer = $this->deleteReviewCard($actId, $postId, $viewerId, $isOwner);
+            $answer = $this->deleteReviewCard($actId, $postId, $viewerId, $isOwner, $endDispute);
             if ($answer !== null) {
                 return isset($answer['error']) ? $answer : ['ok' => true, 'feed_id' => $feedId];
             }
@@ -960,12 +971,12 @@ final class PostsService
      *   - Staff, on somebody else's review: hidden everywhere, the same way
      *     as Hide in the reports list, so staff can restore it there.
      *
-     * @return array{ok: true}|array{error: string, message: string}|null
+     * @return array{ok: true}|array{error: string, message: string, data?: array{reason: string}}|null
      *         null = no review that this can remove stands behind the card (a
      *         dispute or staff removed it already): the card is trashed like
      *         any other post
      */
-    private function deleteReviewCard(int $actId, int $postId, int $viewerId, bool $isOwner): ?array
+    private function deleteReviewCard(int $actId, int $postId, int $viewerId, bool $isOwner, bool $endDispute): ?array
     {
         try {
             $review = $this->voteRepository->findReviewVoteByActivity($actId);
@@ -993,7 +1004,7 @@ final class PostsService
         if ($status !== self::REVIEW_ACTIVE || $review['voter_id'] !== $viewerId) {
             return null;
         }
-        $removed = $this->removeReview($viewerId, $review['page_id']);
+        $removed = $this->removeReview($viewerId, $review['page_id'], $endDispute);
 
         return isset($removed['error']) ? $removed : ['ok' => true];
     }

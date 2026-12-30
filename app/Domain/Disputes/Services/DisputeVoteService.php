@@ -81,6 +81,7 @@ if (!defined('ABSPATH')) {
  *     awaiting_staff?: bool,
  *     outcome?: string|null,
  *     downvote_gone?: bool,
+ *     review_deleted?: bool,
  *     closed_at?: string|null,
  *     tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}
  * }
@@ -314,6 +315,47 @@ class DisputeVoteService
         $time = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', (string) $mysqlUtc, new \DateTimeZone('UTC'));
 
         return $time !== false && $time->format('Y-m-d H:i:s') === $mysqlUtc ? $time->format('Y-m-d\TH:i:s\Z') : null;
+    }
+
+    // ── the writer deletes the disputed review ───────────────────────
+
+    /**
+     * End the open disputes about a review its writer is deleting, and the
+     * members' vote on them. Runs in the deletion's transaction, so all of it
+     * happens or nothing does. The close event isn't sent: no result comes
+     * from this vote, and nothing goes to staff.
+     *
+     * @param list<int> $disputeIds locked by DisputeRepository::lockOpenAboutReviewOf()
+     * @throws \RuntimeException when a step was not written
+     */
+    public function endForDeletedReview(array $disputeIds): void
+    {
+        foreach ($disputeIds as $disputeId) {
+            DisputeRepository::endForDeletedReview($disputeId);
+
+            $poll = $this->latestPollOrFail($disputeId);
+            if ($poll !== null && $poll->status === 'open'
+                && !$this->polls->close((int) $poll->id, 'inconclusive', gmdate('Y-m-d H:i:s'))
+            ) {
+                throw new \RuntimeException("[bcc-disputes] the vote on dispute {$disputeId} did not close with its review");
+            }
+        }
+    }
+
+    /**
+     * After the deletion is committed.
+     *
+     * @param list<int> $disputeIds
+     */
+    public function reviewWasDeleted(array $disputeIds, int $writerId): void
+    {
+        foreach ($disputeIds as $disputeId) {
+            DisputeRepository::invalidateDispute($disputeId);
+            $this->audit('dispute_review_deleted', $disputeId, $writerId);
+        }
+        if ($disputeIds !== []) {
+            delete_transient(DisputeScheduler::WAITING_CACHE_KEY);
+        }
     }
 
     // ── poll-close subscription ──────────────────────────────────────
@@ -724,7 +766,7 @@ class DisputeVoteService
      * would say how somebody voted.
      *
      * @param array{closed_at?: string|null, tally?: array{counted_voters: int, weight_for: float, weight_against: float}} $state
-     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
+     * @return array{awaiting_staff: bool, closed_at: string|null, outcome?: string|null, downvote_gone?: bool, review_deleted?: bool, tally?: array{counted_voters: int, weight_uphold: float, weight_reject: float}}
      */
     private function closedVoteView(int $disputeId, array $state, bool $mayKnowResult): array
     {
@@ -733,6 +775,7 @@ class DisputeVoteService
         try {
             $status = $this->currentStatusOrFail($disputeId);
             $gone   = $mayKnowResult && self::outcomeForViewer($status ?? '') !== null && $this->downvoteWasGone($disputeId);
+            $ended  = $mayKnowResult && $status === DisputeStatus::DISMISSED && $this->endedByDeletion($disputeId);
         } catch (RepositoryReadFailure) {
             return $view; // Logged by the read.
         }
@@ -743,7 +786,8 @@ class DisputeVoteService
             return $view;
         }
 
-        $view['outcome'] = self::outcomeForViewer($status ?? '');
+        $view['outcome']        = self::outcomeForViewer($status ?? '');
+        $view['review_deleted'] = $ended;
         if ($view['outcome'] !== null) {
             $view['downvote_gone'] = $gone;
             $tally = $state['tally'] ?? null;
@@ -946,6 +990,12 @@ class DisputeVoteService
     protected function downvoteWasGone(int $disputeId): bool
     {
         return DisputeDecisionRepository::findForDispute($disputeId)?->downvote_result === DisputeDecisionDTO::DOWNVOTE_GONE;
+    }
+
+    /** @throws RepositoryReadFailure */
+    protected function endedByDeletion(int $disputeId): bool
+    {
+        return DisputeRepository::endedByDeletion($disputeId);
     }
 
     protected function moveToAwaitingStaff(int $disputeId): bool

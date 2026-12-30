@@ -157,8 +157,6 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     public static function notThisOne(): array
     {
         return [
-            'still being voted on'    => ['reviewing', self::VOTER, self::OWNER],
-            'waiting for staff'       => ['awaiting_staff', self::VOTER, self::OWNER],
             'rejected'                => ['rejected', self::VOTER, self::OWNER],
             'no decision'             => ['timeout_no_quorum', self::VOTER, self::OWNER],
             'dismissed'               => ['dismissed', self::VOTER, self::OWNER],
@@ -237,26 +235,26 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
 
     // ── when the check can't run, and two things at once ─────────────────
 
-    public function testAFailedReadNeverLetsTheDownvoteThrough(): void
+    public function testAFailedReadNeverLetsAReviewThrough(): void
     {
-        $GLOBALS['wpdb']->failQueriesMatching = '/^SELECT status FROM/';
+        $GLOBALS['wpdb']->failQueriesMatching = '/^SELECT status, IF/';
 
-        foreach ([fn () => $this->gates($this->page, -1), fn () => $this->cast($this->page, -1)] as $attempt) {
+        foreach ([
+            fn () => $this->gates($this->page, -1), fn () => $this->cast($this->page, -1),
+            fn () => $this->gates($this->page, 1), fn () => $this->cast($this->page, 1),
+        ] as $attempt) {
             try {
                 $attempt();
-                self::fail('a check that did not run must not let the downvote through');
+                self::fail('a check that did not run must not let the review through');
             } catch (RepositoryReadFailure) {
                 self::assertSame([], $this->votes());
             }
         }
-
-        $this->cast($this->page, 1);
-        self::assertSame([[1, 1]], $this->votes(), 'an upvote does not ask');
     }
 
     public function testADecisionBetweenTheEarlyCheckAndTheWriteStillRefuses(): void
     {
-        $id = $this->dispute('awaiting_staff');
+        $id = $this->dispute('rejected');
         $this->gates($this->page, -1);
         $GLOBALS['wpdb']->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'accepted' WHERE id = {$id}");
 
@@ -281,7 +279,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         $accept = 'UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'accepted' WHERE id = {$id}";
 
         TransactionManager::run(function () use ($peer, $accept): bool {
-            VoteEligibilityChecker::assertNoAcceptedDispute(self::VOTER, $this->page, true);
+            DisputeRepository::aboutReviewOf(self::VOTER, $this->page, true);
             self::assertFalse($peer->query($accept), 'the decision must wait for the vote');
             self::assertSame(1205, $peer->errno, $peer->error);
             return true;
@@ -317,7 +315,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
     public function testTheLockingCheckNeedsATransaction(): void
     {
         $this->expectException(\LogicException::class);
-        DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, true);
+        DisputeRepository::aboutReviewOf(self::VOTER, $this->page, true);
     }
 
     /** A read that may have been cut off is not a "no". */
@@ -327,11 +325,11 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         for ($i = 1; $i < $limit; $i++) {
             $this->dispute('rejected');
         }
-        self::assertFalse(DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false));
+        self::assertFalse(DisputeRepository::aboutReviewOf(self::VOTER, $this->page, false)['accepted']);
 
         $this->dispute('rejected');
         $this->expectException(RepositoryReadFailure::class);
-        DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false);
+        DisputeRepository::aboutReviewOf(self::VOTER, $this->page, false);
     }
 
     // ── the clean-up of old removed votes ────────────────────────────────
@@ -364,6 +362,7 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         self::assertSame($kept ? [[-1, 0]] : [], $this->votes());
 
         if ($kept) {
+            $wpdb->query('UPDATE `' . DisputeRepository::disputes_table() . "` SET status = 'rejected' WHERE id = {$id}");
             $this->cast($this->page, -1);
             self::assertSame([[-1, 1]], $this->votes());
             self::assertSame(1, (int) $wpdb->get_var("SELECT id FROM `{$votes}`"), 'the disputed row is used again');
@@ -381,8 +380,8 @@ final class DownvoteAfterDisputeIntegrationTest extends TestCase
         $table = DisputeRepository::disputes_table();
         $wpdb->query("ANALYZE TABLE `{$table}`");
 
-        self::assertTrue(DisputeRepository::acceptedAgainstVoter(self::VOTER, $this->page, false));
-        // The same conditions as in acceptedAgainstVoter().
+        self::assertTrue(DisputeRepository::aboutReviewOf(self::VOTER, $this->page, false)['accepted']);
+        // The same conditions as in aboutReviewOf().
         $plan = $wpdb->get_row("EXPLAIN SELECT status FROM {$table} WHERE page_id = {$this->page} AND voter_id = " . self::VOTER . " LIMIT 500");
         self::assertNotNull($plan, $wpdb->last_error);
 
