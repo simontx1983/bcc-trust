@@ -990,6 +990,10 @@ class ClaimRepository {
      * this advisory lock (not via a DB UNIQUE KEY, which would also
      * block non-exclusive holder claims).
      *
+     * Under the lock, one transaction: the wallet's link row is locked
+     * first and must still be there, then the claim is written. A claim is
+     * never written for a wallet that was removed in the meantime.
+     *
      * @return array{success: true, claim_id: int}|array{success: false, message: string, error?: string}
      */
     public static function createExclusiveClaim(
@@ -1010,36 +1014,49 @@ class ClaimRepository {
         }
 
         try {
-            // Under lock: check if anyone already holds this exclusive role.
-            // getPrimaryClaim() THROWS on DB error — we deliberately let it propagate
-            // to the outer catch so the lock releases and the user sees a transient
-            // failure, rather than silently granting a claim on empty result.
-            $existingPrimary = self::getPrimaryClaim($entityType, $entityId, $role);
+            return \BCC\Trust\Core\Security\TransactionManager::run(static function () use ($userId, $entityType, $entityId, $walletAddress, $chainId, $role): array {
+                // First, before any claim row is locked.
+                $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
 
-            if ($existingPrimary) {
-                if ((int) $existingPrimary->user_id === $userId) {
-                    // Idempotent re-claim by the same user.
-                    return ['success' => true, 'claim_id' => (int) $existingPrimary->id];
+                // Under lock: check if anyone already holds this exclusive role.
+                // getPrimaryClaim() THROWS on DB error — we deliberately let it propagate
+                // to the outer catch so the lock releases and the user sees a transient
+                // failure, rather than silently granting a claim on empty result.
+                $existingPrimary = self::getPrimaryClaim($entityType, $entityId, $role);
+
+                if ($existingPrimary) {
+                    if ((int) $existingPrimary->user_id === $userId) {
+                        // Idempotent re-claim by the same user.
+                        return ['success' => true, 'claim_id' => (int) $existingPrimary->id];
+                    }
+
+                    $roleLabel = ucfirst($role);
+                    return [
+                        'success' => false,
+                        'error'   => 'already_claimed',
+                        'message' => "This project already has a verified {$roleLabel}.",
+                    ];
                 }
 
-                $roleLabel = ucfirst($role);
-                return [
-                    'success' => false,
-                    'error'   => 'already_claimed',
-                    'message' => "This project already has a verified {$roleLabel}.",
-                ];
-            }
+                if (!$walletLinked) {
+                    // Removed since it was matched. Trying again gives the
+                    // member the real reason.
+                    return ['success' => false, 'error' => 'transient', 'message' => 'Could not complete the claim right now. Please try again.'];
+                }
 
-            // No one holds this role yet — safe to upsert under the lock.
-            $upsertResult = self::upsert($userId, $entityType, $entityId, $walletAddress, $chainId, $role, 'verified');
+                // No one holds this role yet — safe to upsert under the lock.
+                $upsertResult = self::upsert($userId, $entityType, $entityId, $walletAddress, $chainId, $role, 'verified');
 
-            if (!$upsertResult) {
-                return ['success' => false, 'error' => 'transient', 'message' => 'Failed to save claim.'];
-            }
+                if (!$upsertResult) {
+                    global $wpdb;
+                    // The database's own words: run() retries a deadlock by them.
+                    throw new \RuntimeException('claim write failed: ' . (string) $wpdb->last_error);
+                }
 
-            return ['success' => true, 'claim_id' => $upsertResult['id']];
-        } catch (\RuntimeException $e) {
-            // Fail closed: if the exclusivity check itself errored, do not grant a claim.
+                return ['success' => true, 'claim_id' => $upsertResult['id']];
+            });
+        } catch (\Throwable $e) {
+            // Fail closed: if anything in here errored, do not grant a claim.
             if (class_exists('\\BCC\\Core\\Log\\Logger')) {
                 \BCC\Core\Log\Logger::error('[ClaimRepository] exclusive claim aborted on DB error', [
                     'entity_type' => $entityType,
@@ -2004,6 +2021,21 @@ class ClaimRepository {
     }
 
     /**
+     * Does the user hold a verified claim that makes them the OWNER of this
+     * page (operator or creator, never holder)? Read fail-closed.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function userOwnsPageThroughClaim(int $userId, int $pageId): bool
+    {
+        if ($userId <= 0 || $pageId <= 0) {
+            return false;
+        }
+
+        return self::verifiedClaimsBoundToPage($userId, 0, $pageId, true) > 0;
+    }
+
+    /**
      * The TEAM role (administrator / representative) the user holds on a
      * page through an invited or active row, read FOR UPDATE inside the
      * caller's transaction; null when their row (if any) is not a team row.
@@ -2500,6 +2532,105 @@ class ClaimRepository {
     }
 
     /**
+     * The published validator and collection pages the member is the author of
+     * AND holds through a verified claim of their own, with every claim of
+     * theirs that holds each page (the binding {@see userHoldsPageThroughAnyClaim()}
+     * counts), whether another member holds an owner row on the page, and
+     * whether it has a team (active members, or invites that can still be
+     * accepted). At most two reads, whatever the number of pages.
+     *
+     * Read FAIL-CLOSED, and never a part of the answer: more than
+     * REVOKE_ALL_MAX rows throw as well.
+     *
+     * @return array<int, array{title: string, claims: list<array{wallet_address: string, chain_id: int, claim_role: string, entity_type: string, verification_method: string}>, other_owner: bool, has_team: bool}> keyed by page id
+     * @throws RepositoryReadFailure
+     */
+    public static function pagesHeldByTheirAuthorStrict(int $userId, int $now): array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table       = self::table();
+        $wallets     = \BCC\Core\DB\DB::table('wallet_links');
+        $validators  = \BCC\Core\DB\DB::table('onchain_validators');
+        $collections = \BCC\Core\DB\DB::table('onchain_collections');
+        [$roleSql, $roleArgs] = self::roleCondition('cl.claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::ENTITY_CLAIM_ROLES);
+
+        /** @var list<object{page_id: numeric-string, title: string, wallet_address: string, chain_id: numeric-string, claim_role: string, entity_type: string, verification_method: string}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT p.ID AS page_id, p.post_title AS title, cl.wallet_address, cl.chain_id,
+                    cl.claim_role, cl.entity_type, cl.verification_method
+               FROM {$table} cl
+               JOIN {$wpdb->posts} p ON p.post_author = cl.user_id
+                AND p.post_type = 'peepso-page' AND p.post_status = 'publish'
+              WHERE cl.user_id = %d AND cl.status = 'verified' AND {$roleSql}
+                AND (
+                     (cl.entity_type = 'validator' AND (
+                          EXISTS (SELECT 1 FROM {$validators} v JOIN {$wallets} w ON w.id = v.wallet_link_id
+                                   WHERE v.id = cl.entity_id AND w.post_id = p.ID)
+                       OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm
+                                   WHERE pm.meta_key = '_bcc_onchain_validator_id'
+                                     AND pm.post_id = p.ID
+                                     AND CAST(pm.meta_value AS UNSIGNED) = cl.entity_id)))
+                  OR (cl.entity_type = 'collection' AND
+                          EXISTS (SELECT 1 FROM {$collections} c JOIN {$wallets} w ON w.id = c.wallet_link_id
+                                   WHERE c.id = cl.entity_id AND w.post_id = p.ID))
+                )
+              ORDER BY p.ID ASC, cl.id ASC LIMIT %d",
+            ...[$userId, ...$roleArgs, self::REVOKE_ALL_MAX + 1]
+        ), __FUNCTION__, true);
+        if (count($rows) > self::REVOKE_ALL_MAX) {
+            throw new RepositoryReadFailure(static::class, __FUNCTION__, 'more than ' . self::REVOKE_ALL_MAX . ' claims on pages');
+        }
+
+        $titles = [];
+        $claims = [];
+        foreach ($rows as $row) {
+            $titles[(int) $row->page_id]   = (string) $row->title;
+            $claims[(int) $row->page_id][] = [
+                'wallet_address'      => (string) $row->wallet_address,
+                'chain_id'            => (int) $row->chain_id,
+                'claim_role'          => (string) $row->claim_role,
+                'entity_type'         => (string) $row->entity_type,
+                'verification_method' => (string) $row->verification_method,
+            ];
+        }
+        if ($titles === []) {
+            return [];
+        }
+
+        $ph = implode(',', array_fill(0, count($titles), '%d'));
+        [$roleSql, $roleArgs] = self::roleCondition('claim_role', \BCC\Trust\Onchain\Services\PageClaimRolePolicy::TEAM_ROLES);
+
+        /** @var list<object{page_id: numeric-string, is_team: numeric-string}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT entity_id AS page_id, status <> 'verified' AS is_team FROM {$table}
+              WHERE entity_type = 'page' AND entity_id IN ({$ph})
+                AND ((status = 'verified' AND user_id <> %d AND claim_role IN ('operator', 'creator'))
+                  OR ((status = 'active' OR (status = 'invited' AND invite_expires_at > %s)) AND {$roleSql}))
+              GROUP BY entity_id, is_team",
+            ...[...array_keys($titles), $userId, gmdate('Y-m-d H:i:s', $now), ...$roleArgs]
+        ), __FUNCTION__, true);
+        $found = [];
+        foreach ($rows as $row) {
+            $found[(int) $row->page_id][(int) $row->is_team] = true;
+        }
+
+        $pages = [];
+        foreach ($titles as $pageId => $title) {
+            $pages[$pageId] = [
+                'title'       => $title,
+                'claims'      => $claims[$pageId],
+                'other_owner' => isset($found[$pageId][0]),
+                'has_team'    => isset($found[$pageId][1]),
+            ];
+        }
+
+        return $pages;
+    }
+
+    /**
      * The user's row for an entity, locked FOR UPDATE, or null.
      *
      * @return object{id: numeric-string, status: string, claim_role: string, invite_expires_at: string|null}|null
@@ -2637,12 +2768,13 @@ class ClaimRepository {
     /**
      * Verified validator/collection claims bound to $pageId (wallet-link leg,
      * or the placeholder postmeta leg for validators). With $userId, that
-     * user's claims of any role except $exceptClaimId; without, any user's
-     * OPERATOR/CREATOR claims (a holder never holds a page).
+     * user's claims of any role except $exceptClaimId ($ownerRolesOnly: only
+     * their operator/creator ones); without, any user's OPERATOR/CREATOR
+     * claims (a holder never holds a page).
      *
      * @throws RepositoryReadFailure
      */
-    private static function verifiedClaimsBoundToPage(?int $userId, int $exceptClaimId, int $pageId): int
+    private static function verifiedClaimsBoundToPage(?int $userId, int $exceptClaimId, int $pageId, bool $ownerRolesOnly = false): int
     {
         global $wpdb;
         $table       = self::table();
@@ -2650,9 +2782,10 @@ class ClaimRepository {
         $validators  = \BCC\Core\DB\DB::table('onchain_validators');
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
 
+        $ownerRoles = "cl.claim_role IN ('operator','creator')";
         $who = $userId !== null
-            ? $wpdb->prepare('cl.user_id = %d AND cl.id <> %d', $userId, $exceptClaimId)
-            : "cl.claim_role IN ('operator','creator')";
+            ? $wpdb->prepare('cl.user_id = %d AND cl.id <> %d', $userId, $exceptClaimId) . ($ownerRolesOnly ? " AND {$ownerRoles}" : '')
+            : $ownerRoles;
 
         /** @var list<object{n: numeric-string}> $rows */
         $rows = self::runRead($wpdb->prepare(

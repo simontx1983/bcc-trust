@@ -809,6 +809,8 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(NftHoldingsRepository::class, false)) {
         final class NftHoldingsRepository
         {
+            public const MAX_BALANCE = 4294967295;
+
             /**
              * @param list<int> $walletLinkIds
              * @return array<int, int>

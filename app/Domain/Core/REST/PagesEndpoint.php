@@ -245,9 +245,9 @@ final class PagesEndpoint
     /**
      * POST /pages/:id/avatar — claimer uploads a page image.
      *
-     * Gate: authenticated AND holds a verified operator/creator claim on
-     * an entity whose wallet link binds to this page (canonical claim→page
-     * resolution — see ClaimRepository::userHasVerifiedClaimOnPage).
+     * Gate: authenticated AND the page's verified operator, or for a page
+     * that is no validator page the verified creator of its collection
+     * (see {@see self::mayChangePicture()}).
      * Persists via BlogCoverImageWriter (attachment owned by the uploader)
      * then pins it with set_post_thumbnail so CardViewService's crest
      * resolver picks it up above the auto-imported logo.
@@ -350,9 +350,8 @@ final class PagesEndpoint
 
     /**
      * Shared gate for the avatar routes: returns an error response when the
-     * caller is unauthenticated, the page doesn't exist, or the caller does
-     * not hold a verified operator/creator claim resolving to it; null when
-     * allowed to proceed.
+     * caller is unauthenticated, the page doesn't exist, or the caller may
+     * not change its picture; null when allowed to proceed.
      */
     private static function requireClaimer(int $pageId, int $userId): ?WP_REST_Response
     {
@@ -371,15 +370,7 @@ final class PagesEndpoint
             return ApiResponse::error('bcc_not_found', 'Page not found.', 404);
         }
 
-        // Canonical claim→page resolution: the caller holds a VERIFIED
-        // operator/creator claim on an entity (validator/collection) whose
-        // wallet link binds to this page — the same source of truth as the
-        // read model's has_verified_claim flag. Deliberately NOT the
-        // entity_type='page' mirror row: the mirror is best-effort (a failed
-        // mirror write is never repaired — the idempotent re-claim path
-        // returns before re-mirroring), so gating on it 403s real verified
-        // operators whose mirror row is missing.
-        if (!ClaimRepository::userHasVerifiedClaimOnPage($userId, $pageId)) {
+        if (!self::mayChangePicture($pageId, $userId)) {
             return ApiResponse::error(
                 'bcc_forbidden',
                 'Only the verified operator of this page can change its image.',
@@ -388,6 +379,35 @@ final class PagesEndpoint
         }
 
         return null;
+    }
+
+    /**
+     * May this member change the page's picture?
+     *
+     * A validator page answers through the one operator decision, like posting
+     * for the page: exactly one verified operator, however the page is tied to
+     * its validator. A contested page is closed to everyone. The card's
+     * `can_edit_image` comes from the same decision
+     * (CardViewService::getPageCard), so the button and the route agree.
+     *
+     * A page no validator row binds to keeps the collection rule: a verified
+     * claim on the collection its wallet link binds to. A validator page whose
+     * chain record is gone is still a validator page: it has no operator, so
+     * nobody changes its picture.
+     *
+     * Neither reads the entity_type='page' mirror row: it follows a claim on a
+     * best-effort basis and never stands in for one.
+     */
+    private static function mayChangePicture(int $pageId, int $userId): bool
+    {
+        $decision = ValidatorPageOperatorAuthority::decide($pageId, $userId);
+        if ($decision['reason'] === ValidatorPageOperatorAuthority::REASON_NOT_A_VALIDATOR
+            && !ValidatorPageOperatorAuthority::servesPagePosts($pageId)
+        ) {
+            return ClaimRepository::userHasVerifiedClaimOnPage($userId, $pageId);
+        }
+
+        return $decision['decision'] === ValidatorPageOperatorAuthority::DECISION_OPERATOR;
     }
 
     public function claim(WP_REST_Request $request): WP_REST_Response
@@ -464,12 +484,13 @@ final class PagesEndpoint
         // Only a page-owning role (operator, creator) is a page claim. A
         // verified row in any other role goes through the wallet match
         // below, like a first claim. Rationale: F-604 (private tracker).
-        // A Solana node-key claim goes on to the match too: an owner-key
-        // proof upgrades it in place (rev 3.13 R4), and any other outcome
-        // comes back as ClaimService::ERROR_ALREADY_VERIFIED, answered here.
+        // A Solana node-key claim and a claim linked by staff go on to the
+        // match too: a stronger proof upgrades them in place, and any other
+        // outcome comes back as ClaimService::ERROR_ALREADY_VERIFIED,
+        // answered here.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
         if ($existing !== null && (string) $existing->status === 'verified'
-            && !ClaimService::upgradableToOwnerKey($existing->verification_method)
+            && !ClaimService::upgradableByProof($entityType, $existing->verification_method)
         ) {
             return self::alreadyVerifiedResponse($existing, $pageId, $entityType, $entityId, $userId);
         }
@@ -482,7 +503,7 @@ final class PagesEndpoint
         $result = ClaimService::claim($userId, $entityType, $entityId, $pageId);
 
         if (!$result['success']) {
-            // A node-key owner who proved no owner key: the answer a verified
+            // An owner who brought no stronger proof: the answer a verified
             // owner always gets.
             if (($result['error'] ?? '') === ClaimService::ERROR_ALREADY_VERIFIED) {
                 $held = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
@@ -686,9 +707,8 @@ final class PagesEndpoint
      *     simultaneous deliveries therefore both read "absent" and both
      *     insert — two backing posts and two wall entries for one claim.
      *   - priority 20 PeepSoIntegration — reads `post_author`, then writes
-     *     it, then drains `bcc_page_follows` through PeepSo's own
-     *     SELECT-then-INSERT follow writer, over a table with no unique
-     *     (active, passive) index.
+     *     it, writes the owner's membership row, and ends the watches the
+     *     new owner may not have.
      *   - priority 30 ValidatorMsgQueueWorker — the ONE that is already
      *     constraint-safe, via `uq_page` + INSERT ... ON DUPLICATE KEY.
      *
@@ -725,11 +745,11 @@ final class PagesEndpoint
      *
      * ⚠⚠ `post_author !== 0` MEANS "THE TRANSFER COMPLETED", NOT "THE
      * EVENT COMPLETED". The priority-20 subscriber moves `post_author`
-     * FIRST and drains `bcc_page_follows` LAST, so a drain that stopped on a
-     * DB fault after a successful transfer is invisible to the check below
-     * — and that check gates the re-fire, so nothing would ever come back
-     * for it. The drain therefore gets a retry of its own, through a hook of
-     * its own; see the branch below and
+     * FIRST and ends watches LAST, so a DB fault after a successful transfer
+     * is invisible to the check below — and that check gates the re-fire, so
+     * nothing would ever come back for it. The last steps therefore get a
+     * retry of their own, through a hook of their own; see the branch below
+     * and
      * PeepSoIntegration::onClaimFollowersDrain().
      */
     private static function dispatchPageClaimed(
@@ -771,18 +791,11 @@ final class PagesEndpoint
                 ]);
 
                 // ⚠ The transfer completing is NOT the event completing
-                // (see the ⚠⚠ note above). Retry the one step that has no
-                // other trigger — the follower drain — and only that step,
-                // under the lock this dispatch already holds, so it cannot
-                // race a concurrent drain of the same page.
-                //
-                // Repeating it is safe BY CONSTRUCTION, not by assumption:
-                // the drain deletes a row only after
-                // PeepSoFollowWriter::follow() has returned a non-zero
-                // follow id for it in that same pass, which for an
-                // already-migrated row is the EXISTING id. So no row is ever
-                // removed on the strength of an earlier pass's claim to have
-                // migrated it. See PeepSoIntegration::onClaimFollowersDrain().
+                // (see the ⚠⚠ note above). Retry the last steps, which have
+                // no other trigger, and only those, under the lock this
+                // dispatch already holds. Repeating them changes nothing that
+                // is already right. See
+                // PeepSoIntegration::onClaimFollowersDrain().
                 do_action('bcc_page_claim_followers_drain', $userId, $pageId);
                 return;
             }
