@@ -80,11 +80,13 @@ jobs:
     outputs:
       answer: ${{ steps.compare.outputs.answer }}
     steps:
-      # Two deep: the merge and both its parents.
+      # With main's history, to know every .github/ it has had, but without the
+      # old files themselves.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
-          fetch-depth: 2
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core

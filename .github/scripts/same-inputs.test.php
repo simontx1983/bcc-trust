@@ -30,6 +30,8 @@ $good = [
     'parents'        => [$sha('1'), $sha('2')],
     'ci_tree_now'    => $sha('c'),
     'ci_tree_before' => $sha('c'),
+    'ci_tree_head'   => $sha('c'),
+    'ci_trees_main'  => [$sha('c'), $sha('8')],
     // This machine has every job's extensions, a job only its own.
     'now'            => ['extensions' => ['gmp' => '8.5.14 abc', 'intl' => '8.5.14 def']] + $note,
     'run'            => [
@@ -61,6 +63,11 @@ $refuse('a plain commit', 'not the merge of one', static function (&$f) { $f['pa
 $refuse('a merge of three', 'not the merge of one', static function (&$f) use ($sha) { $f['parents'][] = $sha('3'); });
 $refuse('two merges in one push', 'more than one commit', static function (&$f) use ($sha) { $f['before'] = $sha('0'); });
 $refuse('the pull request changed .github/', 'changed .github/', static function (&$f) use ($sha) { $f['ci_tree_before'] = $sha('d'); });
+$refuse('its branch has a .github/ of its own', 'main never had', static function (&$f) use ($sha) { $f['ci_tree_head'] = $sha('d'); });
+$refuse('its branch has none', 'main never had', static function (&$f) { $f['ci_tree_head'] = ''; });
+$behind = $good;
+$behind['ci_tree_head'] = $sha('8');
+$check('its branch has an older .github/ of main', bcc_ci_compare($behind) === '', bcc_ci_compare($behind));
 $refuse('no run', 'no run', static function (&$f) { $f['run'] = null; });
 $refuse('another workflow file', 'path is', static function (&$f) { $f['run']['path'] = '.github/workflows/other.yml'; });
 $refuse('a run by hand', 'event is', static function (&$f) { $f['run']['event'] = 'workflow_dispatch'; });
@@ -196,6 +203,40 @@ $ends('repeated, bcc-core still there', 0, 'Main is tested.', '2', $at, $same, $
 $ends('repeated, bcc-core has moved', 1, 'Re-run all jobs', '2', $sha('b'), $same, $core);
 $ends("repeated, bcc-core can't be read", 1, 'could not read', '2', $at, $same, $core . '-nowhere');
 
+// Which .github/ main has had, in a small repository: "own" is a change that
+// main got only together with the commit that takes it back.
+$repo = sys_get_temp_dir() . '/bcc-trust-' . bin2hex(random_bytes(6));
+bcc_ci_line(['git', 'init', '--initial-branch=main', $repo]);
+$in  = static fn (string ...$a): array => bcc_ci_lines(['git', '-C', $repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...$a]);
+$put = static function (string $text) use ($repo, $in): string {
+    is_dir("{$repo}/.github") || mkdir("{$repo}/.github");
+    file_put_contents("{$repo}/.github/x", $text);
+    $in('add', '.');
+    $in('commit', '-m', $text);
+    return $in('rev-parse', 'HEAD')[0];
+};
+$in('commit', '--allow-empty', '-m', 'none yet');
+$bare  = $in('rev-parse', 'HEAD')[0];
+$old   = $put('old');
+$today = $put('today');
+$in('checkout', '-b', 'branch');
+$own = $put('own');
+$put('today');
+$in('checkout', 'main');
+$in('merge', '--no-ff', '-m', 'merge', 'branch');
+$had = bcc_ci_trees($repo, $in('rev-list', '--first-parent', 'main', '--', '.github'));
+$of  = static fn (string $commit): string => bcc_ci_trees($repo, [$commit])[0] ?? '';
+$check('.github/ of main: today\'s and the old one', count($had) === 2 && in_array($of($today), $had, true) && in_array($of($old), $had, true), (string) json_encode($had));
+$check('.github/ of main: not the one of a branch', $of($own) !== '' && !in_array($of($own), $had, true));
+$check('.github/ of a commit without one', $of($bare) === '');
+try {
+    $got = json_encode(bcc_ci_trees($repo, [$sha('0')]));
+} catch (RuntimeException $e) {
+    $got = 'refused';
+}
+$check('a command that failed is never an answer', $got === 'refused', (string) $got);
+$check('the history is asked for along main only', substr_count((string) file_get_contents(__DIR__ . '/same-inputs.php'), "'rev-list', '--first-parent', \$parents[0], '--', '.github'") === 1);
+
 // Rules about ci.yml. Read as text: PHP has no YAML reader.
 $yml  = str_replace("\r\n", "\n", (string) file_get_contents(dirname(__DIR__) . '/workflows/ci.yml'));
 $jobs = preg_split('/^  (?=[a-z][a-z-]*:$)/m', explode("\njobs:\n", $yml, 2)[1] ?? '');
@@ -245,6 +286,7 @@ $has('main-result', 'always runs on main', "    if: \${{ always() && github.even
 $has('main-result', 'reads all results', '          NEEDS: ${{ toJSON(needs) }}');
 $has('main-result', 'reads the answer', '          ANSWER: ${{ needs.same-inputs.outputs.answer }}');
 $has('main-result', 'decides with its script', '        run: php .github/scripts/main-result.php');
+$has('same-inputs', "has main's whole history", '          fetch-depth: 0');
 $has('same-inputs', 'compares only on a push to main', "    if: github.event_name == 'push'");
 foreach (array_filter(BCC_CI_JOBS) as $jobName => $key) {
     $id = (string) array_search($jobName, $name, true);

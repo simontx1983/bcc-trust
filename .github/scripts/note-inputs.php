@@ -52,12 +52,21 @@ function bcc_ci_inputs(string $job, string $trust, string $core): array
 /** @param non-empty-list<string> $command the program, then its arguments */
 function bcc_ci_line(array $command): string
 {
+    return bcc_ci_lines($command)[0] ?? throw new RuntimeException('an empty answer from: ' . implode(' ', $command));
+}
+
+/**
+ * @param non-empty-list<string> $command
+ * @return list<string>
+ */
+function bcc_ci_lines(array $command): array
+{
     exec($command[0] . ' ' . implode(' ', array_map('escapeshellarg', array_slice($command, 1))), $out, $code);
     $said = array_values(array_filter($out, static fn (string $line): bool => $line !== ''));
-    if ($code !== 0 || $said === []) {
+    if ($code !== 0) {
         throw new RuntimeException("no answer (exit {$code}) from: " . implode(' ', $command));
     }
-    return $said[0];
+    return $said;
 }
 
 function bcc_ci_env(string $name): string
