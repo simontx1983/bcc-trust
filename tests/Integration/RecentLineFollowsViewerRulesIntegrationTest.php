@@ -264,6 +264,14 @@ final class RecentLineFollowsViewerRulesIntegrationTest extends TestCase
         $this->assertLineAndListGive(self::STATUS, 'status', [self::OUTSIDER, self::AUTHOR]);
     }
 
+    /** With the member's own words it is a post of its own, whatever became of the original. */
+    public function testARepostWithOwnWordsCountsAlsoWhereItsOriginalMayNotBeSeen(): void
+    {
+        $this->post(['module' => 1, 'repostOf' => $this->post(['author' => self::OTHER, 'access' => 20]), 'text' => 'My own words']);
+
+        $this->assertLineAndListGive(self::STATUS, 'status', [self::GUEST, self::OUTSIDER, self::AUTHOR]);
+    }
+
     public function testARepostOfAMemberTheViewerBlocksIsPassedOver(): void
     {
         $this->post(['module' => 1, 'repostOf' => $this->post(['author' => self::OTHER]), 'text' => '']);
