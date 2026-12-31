@@ -66,6 +66,10 @@ final class RepairMissingScoreRowsIntegrationTest extends TestCase
         if (!function_exists('_prime_post_caches')) {
             eval('function _prime_post_caches(array $ids, bool $updateTermCache = true, bool $updateMetaCache = true): void {}');
         }
+        // The audit line's own namespace, for a repair that also recalculates.
+        if (!function_exists('BCC\\Trust\\Core\\Security\\get_current_user_id')) {
+            eval('namespace BCC\\Trust\\Core\\Security; function get_current_user_id(): int { return 0; }');
+        }
         defined('BCC_REPAIR_ENABLED') || define('BCC_REPAIR_ENABLED', true);
         $_POST                     = ['_wpnonce' => 'n'];
         $_SERVER['REQUEST_METHOD'] = 'POST';
