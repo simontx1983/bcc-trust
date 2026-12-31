@@ -1,6 +1,6 @@
 <?php
 /**
- * Stubs for BlogChainOptionsEndpointTest.
+ * Stubs for BlogChainOptionsEndpointTest and ChainCatalogUnreadTest.
  *
  * ⚠⚠ SUBPROCESS-ONLY. This declares the global `wp_upload_dir()` and the
  * `$wpdb` stand-in ChainRepository reads. The REST classes,
