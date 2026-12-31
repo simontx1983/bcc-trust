@@ -11,8 +11,9 @@
  * Routes:
  *   GET /bcc/v1/me/account-activity   — paginated security event timeline
  *
- * Self-only by construction: 401 anonymous, 403 suspended. There is no
- * admin override and no cross-user read; the controller filters on
+ * Self-only by construction: 401 anonymous. A suspended member reads it
+ * too: it is their own account's history. There is no admin override and
+ * no cross-user read; the controller filters on
  * `get_current_user_id()`, the repository's bounded query keys on
  * `user_id`. Cross-user data is structurally unreachable.
  *
@@ -110,9 +111,6 @@ final class MyAccountActivityEndpoint
     {
         if (!is_user_logged_in()) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
-        }
-        if (!\BCC\Core\Permissions\Permissions::is_not_suspended()) {
-            return ApiResponse::error('bcc_forbidden', 'Account suspended.', 403);
         }
 
         if (!Throttle::allow('me_account_activity', 30, 60)) {
