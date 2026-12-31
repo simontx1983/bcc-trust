@@ -496,10 +496,20 @@ final class MemberErasureTest extends TestCase
         self::assertCount(1, self::errors());
     }
 
-    public function testATableThisSiteDoesNotHaveHoldsNothing(): void
+    /** @return iterable<string, array{string, string}> what fails, and the table it needs */
+    public static function missingTables(): iterable
     {
-        \ErasureWorld::$fails['patterns.user_id']            = 'false';
-        \BCC\Trust\Core\Database\TableRegistry::$missing = ['patterns'];
+        yield 'a step that is only a table' => ['patterns.user_id', 'patterns'];
+        yield 'divergence row'              => ['divergence', 'targetDivergenceState'];
+        yield 'page watches'                => ['pageWatches', 'pageFollows'];
+        yield 'watch details'               => ['watchMeta', 'watchMeta'];
+    }
+
+    #[DataProvider('missingTables')]
+    public function testATableThisSiteDoesNotHaveHoldsNothing(string $what, string $table): void
+    {
+        \ErasureWorld::$fails[$what]                         = 'false';
+        \BCC\Trust\Core\Database\TableRegistry::$missing = [$table];
 
         MemberErasure::deleteAccount(self::ALICE);
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);

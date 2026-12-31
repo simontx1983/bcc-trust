@@ -32,7 +32,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
     private const WITH_ROW = 'with its row';
     /** Decided, and not built yet. */
     private const PLANNED = 'planned';
-    /** Stays, as a bare number: who decided something, or what a count needs. */
+    /** Stays: the bare number of who decided something or of what a count needs, or text that explains a decision that stands. */
     private const KEPT = 'kept';
     /** The name looks like a member and isn't one. */
     private const NO_MEMBER = 'no member';
@@ -74,13 +74,13 @@ final class MemberDataRulesIntegrationTest extends TestCase
         'trust_activity_archive'        => ['user_id' => self::PLANNED, 'ip_address' => self::PLANNED, 'meta' => self::PLANNED, 'target_id' => self::WITH_ROW],
         'trust_attestations'            => ['attestor_user_id' => self::NOW, 'target_id' => self::NOW],
         'trust_ballots'                 => ['voter_user_id' => self::KEPT],
-        'trust_cluster_findings'        => ['representative_user_id' => self::KEPT, 'decided_by' => self::KEPT, 'member_user_ids' => self::KEPT],
+        'trust_cluster_findings'        => ['representative_user_id' => self::KEPT, 'decided_by' => self::KEPT, 'member_user_ids' => self::KEPT, 'evidence_refs' => self::KEPT, 'reversal_reason' => self::KEPT],
         'trust_community_ownership_log' => ['user_id' => self::KEPT, 'counterparty_user_id' => self::KEPT],
         'trust_device_fingerprints'     => ['user_id' => self::NOW],
         'trust_digest_sends'            => ['user_id' => self::NOW],
         'trust_edges'                   => ['source_user_id' => self::NOW, 'target_user_id' => self::NOW],
         'trust_finding_decisions'       => ['decided_by' => self::KEPT, 'reason' => self::PLANNED],
-        'trust_findings'                => ['subject_user_id' => self::KEPT, 'issued_by' => self::KEPT, 'restriction_note' => self::PLANNED],
+        'trust_findings'                => ['subject_user_id' => self::KEPT, 'issued_by' => self::KEPT, 'restriction_note' => self::PLANNED, 'evidence_refs' => self::KEPT, 'reversal_reason' => self::KEPT],
         'trust_fraud_analysis'          => ['user_id' => self::NOW],
         'trust_helpful_marks'           => ['user_id' => self::NOW],
         'trust_login_days'              => ['user_id' => self::NOW],
@@ -101,12 +101,13 @@ final class MemberDataRulesIntegrationTest extends TestCase
         'trust_tier_days'               => ['user_id' => self::NOW],
         'trust_user_info'               => ['user_id' => self::NOW],
         'trust_user_verifications'      => ['user_id' => self::NOW],
-        'trust_votes'                   => ['voter_user_id' => self::PLANNED, 'reason' => self::PLANNED, 'explanation' => self::PLANNED, 'ip_address' => self::PLANNED],
+        // page_id can be the own score page of a member somebody reviewed: what happens to such a review is not decided yet.
+        'trust_votes'                   => ['voter_user_id' => self::PLANNED, 'reason' => self::PLANNED, 'explanation' => self::PLANNED, 'ip_address' => self::PLANNED, 'page_id' => self::PLANNED],
         'user_nft_selections'           => ['user_id' => self::NOW, 'wallet_link_id' => self::WITH_ROW],
         'user_reports'                  => ['reporter_id' => self::NOW, 'reported_id' => self::NOW],
         'validator_msg_activation'      => ['first_operator_user_id' => self::KEPT],
         'validator_msg_queue'           => ['sender_user_id' => self::PLANNED, 'resolved_operator_user_id' => self::PLANNED],
-        'validator_relationship_log'    => ['subject_user_id' => self::KEPT, 'actor_user_id' => self::KEPT, 'evidence_note' => self::PLANNED, 'evidence_ref' => self::PLANNED],
+        'validator_relationship_log'    => ['subject_user_id' => self::KEPT, 'actor_user_id' => self::KEPT, 'evidence_note' => self::PLANNED, 'evidence_ref' => self::PLANNED, 'payload' => self::KEPT],
         'validator_step_ups'            => ['user_id' => self::NOW, 'target_user_id' => self::NOW],
         'wallet_links'                  => ['user_id' => self::NOW],
         'watch_batches'                 => ['user_id' => self::NOW],

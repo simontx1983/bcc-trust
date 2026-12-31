@@ -1369,6 +1369,12 @@ class VoteService {
             // applyVoteDelta() calls that target any category row for this page.
             $lockedRows = $this->scoreRepo->lockAllForPage($pageId);
 
+            // Reviews of a deleted account may still be removed or restored.
+            // They must not bring its score row back.
+            if ($lockedRows === [] && MemberSelfPageService::belongsToDeletedAccount($pageId)) {
+                return PageScore::createDefault($pageId, $ownerId);
+            }
+
             // Aggregate vote scores inside the lock using SQL SUM/COUNT.
             // This replaces the prior getAllForPage(PHP_INT_MAX) + PHP loop
             // approach, eliminating O(N) PHP memory for vote aggregation.

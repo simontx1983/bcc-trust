@@ -27,6 +27,7 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Media\MemberFolders;
 use BCC\Trust\Core\Repositories\ScoreRepository;
 
 if (!defined('ABSPATH')) {
@@ -78,10 +79,21 @@ final class MemberSelfPageService
     }
 
     /**
+     * Is this the self-page of a deleted account? Its score row went with the
+     * account, and nothing may write a new one. True only when the account is
+     * PROVEN gone: a lookup that failed answers false.
+     */
+    public static function belongsToDeletedAccount(int $pageId): bool
+    {
+        return self::isSelfPage($pageId) && MemberFolders::isGone(self::ownerOfSelfPage($pageId));
+    }
+
+    /**
      * Idempotently ensure the member's self-page score row exists (with
      * page_owner_id = the member), returning its page_id. Lazy-provisioned
      * the first time the member is reviewed/endorsed or their tier is read.
-     * Race-safe (INSERT IGNORE); a no-op when the row already exists.
+     * Race-safe (INSERT IGNORE); a no-op when the row already exists, and for
+     * a deleted account.
      */
     public function ensureSelfPage(int $userId): int
     {

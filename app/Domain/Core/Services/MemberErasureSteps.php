@@ -185,8 +185,11 @@ final class MemberErasureSteps
 
     private static function perform(string $step, int $userId, string $startedBy, float $deadline): string
     {
-        if ($step === 'own_score_rows' && !(new MemberErasureRepository())->deleteDivergenceRow($userId)) {
+        if ($step === 'own_score_rows' && !(new MemberErasureRepository())->deleteDivergenceRow($userId) && !self::isMissing(TableRegistry::targetDivergenceState())) {
             return self::FAILED;
+        }
+        if ($step === 'page_watches' && self::isMissing(TableRegistry::pageFollows())) {
+            return self::DONE;
         }
         if ($step === 'watch_batches') {
             $details = self::batchedWatchDetails($userId, $deadline);
@@ -287,7 +290,7 @@ final class MemberErasureSteps
         do {
             $deleted = $repository->deleteByBatchPrefix(WatchBatchAggregator::batchPrefix($userId), self::BATCH);
             if ($deleted === null) {
-                return self::FAILED;
+                return self::answer(self::isMissing(TableRegistry::watchMeta()));
             }
             if ($deleted === self::BATCH && microtime(true) >= $deadline) {
                 return self::MORE;
@@ -307,8 +310,7 @@ final class MemberErasureSteps
             do {
                 $deleted = $repository->deleteBatch($table, $column, $number, self::BATCH);
                 if ($deleted === null) {
-                    // A table this site doesn't have holds nothing.
-                    $failed = $failed || TableRegistry::existsOrUnknown($table) !== false;
+                    $failed = $failed || !self::isMissing($table);
                 } elseif ($deleted === self::BATCH && microtime(true) >= $deadline) {
                     return self::MORE;
                 }
@@ -316,6 +318,12 @@ final class MemberErasureSteps
         }
 
         return self::answer(!$failed);
+    }
+
+    /** A table this site doesn't have holds nothing. False when that could not be read. */
+    private static function isMissing(string $table): bool
+    {
+        return TableRegistry::existsOrUnknown($table) === false;
     }
 
     /**

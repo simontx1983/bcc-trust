@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
 use BCC\Trust\Core\Services\GoneHandles;
 use BCC\Trust\Core\Services\HandleService;
@@ -12,6 +13,7 @@ use BCC\Trust\Core\Services\MemberErasure;
 use BCC\Trust\Core\Services\MemberErasureJob;
 use BCC\Trust\Core\Services\MemberErasureSteps;
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\ScoreMutationLogger;
 use BCC\Trust\Core\Services\UserLifecycleService;
 use BCC\Trust\Core\Services\WatchBatchAggregator;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
@@ -259,6 +261,44 @@ final class MemberErasureIntegrationTest extends TestCase
         $statuses = static fn (int $id): array => $wpdb->get_col($wpdb->prepare("SELECT status FROM `{$disputes}` WHERE reporter_id = %d OR voter_id = %d", $id, $id));
         self::assertSame(['dismissed', 'dismissed'], $statuses(self::ALICE));
         self::assertSame(['reviewing', 'reviewing'], $statuses(self::BOB));
+    }
+
+    /** @return iterable<string, array{int, string, int}> whose review, a read that fails, score rows afterwards */
+    public static function reviewedMembers(): iterable
+    {
+        yield 'their account is gone'             => [self::ALICE, '', 0];
+        yield 'whether it is gone cannot be read' => [self::ALICE, 'SELECT ID, user_login FROM', 1];
+        yield 'a member with an account'          => [self::BOB, '', 1];
+    }
+
+    /**
+     * Reviews others wrote about a member can be removed and restored after
+     * the deletion. That brings neither the score row nor its history back.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('reviewedMembers')]
+    public function testALaterChangeOfAReviewWritesNoScoreForADeletedAccount(int $about, string $unreadable, int $rows): void
+    {
+        global $wpdb;
+        $page     = MemberSelfPageService::selfPageId($about);
+        $reviewer = self::OTHER;
+        self::insert(TableRegistry::votes(), ['voter_user_id' => $reviewer, 'page_id' => $page, 'vote_type' => 1, 'status' => 1]);
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+        self::assertSame(0, self::rowCount(TableRegistry::scores(), 'page_id', $page));
+        ScoreMutationLogger::register();
+        $wpdb->failQueriesMatching = $unreadable === '' ? null : "/{$unreadable}/";
+
+        $service = Plugin::instance()->voteRemovalService();
+        $removed = $service->removeVotesCastBy([$reviewer], 'admin_clear_votes', 0);
+        self::assertSame([1, 1, 0], [$removed['removed'], $removed['recalculated'], $removed['queued']]);
+        self::assertSame($rows, self::rowCount(TableRegistry::scores(), 'page_id', $page));
+        $restored = $service->restoreModeratedVotesCastBy([$reviewer], 'admin_restore_votes', 0);
+        self::assertSame([1, 1, 0], [$restored['removed'], $restored['recalculated'], $restored['queued']]);
+        Plugin::instance()->memberSelfPageService()->ensureSelfPage($about);
+
+        self::assertSame($unreadable !== '', $wpdb->injectedFailures > 0);
+        $wpdb->clearFaultInjection();
+        self::assertSame($rows, self::rowCount(TableRegistry::scores(), 'page_id', $page));
+        self::assertSame($rows > 0, self::rowCount(TableRegistry::scoreEvents(), 'page_id', $page) > 0);
     }
 
     /** Each delete made to fail once: the others finish, and the job finishes this one. */
