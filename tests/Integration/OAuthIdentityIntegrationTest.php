@@ -49,18 +49,6 @@ final class OAuthIdentityIntegrationTest extends TestCase
         if (!function_exists('current_time')) {
             eval('function current_time(string $type, $gmt = 0): string { return gmdate("Y-m-d H:i:s"); }');
         }
-        if (!function_exists('get_users')) {
-            // Only the shape OAuthIdentity::holders() uses: meta_key + meta_value, ordered by ID, capped.
-            eval('function get_users(array $args = []): array {
-                global $wpdb;
-                return array_map("intval", $wpdb->get_col($wpdb->prepare(
-                    "SELECT DISTINCT user_id FROM {$wpdb->usermeta} WHERE meta_key = %s AND meta_value = %s ORDER BY user_id ASC LIMIT %d",
-                    (string) ($args["meta_key"] ?? ""),
-                    (string) ($args["meta_value"] ?? ""),
-                    (int) ($args["number"] ?? 100)
-                )));
-            }');
-        }
 
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->clearFaultInjection();
@@ -70,6 +58,9 @@ final class OAuthIdentityIntegrationTest extends TestCase
             \bcc_trust_create_user_verifications_table();
         }
         $this->clean();
+        foreach ([self::A, self::B] as $id) {
+            self::assertNotFalse($wpdb->insert($wpdb->users, ['ID' => $id, 'user_login' => 'oid_' . $id]), $wpdb->last_error);
+        }
 
         $this->repo     = new OAuthIdentityRepository();
         $this->identity = new OAuthIdentity($this->repo);
@@ -88,6 +79,7 @@ final class OAuthIdentityIntegrationTest extends TestCase
         $ids = implode(',', [self::A, self::B]);
         $wpdb->query("DELETE FROM " . TableRegistry::userVerifications() . " WHERE user_id IN ({$ids}) OR provider_id LIKE 'x\\_%'");
         $wpdb->query("DELETE FROM {$wpdb->usermeta} WHERE user_id IN ({$ids})");
+        $wpdb->query("DELETE FROM {$wpdb->users} WHERE ID IN ({$ids})");
     }
 
     private function link(int $userId, string $provider, string $providerId): void
@@ -255,7 +247,8 @@ final class OAuthIdentityIntegrationTest extends TestCase
         self::assertSame([self::A], $this->repo->activeConnectionHolders('github', '4242'));
 
         (new GitHubRepository())->disconnect(self::A);
-        self::assertSame([], $this->identity->claimants('github', '4242'), 'a revoked connection claims nothing');
+        // Whether a former member keeps it: DisconnectedAccountCanMoveIntegrationTest.
+        self::assertSame([], $this->repo->activeConnectionHolders('github', '4242'), 'a disconnected one is not active');
     }
 
     public function testClaimantsCoverBothStoresAndPlaceholdersNever(): void

@@ -22,6 +22,8 @@ namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -29,6 +31,8 @@ if (!defined('ABSPATH')) {
 
 class OAuthIdentityRepository
 {
+    use GuardsReadFailures;
+
     /**
      * User meta key prefix of the bound marker; value = the provider account id.
      * Deliberately NOT under AuthSupport::META_OAUTH_PREFIX: readers of that
@@ -36,6 +40,33 @@ class OAuthIdentityRepository
      * take it to mean "signed up or linked by an OAuth sign-in".
      */
     public const BOUND_PREFIX = '_bcc_link_bound_';
+
+    /**
+     * Members whose sign-in link ($metaKey, `_bcc_oauth_<provider>`) is
+     * $providerId, lowest id first, at most $limit. Read here and not with
+     * get_users(), which answers a failed read with an empty list.
+     *
+     * @return list<int>
+     * @throws RepositoryException on database failure
+     */
+    public function signInLinkHolders(string $metaKey, string $providerId, int $limit): array
+    {
+        global $wpdb;
+
+        return self::memberIds($wpdb->prepare(
+            "SELECT DISTINCT u.ID AS user_id
+               FROM {$wpdb->users} u
+              INNER JOIN {$wpdb->usermeta} m
+                      ON m.user_id = u.ID
+              WHERE m.meta_key = %s
+                AND m.meta_value = %s
+              ORDER BY u.ID ASC
+              LIMIT %d",
+            $metaKey,
+            $providerId,
+            $limit
+        ), __FUNCTION__);
+    }
 
     /**
      * Members whose ACTIVE connection row of $type for $providerId carries the
@@ -50,7 +81,8 @@ class OAuthIdentityRepository
         global $wpdb;
 
         $verifications = TableRegistry::userVerifications();
-        $rows = $wpdb->get_col($wpdb->prepare(
+
+        return self::memberIds($wpdb->prepare(
             "SELECT v.user_id
                FROM {$verifications} v
               INNER JOIN {$wpdb->usermeta} m
@@ -65,12 +97,7 @@ class OAuthIdentityRepository
             $type,
             $providerId,
             $providerId
-        ));
-        if ($wpdb->last_error !== '' || !is_array($rows)) {
-            throw new RepositoryException('OAuthIdentityRepository::boundConnectionHolders failed');
-        }
-
-        return array_values(array_map('intval', $rows));
+        ), __FUNCTION__);
     }
 
     /**
@@ -86,18 +113,58 @@ class OAuthIdentityRepository
     {
         global $wpdb;
 
-        $rows = $wpdb->get_col($wpdb->prepare(
+        return self::memberIds($wpdb->prepare(
             "SELECT user_id FROM " . TableRegistry::userVerifications() . "
               WHERE type = %s AND provider_id = %s AND status = 'active'
               LIMIT 2",
             $type,
             $providerId
-        ));
-        if ($wpdb->last_error !== '' || !is_array($rows)) {
-            throw new RepositoryException('OAuthIdentityRepository::activeConnectionHolders failed');
-        }
+        ), __FUNCTION__);
+    }
 
-        return array_values(array_map('intval', $rows));
+    /**
+     * Another member than $exceptUserId who had $providerId connected and has
+     * disconnected it. At most one, because (type, provider_id) is unique.
+     *
+     * @throws RepositoryException on database failure
+     */
+    public function disconnectedHolder(string $type, string $providerId, int $exceptUserId): ?int
+    {
+        global $wpdb;
+
+        return self::memberIds($wpdb->prepare(
+            "SELECT user_id FROM " . TableRegistry::userVerifications() . "
+              WHERE type = %s AND provider_id = %s AND status = 'revoked' AND user_id != %d
+              LIMIT 1",
+            $type,
+            $providerId,
+            $exceptUserId
+        ), __FUNCTION__)[0] ?? null;
+    }
+
+    /**
+     * Take $providerId off a row its member has disconnected, with whatever
+     * the row still says about the account. A row that is active, or carries
+     * another id by now, is left alone.
+     *
+     * @throws RepositoryException on database failure
+     */
+    public function releaseDisconnected(int $userId, string $type, string $providerId): void
+    {
+        global $wpdb;
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE " . TableRegistry::userVerifications() . "
+                SET provider_id = NULL, provider_username = NULL, provider_avatar = NULL, meta = NULL,
+                    access_token = NULL, refresh_token = NULL, token_expires_at = NULL
+              WHERE user_id = %d AND type = %s AND provider_id = %s AND status = 'revoked'",
+            $userId,
+            $type,
+            $providerId
+        ));
+        if ($result === false) {
+            throw new RepositoryException('OAuthIdentityRepository::releaseDisconnected failed');
+        }
     }
 
     /**
@@ -139,5 +206,23 @@ class OAuthIdentityRepository
         if ($result === false) {
             throw new RepositoryException('OAuthIdentityRepository::clearBound failed');
         }
+    }
+
+    /**
+     * The `user_id` column of a look-up that ran. One that didn't is never an
+     * empty list: "nobody holds this account" gives it to somebody.
+     *
+     * @return list<int>
+     * @throws RepositoryException
+     */
+    private static function memberIds(string $sql, string $method): array
+    {
+        try {
+            $rows = self::runRead($sql, $method, true);
+        } catch (RepositoryReadFailure $e) {
+            throw new RepositoryException('OAuthIdentityRepository::' . $method . ' failed');
+        }
+
+        return array_map(static fn (object $row): int => (int) ($row->user_id ?? 0), $rows);
     }
 }
