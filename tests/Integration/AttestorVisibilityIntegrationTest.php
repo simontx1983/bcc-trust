@@ -11,6 +11,8 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
+
 /**
  * The public attestation roster (GET /entities/:kind/:id/attestations →
  * AttestationService::getForTarget) omits attestors the VIEWER may not see,
@@ -32,6 +34,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(AttestationService::class)]
 final class AttestorVisibilityIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const OWNER      = 935001;
     private const PUBLIC_A   = 935011; // public profile (10)
     private const MEMBERS_B  = 935012; // members-only profile (20): hidden from anonymous viewers
@@ -67,6 +71,7 @@ final class AttestorVisibilityIntegrationTest extends TestCase
         $cache->setValue(null, $resolved);
 
         $this->ensureAttestationsTable();
+        $this->ensurePeepSoUsersTable();
         $this->purge();
         global $wpdb;
         foreach (self::ALL as $id) {
@@ -85,6 +90,7 @@ final class AttestorVisibilityIntegrationTest extends TestCase
         foreach ($this->createdTables as $table) {
             $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
         }
+        $this->dropPeepSoUsersTable();
         unset($GLOBALS['__bcc_pg'], $GLOBALS['__bcc_test_caps']);
     }
 

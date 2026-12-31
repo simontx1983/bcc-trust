@@ -41,6 +41,7 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\AnnouncementCommentRepository;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
 
@@ -103,6 +104,10 @@ final class AnnouncementCommentService
      * question from ownership and is why this is not a 403. A draft's comment
      * thread must not confirm that the draft exists.
      *
+     * A reader does not get the comments of members blocked either way. The
+     * page's operator and a site admin get every comment, so that they can
+     * moderate the thread.
+     *
      * @return array<string,mixed>
      */
     public function listThread(int $announcementId, ?int $limit, ?string $cursor, int $viewerId): array
@@ -112,8 +117,10 @@ final class AnnouncementCommentService
             return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
         }
 
+        $isOperator = $this->isOperatorOf($row, $viewerId);
+
         try {
-            $page = $this->comments->listForAnnouncement($announcementId, (int) $limit, $cursor);
+            $page = $this->comments->listForAnnouncement($announcementId, (int) $limit, $cursor, GroupInteractionGate::hideBlockedFor($viewerId, $isOperator));
         } catch (RepositoryException $e) {
             // ⚠ 503, never a 200 with an empty list: an empty discussion looks
             // entirely normal, so a read failure would be invisible.
@@ -122,7 +129,7 @@ final class AnnouncementCommentService
 
         $items = [];
         foreach ($page['rows'] as $commentRow) {
-            $items[] = $this->shapeRow($commentRow, $viewerId, $this->isOperatorOf($row, $viewerId));
+            $items[] = $this->shapeRow($commentRow, $viewerId, $isOperator);
         }
 
         return [
@@ -266,6 +273,9 @@ final class AnnouncementCommentService
      * simply did not write that comment all receive the same reason — so the
      * response cannot be used to work out who DID write it.
      *
+     * A comment listThread() leaves out for this viewer answers as one that
+     * does not exist, unless they may remove it.
+     *
      * @return array<string,mixed>
      */
     public function remove(int $commentId, int $viewerId, ?string $nowUtc = null): array
@@ -288,18 +298,24 @@ final class AnnouncementCommentService
             return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
         }
 
+        $commentAuthorId = (int) ($comment->user_id ?? 0);
+        $actorType       = Policy::removalActorType(
+            $viewerId,
+            $commentAuthorId,
+            $this->isOperatorOf($row, $viewerId)
+        );
+
+        // Unreadable blocks change nothing: the refusals below stand.
+        if ($actorType === null && GroupInteractionGate::blockedFrom($viewerId, 0, $commentAuthorId) === true) {
+            return self::fail(self::ERR_NOT_FOUND, 'Not found.', 404);
+        }
+
         // ⚠ Already a tombstone: refused rather than re-stamped, because
         // moving `removed_at` would change a value a reader may already hold.
         // Same reasoning as A3's one-way archive.
         if (trim((string) ($comment->removed_at ?? '')) !== '') {
             return self::fail(self::ERR_CONFLICT, 'Already removed.', 409);
         }
-
-        $actorType = Policy::removalActorType(
-            $viewerId,
-            (int) ($comment->user_id ?? 0),
-            $this->isOperatorOf($row, $viewerId)
-        );
 
         if ($actorType === null) {
             return self::fail(

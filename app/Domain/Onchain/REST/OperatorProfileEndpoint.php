@@ -10,6 +10,7 @@ use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -130,9 +131,7 @@ final class OperatorProfileEndpoint
                 ],
                 'validator' => [
                     'id'      => (int) $claim->validator_id,
-                    'moniker' => isset($claim->moniker) && (string) $claim->moniker !== ''
-                        ? (string) $claim->moniker
-                        : null,
+                    'moniker' => ValidatorDisplayName::shown($claim->moniker ?? null, (string) $claim->operator_address, (string) ($claim->page_title ?? '')),
                 ],
                 'overrides' => $pageOverrides,
                 'effective' => self::effectiveProfile($profile, $pageOverrides),
@@ -155,6 +154,9 @@ final class OperatorProfileEndpoint
         $userId = get_current_user_id();
         if ($userId <= 0) {
             return self::unauthorized();
+        }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
         }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
@@ -196,6 +198,9 @@ final class OperatorProfileEndpoint
         if ($userId <= 0) {
             return self::unauthorized();
         }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
+        }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
         }
@@ -234,6 +239,9 @@ final class OperatorProfileEndpoint
         $userId = get_current_user_id();
         if ($userId <= 0) {
             return self::unauthorized();
+        }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
         }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
@@ -325,6 +333,9 @@ final class OperatorProfileEndpoint
         $userId = get_current_user_id();
         if ($userId <= 0) {
             return self::unauthorized();
+        }
+        if (($limited = self::refuseIfTooFast($userId)) !== null) {
+            return $limited;
         }
         if (($suspended = self::refuseIfSuspended($userId)) !== null) {
             return $suspended;
@@ -609,6 +620,14 @@ final class OperatorProfileEndpoint
     private static function unauthorized(): WP_REST_Response
     {
         return self::privateError('bcc_unauthorized', 'Sign in to manage your operator profile.', 401);
+    }
+
+    /** Per-ACCOUNT limit on cheap self-scoped writes (F-134). The logo upload has its own limit. */
+    private static function refuseIfTooFast(int $userId): ?WP_REST_Response
+    {
+        return \BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $userId)
+            ? null
+            : self::privateError('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
     }
 
     /**

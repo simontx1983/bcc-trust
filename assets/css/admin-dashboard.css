@@ -187,7 +187,88 @@ body.bcc-admin #wpbody-content .bcc-admin-wrap .bcc-intake-form > .button {
     min-width: 0;
 }
 
+.bcc-admin-wrap .bcc-nftd-list__bar, .bcc-admin-wrap .bcc-nftd-list__progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    margin-block: 16px;
+}
+.bcc-admin-wrap .bcc-nftd-list__bar > p, .bcc-admin-wrap .bcc-nftd-list__progress > p {
+    margin: 0;
+    font-weight: 600;
+}
+.bcc-admin-wrap .bcc-nftd-list__table td {
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+}
+.bcc-admin-wrap .bcc-nftd-list__tick {
+    width: 32px;
+}
+.bcc-admin-wrap .bcc-nftd-list__picture {
+    width: 56px;
+    height: 56px;
+    border-radius: var(--bcc-radius-md);
+    object-fit: cover;
+}
+/* A button's own display would win over the hidden attribute. */
+body.bcc-admin #wpbody-content #bcc-nftd-list [hidden] {
+    display: none;
+}
+/* WordPress draws the tick in white, so a ticked box needs a dark ground. */
+body.bcc-admin #wpbody-content #bcc-nftd-list input[type="checkbox"]:checked {
+    border-color: var(--bcc-accent);
+    background-color: var(--bcc-accent);
+}
+.bcc-admin-wrap .bcc-nftd-list__table th {
+    white-space: nowrap;
+}
+.bcc-admin-wrap .bcc-nftd-list__pictures {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+}
+.bcc-admin-wrap .bcc-nftd-list__pictures > .description {
+    margin: 0;
+}
+.bcc-admin-wrap .bcc-nftd-list__result.is-ok {
+    color: var(--bcc-success);
+    font-weight: 600;
+}
+.bcc-admin-wrap .bcc-nftd-list__result.is-bad {
+    color: var(--bcc-danger);
+}
+.bcc-admin-wrap .bcc-nftd-list__table td form {
+    margin-top: 6px;
+}
+
 @media (max-width: 782px) {
+    .bcc-admin-wrap .bcc-nftd-list__table thead {
+        display: none;
+    }
+    .bcc-admin-wrap .bcc-nftd-list__table, .bcc-admin-wrap .bcc-nftd-list__table tbody,
+    .bcc-admin-wrap .bcc-nftd-list__table tr, .bcc-admin-wrap .bcc-nftd-list__table td {
+        display: block;
+        width: auto;
+    }
+    .bcc-admin-wrap .bcc-nftd-list__table tr {
+        padding: 12px;
+        border-bottom: 1px solid var(--bcc-border);
+    }
+    .bcc-admin-wrap .bcc-nftd-list__table td {
+        padding: 4px 0;
+    }
+    .bcc-admin-wrap .bcc-nftd-list__table td:empty, .bcc-admin-wrap .bcc-nftd-list__table td.is-none {
+        display: none;
+    }
+    .bcc-admin-wrap .bcc-nftd-list__table td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        color: var(--bcc-text-secondary);
+        font-size: 12px;
+    }
     body.bcc-admin #wpbody-content .bcc-admin-wrap .bcc-intake-form,
     .bcc-admin-wrap .bcc-collection-summary {
         grid-template-columns: minmax(0, 1fr);

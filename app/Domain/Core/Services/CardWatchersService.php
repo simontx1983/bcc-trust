@@ -23,7 +23,9 @@
  * suspended owner per F-182), the list is refused with the same
  * ProfileAccess::forbidden() 403. The owner's `watching_hidden` flag still
  * does NOT propagate (watching an entity is a public trust signal); profile
- * privacy is a separate, stronger choice that does.
+ * privacy is a separate, stronger choice that does. An owner who hides the
+ * NUMBER of their followers hides the number of this page's watchers too: the
+ * names stay, `total` is 0, by the rule of the followers list ({@see UserFollowsService::totalFor()}).
  *
  * ⚠ The target must be a PUBLISHED `peepso-page` of the requested card kind.
  * This used to accept ANY post id and list its author's followers, so a
@@ -44,13 +46,14 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Services;
 
-use BCC\Core\Repositories\PeepSoFollowerRepository;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -60,6 +63,10 @@ final class CardWatchersService
 {
     public const DEFAULT_LIMIT = 24;
     public const MAX_LIMIT     = 100;
+
+    public function __construct(private readonly PageFollowRepository $pageFollows = new PageFollowRepository())
+    {
+    }
 
     /**
      * @return array{
@@ -86,9 +93,7 @@ final class CardWatchersService
             return self::emptyPage($offset, $limit);
         }
 
-        // Resolve page → owner user_id. Unclaimed pages have no
-        // post_author anchor; return an empty page so the tab renders
-        // its copy-specific empty state without a SQL fan-out.
+        // A missing page answers an empty list.
         $post = get_post($pageId);
         if ($post === null) {
             return self::emptyPage($offset, $limit);
@@ -108,19 +113,21 @@ final class CardWatchersService
         if (!PageAccess::viewerMaySee($post, $viewerId)) {
             return self::emptyPage($offset, $limit);
         }
+        // Nobody runs this page, so nobody is named as watching it. The
+        // page's number of watchers is public; the names are not.
         $ownerUserId = (int) $post->post_author;
         if ($ownerUserId <= 0) {
             return self::emptyPage($offset, $limit);
         }
-        // F-26: the owner's followers answer to the owner's profile
-        // privacy and suspension (F-02 + F-182), exactly as
-        // /users/:handle/followers does. null → the caller's 403.
+        // F-26: the names answer to the owner's profile privacy and
+        // suspension (F-02 + F-182), exactly as /users/:handle/followers
+        // does. null → the caller's 403.
         if (!ProfileAccess::canViewProfile($ownerUserId)) {
             return null;
         }
 
         // §F-02 — a member whose profile is private must not be listed in
-        // someone else's followers or following. bcc-core owns the rule;
+        // someone else's followers or in a page's watchers. bcc-core owns the rule;
         // this decides whether to apply it.
         //
         // ⚠⚠ THE COUNT AND THE LIST GET THE SAME ARGUMENTS. They are two
@@ -136,8 +143,15 @@ final class CardWatchersService
         $enforce   = !ProfileAccess::viewerIsExemptFromVisibility();
         $friendIds = PeepSoFriendGate::viewerFriendIdList($viewerId);
 
-        $counts = PeepSoFollowerRepository::getCounts($ownerUserId, $viewerId, $friendIds, $enforce);
-        $total  = $counts['followers'];
+        try {
+            $total   = $this->pageFollows->countWatchers($pageId, $viewerId, $friendIds, $enforce);
+            $userIds = $total === 0
+                ? []
+                : $this->pageFollows->findWatcherIds($pageId, $limit, $offset, $viewerId, $friendIds, $enforce);
+        } catch (RepositoryReadFailure) {
+            // Logged by the repository. An empty list, as before.
+            return self::emptyPage($offset, $limit);
+        }
         if ($total === 0) {
             return [
                 'items'      => [],
@@ -145,11 +159,14 @@ final class CardWatchersService
             ];
         }
 
-        $userIds = PeepSoFollowerRepository::getFollowers($ownerUserId, $limit, $offset, $viewerId, $friendIds, $enforce);
+        // What the viewer is told. $total itself still decides has_more, so
+        // the list can be read to its end without the number.
+        $shownTotal = UserFollowsService::totalFor($ownerUserId, $viewerId, $total, UserFollowsService::RELATION_FOLLOWERS);
+
         if ($userIds === []) {
             return [
                 'items'      => [],
-                'pagination' => self::pagination($offset, $limit, $total, false),
+                'pagination' => self::pagination($offset, $limit, $shownTotal, false),
             ];
         }
 
@@ -169,7 +186,7 @@ final class CardWatchersService
 
         return [
             'items'      => $items,
-            'pagination' => self::pagination($offset, $limit, $total, $hasMore),
+            'pagination' => self::pagination($offset, $limit, $shownTotal, $hasMore),
         ];
     }
 

@@ -737,13 +737,16 @@ final class PrivacySettings
         // query var and therefore the same surfaces.
         self::excludePublicExclusions($query);
 
+        // Members who blocked each other don't appear in each other's
+        // searches and member lists.
+        self::excludeBlocked($query);
+
         // peepso-friends present ⇒ its own clause owns level 30.
         if (class_exists('\\PeepSoFriendsPlugin')) {
             return;
         }
-        // Admins see everyone, matching both `is_accessible_static` and
-        // PeepSo's own treatment of its hide-from-listing clause.
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin()) {
+        // Site administrators see everyone, by the profile gate's own rule.
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
             return;
         }
 
@@ -853,6 +856,35 @@ final class PrivacySettings
     }
 
     /**
+     * Leave out every member who has a block with the viewer, in either
+     * direction, in SQL: the page stays full and `total` stays exact.
+     *
+     * Every member search and every list that asks PeepSoUserSearch who the
+     * viewer may see (ProfileAccess::filterVisible(), MentionPolicy) gets the
+     * rule here. Staff are exempt, as from the other rules in this class.
+     * PeepSo's own list of the members a viewer blocked is left as it is.
+     *
+     * Once only: `pre_user_query` can fire again on the same object.
+     */
+    private static function excludeBlocked(\WP_User_Query $query): void
+    {
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
+            return;
+        }
+        $filters = $query->query_vars['_peepso_args'] ?? null;
+        if (is_array($filters) && array_key_exists('blocked', $filters)) {
+            return;
+        }
+        $clause = \BCC\Trust\Core\Repositories\UserSyncRepository::withoutBlockedSqlForUserQuery(
+            (int) ($query->query_vars['_peepso_user_id'] ?? 0)
+        );
+        if ($clause === '' || str_contains($query->query_where, $clause)) {
+            return;
+        }
+        $query->query_where .= ' AND ' . $clause;
+    }
+
+    /**
      * Mark a PeepSo search or directory query so that members who opted out
      * of search are left out; {@see filterPeepSoUserQuery()} applies it in
      * SQL (F-519). The caller's args, `meta_query` included, are otherwise
@@ -892,15 +924,15 @@ final class PrivacySettings
         //
         // ⚠ ADMINS ARE EXEMPT, per the user's "admins exempt" rule:
         // otherwise a moderator cannot find a hidden or opted-out member
-        // in member search, the one job that rule exists for. Mirrors
-        // `PeepSo::is_admin()`, the predicate `is_accessible_static` and
-        // the level-30 clause use, so they cannot drift. (§F-190 widened
-        // it to the legacy opt-out too.)
+        // in member search, the one job that rule exists for. "Admin" is a
+        // site administrator, the one rule the profile gate and the level-30
+        // clause use too, so they cannot drift. (§F-190 widened it to the
+        // legacy opt-out too.)
         //
         // ⚠ An admin gets the caller's args back EXACTLY: no flag and no
         // rewrapping of a `meta_query` the caller set (PeepSo's own VIP
         // filter, for one).
-        if (class_exists('\\PeepSo') && \PeepSo::is_admin()) {
+        if (ProfileAccess::viewerIsExemptFromVisibility()) {
             return $args;
         }
 

@@ -509,6 +509,14 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
                 'callback'    => 'bcc_trust_refresh_chain_identity',
             ],
+            // Cached wp_users rows may carry PeepSo's computed name instead
+            // of the stored one. Drops those entries only, once. See
+            // flush-object-cache-display-names.php.
+            [
+                'id'          => 'forget_cached_member_rows_v1',
+                'done_option' => 'bcc_trust_cached_member_rows_forgotten_v1',
+                'callback'    => 'bcc_trust_forget_cached_member_rows',
+            ],
         ];
     }
 

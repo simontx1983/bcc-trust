@@ -214,6 +214,49 @@ class RankStateRepository
     }
 
     /**
+     * Let a running recovery wait: move its deadline by the time since the row
+     * was last evaluated or paused. No recovery → nothing changes.
+     *
+     * One statement and nothing kept beside the row, so a second call at once
+     * moves nothing, and the run after a failed one moves the whole gap.
+     * At least two days stay, so the first ordinary run afterwards (a day
+     * later) cannot already find the deadline passed.
+     *
+     * ⚠ recovery_deadline is set BEFORE updated_at: MySQL and MariaDB assign
+     * from left to right, and the gap is counted from the old updated_at.
+     *
+     * @return bool false = the write failed
+     */
+    public function pauseRecovery(int $userId): bool
+    {
+        global $wpdb;
+        $now = current_time('mysql', true);
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$this->table}
+                SET recovery_deadline = GREATEST(
+                        recovery_deadline + INTERVAL GREATEST(0, TIMESTAMPDIFF(SECOND, updated_at, %s)) SECOND,
+                        CAST(%s AS DATETIME) + INTERVAL 2 DAY
+                    ),
+                    updated_at = %s
+              WHERE user_id = %d
+                AND recovery_status = 'grace'
+                AND recovery_deadline IS NOT NULL",
+            $now,
+            $now,
+            $now,
+            $userId
+        ));
+        if ($result === false) {
+            return false;
+        }
+        if ((int) $result > 0) {
+            $this->invalidateCache($userId);
+        }
+        return true;
+    }
+
+    /**
      * Page of ranked user ids after a cursor — the daily evaluate
      * sweep's iteration source.
      *

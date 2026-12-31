@@ -9,6 +9,7 @@ use BCC\Trust\Core\REST\CelebrationsEndpoint;
 use BCC\Trust\Core\REST\HallsEndpoint;
 use BCC\Trust\Core\REST\HighlightsEndpoint;
 use BCC\Trust\Core\REST\MessagesEndpoint;
+use BCC\Trust\Core\REST\MeToursSeenEndpoint;
 use BCC\Trust\Core\REST\MyMessagesPrefsEndpoint;
 use BCC\Trust\Core\REST\MyNotificationPrefsEndpoint;
 use BCC\Trust\Core\REST\MyPrivacyEndpoint;
@@ -19,6 +20,7 @@ use BCC\Trust\Core\REST\MyPushSubscriptionEndpoint;
 use BCC\Trust\Core\REST\NotificationsEndpoint;
 use BCC\Trust\Core\REST\OnboardingEndpoint;
 use BCC\Trust\Core\REST\PostsEndpoint;
+use BCC\Trust\Onchain\REST\OperatorProfileEndpoint;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -28,7 +30,7 @@ use ReflectionClass;
 /**
  * F-134 — cheap self-scoped write routes are rate limited per ACCOUNT.
  *
- * Eighteen /me write routes had no rate limit at all. Each now takes the
+ * Cheap /me write routes had no rate limit at all. Each now takes the
  * shared 'me_write' bucket (ME_WRITE_RATE_LIMIT / 60 s) keyed EXPLICITLY on
  * the signed-in account — right after the sign-in check, before any work.
  * PATCH /me/handle also takes 'me_handle' (HANDLE_CHANGE_RATE_LIMIT / hour).
@@ -36,7 +38,7 @@ use ReflectionClass;
  * recording Throttle):
  *   - a denied bucket answers 429 bcc_rate_limited, before any other work;
  *   - the bucket, limit, window and per-account key are exactly as stated.
- * Not covered here, by design: avatar/cover uploads + deletes (F-58) and
+ * Not covered here, by design: avatar/cover/logo uploads (own limits) and
  * POST /me/reports (ContentReportService already throttles it).
  *
  * ## Isolation
@@ -68,17 +70,24 @@ final class SelfWriteRateLimitTest extends TestCase
         yield 'DELETE /me/halls/primary'                   => [HallsEndpoint::class, 'clearPrimary'];
         yield 'PATCH /me/handle'                           => [OnboardingEndpoint::class, 'updateHandle'];
         yield 'POST /me/highlights/{id}'                   => [HighlightsEndpoint::class, 'dismiss'];
+        yield 'DELETE /me/operator-profile/logo'           => [OperatorProfileEndpoint::class, 'deleteLogo'];
+        yield 'DELETE /me/operator-profile/pages/{id}'     => [OperatorProfileEndpoint::class, 'resetPageOverride'];
+        yield 'PATCH /me/operator-profile'                 => [OperatorProfileEndpoint::class, 'updateShared'];
+        yield 'PATCH /me/operator-profile/pages/{id}'      => [OperatorProfileEndpoint::class, 'updatePageOverride'];
         yield 'PATCH /me/messages-prefs'                   => [MyMessagesPrefsEndpoint::class, 'patch'];
         yield 'PATCH /me/notification-prefs'               => [MyNotificationPrefsEndpoint::class, 'patch'];
         yield 'POST /me/notifications/mark-read'           => [NotificationsEndpoint::class, 'markRead'];
         yield 'POST /me/onboarding/complete'               => [OnboardingEndpoint::class, 'completeOnboarding'];
         yield 'PATCH /me/privacy'                          => [MyPrivacyEndpoint::class, 'patch'];
         yield 'PATCH /me/profile'                          => [MyProfileEndpoint::class, 'patch'];
+        yield 'DELETE /me/profile/avatar'                  => [MyProfileEndpoint::class, 'deleteAvatar'];
+        yield 'DELETE /me/profile/cover'                   => [MyProfileEndpoint::class, 'deleteCover'];
         yield 'PATCH /me/profile-prefs'                    => [MyProfilePrefsEndpoint::class, 'patch'];
         yield 'PATCH /me/profile/cover/position'           => [MyProfileEndpoint::class, 'patchCoverPosition'];
         yield 'PATCH /me/profile/fields/{key}'             => [MyProfileFieldsEndpoint::class, 'patchValue'];
         yield 'PATCH /me/profile/fields/{key}/visibility'  => [MyProfileFieldsEndpoint::class, 'patchVisibility'];
         yield 'DELETE /me/push-subscriptions/{id}'         => [MyPushSubscriptionEndpoint::class, 'revoke'];
+        yield 'POST /me/tours-seen'                        => [MeToursSeenEndpoint::class, 'markSeen'];
         yield 'DELETE /me/reviews/{id}'                    => [PostsEndpoint::class, 'removeReview'];
     }
 

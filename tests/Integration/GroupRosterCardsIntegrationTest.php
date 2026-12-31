@@ -14,6 +14,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+require_once __DIR__ . '/UserVerificationsTableFixture.php';
 
 /**
  * §4.7.7 `card` on GET /groups/{id}/members: each roster item carries the
@@ -36,6 +37,7 @@ require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
 final class GroupRosterCardsIntegrationTest extends TestCase
 {
     use PeepSoBlocksTableFixture;
+    use UserVerificationsTableFixture;
 
     private const OWNER  = 956801;
     private const VIEWER = 956802; // a plain member of every fixture group
@@ -111,6 +113,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
+        $this->removeUserVerifications(self::OWNER, self::MEMBER_BASE + 15);
         $this->removePeepSoBlocksTable();
         if ($this->membersWasOurs) {
             global $wpdb;
@@ -158,6 +161,35 @@ final class GroupRosterCardsIntegrationTest extends TestCase
             self::assertSame($directoryCard, $item['card'], "member {$id}: the directory's card");
             self::assertSame('member', $item['card']['card_kind'] ?? null);
         }
+    }
+
+    /**
+     * The tile of a member whose profile this viewer may not open carries the
+     * basics only; every other tile, and the administrator's view, carries the
+     * full summary. Real verification rows, so an empty field is a choice.
+     */
+    public function testATileCarriesOnlyTheBasicsWhereTheProfileIsClosed(): void
+    {
+        $open = self::MEMBER_BASE + 1;
+        $this->ensureUserVerificationsTable();
+        $this->seedVerification($open, 'x');
+        $this->seedVerification(self::HIDDEN, 'x');
+
+        $byId = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . $open, $byId[$open]['verifications']['x_username']);
+        self::assertSame('2026-01-01T00:00:00Z', $byId[$open]['joined_at']);
+
+        $summary = Plugin::instance()->userViewService()->getSummary(self::HIDDEN, self::VIEWER);
+        self::assertIsArray($summary);
+        self::assertSame('x_' . self::HIDDEN, $summary['verifications']['x_username'], 'there is something to leave out');
+        $tile = $byId[self::HIDDEN];
+        unset($tile['role'], $tile['role_label'], $tile['card']);
+        self::assertSame(\BCC\Trust\Core\Services\UserViewService::basicSummary($summary), $tile);
+
+        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_test_caps']   = ['manage_options'];
+        $asAdmin = array_column($this->roster(self::VIEWER, self::G_CLOSED), null, 'id');
+        self::assertSame('x_' . self::HIDDEN, $asAdmin[self::HIDDEN]['verifications']['x_username']);
     }
 
     /**

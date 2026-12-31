@@ -432,6 +432,26 @@ namespace BCC\Trust\Onchain\Repositories {
                 return ['row' => self::buildProvisioningRow($collectionId), 'available' => true];
             }
 
+            /** The standard could not be read (never "unknown standard"). */
+            public static bool $standardReadFails = false;
+
+            /** The stored standard of a seeded row; null when none is stored. */
+            public static function findTokenStandardOrThrow(int $chainId, string $contract): ?string
+            {
+                if (self::$standardReadFails) {
+                    throw new RepositoryReadFailure('findTokenStandardOrThrow');
+                }
+                foreach (self::$rows as $row) {
+                    if ((int) ($row->chain_id ?? 0) === $chainId
+                        && ($row->canonical_identifier ?? null) === $contract
+                    ) {
+                        return $row->token_standard ?? null;
+                    }
+                }
+
+                return null;
+            }
+
             /**
              * Shape a provisioning row without consulting any fault flag.
              *
@@ -643,6 +663,7 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$readRowUnavailable = false;
                 self::$readRowUnavailableAfter = 0;
                 self::$listRequestedUnavailable = false;
+                self::$standardReadFails = false;
             }
         }
     }

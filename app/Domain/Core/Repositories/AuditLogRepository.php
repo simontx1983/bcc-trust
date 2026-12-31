@@ -244,6 +244,9 @@ class AuditLogRepository {
      * fall inside a range whose two bounds share an 8-byte prefix, so IPv4
      * rows never match an IPv6 query.
      *
+     * Only real accounts count. Activity without a signed-in member is stored
+     * as account 0, which is nobody's account.
+     *
      * @param string $ipBinary Binary IP address (inet_pton: 4 or 16 bytes).
      * @param int    $excludeUserId
      * @param int    $days Lookback window in days.
@@ -283,7 +286,7 @@ class AuditLogRepository {
                  FROM {$this->table}
                  WHERE ip_address BETWEEN %s AND %s
                  AND user_id != %d
-                 AND user_id IS NOT NULL
+                 AND user_id > 0
                  AND created_at > (UTC_TIMESTAMP() - INTERVAL %d DAY)",
                 $prefix . str_repeat( "\x00", 8 ),
                 $prefix . str_repeat( "\xff", 8 ),
@@ -296,7 +299,7 @@ class AuditLogRepository {
                  FROM {$this->table}
                  WHERE ip_address = %s
                  AND user_id != %d
-                 AND user_id IS NOT NULL
+                 AND user_id > 0
                  AND created_at > (UTC_TIMESTAMP() - INTERVAL %d DAY)",
                 $ipBinary,
                 $excludeUserId,

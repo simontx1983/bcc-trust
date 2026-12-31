@@ -163,7 +163,8 @@ final class ClaimFailureMappingTest extends TestCase
 
         // Lock timeout, write failure and caught DB error — all server-side.
         self::assertStringContainsString("'error' => 'transient', 'message' => 'Could not acquire claim lock", $repo);
-        self::assertStringContainsString("'error' => 'transient', 'message' => 'Failed to save claim.'", $repo);
+        // The write that fails is run by ClaimNeedsItsWalletIntegrationTest.
+        self::assertStringContainsString("throw new \RuntimeException('claim write failed: '", $repo);
         self::assertStringContainsString("'error'   => 'transient',", $repo);
 
         // F-303: the holder upsert (and its transient producer) is gone from
