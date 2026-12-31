@@ -4,6 +4,7 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Core\PeepSo\PeepSo;
 use BCC\Core\ServiceLocator;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
@@ -34,9 +35,8 @@ final class SignalRefreshService
             return [];
         }
 
-        $wallets   = SignalFetcher::get_connected_wallets($ownerId);
-        $results   = [];
-        $recompute = false;
+        $wallets = SignalFetcher::get_connected_wallets($ownerId);
+        $results = [];
 
         foreach ($wallets as $chain => $addresses) {
             foreach ($addresses as $address) {
@@ -52,7 +52,6 @@ final class SignalRefreshService
 
                 if ($cached) {
                     $results[] = $cached;
-                    $recompute = true;
                     continue;
                 }
 
@@ -69,20 +68,18 @@ final class SignalRefreshService
                     'score_contribution' => $score,
                 ]);
 
-                // Also when nothing was stored: the wallet went meanwhile, and
-                // the bonus below then leaves it out.
-                $recompute = true;
                 if (self::store($row)) {
                     $results[] = $row;
                 }
             }
         }
 
-        if ($recompute) {
-            // Use recomputeAndApply() which holds the per-page advisory lock,
-            // preventing TOCTOU races where concurrent writes overwrite each other.
-            BonusService::recomputeAndApply($pageId, $ownerId);
-        }
+        // Always, on all the owner's pages: the bonus comes from what is stored,
+        // so it is right too when a provider didn't answer or a wallet went
+        // meanwhile, and claims count without any wallet to refresh.
+        // recomputeAndApply() holds the per-page advisory lock, so concurrent
+        // writes can't overwrite each other.
+        BonusService::recomputeAndApply($pageId, $ownerId);
 
         return $results;
     }
@@ -280,7 +277,7 @@ final class SignalRefreshService
                 }
 
                 try {
-                    $owners = WalletRepository::getUserIdsWithChainSlugsAfter($supported, $cursor, self::BATCH_SIZE);
+                    $owners = self::ownersAfter($supported, $cursor);
                 } catch (RepositoryReadFailure $e) {
                     // Not "no more owners": keep the cursor, retry next tick.
                     if (class_exists('\\BCC\\Core\\Log\\Logger')) {
@@ -351,7 +348,29 @@ final class SignalRefreshService
     }
 
     /**
-     * Refresh one owner's page (or the test seam's stand-in).
+     * The next owners: everyone with a wallet to refresh, and everyone with a
+     * verified claim, whose bonus counts without such a wallet. Both reads are
+     * keyset on user_id, so the first BATCH_SIZE of the two together are the
+     * next ones of the whole.
+     *
+     * @param string[] $supported
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    private static function ownersAfter(array $supported, int $cursor): array
+    {
+        $owners = array_unique(array_merge(
+            WalletRepository::getUserIdsWithChainSlugsAfter($supported, $cursor, self::BATCH_SIZE),
+            ClaimRepository::getVerifiedClaimantIdsAfter($cursor, self::BATCH_SIZE)
+        ));
+        sort($owners);
+
+        return array_slice($owners, 0, self::BATCH_SIZE);
+    }
+
+    /**
+     * Refresh one owner's wallets and the bonus on all their pages (or the
+     * test seam's stand-in).
      */
     private static function refreshOwner(int $ownerId, float $startTimeMic): void
     {

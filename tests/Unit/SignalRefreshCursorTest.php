@@ -85,6 +85,19 @@ final class SignalRefreshCursorTest extends TestCase
         self::assertSame([], \RefreshWorld::$scheduled);
     }
 
+    /** A claim counts without a wallet to refresh, so its member has a turn too, once and in order. */
+    public function testMembersWithAClaimAreRefreshedToo(): void
+    {
+        \RefreshWorld::$owners    = range(2, 60, 2);
+        \RefreshWorld::$claimants = [...range(1, 61, 4), 20, 90];
+
+        SignalRefreshService::processBatch();
+
+        $all = array_values(array_unique([...range(2, 60, 2), ...range(1, 61, 4), 90]));
+        sort($all);
+        self::assertSame($all, \RefreshWorld::$refreshed);
+    }
+
     public function testATickThatTimesOutMidPageResumesOnTheNextOwnerNotThePagesFirst(): void
     {
         // 45 s budget at 15 s per owner: exactly 3 owners per tick, well short
