@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\MessagesService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use ReflectionMethod;
@@ -29,9 +32,17 @@ require_once __DIR__ . '/../Stubs/blocked-sender-stubs.php';
  * body in a sibling key, and the first assertion would pass.
  */
 #[CoversClass(MessagesService::class)]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class BlockedSenderShapeTest extends TestCase
 {
     private const REAL_BODY = 'SENTINEL-the-actual-private-message-text';
+
+    protected function setUp(): void
+    {
+        // The real clean-up of a stored message text, not a stand-in.
+        require_once CoreSibling::require('src/Feed/ActivityFeedService.php');
+    }
 
     private static function shaper(string $name): ReflectionMethod
     {

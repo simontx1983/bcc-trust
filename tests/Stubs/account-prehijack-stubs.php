@@ -30,12 +30,17 @@ namespace BCC\Core\Permissions {
     // F-305: every auth response carries `suspended`
     // (AuthSupport::resolveSuspended). $GLOBALS['__bcc_susp'] maps user id →
     // true | false | null (UNKNOWN); absent → false. auth-session-stubs.php
-    // defines the same double when it is loaded first.
+    // defines the same double when it is loaded first. The administrators in
+    // $GLOBALS['__bcc_susp_admins'] are never suspended for a caller that
+    // leaves the bypass on, as in bcc-core.
     if (!class_exists(__NAMESPACE__ . '\Permissions', false)) {
         final class Permissions
         {
             public static function suspensionState(?int $user_id = null, bool $allowAdminBypass = true): ?bool
             {
+                if ($allowAdminBypass && in_array((int) $user_id, $GLOBALS['__bcc_susp_admins'] ?? [], true)) {
+                    return false;
+                }
                 $map = $GLOBALS['__bcc_susp'] ?? [];
                 return array_key_exists((int) $user_id, $map) ? $map[(int) $user_id] : false;
             }
@@ -104,16 +109,18 @@ namespace BCC\Core\DB {
     if (!class_exists(AdvisoryLock::class, false)) {
         final class AdvisoryLock
         {
-            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail. */
+            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail: every key, or those starting with it. */
             public static function acquire(string $key, int $timeout = 0): bool
             {
                 $GLOBALS['__bcc_ph']['locks'][] = 'acquire:' . $key;
+                $deny = $GLOBALS['__bcc_ph']['lock_deny'] ?? false;
+                $free = is_string($deny) ? !str_starts_with($key, $deny) : !$deny;
                 // on_acquire: another request writes while this one waited for the lock.
-                if (empty($GLOBALS['__bcc_ph']['lock_deny']) && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
+                if ($free && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
                     // The hook removes itself when it has acted.
                     ($GLOBALS['__bcc_ph']['on_acquire'])($key);
                 }
-                return empty($GLOBALS['__bcc_ph']['lock_deny']);
+                return $free;
             }
 
             public static function release(string $key): void
@@ -369,7 +376,8 @@ namespace {
         function get_userdata($id)
         {
             $u = $GLOBALS['__bcc_ph']['users'][(int) $id] ?? null;
-            if ($u === null) {
+            // `unreadable`: the member is there, but this read answers nothing.
+            if ($u === null || in_array((int) $id, $GLOBALS['__bcc_ph']['unreadable'] ?? [], true)) {
                 return false;
             }
             // A test can leave an outdated name in the shared cache.
@@ -643,6 +651,11 @@ namespace BCC\Core\Observability {
                 if (isset($GLOBALS['__bcc_hibp']) && is_array($GLOBALS['__bcc_hibp'])) {
                     $GLOBALS['__bcc_hibp']['metrics'][] = $subsystem . '/' . $event;
                 }
+            }
+
+            public static function readEvent(string $subsystem, string $event, int $timestamp): int
+            {
+                return count(array_keys($GLOBALS['__bcc_ph']['metrics'] ?? [], $subsystem . ':' . $event, true));
             }
         }
     }

@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Onchain\Services\PageOwnershipAligner as A;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -37,10 +38,35 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['claimed:501:5'], \AlignWorld::$calls);
+        self::assertSame(['claimed:501:5', 'bonus:501:5'], \AlignWorld::$calls, 'the page takes its new owner\'s bonus');
         self::assertSame(5, \AlignWorld::$author[self::PAGE]);
+        self::assertSame([self::PAGE], \AlignWorld::$ownerRows);
         self::assertSame('owner_aligned', \AlignWorld::$logRows[0]['action']);
         self::assertSame([], A::pending(), 'no longer queued');
+    }
+
+    /** A page made after the claim: its owner row first. While that can't be written, the page stays queued as it is. */
+    public function testAPageWhoseOwnerRowCannotBeWrittenStaysQueued(): void
+    {
+        \AlignWorld::$desired         = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$ownerRowWritten = false;
+
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$calls);
+        self::assertSame([self::PAGE], A::pending());
+    }
+
+    /** A page nobody owns, or one the claims do not decide, gets no owner row. */
+    public function testOnlyAnOwnedPageIsAskedForItsOwnerRow(): void
+    {
+        A::align(self::PAGE);
+        \AlignWorld::$desired = ['state' => 'AMBIGUOUS', 'user_id' => null];
+        A::align(self::PAGE);
+        \AlignWorld::$desired           = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+        A::align(self::PAGE);
+
+        self::assertSame([], \AlignWorld::$ownerRows);
     }
 
     public function testAnAlignedPageIsANoOpButTheOwnerRowIsEnsured(): void
@@ -52,6 +78,203 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame(['claimed:501:5'], \AlignWorld::$calls);
         self::assertSame([], \AlignWorld::$logRows);
         self::assertSame([], A::pending());
+    }
+
+    /** The stored page row names the owner, so it is refreshed once the page has the right one. */
+    public function testAPageIsRefreshedAfterItsOwnerIsSettled(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        A::align(self::PAGE); // promoted
+        A::align(self::PAGE); // already theirs
+        \AlignWorld::$desired    = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$hadRevoked = true;
+        A::align(self::PAGE); // swapped
+        \AlignWorld::$desired = ['state' => 'UNCLAIMED', 'user_id' => null];
+        A::align(self::PAGE); // freed
+
+        self::assertSame(['501:5', '501:5', '501:6', '501:0'], \AlignWorld::$refreshed);
+    }
+
+    public function testAPageThatCouldNotBeSettledIsNotRefreshed(): void
+    {
+        \AlignWorld::$desired            = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        \AlignWorld::$desired = null;
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$refreshed);
+    }
+
+    /** The release itself could not move them: this run does, and clears the bonus after that too. */
+    public function testAFreedPagesScoreRowsGoWithIt(): void
+    {
+        self::freedWithRowsBehind();
+
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame(['release:501:5', 'bonus_clear:501', 'score:501:0', 'bonus_clear:501'], \AlignWorld::$calls);
+        self::assertSame([], A::pending());
+        self::assertSame([], \AlignWorld::$errors);
+    }
+
+    /** @return iterable<string, array{string, list<string>}> what fails, and what that run records */
+    public static function scoreStatements(): iterable
+    {
+        yield 'the rows can not be read' => ['read', ['owner_aligned']]; // nobody knows yet whether a later run has anything to say
+        yield 'the rows can not be moved' => ['move', []];
+        yield 'the PeepSo owner can not be read' => ['owner', []];
+    }
+
+    /**
+     * Freed, but its score rows are not settled: not done, not forgotten, not refreshed.
+     *
+     * @param list<string> $recorded
+     */
+    #[DataProvider('scoreStatements')]
+    public function testAPageIsNotDoneBeforeItsScoreRowsMoved(string $fails, array $recorded): void
+    {
+        self::freedWithRowsBehind();
+        \AlignWorld::$scoreFails    = $fails;
+        \AlignWorld::$scoreFailures = 1;
+        \AlignWorld::$otherOwner    = $fails === 'owner' ? null : 0;
+
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([self::PAGE], A::pending());
+        self::assertSame(5, \AlignWorld::$scoreOwner[self::PAGE]);
+        self::assertSame([], \AlignWorld::$refreshed);
+        self::assertSame($recorded, array_column(\AlignWorld::$logRows, 'action'));
+        self::assertSame(['validator_relationships/page_owner_unknown'], \AlignWorld::$metrics, 'counted');
+        self::assertCount(1, \AlignWorld::$errors, 'and logged');
+
+        // The next run finds the author already right, and only the rows behind.
+        \AlignWorld::$calls      = [];
+        \AlignWorld::$logRows    = [];
+        \AlignWorld::$otherOwner = 0;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame(['score:501:0', 'bonus_clear:501'], \AlignWorld::$calls);
+        self::assertSame([], A::pending());
+        self::assertSame(['501:0'], \AlignWorld::$refreshed);
+        self::assertSame(['owner_aligned'], array_column(\AlignWorld::$logRows, 'action'));
+    }
+
+    /** Somebody claimed it before the retry: the rows go to them, and their bonus stays. */
+    public function testRowsThatAreBehindGoToTheNewOwner(): void
+    {
+        \AlignWorld::$desired                = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$author[self::PAGE]     = 6;
+        \AlignWorld::$scoreOwner[self::PAGE] = 5;
+
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame(['claimed:501:6', 'score:501:6', 'bonus:501:6'], \AlignWorld::$calls, 'no bonus cleared, and theirs after the rows moved');
+        self::assertSame([6], \AlignWorld::$scoreAtRefresh, 'the page is refreshed after its rows have moved');
+    }
+
+    /** The next run finds everything right, so this one records the hand-over and gives the page its owner's bonus. */
+    public function testAHandOverWhoseScoreRowsCannotBeReadIsRecordedOnce(): void
+    {
+        \AlignWorld::$desired                = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$author[self::PAGE]     = 5;
+        \AlignWorld::$hadRevoked             = true;
+        \AlignWorld::$scoreOwner[self::PAGE] = 6;
+        \AlignWorld::$scoreFails             = 'read';
+        \AlignWorld::$scoreFailures          = 1;
+
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([self::PAGE], A::pending());
+        self::assertSame([], \AlignWorld::$refreshed);
+
+        self::assertSame('noop', A::align(self::PAGE));
+        self::assertSame([], A::pending());
+        self::assertSame(['501:6'], \AlignWorld::$refreshed);
+        self::assertSame(['swap:501:5:6', 'bonus:501:6', 'claimed:501:6'], \AlignWorld::$calls);
+        self::assertSame([['author' => 6]], array_column(\AlignWorld::$logRows, 'payload'));
+    }
+
+    /** A page that was right all along has nothing to record, whatever could not be read. */
+    public function testAnUnreadablePageThatWasNotHandedOverRecordsNothing(): void
+    {
+        \AlignWorld::$desired            = ['state' => 'RESOLVED', 'user_id' => 6];
+        \AlignWorld::$author[self::PAGE] = 6;
+        \AlignWorld::$scoreFails         = 'read';
+        \AlignWorld::$scoreFailures      = 1;
+
+        self::assertSame('unknown', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$logRows);
+        self::assertSame(['claimed:501:6'], \AlignWorld::$calls);
+    }
+
+    /** Author and PeepSo owner are two people: nobody has decided, so the rows stay and the page is reported. */
+    public function testRowsStayWhereTwoOwnersAreNamed(): void
+    {
+        \AlignWorld::$scoreOwner[self::PAGE] = 5;
+        \AlignWorld::$otherOwner             = 5;
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        self::assertSame(5, \AlignWorld::$scoreOwner[self::PAGE]);
+        self::assertSame([], \AlignWorld::$calls, 'nor is the bonus cleared');
+        self::assertSame([self::PAGE], A::pending());
+        self::assertSame(['validator_relationships/page_owner_misaligned'], \AlignWorld::$metrics);
+    }
+
+    /** @return iterable<string, array{array{state: string, user_id: int|null}|null, int}> */
+    public static function undecided(): iterable
+    {
+        yield 'several people hold a claim'      => [['state' => 'AMBIGUOUS', 'user_id' => null], 9];
+        yield 'the claims can not be read'       => [null, 9];
+        yield 'the claims name another person'   => [['state' => 'RESOLVED', 'user_id' => 5], 9];
+        yield 'an author the claims never named' => [['state' => 'UNCLAIMED', 'user_id' => null], 9];
+        yield 'contested, without an author'     => [['state' => 'AMBIGUOUS', 'user_id' => null], 0];
+    }
+
+    /** @param array{state: string, user_id: int|null}|null $desired */
+    #[DataProvider('undecided')]
+    public function testRowsStayWhileThePageIsUndecided(?array $desired, int $author): void
+    {
+        \AlignWorld::$desired                = $desired;
+        \AlignWorld::$author[self::PAGE]     = $author;
+        \AlignWorld::$scoreOwner[self::PAGE] = 7;
+
+        self::assertContains(A::align(self::PAGE), ['misaligned', 'unknown']);
+        self::assertSame(7, \AlignWorld::$scoreOwner[self::PAGE]);
+        self::assertSame([], \AlignWorld::$calls);
+        self::assertSame([self::PAGE], A::pending());
+    }
+
+    /** The list was busy when the page was queued: a page whose rows are behind is put on it now. */
+    public function testAPageWithRowsBehindIsPutBackOnTheList(): void
+    {
+        \AlignWorld::$options[A::PENDING]    = [];
+        \AlignWorld::$optionCache            = [];
+        \AlignWorld::$scoreOwner[self::PAGE] = 5;
+        \AlignWorld::$scoreFails             = 'move';
+        \AlignWorld::$scoreFailures          = 1;
+
+        A::align(self::PAGE);
+
+        self::assertSame([self::PAGE], A::pending());
+    }
+
+    /** Rows that can never be moved: one try for each page and sweep, never more. */
+    public function testRowsThatNeverMoveAreTriedOncePerSweep(): void
+    {
+        A::schedule(777);
+        \AlignWorld::$scoreOwner    = [self::PAGE => 5, 777 => 5];
+        \AlignWorld::$scoreFails    = 'move';
+        \AlignWorld::$scoreFailures = 1000;
+
+        A::sweep();
+        A::sweep();
+
+        self::assertSame(996, \AlignWorld::$scoreFailures);
+        self::assertSame([self::PAGE, 777], A::pending());
+        self::assertCount(4, \AlignWorld::$errors);
+    }
+
+    private static function freedWithRowsBehind(): void
+    {
+        \AlignWorld::$author[self::PAGE]     = 5;
+        \AlignWorld::$scoreOwner[self::PAGE] = 5;
+        \AlignWorld::$hadRevoked             = true; // their own claim on the page ended
     }
 
     public function testAnAuthorTheClaimsDoNotNameIsNeverOverwritten(): void
@@ -74,7 +297,7 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$hadRevoked        = true;
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['swap:501:9:5'], \AlignWorld::$calls);
+        self::assertSame(['swap:501:9:5', 'bonus:501:5'], \AlignWorld::$calls);
         self::assertSame(5, \AlignWorld::$author[self::PAGE]);
         self::assertSame('owner_aligned', \AlignWorld::$logRows[0]['action']);
         self::assertSame([], A::pending());
@@ -87,7 +310,7 @@ final class PageOwnershipAlignerTest extends TestCase
         \AlignWorld::$deletedUsers      = [9];
 
         self::assertSame('aligned', A::align(self::PAGE));
-        self::assertSame(['swap:501:9:5'], \AlignWorld::$calls);
+        self::assertSame(['swap:501:9:5', 'bonus:501:5'], \AlignWorld::$calls);
     }
 
     public function testAnAuthorWhoStillHoldsThePageIsNeverSwapped(): void
@@ -195,6 +418,27 @@ final class PageOwnershipAlignerTest extends TestCase
         self::assertSame('aligned', A::align(self::PAGE));
         self::assertSame(['release:501:5', 'bonus_clear:501'], \AlignWorld::$calls);
         self::assertSame(0, \AlignWorld::$author[self::PAGE]);
+    }
+
+    /**
+     * Rows of former authors are looked for after every look at a page,
+     * whatever came of it, and for all pages with every sweep.
+     */
+    public function testRowsOfFormerAuthorsAreClearedWhateverTheOutcome(): void
+    {
+        \AlignWorld::$author[self::PAGE] = 9; // given to somebody by hand
+        \AlignWorld::$hadRevoked         = false;
+        self::assertSame('misaligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE], \AlignWorld::$rowsSettled);
+
+        \AlignWorld::$hadRevoked = null; // can't be read
+        self::assertSame('unknown', A::align(self::PAGE));
+        \AlignWorld::$hadRevoked = true;
+        self::assertSame('aligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE], \AlignWorld::$rowsSettled);
+
+        A::sweep();
+        self::assertSame([self::PAGE, self::PAGE, self::PAGE, 0], \AlignWorld::$rowsSettled, 'and once for every page');
     }
 
     public function testTheDepartingAuthorIsReCheckedBeforeARelease(): void

@@ -6,6 +6,7 @@ use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -234,10 +235,12 @@ final class ValidatorRelationshipService
      * `superseded_by_owner_key`, and is told in-app and by email. A member
      * who already owns the validator by its node key is UPGRADED in place
      * (R4): their claim becomes a wallet claim, `owner_linked` names the
-     * previous method, and their team stays. An owner-key or wallet owner
+     * previous method, and their team stays. An owner linked by STAFF who
+     * proves the validator with their own wallet is upgraded the same way, by
+     * any wallet proof. An owner-key or wallet owner
      * stays `already_claimed` (R3, until co-owners land).
      *
-     * The same user re-claiming is idempotent (no write, no log row). A team
+     * A wallet owner re-claiming is idempotent (no write, no log row). A team
      * row of theirs on the page becomes the owner row, and that membership's
      * end is logged (team_member_removed, became_owner). Every page bound
      * to the validator is locked, and each one the proof passes to the
@@ -252,6 +255,11 @@ final class ValidatorRelationshipService
      * PeepSo ownership aligned, not only $pageId. The page mirror is a
      * wallet claim like the claim it mirrors; it is skipped (logged) when
      * another user still holds an owner row on the page, as before.
+     *
+     * The wallet must still be linked when the claim is written: the link row
+     * is read and locked first, in the same transaction. A wallet removed in
+     * the meantime answers `transient`; trying again then gives the member
+     * the real reason.
      *
      * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
      */
@@ -274,6 +282,8 @@ final class ValidatorRelationshipService
         sort($lockedPages);
 
         $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey): array {
+            // First, before any claim row is locked.
+            $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
             // Belt: the page is mirrored (and named in the log) only when it
             // is bound to this validator, read strictly inside the run.
             $bound = ClaimRepository::boundPagesFor('validator', $validatorId);
@@ -290,8 +300,9 @@ final class ValidatorRelationshipService
                     $others[] = $row;
                 }
             }
-            // R4: an owner-key proof upgrades the member's own node-key claim.
-            $upgradeFrom = ($mine !== null && $ownerKey && ClaimService::upgradableToOwnerKey($mine['verification_method']))
+            // A proof that would supersede another owner upgrades the member's
+            // own claim: a staff approval, or a node-key claim (R4).
+            $upgradeFrom = ($mine !== null && self::supersedeReason($mine['verification_method'], $ownerKey) !== null)
                 ? $mine['verification_method']
                 : null;
             if ($mine !== null && $upgradeFrom === null) {
@@ -301,6 +312,9 @@ final class ValidatorRelationshipService
                 if (self::supersedeReason($other['verification_method'], $ownerKey) === null) {
                     throw new RelationshipRefusal('already_claimed', 409); // a proof owner is never superseded
                 }
+            }
+            if (!$walletLinked) {
+                throw new RelationshipRefusal('transient', 503); // removed since it was matched
             }
             // Who owned each bound page before this proof: a page the proof
             // passes to the claimer from anyone else starts with no team (the
@@ -356,6 +370,9 @@ final class ValidatorRelationshipService
                     }
                     $mirror = true;
                 }
+            }
+            if ($upgradeFrom !== null) {
+                self::bringOwnPageRowsAlong($teamPages, $userId, $upgradeFrom, $walletAddress, $chainId);
             }
             self::appendMembershipEnds($converted, $userId, $userId, 'member');
             // A page is taken when it now resolves to the claimer, did not
@@ -423,6 +440,7 @@ final class ValidatorRelationshipService
             }
             if (!($done['idempotent'] ?? false)) {
                 foreach (array_values(array_unique(array_map('intval', $pages))) as $page) {
+                    self::safely('read_model', static fn () => \BCC\Trust\Core\Services\PageReadModelSync::markDirty($page));
                     self::safely('align_schedule', static fn () => PageOwnershipAligner::schedule($page));
                 }
             }
@@ -732,6 +750,28 @@ final class ValidatorRelationshipService
     }
 
     /**
+     * An upgraded claim has a new wallet, chain and method. The page rows it
+     * wrote before must follow on EVERY bound page: ending a claim finds them
+     * by exactly these. Only the member's own rows of the old method change,
+     * so a row they hold through another claim stays as it is.
+     *
+     * @param list<int> $pages bound to the validator and locked in this run
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function bringOwnPageRowsAlong(array $pages, int $userId, string $oldMethod, string $walletAddress, int $chainId): void
+    {
+        foreach ($pages as $page) {
+            foreach (ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $page) as $row) {
+                if ($row['user_id'] === $userId && $row['verification_method'] === $oldMethod
+                    && ClaimRepository::upsert($userId, 'page', $page, $walletAddress, $chainId, 'operator') === false
+                ) {
+                    throw new \RuntimeException('page row upgrade failed');
+                }
+            }
+        }
+    }
+
+    /**
      * C-a: a team row that became the owner row ends that membership, on the
      * record.
      *
@@ -753,6 +793,72 @@ final class ValidatorRelationshipService
         }
 
         return $last;
+    }
+
+    /**
+     * A page can be made AFTER its validator was claimed. The claim counts on
+     * it at once; this writes the page row a claim writes, so the page also
+     * says that it is claimed. Under the relationship locks, and only when
+     * exactly one member owns the page and it has no owner row yet. No log
+     * row: who owns the validator did not change.
+     *
+     * @return bool false = could not be done now, ask again; true = done, or nothing to do
+     */
+    public static function giveNewPageItsOwner(int $pageId): bool
+    {
+        try {
+            $claim = self::claimWithoutPageRow($pageId);
+            if ($claim === null) {
+                return true;
+            }
+            $entity = ClaimRepository::claimEntityStrict($claim['claim_id']);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return false;
+        }
+        if ($entity === null || $entity['entity_type'] !== 'validator') {
+            return true;
+        }
+
+        $result = ValidatorRelationshipLocks::underLocks($entity['entity_id'], static function () use ($pageId): array {
+            // Read again under the locks: the claim may have ended, or its
+            // member may have claimed the page meanwhile.
+            $claim = self::claimWithoutPageRow($pageId);
+            if ($claim === null) {
+                return ['written' => false];
+            }
+            $teamRole = ClaimRepository::teamRoleOnPageForUpdate($claim['user_id'], $pageId);
+            if (!ClaimRepository::copyValidatorClaimToPage($claim['claim_id'], $pageId)) {
+                return ['written' => false];
+            }
+            $appended = $teamRole === null ? null : self::appendMembershipEnds([$pageId => $teamRole], $claim['user_id'], null, 'system');
+
+            return ['written' => true, 'appended' => $appended];
+        }, static function (array $done) use ($pageId): array {
+            if ($done['written'] === true) {
+                self::safely('read_model', static fn () => \BCC\Trust\Core\Services\PageReadModelSync::markDirty($pageId));
+            }
+
+            return ['ok' => true];
+        }, [$pageId]);
+
+        return ($result['ok'] ?? false) === true;
+    }
+
+    /**
+     * The one claim that owns $pageId while the page has no owner row; null
+     * when it has one, or when nobody or more than one member owns it.
+     *
+     * @return array{claim_id: int, user_id: int, verification_method: string}|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    private static function claimWithoutPageRow(int $pageId): ?array
+    {
+        if ($pageId <= 0 || ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $pageId) !== []) {
+            return null;
+        }
+        $claims = ClaimRepository::ownerClaimsForPageStrict($pageId, false);
+
+        return count(array_unique(array_column($claims, 'user_id'))) === 1 ? $claims[0] : null;
     }
 
     /** Batches of the page's team one owner change may clear before it gives up (and rolls back). */
