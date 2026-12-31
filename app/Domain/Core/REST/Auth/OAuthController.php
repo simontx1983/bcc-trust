@@ -336,6 +336,7 @@ final class OAuthController
                         $userId = $candidateId;
                         // Store the OAuth link so the next sign-in skips the email lookup.
                         update_user_meta($userId, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+                        $identity->releaseFormer($userId, $provider, $providerId);
                     } finally {
                         OAuthIdentity::release($provider, $providerId);
                     }
@@ -767,6 +768,7 @@ final class OAuthController
             }
             if ($provider !== '' && $providerId !== '') {
                 update_user_meta($userIdInt, AuthSupport::META_OAUTH_PREFIX . $provider, $providerId);
+                $identity->releaseFormer($userIdInt, $provider, $providerId);
             }
         } finally {
             if ($lockedIdentity) {

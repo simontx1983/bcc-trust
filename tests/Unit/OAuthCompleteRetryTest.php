@@ -44,37 +44,13 @@ final class OAuthCompleteRetryTest extends TestCase
         }
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         $GLOBALS['__bcc_ph'] = [
             'users' => [], 'meta' => [], 'passwords' => [], 'transients' => [],
             'mail' => [], 'actions' => [], 'audit' => [], 'locks' => [],
         ];
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
-
-            /** @param mixed ...$args */
-            public function prepare(string $sql, ...$args): string
-            {
-                return $sql;
-            }
-
-            /**
-             * The connections store, read only (a sign-up never writes it):
-             * members holding a bound connection, per test in `conn_holders`,
-             * and members with any active connection in `conn_rows`.
-             *
-             * @return list<string>|null
-             */
-            public function get_col(string $sql): ?array
-            {
-                if (!empty($GLOBALS['__bcc_ph']['conn_error'])) {
-                    $this->last_error = 'simulated read failure';
-                    return null;
-                }
-                $key = str_contains($sql, 'JOIN') ? 'conn_holders' : 'conn_rows';
-                return array_map('strval', $GLOBALS['__bcc_ph'][$key] ?? []);
-            }
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
 
             /** @param array<int, mixed> $args */
             public function __call(string $name, array $args): never
@@ -347,6 +323,56 @@ final class OAuthCompleteRetryTest extends TestCase
         self::assertSame(503, $res['status']);
         self::assertSame([], $GLOBALS['__bcc_ph']['users']);
         self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN));
+    }
+
+    public function testASignUpWhoseSignInLinksCannotBeReadCreatesNothing(): void
+    {
+        $GLOBALS['__bcc_ph']['link_error'] = true; // Google: the only store it has
+
+        $res = self::complete();
+
+        self::assertSame(503, $res['status']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['users']);
+        self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN));
+    }
+
+    public function testASignUpWithASuspendedMembersDisconnectedAccountCreatesNothing(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_former'] = [77];
+
+        foreach ([[true, 409, 'bcc_conflict'], [null, 503, 'bcc_unavailable']] as [$suspended, $status, $code]) {
+            $GLOBALS['__bcc_susp'][77] = $suspended;
+            $res = self::complete();
+            self::assertSame([$status, $code], [$res['status'], $res['code']]);
+            self::assertSame([], $GLOBALS['__bcc_ph']['users']);
+            self::assertArrayNotHasKey('released', $GLOBALS['__bcc_ph']);
+            self::assertNotNull(AuthSupport::peekOauthProviderToken(self::TOKEN), 'the token is intact');
+        }
+    }
+
+    public function testASignUpTakesADisconnectedAccountOverFromItsFormerMember(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_former'] = [77];
+        $GLOBALS['__bcc_susp'][77]          = false;
+
+        $res = self::complete();
+
+        self::assertSame(201, $res['status']);
+        self::assertSame('4242', $GLOBALS['__bcc_ph']['meta'][(int) $res['data']['user_id']][AuthSupport::META_OAUTH_PREFIX . 'github']);
+        self::assertSame([77], $GLOBALS['__bcc_ph']['released']);
+    }
+
+    public function testASignUpStandsWhenTheFormerRowCannotBeReleased(): void
+    {
+        self::githubToken();
+        $GLOBALS['__bcc_ph']['conn_former']   = [77];
+        $GLOBALS['__bcc_ph']['release_error'] = true;
+        $GLOBALS['__bcc_susp'][77]            = false;
+
+        self::assertSame(201, self::complete()['status']);
+        self::assertContains('[bcc-trust] oauth former connection not released', $GLOBALS['__bcc_ph']['log_errors']);
     }
 
     public function testOnceTheRetryWindowHasPassedTheTokenIsSpent(): void
