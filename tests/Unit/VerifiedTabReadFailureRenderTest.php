@@ -47,8 +47,8 @@ final class VerifiedTabReadFailureRenderTest extends TestCase
 {
     protected function setUp(): void
     {
-        // Here and not in setUpBeforeClass(): PHPUnit runs that one in the shared
-        // process too, and these stand-ins would stay there for every later test.
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
         require_once __DIR__ . '/../Stubs/verified-tab-render-stubs.php';
         require_once __DIR__ . '/../../includes/admin/dashboard-verified.php';
 
