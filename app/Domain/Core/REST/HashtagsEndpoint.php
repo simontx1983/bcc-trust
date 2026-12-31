@@ -19,11 +19,12 @@
  * the ranking for 10 minutes, plus 5 while another request recounts; see
  * PeepSoHashtagRepository::getTrendingPubliclyVisible().
  *
- * When the count follows: a post hidden by staff, a suspension and the staff
- * list drop the ranking, so the next request counts again. A member hiding or
- * showing their profile, and an author whose reach becomes limited, follow
- * with the next recount, up to 15 minutes later. In every case the answer
- * itself may be cached for 5 minutes more.
+ * When the count follows: a post hidden by staff, a suspension, a PeepSo ban
+ * (set or lifted) and the staff list drop the ranking, so the next request
+ * counts again. A member hiding or showing their profile, an author whose
+ * reach becomes limited, and a ban whose end date passes follow with the next
+ * recount, up to 15 minutes later. In every case the answer itself may be
+ * cached for 5 minutes more.
  *
  * Cache policy: the trending list is identical for every viewer (no
  * per-viewer state), so it carries a public, short-TTL shared cache. With no
