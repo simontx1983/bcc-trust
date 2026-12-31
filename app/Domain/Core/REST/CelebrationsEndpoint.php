@@ -4,7 +4,10 @@
  *
  * Routes:
  *   - GET  /me/celebrations/pending   — read the pending Heavy
- *                                       celebration (rank-up, etc.)
+ *                                       celebration (rank-up, etc.).
+ *                                       GET /me/badges carries the same
+ *                                       `celebration`; this route stays
+ *                                       for clients that still ask here
  *   - POST /me/celebrations/consume   — clear the stash after the
  *                                       toast renders
  *
@@ -65,6 +68,13 @@ final class CelebrationsEndpoint
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => [$instance, 'consume'],
                 'permission_callback' => '__return_true',
+                'args' => [
+                    'id' => [
+                        'required'          => false,
+                        'type'              => 'string',
+                        'sanitize_callback' => 'sanitize_text_field',
+                    ],
+                ],
             ]
         );
     }
@@ -78,24 +88,13 @@ final class CelebrationsEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        $stashed = CelebrationStash::peek($viewerId);
-        $payload = [
-            'celebration' => $stashed === null ? null : [
-                'kind'  => $stashed['kind'],
-                'label' => $stashed['label'],
-                'icon'  => $stashed['icon'],
-            ],
-        ];
-
-        $response = ApiResponse::ok($payload);
+        $response = ApiResponse::ok(['celebration' => CelebrationStash::peek($viewerId)]);
         $response->header('Cache-Control', 'private, no-store');
         return $response;
     }
 
     public function consume(WP_REST_Request $request): WP_REST_Response
     {
-        unset($request);
-
         $viewerId = get_current_user_id();
         if ($viewerId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
@@ -108,8 +107,11 @@ final class CelebrationsEndpoint
 
         // Idempotent — `clear` returns false when nothing was stashed,
         // but that's still a 200 from the caller's perspective. The
-        // contract is "after this call, no celebration is pending."
-        CelebrationStash::clear($viewerId);
+        // contract is "after this call, the shown celebration is not
+        // pending". With an `id` only that one is cleared; without one,
+        // whatever is pending is.
+        $id = $request->get_param('id');
+        CelebrationStash::clear($viewerId, is_string($id) && $id !== '' ? $id : null);
 
         $response = ApiResponse::ok(['ok' => true]);
         $response->header('Cache-Control', 'no-store');
