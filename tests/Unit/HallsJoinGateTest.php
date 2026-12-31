@@ -127,6 +127,18 @@ final class HallsJoinGateTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_halls_join']['writes']);
     }
 
+    /** The look-up found the Hall, and its post can't be read a moment later. */
+    public function testAHallWhosePostCannotBeReadIsTryAgain(): void
+    {
+        $this->registerGroup(604, 'hall', 0);
+        $GLOBALS['__bcc_halls_gate_fixture'][604]['unreadable'] = true;
+
+        $result = $this->service()->joinHall(7, 604);
+
+        self::assertSame('bcc_unavailable', $result['error'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_halls_join']['writes']);
+    }
+
     public function testABannedViewerIsRefusedAsRemovedBeforeTheWriter(): void
     {
         $GLOBALS['__bcc_halls_join']['status'] = 'banned';

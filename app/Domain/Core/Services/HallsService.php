@@ -779,10 +779,12 @@ final class HallsService
             return $refusal;
         }
         $context = $this->groupContext->forManyGroups([$groupId])[$groupId] ?? null;
-        if (!$this->groupContext->couldRead([$groupId])) {
+        // The look-up above found the Hall, so no context means that its row
+        // could not be read just now, not that there is no such Hall.
+        if ($context === null || !$this->groupContext->couldRead([$groupId])) {
             return self::membershipUnavailable();
         }
-        if ($context === null || $context->type !== GroupType::Hall) {
+        if ($context->type !== GroupType::Hall) {
             return ['error' => 'bcc_not_found', 'message' => 'Hall not found.'];
         }
         if ($context->privacy !== PeepSoPrivacy::Open) {

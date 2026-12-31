@@ -12,6 +12,7 @@
  *   [ <id> => ['post_type' => 'peepso-group', 'meta' => [<key> => <value>]] ]
  *
  * An optional 'post_status' (default 'publish') is the post's status.
+ * 'unreadable' => true: the post itself can't be read, its meta can.
  *
  * All definitions are guarded so PHP's autoloader / a second require
  * leaves them alone.
@@ -38,7 +39,7 @@ namespace BCC\Trust\Core\Services {
         function get_post($id)
         {
             $fixture = $GLOBALS['__bcc_halls_gate_fixture'][(int) $id] ?? null;
-            if ($fixture === null) {
+            if ($fixture === null || !empty($fixture['unreadable'])) {
                 return null;
             }
             $post = new \WP_Post();
