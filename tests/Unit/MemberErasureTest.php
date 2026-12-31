@@ -54,16 +54,16 @@ final class MemberErasureTest extends TestCase
         $events = \ErasureWorld::$events;
         self::assertSame(['row:10', 'handles:10', 'postViews:10', 'votes:10'], array_slice($events, 0, 4));
         self::assertSame(
-            ['nftHoldings:10', 'nftSelection:10', 'claim:10', 'wallet:10', 'signal:10', 'wordpress:10'],
-            array_slice($events, 4, 6),
-            'the holdings go before the wallet links they are found through'
+            ['nftHoldings:10', 'nftSelection:10', 'claim:10', 'wallet:10', 'claim:10', 'signal:10', 'operator:10', 'wordpress:10'],
+            array_slice($events, 4, 8),
+            'the holdings go before the wallet links they are found through, the claims before and after them, the operator profile once no claim is left'
         );
         self::assertSame([
             'memberInfo:10', 'selfPage:10', 'fingerprints.user_id:10', 'fraudAnalysis.user_id:10',
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
             'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10',
-        ], array_slice($events, 10));
+        ], array_slice($events, 12));
 
         self::assertArrayNotHasKey(self::ALICE, \ErasureWorld::$users);
         self::assertSame([], \ErasureWorld::$locks, 'no lock is left behind');
@@ -108,7 +108,7 @@ final class MemberErasureTest extends TestCase
         self::assertContains('disputes:20', \ErasureWorld::$events);
         self::assertSame('staff', \ErasureWorld::$rows[self::BOB]['started_by']);
         self::assertTrue(\ErasureWorld::$rows[self::BOB]['was_staff']);
-        self::assertSame([self::BOB, 'staff', self::STAFF], ClaimService::$purges[1]);
+        self::assertSame([[self::BOB, 'staff', self::STAFF], [self::BOB, 'staff', self::STAFF]], array_slice(ClaimService::$purges, 2));
         self::assertSame([], \ErasureWorld::$locks);
     }
 
@@ -273,6 +273,7 @@ final class MemberErasureTest extends TestCase
     public static function failures(): iterable
     {
         yield 'votes'                 => ['votes', 'votes', 'throw'];
+        yield 'operator profile'      => ['operator', 'operator', 'false'];
         yield 'member info'           => ['member_info', 'memberInfo', 'false'];
         yield 'self page'             => ['self_page', 'selfPage', 'throw'];
         yield 'push'                  => ['push', 'push', 'false'];
@@ -320,9 +321,10 @@ final class MemberErasureTest extends TestCase
         \ErasureWorld::$fails       = [];
         \ErasureWorld::$now        += 300;
         \ErasureWorld::$currentUser = 0;
+        ClaimService::$purges        = [];
         MemberErasureJob::run();
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
-        self::assertSame([self::ALICE, 'member', self::ALICE], ClaimService::$purges[1], 'the log still names the member as the one who ended it');
+        self::assertSame([[self::ALICE, 'member', self::ALICE], [self::ALICE, 'member', self::ALICE]], ClaimService::$purges, 'the log still names the member as the one who ended it');
     }
 
     /** @return iterable<string, array{string}> */
@@ -331,6 +333,20 @@ final class MemberErasureTest extends TestCase
         foreach (['nftSelection', 'claim', 'wallet', 'signal'] as $table) {
             yield $table => [$table];
         }
+    }
+
+    /** A claim being written holds its wallet link, so it is there right after the delete of the links. */
+    public function testAClaimWrittenWhileTheWalletLinksGoIsEndedInTheSameRun(): void
+    {
+        \ErasureWorld::$meanwhile['wallet'] = static function (): void {
+            \ErasureWorld::$held['claim.user_id.10'] = 1;
+        };
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame(0, \ErasureWorld::$held['claim.user_id.10'] ?? 0);
+        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertSame([], self::errors());
     }
 
     /** The posts it is found through go with the account, so it can't be repeated. */
@@ -388,7 +404,7 @@ final class MemberErasureTest extends TestCase
         // has no time left, only its first step.
         \ErasureWorld::$currentUser = self::STAFF;
         \wp_delete_user(self::BOB);
-        self::assertCount(count(MemberErasureSteps::all()) - 3, \ErasureWorld::$rows[self::BOB]['open_steps']);
+        self::assertCount(count(MemberErasureSteps::all()) - count(MemberErasureSteps::WHILE_IT_EXISTS) - 1, \ErasureWorld::$rows[self::BOB]['open_steps']);
 
         \ErasureWorld::$tick = 0.0;
         \ErasureWorld::$now += 60;
@@ -593,7 +609,8 @@ final class MemberErasureTest extends TestCase
             }
         }
         self::assertSame(['app/Domain/Core/Services/MemberErasure.php'], $deletes);
-        self::assertSame(['app/Domain/Core/Services/UserLifecycleService.php'], $hooks);
+        // The endpoint only listens for whose account went, for its audit line.
+        self::assertSame(['app/Domain/Core/REST/MyAccountEndpoint.php', 'app/Domain/Core/Services/UserLifecycleService.php'], $hooks);
     }
 
     public function testTheJobTheHealthBlockAndTheCommandAreRegistered(): void
@@ -620,7 +637,7 @@ final class MemberErasureTest extends TestCase
         self::assertSame([], array_diff($emptied, $places));
         self::assertSame([], array_diff(
             ['userInfo.user_id', 'pushSubscriptions.user_id', 'trustAttestations.attestor_user_id', 'userReports.reporter_id',
-                'userReports.reported_id', 'nftSelection.user_id', 'claim.user_id', 'wallet.user_id', 'signal.user_id'],
+                'userReports.reported_id', 'operatorProfiles.user_id', 'operatorProfileOverrides.user_id', 'nftSelection.user_id', 'claim.user_id', 'wallet.user_id', 'signal.user_id'],
             $places
         ));
     }

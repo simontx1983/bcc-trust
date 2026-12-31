@@ -55,6 +55,8 @@ final class StoredPictureRemovalTest extends TestCase
         ];
         // PhotoBodyHydrator cleans the caption with the real bcc-core class.
         require_once CoreSibling::require('src/Feed/ActivityFeedService.php');
+        // The disputes table's name.
+        require_once CoreSibling::require('src/DB/DB.php');
         require_once __DIR__ . '/../Stubs/stored-picture-removal-stubs.php';
         // The stub file ran once per process: reset the wpdb error flag it carries.
         $GLOBALS['wpdb']->last_error = '';
@@ -565,6 +567,43 @@ final class StoredPictureRemovalTest extends TestCase
     {
         $this->upload(52, 7, 'cover-old111.jpg');
         $GLOBALS['__bcc_spr']['logo_attachments'] = [52];
+
+        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7));
+        self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function evidenceLinks(): array
+    {
+        return [
+            'the picture itself'      => ['https://example.test/uploads/cover-old111.jpg'],
+            'a resized version'       => ['https://example.test/uploads/cover-old111-300x200.jpg'],
+            'through an image proxy'  => ['https://proxy.example.test/image?url=https%3A%2F%2Fexample.test%2Fuploads%2Fcover-old111.jpg&w=640'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('evidenceLinks')]
+    public function testAPictureADisputeNamesAsEvidenceIsKept(string $url): void
+    {
+        $this->upload(52, 7, 'cover-old111.jpg');
+        $GLOBALS['__bcc_spr']['evidence_urls'] = ['https://example.test/other', $url];
+
+        self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7));
+        self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);
+    }
+
+    public function testAnotherPictureAsEvidenceKeepsNothing(): void
+    {
+        $this->upload(52, 7, 'cover-old111.jpg');
+        $GLOBALS['__bcc_spr']['evidence_urls'] = ['https://example.test/uploads/cover-old222.jpg'];
+
+        self::assertSame(StoredPictureRemovalService::RELEASED, $this->service()->releaseAttachment(52, 7));
+    }
+
+    public function testEvidenceLinksThatCannotBeReadKeepThePicture(): void
+    {
+        $this->upload(52, 7, 'cover-old111.jpg');
+        $GLOBALS['__bcc_spr']['fail']['evidence_read'] = true;
 
         self::assertSame(StoredPictureRemovalService::KEPT, $this->service()->releaseAttachment(52, 7));
         self::assertSame([], $GLOBALS['__bcc_spr']['deleted']);

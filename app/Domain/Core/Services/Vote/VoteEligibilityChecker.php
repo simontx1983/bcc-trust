@@ -43,7 +43,9 @@ use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -275,6 +277,7 @@ class VoteEligibilityChecker {
         if (\BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($pageId)) {
             $ownerId = \BCC\Trust\Core\Services\MemberSelfPageService::ownerOfSelfPage($pageId);
             if ($ownerId > 0 && get_userdata($ownerId) !== false) {
+                $this->assertMemberOpenToVoter($ownerId, $voterId);
                 return;
             }
             throw new VoteEligibilityException('Invalid page');
@@ -288,6 +291,27 @@ class VoteEligibilityChecker {
         }
 
         if (!PageAccess::viewerMaySeeId($pageId, $voterId)) {
+            throw new VoteEligibilityException('Invalid page');
+        }
+    }
+
+    /**
+     * A review of a MEMBER follows the rule a vouch for one does
+     * (MemberTargetAccess): a member the voter may not review gets exactly
+     * the refusal a missing page gets, and an unreadable block table is a
+     * retryable failure, never an admit.
+     *
+     * Asked on EVERY cast and change, before the cached user-level verdict:
+     * that cache is keyed on the voter alone and this answer is about a
+     * pair, so it must never go in there. Taking a review back
+     * (VoteService::removePageVote) does not come through this class.
+     */
+    private function assertMemberOpenToVoter(int $memberId, int $voterId): void {
+        $access = MemberTargetAccess::check($voterId, $memberId);
+        if ($access === MemberTargetAccess::UNAVAILABLE) {
+            throw new RepositoryReadFailure('PeepSoBlockRepository', 'isMutuallyBlockedOrUnknown', 'the block table could not be read');
+        }
+        if ($access !== MemberTargetAccess::OPEN) {
             throw new VoteEligibilityException('Invalid page');
         }
     }

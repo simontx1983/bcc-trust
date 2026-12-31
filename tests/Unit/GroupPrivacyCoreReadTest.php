@@ -183,6 +183,8 @@ final class GroupPrivacyCoreReadTest extends TestCase
                     {
                         public int $ID = 0;
                         public string $post_type = '';
+                        // WordPress's own default; the resolver reads it.
+                        public string $post_status = 'publish';
                     }
                 }
             }

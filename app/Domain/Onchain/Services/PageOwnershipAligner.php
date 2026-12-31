@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Services;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -16,7 +17,7 @@ if (!defined('ABSPATH')) {
  * after a relationship change committed.
  *
  * It runs ONLY from cron (a single event a minute after the change, and a
- * bounded 15-minute sweep that retries), never inline in a staff request: a
+ * bounded 5-minute sweep that retries), never inline in a staff request: a
  * page write from a logged-in editor would fire the page save handlers as
  * that editor. Some page-access checks still use PeepSo ownership or
  * post_author, so existing claim-revoke paths also release inline.
@@ -46,6 +47,10 @@ if (!defined('ABSPATH')) {
  *    demote, then a compare-and-set of post_author, banned pages skipped.
  *  - Any other author the claims do not name (a manual reassignment) is
  *    left alone and reported (page_owner_misaligned), never overwritten.
+ *  - A page is done only when its score rows name its author too. While they
+ *    can't be moved it stays queued: one try per run, logged and counted.
+ *    Where somebody else is still the page's PeepSo owner, nothing is moved
+ *    and the page is reported.
  *  - One run per page at a time (a per-page advisory lock); a second run
  *    is a no-op. An aligned page appends an `owner_aligned` row.
  *
@@ -101,25 +106,42 @@ final class PageOwnershipAligner
             return self::OUTCOME_LOCKED; // another run has it; the sweep retries
         }
         try {
-            $outcome = self::alignLocked($pageId);
+            $outcome    = self::alignLocked($pageId);
+            $handedOver = $outcome === self::OUTCOME_ALIGNED;
+            if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
+                $settled = self::withScoreRows($pageId, $outcome);
+                // Null: this run handed the page over, and the next one may
+                // find everything right and have nothing to say about it.
+                $handedOver = $settled === self::OUTCOME_ALIGNED || ($settled === null && $handedOver);
+                $outcome    = $settled ?? self::OUTCOME_UNKNOWN;
+            }
         } finally {
             AdvisoryLock::release($lock);
         }
 
         if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
             self::forget($pageId);
+            // The stored page row names the owner: refresh it now that the page has the right one.
+            \BCC\Trust\Core\Services\PageReadModelSync::markDirty($pageId);
         } else {
             self::recordNotAligned($outcome);
         }
-        if ($outcome === self::OUTCOME_ALIGNED) {
+        ClaimRepository::deleteRowsOfFormerAuthors($pageId);
+        if ($handedOver) {
+            $author = self::author($pageId);
             RelationshipLogWriter::appendStandalone([
                 'action'          => 'owner_aligned',
                 'page_id'         => $pageId,
                 'subject_user_id' => null,
                 'actor_kind'      => 'system',
                 'actor_user_id'   => null,
-                'payload'         => ['author' => self::author($pageId)],
+                'payload'         => ['author' => $author],
             ]);
+            // The page takes its new owner's bonus, as after a wallet claim.
+            // A released page was cleared in alignLocked().
+            if ($author > 0) {
+                BonusService::recomputeAndApply($pageId, $author);
+            }
         }
 
         return $outcome;
@@ -134,6 +156,7 @@ final class PageOwnershipAligner
      */
     public static function sweep(): void
     {
+        ClaimRepository::deleteRowsOfFormerAuthors(); // before discovery: only a present author can depart
         self::discover();
         $notAligned = [];
         foreach (array_slice(self::pending(), 0, self::SWEEP_BATCH) as $pageId) {
@@ -195,13 +218,17 @@ final class PageOwnershipAligner
             if ($author !== 0 && $author !== $desiredId) {
                 return self::swapFromDepartedOwner($pageId, $author, $desiredId, $peepso);
             }
+            // A page made after the claim has no owner row yet.
+            if (!ValidatorRelationshipService::giveNewPageItsOwner($pageId)) {
+                return self::OUTCOME_UNKNOWN;
+            }
             $peepso->onPageClaimed($desiredId, $pageId); // moves post_author only from 0; ensures the owner row
 
             return self::author($pageId) === $desiredId ? ($author === 0 ? self::OUTCOME_ALIGNED : self::OUTCOME_NOOP) : self::OUTCOME_MISALIGNED;
         }
 
         if ($author === 0) {
-            return self::OUTCOME_NOOP;
+            return ValidatorRelationshipService::endTeamOfUnownedPage($pageId) ? self::OUTCOME_NOOP : self::OUTCOME_UNKNOWN;
         }
         try {
             if (ClaimRepository::userHoldsPageThroughAnyClaim($author, $pageId)) {
@@ -209,6 +236,10 @@ final class PageOwnershipAligner
             }
             $departed = self::authorDeparted($author, $pageId);
         } catch (RepositoryReadFailure) {
+            return self::OUTCOME_UNKNOWN;
+        }
+        // Nobody owns the page, so it has no team.
+        if (!ValidatorRelationshipService::endTeamOfUnownedPage($pageId)) {
             return self::OUTCOME_UNKNOWN;
         }
         if (!$departed) {
@@ -221,6 +252,58 @@ final class PageOwnershipAligner
         BonusService::clearForUnownedPage($pageId);
 
         return self::OUTCOME_ALIGNED;
+    }
+
+    /**
+     * The page has the right author; its score rows must name the same one.
+     * Rows that name somebody else are moved, and this run is then the one
+     * that aligned the page.
+     *
+     * @param self::OUTCOME_ALIGNED|self::OUTCOME_NOOP $outcome
+     * @return string|null null when it could not be read whom they name; a
+     *         run that could not move them answers "unknown", and the one
+     *         that does is the one that aligned the page
+     */
+    private static function withScoreRows(int $pageId, string $outcome): ?string
+    {
+        $scores = \BCC\Trust\Core\Plugin::instance()->scoreRepository();
+        try {
+            if (!$scores->namesAnotherThanTheAuthor($pageId)) {
+                return $outcome;
+            }
+        } catch (\Throwable $e) {
+            self::scoreRowsNotSettled($pageId, $e);
+
+            return null;
+        }
+        try {
+            $otherOwner = PeepSoQueryRepository::otherPageOwnerId($pageId, self::author($pageId));
+            if ($otherOwner !== null && $otherOwner > 0) {
+                return self::OUTCOME_MISALIGNED; // two owners are named: not ours to decide
+            }
+            if ($otherOwner === null) {
+                throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the page\'s PeepSo owner could not be read');
+            }
+            $scores->followTheAuthor($pageId);
+        } catch (\Throwable $e) {
+            self::scoreRowsNotSettled($pageId, $e);
+
+            return self::OUTCOME_UNKNOWN;
+        }
+        if (self::author($pageId) === 0) {
+            BonusService::clearForUnownedPage($pageId); // also what was written while the rows named the former owner
+        }
+
+        return self::OUTCOME_ALIGNED;
+    }
+
+    private static function scoreRowsNotSettled(int $pageId, \Throwable $e): void
+    {
+        \BCC\Core\Log\Logger::error('[bcc-trust] page ownership align: score rows not moved to the page\'s author; the sweep tries again', [
+            'page_id' => $pageId,
+            'error'   => $e->getMessage(),
+        ]);
+        self::remember($pageId); // discovery looks for authors, so it would not find a freed page again
     }
 
     /**

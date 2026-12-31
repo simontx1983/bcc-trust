@@ -58,6 +58,7 @@ use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\WatchBatchRepository;
+use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy;
 
@@ -294,9 +295,12 @@ final class ActivityStreamWriter
         // request-reading listeners above run again here. An update is not a
         // quieter write than an insert as far as they are concerned, and this
         // one is reached straight from a member posting a reply.
+        //
+        // wp_slash(): wp_update_post() unslashes what it is given, and a
+        // reply's own backslashes must survive that.
         $updated = PeepSoAddPostGuard::pinOnly(
             [],
-            static fn() => wp_update_post(['ID' => $postId, 'post_content' => $body], true)
+            static fn() => wp_update_post(wp_slash(['ID' => $postId, 'post_content' => $body]), true)
         );
         if (is_wp_error($updated) || (int) $updated <= 0) {
             wp_delete_post($postId, true);
@@ -348,13 +352,13 @@ final class ActivityStreamWriter
      * `WHERE batch_id IS NULL` guard makes the duplicate event
      * delivery itself rare.
      *
-     * `$topCards` is the canonical list<{follow_id, card_handle}> shape
-     * emitted by WatchBatchAggregator, but the parameter type stays
-     * loose `array` because WordPress's add_action plumbing doesn't
-     * carry generic types — strict typing the lambda is impossible
-     * without an inline @var override (forbidden by §L6).
+     * NOTHING is written while the member hides their watchlist (an
+     * unreadable switch counts as hidden). WatchBatchAggregator has stamped
+     * the batch before this runs, so what was watched meanwhile is not
+     * posted later either, when the switch goes off.
      *
-     * @param array<int, mixed> $topCards
+     * @param array<int, mixed> $topCards always empty; the hook's argument
+     *        stays because its listener in Plugin declares it
      */
     public function handleWatchBatchEmitted(
         int $userId,
@@ -363,11 +367,9 @@ final class ActivityStreamWriter
         array $topCards,
         int $moreCount
     ): void {
-        unset($topCards); // Phase 4 stores only the summary; top_cards
-                          // are already in bcc_watch_meta and joinable
-                          // by batch_id when feed renderers need them.
+        unset($topCards);
 
-        if ($userId <= 0 || $batchId === '') {
+        if ($userId <= 0 || $batchId === '' || PrivacySettings::flag($userId, 'watching_hidden')) {
             return;
         }
 

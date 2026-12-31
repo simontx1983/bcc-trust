@@ -3,7 +3,9 @@
  * Integration-test bootstrap.
  *
  * Connects to a real MySQL and (re)creates a THROWAWAY `bcc_test` database from
- * scratch on every run — it never touches the dev `local` DB. Installs the BCC
+ * scratch on every run — it never touches the dev `local` DB. Tests in a process
+ * of their own load this file again; they get the same state from a master copy
+ * (PreparedDatabase, which also uses `bcc_test_master`). Installs the BCC
  * schema via the real installer functions (with a thin dbDelta + Logger stub)
  * and exposes a mysqli-backed $wpdb shim as the global $wpdb, so repositories
  * run their genuine SQL against a genuine database.
@@ -21,9 +23,12 @@
 declare(strict_types=1);
 
 use BCC\Trust\Tests\Integration\MysqliWpdb;
+use BCC\Trust\Tests\Integration\PreparedConnection;
+use BCC\Trust\Tests\Integration\PreparedDatabase;
 
 require_once __DIR__ . '/../../vendor/autoload.php';
 require_once __DIR__ . '/MysqliWpdb.php';
+require_once __DIR__ . '/PreparedDatabase.php';
 
 // WP core row-format constants for `$wpdb->get_results()`.
 //
@@ -74,8 +79,8 @@ $pass = getenv('BCC_TEST_DB_PASS') ?: 'root';
 $name = getenv('BCC_TEST_DB_NAME') ?: 'bcc_test';
 
 mysqli_report(MYSQLI_REPORT_OFF);
-$conn = @mysqli_connect($host, $user, $pass, '', $port);
-if (!$conn) {
+$conn = @new PreparedConnection($host, $user, $pass, '', $port);
+if ($conn->connect_errno !== 0) {
     fwrite(STDERR, "\n[integration] Cannot reach MySQL at {$host}:{$port} — is the DB running?\n");
     fwrite(STDERR, '[integration] ' . mysqli_connect_error() . "\n");
     exit(1);
@@ -87,10 +92,12 @@ if (in_array(strtolower($name), ['local', 'wordpress', 'production', 'prod'], tr
     exit(1);
 }
 
-$conn->query("DROP DATABASE IF EXISTS `{$name}`");
-if (!$conn->query("CREATE DATABASE `{$name}` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")) {
-    fwrite(STDERR, "\n[integration] Cannot create test DB: " . $conn->error . "\n");
-    exit(1);
+if (!PreparedDatabase::restore($conn, $name)) {
+    $conn->query("DROP DATABASE IF EXISTS `{$name}`");
+    if (!$conn->query("CREATE DATABASE `{$name}` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")) {
+        fwrite(STDERR, "\n[integration] Cannot create test DB: " . $conn->error . "\n");
+        exit(1);
+    }
 }
 $conn->select_db($name);
 
@@ -760,6 +767,14 @@ bcc_trust_create_gone_handles_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-member-erasures.php';
 bcc_trust_create_member_erasures_table();
 
+// The page "Do not contact me again".
+require_once dirname(__DIR__, 2) . '/includes/database/schema-no-more-messages.php';
+bcc_trust_create_no_more_messages_table();
+
+// The feedback form.
+require_once dirname(__DIR__, 2) . '/includes/database/schema-feedback.php';
+bcc_trust_create_feedback_table();
+
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(
     "CREATE TABLE `wp_options` (
@@ -1118,3 +1133,6 @@ bcc_onchain_add_collections_community_metadata();
 // fails the INSERT outright — which is how the integration suite catches a
 // migration that was written but never wired into the boot path.
 bcc_onchain_add_collections_metadata_state();
+
+// Every process after this one starts from here instead of building it again.
+PreparedDatabase::keep($conn, $name);

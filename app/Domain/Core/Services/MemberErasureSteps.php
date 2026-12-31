@@ -2,7 +2,7 @@
 /**
  * What a deleted account leaves in our tables, step by step. The ONE list:
  * a delete that belongs to an account's deletion goes here, not on a hook of
- * its own.
+ * its own. Two still have one, in UserLifecycleService: watches and feedback.
  *
  * It is for deleted accounts only. Every step may run again after it is done
  * or was stopped halfway, and answers whether it is finished: a database
@@ -43,8 +43,13 @@ final class MemberErasureSteps
     public const MORE   = 'more';
     public const FAILED = 'failed';
 
-    /** These run while the account still exists: the pages they give back or recalculate may ask about it. */
-    public const WHILE_IT_EXISTS = ['votes', 'wallets'];
+    /**
+     * These run while the account still exists: the pages they give back or
+     * recalculate may ask about it, and the logo of an operator profile is
+     * only removed while it is still the member's own. The profile comes
+     * after the claims: without one, nobody can save it again.
+     */
+    public const WHILE_IT_EXISTS = ['votes', 'wallets', 'operator'];
 
     /** These run once the account is gone. */
     private const ONCE_IT_IS_GONE = [
@@ -140,6 +145,8 @@ final class MemberErasureSteps
             [TableRegistry::trustAttestations(), 'attestor_user_id'],
             [UserReportRepository::user_reports_table(), 'reporter_id'],
             [UserReportRepository::user_reports_table(), 'reported_id'],
+            [TableRegistry::operatorProfiles(), 'user_id'],
+            [TableRegistry::operatorProfileOverrides(), 'user_id'],
         ], self::walletPlaces());
     }
 
@@ -153,6 +160,7 @@ final class MemberErasureSteps
         return match ($step) {
             'votes'        => self::votes($userId),
             'wallets'      => self::answer(self::removeWallets($userId, $startedBy)),
+            'operator'     => self::answer(Plugin::instance()->userLifecycleService()->deleteOperatorProfileOf($userId)),
             'member_info'  => self::answer(Plugin::instance()->userInfoRepository()->deleteByUserId($userId) !== false),
             'self_page'    => self::selfPage($userId),
             'push'         => self::answer((new PushSubscriptionRepository())->deleteAllForUser($userId) !== null),
@@ -254,6 +262,12 @@ final class MemberErasureSteps
         };
         ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
         WalletRepository::deleteForUser($userId);
+        // Not a duplicate. A claim that is being written locks its wallet
+        // link, so the delete of the links waits for it: a claim written
+        // after the first purge is there by now, and only this one ends it.
+        // The first has to stay, because a revoke finds some pages through
+        // the wallet link.
+        ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
         SignalRepository::deleteForUser($userId);
 
         // These deletes don't say whether they ran, so look.

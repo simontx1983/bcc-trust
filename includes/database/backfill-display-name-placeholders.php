@@ -19,9 +19,8 @@
  * nudges `Member <ID>` holders to pick a real name — placeholders are
  * deliberately detectable.
  *
- * Also rewrites the denormalized copy in bcc_user_info (UserSyncService
- * mirrors wp_users.display_name there; leaving it stale would keep the
- * email in the admin/user-search read model).
+ * Also rewrites the copy in the user_info table (UserSyncService mirrors
+ * wp_users.display_name there), which the staff screens read.
  *
  * Runner conventions honored: bounded batches, self-narrowing
  * selection (updated rows stop matching), no self-guard/self-complete,
@@ -127,6 +126,21 @@ if (!function_exists('bcc_trust_backfill_display_name_placeholders')) {
                     ? $handle
                     : 'Member ' . $userId;
 
+                // Keep the denormalized read-model copy honest. It goes
+                // FIRST: a run that stops between the two writes finds the
+                // account again, because its own name is still the old one.
+                $infoTable = \BCC\Trust\Core\Database\TableRegistry::userInfo();
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE {$infoTable} SET display_name = %s WHERE user_id = %d",
+                    $placeholder,
+                    $userId
+                ));
+                // The table may not exist on minimal installs; a
+                // table-missing error must not wedge the migration.
+                if ($wpdb->last_error !== '' && stripos($wpdb->last_error, "doesn't exist") === false) {
+                    return BCC_TRUST_MIGRATION_INCOMPLETE;
+                }
+
                 $wpdb->update(
                     $wpdb->users,
                     ['display_name' => $placeholder],
@@ -143,19 +157,6 @@ if (!function_exists('bcc_trust_backfill_display_name_placeholders')) {
                 // staging/prod) a stale WP_User would keep serving the
                 // old display_name from get_userdata() indefinitely.
                 clean_user_cache($userId);
-
-                // Keep the denormalized read-model copy honest.
-                $infoTable = $wpdb->prefix . 'bcc_user_info';
-                $wpdb->query($wpdb->prepare(
-                    "UPDATE {$infoTable} SET display_name = %s WHERE user_id = %d",
-                    $placeholder,
-                    $userId
-                ));
-                // bcc_user_info may not exist on minimal installs; a
-                // table-missing error must not wedge the migration.
-                if ($wpdb->last_error !== '' && stripos($wpdb->last_error, "doesn't exist") === false) {
-                    return BCC_TRUST_MIGRATION_INCOMPLETE;
-                }
             }
 
             if (count($rows) < $batchSize) {

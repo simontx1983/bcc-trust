@@ -10,6 +10,7 @@ use BCC\Trust\Onchain\Services\ValidatorGroupGateService;
 use BCC\Trust\Onchain\ValueObjects\DelegationVerdict;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -221,6 +222,51 @@ final class ValidatorGroupGateTest extends TestCase
         self::assertSame(JoinResult::CODE_OPT_OUT_ACTIVE, $result->code);
         self::assertNoMembershipWritten();
         self::assertSame([], $GLOBALS['__bcc_valgate_fixture']['cleared']);
+    }
+
+    /**
+     * A community that is not published answers exactly like a group that is
+     * no delegator community, for a delegator, a member and a removed member
+     * alike. Nothing is written and no opt-out is cleared.
+     */
+    #[DataProvider('peopleAtTheDoor')]
+    public function testACommunityThatIsNotPublishedAnswersLikeAMissingOne(array $person): void
+    {
+        $GLOBALS['__bcc_valgate_fixture'] = array_merge(
+            $GLOBALS['__bcc_valgate_fixture'],
+            ['verdict' => DelegationVerdict::eligible(1.0, 25.0), 'published' => false],
+            $person
+        );
+
+        self::assertEquals(JoinResult::notAHolderGroup(), $this->service()->joinIfEligible(self::USER_ID, self::GROUP_ID));
+        self::assertNoMembershipWritten();
+        self::assertSame([], $GLOBALS['__bcc_valgate_fixture']['cleared']);
+    }
+
+    /** @return array<string, array{0: array<string, mixed>}> */
+    public static function peopleAtTheDoor(): array
+    {
+        return [
+            'an eligible delegator'           => [[]],
+            'a member'                        => [['is_member' => true]],
+            'removed by a moderator'          => [['opted_out' => 'permanent']],
+            'banned'                          => [['banned' => true]],
+            'their opt-outs cannot be read'   => [['opted_out' => 'unreadable']],
+            'the chain does not answer'       => [['verdict' => null]],
+        ];
+    }
+
+    /** Whether it is published cannot be read: "try again", and nobody is let in. */
+    public function testAnUnreadableStatusRefusesTheJoinAsTransient(): void
+    {
+        $GLOBALS['__bcc_valgate_fixture']['published'] = null;
+        $GLOBALS['__bcc_valgate_fixture']['verdict']   = DelegationVerdict::eligible(1.0, 25.0);
+
+        $result = $this->service()->joinIfEligible(self::USER_ID, self::GROUP_ID);
+
+        self::assertFalse($result->success);
+        self::assertSame(JoinResult::CODE_VERIFY_UNAVAILABLE, $result->code);
+        self::assertNoMembershipWritten();
     }
 
     public function testAlreadyMemberIsIdempotentWithNoWrite(): void

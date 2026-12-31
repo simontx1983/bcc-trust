@@ -84,6 +84,10 @@ require_once __DIR__ . '/schema-community-ownership-log.php';
 // Handles of deleted accounts, as fingerprints; nobody else can take one.
 require_once __DIR__ . '/schema-gone-handles.php';
 require_once __DIR__ . '/schema-member-erasures.php';
+// The page "Do not contact me again": a code and a time per press.
+require_once __DIR__ . '/schema-no-more-messages.php';
+// The feedback form: what members tell the team.
+require_once __DIR__ . '/schema-feedback.php';
 // Validator relationships — hash-chained, append-only history of owner
 // links, revokes, cancels and team changes.
 require_once __DIR__ . '/schema-validator-relationship-log.php';
@@ -288,6 +292,14 @@ function bcc_trust_create_tables() {
         bcc_trust_create_member_erasures_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Member erasures table created', []);
     }
+    if (function_exists('bcc_trust_create_no_more_messages_table')) {
+        bcc_trust_create_no_more_messages_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: No more messages table created', []);
+    }
+    if (function_exists('bcc_trust_create_feedback_table')) {
+        bcc_trust_create_feedback_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Feedback table created', []);
+    }
     if (function_exists('bcc_trust_create_validator_relationship_log_table')) {
         bcc_trust_create_validator_relationship_log_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Validator relationship log table created', []);
@@ -433,6 +445,10 @@ function bcc_trust_verify_all_tables() {
         'bcc_gone_handles',
         // What is left to remove after a deleted account
         'bcc_member_erasures',
+        // The page "Do not contact me again"
+        'bcc_no_more_messages',
+        // The feedback form
+        'bcc_feedback',
         // Rank redesign Phase 8 misconduct findings + decisions
         'bcc_trust_findings',
         'bcc_trust_finding_decisions',

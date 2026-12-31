@@ -4,12 +4,19 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Support\WatchPostVisibility;
+use BCC\Trust\Tests\Support\BlockedPairs;
 use BCC\Trust\Tests\Support\EngagementWriteRoutes;
 use BCC\Trust\Tests\Support\GateOrder;
 use BCC\Trust\Tests\Support\PostGroupFactsWpdb;
+use BCC\Trust\Tests\Support\SuspendedMembers;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
+
+require_once dirname(__DIR__) . '/Support/BlockedPairs.php'; // the data providers need it
 
 /**
  * GroupInteractionGate::check(): the membership gate behind reactions,
@@ -84,6 +91,8 @@ final class GroupInteractionGateTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/group-interaction-gate-stubs.php';
         self::loadRealFeedAllowlist();
+        SuspendedMembers::reset();
+        BlockedPairs::reset();
 
         $GLOBALS['__bcc_gig'] = [
             // §F-02: act ids whose audience excludes the viewer, and the
@@ -467,7 +476,7 @@ final class GroupInteractionGateTest extends TestCase
         foreach (['CommentStokeEndpoint.php', 'HelpfulMarkEndpoint.php'] as $file) {
             $src = (string) file_get_contents($rest . $file);
             self::assertStringContainsString(
-                'GroupInteractionGate::checkComment($userId, $commentActId)',
+                'GroupInteractionGate::checkComment($userId, $commentActId, ',
                 $src,
                 "{$file}: comment routes must gate through checkComment() (liveness + membership)"
             );
@@ -510,7 +519,7 @@ final class GroupInteractionGateTest extends TestCase
             $src = (string) file_get_contents($rest . $file);
             self::assertSame(
                 $count,
-                substr_count($src, 'GroupInteractionGate::check($userId, $actId)'),
+                substr_count($src, 'GroupInteractionGate::check($userId, $actId'),
                 "{$file}: expected {$count} call(s) to GroupInteractionGate::check"
             );
         }
@@ -671,6 +680,306 @@ final class GroupInteractionGateTest extends TestCase
     public function testCheckCommentStillAllowsAVisibleParent(): void
     {
         self::assertNull((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT));
+    }
+
+    // ── A suspended member's post, while the suspension lasts ───────────
+
+    private const POSTER = 30;
+    private const ADMIN  = 8;
+
+    /** Every post is the suspended POSTER's. */
+    private function suspendThePoster(): void
+    {
+        foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+            $GLOBALS['__bcc_gig']['acts'][$act]['author'] = self::POSTER;
+        }
+        $GLOBALS['__bcc_gig']['post_author'] = [self::PLAIN_POST_ID => self::POSTER, self::GROUP_POST_ID => self::POSTER];
+        $GLOBALS['__bcc_gig']['members']     = [self::USER . ':' . self::GROUP => true];
+        SuspendedMembers::$suspended         = [self::POSTER];
+        SuspendedMembers::$admins            = [self::ADMIN];
+    }
+
+    /** @return iterable<string, array{string, int}> the gate method and the act it is asked about */
+    public static function actsOfASuspendedMembersPost(): iterable
+    {
+        yield 'the post'                              => ['check', self::PLAIN_POST_ACT];
+        yield 'a group post, asked by a member'       => ['check', self::GROUP_POST_ACT];
+        yield 'a comment under it, on the act route'  => ['check', self::AUDIENCE_COMMENT_ACT];
+        yield 'a comment under it'                    => ['checkComment', self::AUDIENCE_COMMENT_ACT];
+        yield 'a comment whose parent act is unknown' => ['checkComment', self::PLAIN_COMMENT_ACT];
+        yield 'the same, on the act route'            => ['check', self::PLAIN_COMMENT_ACT];
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testASuspendedMembersPostAnswersAsAnUnknownAct(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+
+        $refused = (self::GATE)::$method(self::USER, $actId);
+        $unknown = (self::GATE)::$method(self::USER, self::UNKNOWN_ACT);
+
+        self::assertNotNull($refused);
+        self::assertNotNull($unknown);
+        self::assertSame($unknown->get_status(), $refused->get_status());
+        self::assertSame($unknown->get_data(), $refused->get_data());
+        self::assertSame([[self::POSTER]], SuspendedMembers::$reads, 'one suspension read');
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAnAdminMayStillReactAndSoMayEveryoneAfterwards(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+        $GLOBALS['__bcc_gig']['members'][self::ADMIN . ':' . self::GROUP] = true;
+        self::assertNull((self::GATE)::$method(self::ADMIN, $actId), 'an admin');
+
+        SuspendedMembers::$suspended = [];
+        self::assertNull((self::GATE)::$method(self::USER, $actId), 'the suspension ended');
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAnUnreadableSuspensionBlocksNothing(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+        SuspendedMembers::$unreadable = true;
+
+        self::assertNull((self::GATE)::$method(self::USER, $actId));
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testAReactionOfOnesOwnMayBeTakenBack(string $method, int $actId): void
+    {
+        $this->suspendThePoster();
+
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true));
+    }
+
+    /** Only the suspension rule is lifted for that. */
+    public function testTakingOneBackKeepsEveryOtherCheck(): void
+    {
+        $this->suspendThePoster();
+        foreach ([self::UNKNOWN_ACT, self::TRASH_POST_ACT, self::HIDDEN_POST_ACT, self::SECRET_POST_ACT, self::DM_ACT] as $act) {
+            self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, $act, true)), "act {$act}");
+        }
+        foreach ([self::UNKNOWN_ACT, self::TRASH_COMMENT_ACT, self::HIDDEN_COMMENT_ACT, self::SECRET_COMMENT_ACT] as $act) {
+            self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::USER, $act, true)), "comment {$act}");
+        }
+
+        $this->setMember(false);
+        self::assertSame([403, 'bcc_permission_denied'], self::statusAndCode((self::GATE)::check(self::USER, self::GROUP_POST_ACT, true)));
+
+        $GLOBALS['__bcc_gig']['f02_hidden'] = [self::PLAIN_POST_ACT];
+        self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, self::PLAIN_POST_ACT, true)));
+        self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT, true)));
+    }
+
+    /** Their comment under someone else's post is not their post. */
+    public function testASuspendedMembersCommentUnderAnotherMembersPostStillTakesReactions(): void
+    {
+        $this->suspendThePoster();
+        $GLOBALS['__bcc_gig']['acts'][self::PLAIN_POST_ACT]['author']       = 31;
+        $GLOBALS['__bcc_gig']['acts'][self::AUDIENCE_COMMENT_ACT]['author'] = self::POSTER;
+
+        self::assertNull((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT));
+        self::assertNull((self::GATE)::check(self::USER, self::AUDIENCE_COMMENT_ACT));
+    }
+
+    // ── An automatic watch post, while its author hides their watchlist ──
+
+    /** Every post is a watch post of POSTER's, who hides their watchlist. */
+    private function hideThePostersWatchPosts(): void
+    {
+        $this->suspendThePoster();
+        SuspendedMembers::$suspended = [];
+        foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+            $GLOBALS['__bcc_gig']['acts'][$act]['module'] = (int) WatchPostVisibility::MODULE_ID;
+        }
+        UserMetaRepository::$rows = [self::POSTER => ['bcc_privacy_watching_hidden' => ['1']]];
+    }
+
+    /** @return iterable<string, array{string, int}> as above, but for the comment whose post has no activity row to ask */
+    public static function actsOfAWatchPost(): iterable
+    {
+        foreach (self::actsOfASuspendedMembersPost() as $what => [$method, $actId]) {
+            if ($actId !== self::PLAIN_COMMENT_ACT) {
+                yield $what => [$method, $actId];
+            }
+        }
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testAHiddenWatchPostAnswersAsAnUnknownAct(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+
+        self::assertSame(
+            self::refusal((self::GATE)::$method(self::USER, self::UNKNOWN_ACT)),
+            self::refusal((self::GATE)::$method(self::USER, $actId))
+        );
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testAnUnreadableWatchlistSwitchCountsAsHidden(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+        UserMetaRepository::$rows       = [];
+        UserMetaRepository::$unreadable = [self::POSTER => true];
+
+        self::assertSame(404, (self::GATE)::$method(self::USER, $actId)?->get_status());
+    }
+
+    #[DataProvider('actsOfAWatchPost')]
+    public function testTheMemberAnAdminAndEveryoneAfterwardsMayReactToAWatchPost(string $method, int $actId): void
+    {
+        $this->hideThePostersWatchPosts();
+        foreach ([self::POSTER, self::ADMIN] as $allowed) {
+            $GLOBALS['__bcc_gig']['members'][$allowed . ':' . self::GROUP] = true;
+            self::assertNull((self::GATE)::$method($allowed, $actId), "member {$allowed}");
+        }
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true), 'one\'s own reaction can be taken back');
+
+        UserMetaRepository::$rows = [];
+        self::assertNull((self::GATE)::$method(self::USER, $actId), 'the switch is off again');
+    }
+
+    /** The switch is about the watch posts: every other kind of post by the same member keeps its reactions. */
+    #[DataProvider('actsOfAWatchPost')]
+    public function testTheSwitchTouchesNoOtherKindOfPost(string $method, int $actId): void
+    {
+        $modules = array_diff(
+            array_map('intval', \BCC\Core\Feed\FeedItemNormalizer::publicFeedModuleIds()),
+            [(int) WatchPostVisibility::MODULE_ID]
+        );
+        self::assertNotSame([], $modules);
+
+        $this->hideThePostersWatchPosts();
+        foreach ($modules as $module) {
+            foreach ([self::PLAIN_POST_ACT, self::GROUP_POST_ACT] as $act) {
+                $GLOBALS['__bcc_gig']['acts'][$act]['module'] = $module;
+            }
+            UserMetaRepository::$reads = [];
+            self::assertNull((self::GATE)::$method(self::USER, $actId), "module {$module}");
+            self::assertSame([], UserMetaRepository::$reads, "module {$module}: the switches are not even read");
+        }
+    }
+
+    // ── Blocks, in either direction ─────────────────────────────────────
+
+    private const COMMENTER = 31;
+
+    /** Every post is POSTER's, every comment COMMENTER's, and nobody is suspended. */
+    private function withAuthors(): void
+    {
+        $this->suspendThePoster();
+        SuspendedMembers::$suspended = [];
+        foreach (array_keys($GLOBALS['__bcc_gig']['comments']) as $act) {
+            $GLOBALS['__bcc_gig']['comments'][$act]['author'] = self::COMMENTER;
+        }
+    }
+
+    /** @return iterable<string, array{string, int, array{0: int, 1: int}}> */
+    public static function actsUnderABlockedMembersPost(): iterable
+    {
+        foreach (self::actsOfASuspendedMembersPost() as $what => [$method, $actId]) {
+            foreach (BlockedPairs::directions(self::USER, self::POSTER) as $how => [$block]) {
+                yield "{$what}; {$how}" => [$method, $actId, $block];
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string, int, array{0: int, 1: int}}> */
+    public static function commentsByABlockedMember(): iterable
+    {
+        foreach (self::actsOfASuspendedMembersPost() as $what => [$method, $actId]) {
+            if (!in_array($actId, [self::PLAIN_POST_ACT, self::GROUP_POST_ACT], true)) {
+                foreach (BlockedPairs::directions(self::USER, self::COMMENTER) as $how => [$block]) {
+                    yield "by them: {$what}; {$how}" => [$method, $actId, $block];
+                }
+            }
+        }
+    }
+
+    /** @param array{0: int, 1: int} $block */
+    #[DataProvider('actsUnderABlockedMembersPost')]
+    #[DataProvider('commentsByABlockedMember')]
+    public function testWhatABlockedMemberWroteAnswersAsAnUnknownAct(string $method, int $actId, array $block): void
+    {
+        $this->withAuthors();
+        self::assertNull((self::GATE)::$method(self::USER, $actId), 'control: without a block');
+
+        BlockedPairs::$pairs = [$block];
+        BlockedPairs::$reads = [];
+
+        self::assertSame(
+            self::refusal((self::GATE)::$method(self::USER, self::UNKNOWN_ACT)),
+            self::refusal((self::GATE)::$method(self::USER, $actId))
+        );
+        self::assertCount(1, BlockedPairs::$reads, 'one read for the post\'s author and the comment\'s');
+
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true), 'one\'s own reaction can be taken back');
+        self::assertCount(1, BlockedPairs::$reads, 'and that asks nothing');
+    }
+
+    /** @param array{0: int, 1: int} $block */
+    #[DataProvider('actsUnderABlockedMembersPost')]
+    public function testOutsideTheGroupABlockedMembersPostDoesNotSayJoin(string $method, int $actId, array $block): void
+    {
+        $this->withAuthors();
+        $this->setMember(false);
+        BlockedPairs::$pairs = [$block];
+
+        self::assertSame(404, (self::GATE)::$method(self::USER, $actId)?->get_status());
+    }
+
+    /** An admin reads every comment, so may react to it; the post's own page has no exception. */
+    public function testAnAdminsPersonalBlockCountsForThePostOnly(): void
+    {
+        $this->withAuthors();
+
+        BlockedPairs::$pairs = [[self::ADMIN, self::COMMENTER]];
+        self::assertNull((self::GATE)::check(self::ADMIN, self::AUDIENCE_COMMENT_ACT));
+        self::assertNull((self::GATE)::checkComment(self::ADMIN, self::AUDIENCE_COMMENT_ACT));
+
+        BlockedPairs::$pairs = [[self::ADMIN, self::POSTER]];
+        self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::ADMIN, self::PLAIN_POST_ACT)));
+        self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::ADMIN, self::AUDIENCE_COMMENT_ACT)));
+    }
+
+    #[DataProvider('actsOfASuspendedMembersPost')]
+    public function testUnreadableBlocksAreARetryable503(string $method, int $actId): void
+    {
+        $this->withAuthors();
+        BlockedPairs::$unreadable = true;
+
+        self::assertSame([503, 'bcc_unavailable'], self::statusAndCode((self::GATE)::$method(self::USER, $actId)));
+        self::assertNull((self::GATE)::$method(self::USER, $actId, true), 'taking one back does not wait for them');
+    }
+
+    /** They are asked last: a refusal that would have come anyway stands. */
+    public function testUnreadableBlocksNeverReplaceARefusal(): void
+    {
+        $this->withAuthors();
+        $this->setMember(false);
+        BlockedPairs::$unreadable = true;
+
+        self::assertSame([403, 'bcc_permission_denied'], self::statusAndCode((self::GATE)::check(self::USER, self::GROUP_POST_ACT)));
+        self::assertSame([403, 'bcc_permission_denied'], self::statusAndCode((self::GATE)::checkComment(self::USER, self::GROUP_COMMENT_ACT)));
+
+        BlockedPairs::$reads = [];
+        foreach ([self::UNKNOWN_ACT, self::TRASH_POST_ACT, self::HIDDEN_POST_ACT, self::SECRET_POST_ACT, self::DM_ACT] as $act) {
+            self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, $act)), "act {$act}");
+        }
+        SuspendedMembers::$suspended = [self::POSTER];
+        self::assertSame([404, 'bcc_not_found'], self::statusAndCode((self::GATE)::check(self::USER, self::PLAIN_POST_ACT)));
+        self::assertSame(self::COMMENT_404, self::refusal((self::GATE)::checkComment(self::USER, self::AUDIENCE_COMMENT_ACT)));
+        self::assertSame([], BlockedPairs::$reads, 'a not-found needs no block read');
+    }
+
+    public function testOnesOwnPostAndCommentAskNothing(): void
+    {
+        $this->withAuthors();
+
+        self::assertNull((self::GATE)::check(self::POSTER, self::PLAIN_POST_ACT));
+        self::assertSame([], BlockedPairs::$reads);
     }
 
     // ── F-461: "is this a group post" comes from the database ───────────

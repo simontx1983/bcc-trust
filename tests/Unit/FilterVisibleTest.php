@@ -13,14 +13,17 @@
  *   - that the third constructor argument stays EMPTY, so PeepSo's own
  *     search clause — which can reach `user_email` behind an option —
  *     never fires;
- *   - order preservation, since callers filter their own page with it.
+ *   - order preservation, since callers filter their own page with it;
+ *   - that every call reads the CURRENT visibility, never a kept result.
  */
 
 declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\ProfileAccess;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -51,13 +54,14 @@ final class FilterVisibleTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/filter-visible-stubs.php';
+        require_once __DIR__ . '/../Stubs/site-administrator-permissions-stub.php';
         $GLOBALS['__bcc_fv']        = ['visible' => [], 'admin' => false, 'constructed' => []];
         $GLOBALS['__bcc_fv_viewer'] = 0;
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_fv'], $GLOBALS['__bcc_fv_viewer']);
+        unset($GLOBALS['__bcc_fv'], $GLOBALS['__bcc_fv_viewer'], $GLOBALS['__bcc_site_admin']);
         parent::tearDown();
     }
 
@@ -109,6 +113,83 @@ final class FilterVisibleTest extends TestCase
         self::assertSame([9, 4, 5], ProfileAccess::filterVisible([9, 4, 5, 9, 4]));
     }
 
+    // ── always the current visibility ───────────────────────────────
+
+    /** @return iterable<string, array{list<int>}> */
+    public static function listsWithMember11(): iterable
+    {
+        yield 'one person on the list' => [[11]];
+        yield 'several people'         => [[12, 11, 13]];
+    }
+
+    /**
+     * The same viewer reads the same people again after member 11 changed who
+     * may see them, and nothing else changed in between.
+     *
+     * @param list<int> $ids
+     */
+    #[DataProvider('listsWithMember11')]
+    public function testAChangedVisibilityCountsFromTheNextRead(array $ids): void
+    {
+        $GLOBALS['__bcc_fv_viewer']    = 7;
+        $GLOBALS['__bcc_fv']['visible'] = [11 => true, 12 => true, 13 => true];
+        $others                         = array_values(array_diff($ids, [11]));
+
+        self::assertSame($ids, ProfileAccess::filterVisible($ids, false));
+
+        unset($GLOBALS['__bcc_fv']['visible'][11]);
+        self::assertSame($others, ProfileAccess::filterVisible($ids, false), 'closed: gone at the next read');
+
+        $GLOBALS['__bcc_fv']['visible'][11] = true;
+        self::assertSame($ids, ProfileAccess::filterVisible($ids, false), 'open again: back at the next read');
+    }
+
+    /** The batch behind a list's vouch and review buttons follows it too. */
+    public function testTheBatchOfMemberTargetsFollowsAChangedVisibility(): void
+    {
+        require_once __DIR__ . '/../Stubs/blocked-pairs-stubs.php';
+        $GLOBALS['__bcc_fv_viewer']     = 7;
+        $GLOBALS['__bcc_fv']['visible'] = [11 => true, 12 => true];
+        $open                           = [11 => MemberTargetAccess::OPEN, 12 => MemberTargetAccess::OPEN];
+
+        self::assertSame($open, MemberTargetAccess::checkMany(7, [11, 12]));
+
+        unset($GLOBALS['__bcc_fv']['visible'][11]);
+        self::assertSame([11 => MemberTargetAccess::NOT_FOUND] + $open, MemberTargetAccess::checkMany(7, [11, 12]));
+
+        $GLOBALS['__bcc_fv']['visible'][11] = true;
+        self::assertSame($open, MemberTargetAccess::checkMany(7, [11, 12]));
+    }
+
+    /** Control for the first test of this section: the double does keep an ordinary search's result, as WordPress does. */
+    public function testTheDoubleKeepsAnOrdinarySearchUntilAUserChanges(): void
+    {
+        $args                           = ['include' => [11], 'number' => 1];
+        $GLOBALS['__bcc_fv']['visible'] = [11 => true];
+        self::assertSame([11], (new \PeepSoUserSearch($args, 7, ''))->results);
+
+        $GLOBALS['__bcc_fv']['visible'] = [];
+        self::assertSame([11], (new \PeepSoUserSearch($args, 7, ''))->results);
+
+        bcc_fv_a_user_changed();
+        self::assertSame([], (new \PeepSoUserSearch($args, 7, ''))->results);
+    }
+
+    /** One query a call: no kept result, and no count of a total nobody reads. */
+    public function testTheReadIsFreshAndCountsNoTotal(): void
+    {
+        $GLOBALS['__bcc_fv_viewer'] = 7;
+        ProfileAccess::filterVisible([11]);
+        ProfileAccess::filterVisible([11], false);
+
+        self::assertCount(2, $this->constructed());
+        foreach ($this->constructed() as $call) {
+            self::assertFalse($call['args']['cache_results'] ?? null);
+            self::assertFalse($call['args']['count_total'] ?? null);
+            self::assertSame(['username', 'ASC'], [$call['args']['orderby'] ?? null, $call['args']['order'] ?? null], "PeepSo's default order reads every member's name");
+        }
+    }
+
     // ── the two exemptions PeepSo's SQL does not make ───────────────
 
     public function testViewerAlwaysSeesThemselvesEvenWhenPeepSoWouldNot(): void
@@ -130,7 +211,7 @@ final class FilterVisibleTest extends TestCase
     public function testAdminSeesEveryoneWithoutConsultingPeepSoSearch(): void
     {
         $GLOBALS['__bcc_fv_viewer']  = 3;
-        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
         // nothing in `visible` at all
 
         self::assertSame([1, 2, 3], ProfileAccess::filterVisible([1, 2, 3]));

@@ -35,6 +35,7 @@ use BCC\Trust\Onchain\OnchainPlugin;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig;
@@ -347,6 +348,8 @@ final class ValidatorGroupsEndpoint
      *
      * @param object{
      *     moniker: string|null,
+     *     operator_address: string,
+     *     page_title?: string|null,
      *     status: string|null,
      *     commission_rate: string|null,
      *     total_stake: string|null,
@@ -359,7 +362,7 @@ final class ValidatorGroupsEndpoint
      *     last_indexed_at?: string|null
      * }|null $row
      * @return array{
-     *     moniker: string|null,
+     *     moniker: string,
      *     chain_name: string|null,
      *     status: string|null,
      *     commission: float|null,
@@ -390,12 +393,12 @@ final class ValidatorGroupsEndpoint
             || ValidatorStatusProjection::hidesStoredRow((string) ($row->status ?? ''), (int) ($row->chain_id ?? 0), $row->last_indexed_at ?? null);
 
         return [
-            'moniker'           => $row->moniker !== null && $row->moniker !== '' ? (string) $row->moniker : null,
+            'moniker'           => ValidatorDisplayName::shown($row->moniker, $row->operator_address, (string) ($row->page_title ?? '')),
             'chain_name'        => isset($row->chain_name) && $row->chain_name !== '' ? (string) $row->chain_name : null,
             'status'            => $hidden
                 ? ValidatorStatusProjection::UNKNOWN
                 : ($row->status !== null && $row->status !== '' ? (string) $row->status : null),
-            'commission'        => !$stopped && $row->commission_rate !== null ? (float) $row->commission_rate : null,
+            'commission'        => !$hidden && $row->commission_rate !== null ? (float) $row->commission_rate : null,
             'total_stake'       => !$hidden && $row->total_stake !== null ? (float) $row->total_stake : null,
             'delegator_count'   => !$hidden && $row->delegator_count !== null ? (int) $row->delegator_count : null,
             'min_stake_display' => self::formatMinStakeDisplay($minStake, $row->native_token),
@@ -428,6 +431,8 @@ final class ValidatorGroupsEndpoint
      * @param object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}|null $display
      * @param object{
      *     moniker: string|null,
+     *     operator_address: string,
+     *     page_title?: string|null,
      *     status: string|null,
      *     commission_rate: string|null,
      *     total_stake: string|null,
@@ -545,8 +550,8 @@ final class ValidatorGroupsEndpoint
         $statsRows = ValidatorRepository::findCommunityStatsByIds([$config->validatorId]);
         $row       = $statsRows[$config->validatorId] ?? null;
 
-        $moniker = ($row !== null && $row->moniker !== null && $row->moniker !== '')
-            ? (string) $row->moniker
+        $moniker = $row !== null
+            ? ValidatorDisplayName::shown($row->moniker, $row->operator_address, (string) $row->page_title)
             : null;
         $minDisplay = self::formatMinStakeDisplay(
             $config->minStake,

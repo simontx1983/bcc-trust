@@ -24,6 +24,7 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
@@ -99,7 +100,7 @@ class ClaimService {
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
     public const REVOKE_REASONS = [
-        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted',
+        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'wallet_unlinked', 'account_deleted',
         // Validator relationship changes (ValidatorRelationshipService):
         // a staff revoke's reasons, a staff link cancelled, a staff owner
         // replaced by a wallet proof, and a Solana node-key owner replaced by
@@ -193,17 +194,19 @@ class ClaimService {
         // holder gets `holder_not_owner` and a creator can still claim.
         // Rationale: F-604 (private tracker).
         //
-        // A member who owns a Solana validator by its NODE key may still prove
-        // its OWNER key: that upgrades the claim in place (rev 3.13 R4), so a
-        // node-key claim does not stop here.
+        // A stronger proof upgrades the member's own claim in place, so these
+        // two do not stop here: a Solana NODE-key owner may still prove the
+        // OWNER key (rev 3.13 R4), and an owner linked by staff may still
+        // prove the validator with their own wallet.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
-        if ($existing && $existing->status === 'verified' && !self::upgradableToOwnerKey($existing->verification_method)) {
+        if ($existing && $existing->status === 'verified' && !self::upgradableByProof($entityType, $existing->verification_method)) {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
-        // From here a verified claim is a node-key one. Only an owner-key
-        // proof changes it; any other outcome leaves the member the verified
-        // owner they already are, never "not claimable" or "no match".
-        $heldByNodeKey = $existing !== null && $existing->status === 'verified';
+        // From here a verified claim is a node-key or a staff-linked one. Only
+        // a proof that outranks it changes it; any other outcome leaves the
+        // member the verified owner they already are, never "not claimable" or
+        // "no match".
+        $alreadyOwner = $existing !== null && $existing->status === 'verified';
         $alreadyVerified = ['success' => false, 'error' => self::ERROR_ALREADY_VERIFIED, 'message' => 'You have already claimed this.'];
 
         // Load entity data.
@@ -235,7 +238,7 @@ class ClaimService {
                 );
             }
             if (!$support['claimable']) {
-                if ($heldByNodeKey) {
+                if ($alreadyOwner) {
                     return $alreadyVerified;
                 }
                 return [
@@ -251,7 +254,7 @@ class ClaimService {
         // be eligible for claims (prevents address-squatting attacks).
         $wallets = WalletRepository::getForUser($userId, null, true);
         if (empty($wallets)) {
-            if ($heldByNodeKey) {
+            if ($alreadyOwner) {
                 return $alreadyVerified;
             }
             return [
@@ -275,7 +278,7 @@ class ClaimService {
             $match = self::matchWalletToEntity($wallets, $entity, $entityType);
         }
         if (!$match) {
-            if ($heldByNodeKey) {
+            if ($alreadyOwner) {
                 return $alreadyVerified;
             }
             // Check whether the user has ANY wallet on the entity's chain.
@@ -310,7 +313,7 @@ class ClaimService {
                 );
 
             if (!$result['success']) {
-                return $result;
+                return $alreadyOwner && ($result['error'] ?? '') === 'already_claimed' ? $alreadyVerified : $result;
             }
 
             $claimId = $result['claim_id'];
@@ -425,6 +428,18 @@ class ClaimService {
     public static function upgradableToOwnerKey(?string $method): bool
     {
         return $method === 'solana_identity';
+    }
+
+    /**
+     * May the member who holds a verified owner claim proven by $method still
+     * bring a stronger proof for it? On a validator: a node-key owner the owner
+     * key, and an owner linked by staff any wallet proof. Which proof is strong
+     * enough is decided by {@see ValidatorRelationshipService::claimByWallet()}.
+     */
+    public static function upgradableByProof(string $entityType, ?string $method): bool
+    {
+        return $entityType === 'validator'
+            && (self::upgradableToOwnerKey($method) || !ValidatorRelationshipService::lockedForStaff($method));
     }
 
     /** @param EntityForClaim $entity */
@@ -858,7 +873,7 @@ class ClaimService {
      */
     private static function noMatchMessage(string $entityType, object $entity): string {
         if ($entityType === 'validator') {
-            $moniker = $entity->moniker ?? 'this validator';
+            $moniker = ValidatorDisplayName::shown($entity->moniker ?? null, $entity->operator_address ?? '') ?: 'this validator';
             return "None of your connected wallets match the operator address for {$moniker}. Connect the wallet that runs this validator.";
         }
         $name = $entity->collection_name ?? 'this collection';

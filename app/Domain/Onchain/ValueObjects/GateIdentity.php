@@ -39,6 +39,9 @@
  * gate is misconfigured is not something the wire should narrate. The
  * specific detail goes to the file log via GateIdentityResolver.
  *
+ * The one exception is a collection row that could not be READ
+ * ({@see REASON_UNREADABLE}): that is no fact about the gate at all.
+ *
  * @package BCC\Trust\Onchain\ValueObjects
  * @since PR 5b — Solana holder-gate identity repair
  */
@@ -59,6 +62,12 @@ final class GateIdentity
      * cannot resolve a misconfigured gate. An operator repair can.
      */
     public const REASON_UNRESOLVED = 'collection_identity_unresolved';
+
+    /**
+     * The collection row could not be read, so nothing is known about the
+     * gate. Just as unresolved, but trying again can help.
+     */
+    public const REASON_UNREADABLE = 'collection_identity_unreadable';
 
     private function __construct(
         private readonly bool $resolved,
@@ -89,6 +98,18 @@ final class GateIdentity
     public static function unresolved(): self
     {
         return new self(false, null, null, null, null, self::REASON_UNRESOLVED);
+    }
+
+    /** Not resolved, because the read failed. Lets nobody in either. */
+    public static function unreadable(): self
+    {
+        return new self(false, null, null, null, null, self::REASON_UNREADABLE);
+    }
+
+    /** True only for {@see unreadable()}; such an identity is never resolved. */
+    public function isUnreadable(): bool
+    {
+        return $this->reason === self::REASON_UNREADABLE;
     }
 
     public function isResolved(): bool

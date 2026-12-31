@@ -46,8 +46,8 @@ use PHPUnit\Framework\TestCase;
  *     aggregates by DISTINCT USER, not by row, so the same operator holding
  *     both chains is RESOLVED. Counting rows would lock that operator out of
  *     their own page — and the only visible symptom would be a generic 403.
- *  3. THE COLLECTION LEG OR THE CREATOR ROLE LEAKS IN. The live page-image
- *     gate (`userHasVerifiedClaimOnPage`) accepts both. This resolver must
+ *  3. THE COLLECTION LEG OR THE CREATOR ROLE LEAKS IN. The page-image
+ *     gate for other pages (`userHasVerifiedClaimOnPage`) accepts both. This resolver must
  *     not, or a verified NFT creator could speak as a validator.
  *  4. A DEAD CLAIM STILL RESOLVES. A pending/revoked status, a deleted
  *     validator row, or an entity whose `wallet_link_id` is NULL must all

@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorTeamReadRepository as Reads;
 use BCC\Trust\Onchain\Services\PageClaimRolePolicy as Policy;
 use BCC\Trust\Onchain\Services\ValidatorLinkTargetCheck;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\ValidatorSignalsComposer;
 
 if (!defined('ABSPATH')) {
@@ -49,6 +50,7 @@ if (!defined('ABSPATH')) {
  *     chain_name?: string|null,
  *     chain_type?: string|null,
  *     moniker?: string|null,
+ *     page_title?: string|null,
  *     operator_address: string,
  *     validator_status: string,
  *     status: string,
@@ -75,7 +77,7 @@ if (!defined('ABSPATH')) {
  *     page_id: int|null,
  *     page_slug: string|null,
  *     chain: array{slug: string|null, name: string|null, type: string|null},
- *     validator: array{id: int, moniker: string|null, operator_address: string},
+ *     validator: array{id: int, moniker: string, operator_address: string},
  *     chain_reported_status: string,
  *     signals: array<string, mixed>,
  *     team: array{active: int, pending: int|null}|null
@@ -185,7 +187,7 @@ final class ValidatorFleetReadService
             ],
             'validator' => [
                 'id'               => (int) $row->validator_id,
-                'moniker'          => isset($row->moniker) && (string) $row->moniker !== '' ? (string) $row->moniker : null,
+                'moniker'          => ValidatorDisplayName::shown($row->moniker ?? null, (string) $row->operator_address, (string) ($row->page_title ?? '')),
                 'operator_address' => (string) $row->operator_address,
             ],
             // ⚠ The LAST STATUS A PROVIDER REPORTED, not set membership
@@ -255,7 +257,7 @@ final class ValidatorFleetReadService
                     ],
                     'validator' => [
                         'id'               => (int) $row->validator_id,
-                        'moniker'          => (string) $row->moniker !== '' ? (string) $row->moniker : null,
+                        'moniker'          => ValidatorDisplayName::shown($row->moniker, (string) $row->operator_address, $pages[$pageId]['title']),
                         'operator_address' => (string) $row->operator_address,
                     ],
                     'chain_reported_status' => (string) $row->status,

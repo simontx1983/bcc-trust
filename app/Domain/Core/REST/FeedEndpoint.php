@@ -60,6 +60,9 @@ final class FeedEndpoint
     private const DEFAULT_LIMIT   = 20;
     private const MAX_LIMIT       = 50;
 
+    /** /feed/hot and /feed/tag, each per 60 s: per member when signed in, else per network. */
+    private const OPEN_FEED_RATE_LIMIT = 60;
+
     /** @var list<string> */
     /**
      * 'groups' = "My Groups" (F-416): posts from the groups and Halls the
@@ -187,6 +190,10 @@ final class FeedEndpoint
 
     public function hot(WP_REST_Request $request): WP_REST_Response
     {
+        if (($limited = self::refuseIfTooFast('feed_hot')) !== null) {
+            return $limited;
+        }
+
         [$cursor, $limit] = $this->paginationArgs($request);
 
         // §K1 mutual invisibility applies to a signed-in reader here too,
@@ -221,6 +228,20 @@ final class FeedEndpoint
         foreach (self::hotCacheHeaders($viewerId) as $header => $value) {
             $response->header($header, $value);
         }
+
+        return $response;
+    }
+
+    /** The 429 once this reader is past the limit, else null. Called before any read. */
+    private static function refuseIfTooFast(string $bucket): ?WP_REST_Response
+    {
+        if (\BCC\Core\Security\Throttle::allow($bucket, self::OPEN_FEED_RATE_LIMIT, 60)) {
+            return null;
+        }
+
+        $response = ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        // Never hotCacheHeaders(): one reader's refusal is not everyone's page.
+        $response->header('Cache-Control', 'no-store');
 
         return $response;
     }
@@ -265,6 +286,10 @@ final class FeedEndpoint
     {
         // Public, same posture as the anon hot feed. 0 = anonymous viewer.
         $viewerId = get_current_user_id();
+
+        if (($limited = self::refuseIfTooFast('feed_tag')) !== null) {
+            return $limited;
+        }
 
         [$cursor, $limit] = $this->paginationArgs($request);
 

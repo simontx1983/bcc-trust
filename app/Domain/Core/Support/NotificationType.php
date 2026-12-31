@@ -200,6 +200,13 @@ final class NotificationType
     public const VALIDATOR_OWNERSHIP_REMOVED        = 'bcc_validator_ownership_removed';
 
     /**
+     * A site administrator made the member the owner of a community that had
+     * none. Self-notification, bell only; names no staff member. external_id =
+     * the community.
+     */
+    public const COMMUNITY_OWNER_APPOINTED          = 'bcc_community_owner_appointed';
+
+    /**
      * Validator team: a member (or staff) invited the recipient to join a
      * validator page's team. Recipient = the invitee, actor = the inviter
      * (the system sender for a staff add). Bell only, and an email goes out
@@ -208,6 +215,15 @@ final class NotificationType
      * answered.
      */
     public const VALIDATOR_TEAM_INVITED             = 'bcc_validator_team_invited';
+
+    /**
+     * Validator team: the recipient had accepted a role on a page's team and
+     * that role ended: somebody removed them, or the whole team ended. Never
+     * for a member who left by themselves, nor for an invitation nobody
+     * accepted. The recipient is also the actor, so the row shows nobody
+     * else. Bell only, no email. external_id = the page, which the link opens.
+     */
+    public const VALIDATOR_TEAM_ENDED               = 'bcc_validator_team_ended';
 
     /**
      * F-345 — the reviewed party replied to the member's review. Recipient =
@@ -238,7 +254,9 @@ final class NotificationType
         self::VALIDATOR_OWNER_LINK_CANCELLED,
         self::VALIDATOR_OWNERSHIP_GRANTED,
         self::VALIDATOR_OWNERSHIP_REMOVED,
+        self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
+        self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
     ];
 
@@ -289,7 +307,9 @@ final class NotificationType
         self::VALIDATOR_OWNER_LINK_CANCELLED,
         self::VALIDATOR_OWNERSHIP_GRANTED,
         self::VALIDATOR_OWNERSHIP_REMOVED,
+        self::COMMUNITY_OWNER_APPOINTED,
         self::VALIDATOR_TEAM_INVITED,
+        self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
     ];
 

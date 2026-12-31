@@ -57,6 +57,7 @@ use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Support\CacheManager;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -2017,12 +2018,12 @@ final class AttestationService
      *                    vouching for one used to bell its author and feed
      *                    rank evidence. A SECRET page also has to be one
      *                    the attestor may see (PageAccess).
-     *   - user_profile → a member the attestor may view
-     *                    (ProfileAccess::canViewProfile: the profile ladder
-     *                    plus suspension; it judges the CURRENT viewer, who
-     *                    is the attestor on every cast path) with no block in
-     *                    either direction. An unreadable block table answers
-     *                    a retryable 503, never an admit.
+     *   - user_profile → MemberTargetAccess, the rule a review of a member
+     *                    follows too: a member the attestor may view, with no
+     *                    block in either direction. It judges the CURRENT
+     *                    viewer, who is the attestor on every cast path. An
+     *                    unreadable block table answers a retryable 503,
+     *                    never an admit.
      *
      * @throws AttestationException
      */
@@ -2030,7 +2031,7 @@ final class AttestationService
     {
         $notFound = new AttestationException(
             AttestationException::CODE_NOT_FOUND,
-            'Target not found.',
+            MemberTargetAccess::NOT_FOUND_MESSAGE,
             404
         );
 
@@ -2048,19 +2049,15 @@ final class AttestationService
             return;
         }
 
-        if (!\BCC\Trust\Core\Support\ProfileAccess::canViewProfile($targetId)) {
-            throw $notFound;
-        }
-
-        $blocked = \BCC\Core\Repositories\PeepSoBlockRepository::isMutuallyBlockedOrUnknown($attestorUserId, $targetId);
-        if ($blocked === null) {
+        $access = MemberTargetAccess::check($attestorUserId, $targetId);
+        if ($access === MemberTargetAccess::UNAVAILABLE) {
             throw new AttestationException(
                 AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
+                MemberTargetAccess::UNAVAILABLE_MESSAGE,
                 503
             );
         }
-        if ($blocked) {
+        if ($access !== MemberTargetAccess::OPEN) {
             throw $notFound;
         }
     }

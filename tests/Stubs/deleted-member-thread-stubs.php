@@ -9,13 +9,6 @@ declare(strict_types=1);
 
 namespace {
     require_once __DIR__ . '/dm-thread-stubs.php';
-
-    if (!function_exists('wp_strip_all_tags')) {
-        function wp_strip_all_tags(string $text, bool $removeBreaks = false): string
-        {
-            return trim(strip_tags($text));
-        }
-    }
 }
 
 namespace BCC\Core\PeepSo {

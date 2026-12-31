@@ -32,13 +32,29 @@ namespace BCC\Trust\Tests\Unit {
         /** @var list<string> "active:passive" unfollows that return false (M2) */
         public static array $failUnfollows = [];
 
+        /** @var array<string, array<int, int>> "watcher:owner" => [row id => page id] */
+        public static array $pageWatches = [];
+
+        /** @var list<string> "watcher:owner" page-watch reads that fail */
+        public static array $failPageReads = [];
+
+        public static bool $failPageDelete = false;
+
+        /** @var list<int> page-watch rows deleted */
+        public static array $pageWatchesDeleted = [];
+
+        /** @var list<int> pages put in the queue that counts their numbers again */
+        public static array $pagesToSync = [];
+
         /** @var list<array{string, array<string, mixed>}> Logger::error calls */
         public static array $errors = [];
 
         public static function reset(): void
         {
             self::$blocks = self::$follows = self::$followCalls = self::$unfollowCalls = self::$metaDeleted = [];
-            self::$failReads = self::$failUnfollows = self::$errors = [];
+            self::$failReads = self::$failUnfollows = self::$errors = self::$pagesToSync = [];
+            self::$pageWatches = self::$failPageReads = self::$pageWatchesDeleted = [];
+            self::$failPageDelete = false;
         }
 
         public static function pair(int $a, int $b): string
@@ -109,6 +125,17 @@ namespace BCC\Trust\Core\Services {
         function get_userdata(int $id): object|false
         {
             return $id > 0 ? (object) ['ID' => $id] : false;
+        }
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
+        function do_action(string $hook, mixed ...$args): void {}
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\\wp_cache_set')) {
+        function wp_cache_set(string $key, mixed $value, string $group = '', int $ttl = 0): bool
+        {
+            return true;
         }
     }
 }

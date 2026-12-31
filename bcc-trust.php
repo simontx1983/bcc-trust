@@ -721,6 +721,8 @@ add_action('bcc_trust_feed_hot_warm', function () {
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
 // What deleted accounts left behind and the request could not remove.
 add_action(\BCC\Trust\Core\Services\MemberErasureJob::CRON_HOOK, [\BCC\Trust\Core\Services\MemberErasureJob::class, 'run']);
+// Ends PeepSo bans whose end date is reached.
+add_action(\BCC\Trust\Core\Integration\PeepSoBanExpiry::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoBanExpiry::class, 'runScheduled']);
 // F-618: the background run the admin "Run now" button queues. A one-shot
 // hook of its own, because DigestScheduler::apply()/realign() both call
 // wp_clear_scheduled_hook() on the WEEKLY hook and would delete a pending
@@ -729,6 +731,10 @@ add_action(
     \BCC\Trust\Core\Services\DigestRunDispatcher::HOOK,
     [\BCC\Trust\Core\Services\DigestRunDispatcher::class, 'runScheduled']
 );
+// The mail for one feedback message, and once a day those that failed or
+// did not fit into the day.
+add_action(\BCC\Trust\Core\Services\FeedbackMailer::HOOK, [\BCC\Trust\Core\Services\FeedbackMailer::class, 'run']);
+add_action('bcc_trust_daily_cleanup', [\BCC\Trust\Core\Services\FeedbackMailer::class, 'runDaily']);
 // F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:
@@ -1666,21 +1672,19 @@ add_action('init', function () {
 
     // Symmetric revoke: when a wallet is disconnected AND the user has no
     // verified wallets left, revoke the quest (mirrors GitHub/X unlink).
-    // bcc_wallet_disconnected fires AFTER the row is deleted, so the validator
-    // observes the post-removal state. A user with other linked wallets keeps
-    // the quest. Guarded: if the Onchain classes aren't loaded the validator
-    // throws — skip the revoke rather than fatal on a disconnect.
+    // bcc_wallet_disconnected fires AFTER the row is deleted, so the wallet list
+    // is read in its post-removal state. A user with other linked wallets
+    // keeps the quest, and so does one whose wallets can't be read now: the
+    // clean-up job (WalletRemovalCleanup) checks again.
     add_action('bcc_wallet_disconnected', function ($userId) {
         $userId = (int) $userId;
         if ($userId <= 0) {
             return;
         }
         try {
-            if (!\BCC\Trust\Core\Services\Quest\QuestValidator::validate($userId, 'connect_wallet')) {
-                do_action('bcc_trust_quest_signal_revoke', $userId, 'connect_wallet');
-            }
+            \BCC\Trust\Onchain\Services\WalletRemovalCleanup::settleQuest($userId);
         } catch (\Throwable $e) {
-            // Onchain domain unavailable — leave the quest state untouched.
+            // Could not tell: leave the quest state untouched.
         }
     }, 10, 1);
 }, 20);
@@ -1795,6 +1799,7 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // (auth, appeal, prefs, push unsubscribe, blocks, password change); see
 // SuspendedWriteGate.
 \BCC\Trust\Core\Security\SuspendedWriteGate::register();
+\BCC\Trust\Core\Integration\PeepSoBanListener::register(); // a ban in PeepSo counts as a suspension
 
 // Security review 2026-11-18: non-admins may call BCC's own REST namespaces
 // only, reads included (signed out: also RestRouteAllowlist::EXEMPT_ROUTES,
@@ -1895,6 +1900,11 @@ add_action('plugins_loaded', function (): void {
     add_action('bcc_onchain_refresh_page',  [\BCC\Trust\Onchain\Services\SignalRefreshService::class, 'refreshPage']);
     add_action('bcc_onchain_retry_bonus',   [\BCC\Trust\Onchain\Services\BonusRetryService::class,    'processAll']);
 
+    // Look for what removed wallets left behind (counts only). BEFORE the
+    // refresh: that one can use up the request's time, this one stops itself
+    // after a few seconds.
+    add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\WalletLeftoverCheck::class, 'run'], 5);
+
     // Prune quarantined bonus entries (>14 days or >100 rows) on daily refresh.
     add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\BonusRetryService::class, 'pruneQuarantine'], 20);
 
@@ -1962,6 +1972,14 @@ add_action('plugins_loaded', function (): void {
             }
         }
     }, 10, 3);
+
+    // Stored by the removal itself; finishes whatever the listeners left.
+    add_action(
+        \BCC\Trust\Onchain\Services\WalletRemovalCleanup::HOOK,
+        [\BCC\Trust\Onchain\Services\WalletRemovalCleanup::class, 'run'],
+        10,
+        4
+    );
 
     // Bounded backoff for the Helius subscribe/unsubscribe async jobs.
     // Overridable via wp-config for ops tuning.
@@ -2859,6 +2877,8 @@ if (is_admin()) {
     // banners with one summary banner + a dedicated page.
     \BCC\Trust\Core\Admin\AdminMenus::register();
     \BCC\Trust\Core\Admin\NotificationCenter::register();
+    // What members send from the feedback form.
+    \BCC\Trust\Core\Admin\FeedbackPage::register();
 
     // Phase 3 deferred items — Wallet audit + Sessions surfaces.
     // Both diagnostic-grade (read-only); destructive wallet actions
@@ -2873,4 +2893,7 @@ if (is_admin()) {
     // screen. Staff-only and never on your own account — the class docblock
     // carries the three gates.
     \BCC\Trust\Core\Admin\PublicExclusionUserField::register();
+
+    // wp-admin › Users: one word per account, the handle, two roles.
+    \BCC\Trust\Core\Admin\UsersScreen::register();
 }

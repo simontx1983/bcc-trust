@@ -337,11 +337,20 @@ final class WalletAuthController
             return ApiResponse::error('bcc_invalid_request', 'Chain not found.', 400);
         }
 
-        if (WalletRepository::exists($userId, (int) $chain->id, $walletAddress)) {
-            return ApiResponse::error('bcc_conflict', 'This wallet is already linked to your account.', 409);
-        }
-        if (WalletRepository::existsForOtherUser($userId, (int) $chain->id, $walletAddress)) {
-            return ApiResponse::error('bcc_conflict', 'This wallet is already linked to another account.', 409);
+        // Signature first: "already linked" is only said to a caller who has
+        // proved that the wallet is theirs. Everyone else gets the answer
+        // verifyAndLink() gives below, whoever the wallet belongs to.
+        $mine = WalletRepository::exists($userId, (int) $chain->id, $walletAddress);
+        if ($mine || WalletRepository::existsForOtherUser($userId, (int) $chain->id, $walletAddress)) {
+            $refusal = self::spendAndVerify($userId, $chain, $walletAddress, $signature, $extra);
+            if ($refusal !== null) {
+                return ApiResponse::error('bcc_forbidden', $refusal, 403);
+            }
+            return ApiResponse::error(
+                'bcc_conflict',
+                $mine ? 'This wallet is already linked to your account.' : 'This wallet is already linked to another account.',
+                409
+            );
         }
 
         $result = WalletIdentityService::verifyAndLink(
@@ -936,6 +945,43 @@ final class WalletAuthController
                 return [$candidate, $chain];
             }
         }
+        return null;
+    }
+
+    /**
+     * Spend the member's challenge for this address and check the signature
+     * against it, with nothing linked. Null when it verifies, else the same
+     * words as WalletIdentityService::verifyAndLink(), so the two paths of
+     * walletLink() can't be told apart.
+     *
+     * @phpstan-param ChainRow $chain
+     * @param array<string, mixed> $extra
+     */
+    private static function spendAndVerify(int $userId, object $chain, string $walletAddress, string $signature, array $extra): ?string
+    {
+        $challenge = WalletIdentityService::consumeChallenge($userId, $walletAddress);
+        // A newer challenge, for another chain, may have replaced the one
+        // the chain was read from.
+        if ($challenge === null
+            || (int) ($challenge['chain_id'] ?? 0) !== (int) $chain->id
+            || (string) ($challenge['chain_slug'] ?? '') !== (string) $chain->slug
+        ) {
+            return 'Challenge not found or expired. Please try again.';
+        }
+
+        $message = (string) ($challenge['message'] ?? '');
+        if ($message === '') {
+            return 'Challenge malformed.';
+        }
+
+        if (!WalletVerifier::verify((string) $chain->chain_type, $message, $signature, $walletAddress, $extra)) {
+            Logger::warning('[WalletAuth] Signature verification failed', [
+                'user_id' => $userId,
+                'chain'   => (string) $chain->slug,
+            ]);
+            return 'Signature verification failed.';
+        }
+
         return null;
     }
 

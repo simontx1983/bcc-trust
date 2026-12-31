@@ -99,7 +99,7 @@ final class GroupMetaCoreReadTest extends TestCase
         self::assertSame($weighting, $ctx->trustWeightingEnabled);
     }
 
-    // ── topic Halls 3b: an unpublished Hall has no context ─────────────
+    // ── a group that is not published has no context ───────────────────
 
     /** @return iterable<string, array{0: string, 1: string, 2: GroupType|null}> */
     public static function statuses(): iterable
@@ -108,16 +108,25 @@ final class GroupMetaCoreReadTest extends TestCase
         yield 'an archived Hall'              => ['hall', 'private', null];
         yield 'a draft Hall'                  => ['hall', 'draft', null];
         yield 'a trashed Hall'                => ['hall', 'trash', null];
-        yield 'an unpublished plain group'    => ['', 'private', GroupType::User];
-        yield 'an unpublished holder group'   => ['holders', 'draft', GroupType::Nft];
+        yield 'a published community'         => ['', 'publish', GroupType::User];
+        // `unpublish` is the status PeepSo's bulk action writes.
+        yield 'a community taken offline'     => ['', 'unpublish', null];
+        yield 'a trashed community'           => ['', 'trash', null];
+        yield 'a private community'           => ['', 'private', null];
+        yield 'a draft community'             => ['', 'draft', null];
+        yield 'a published holder group'      => ['holders', 'publish', GroupType::Nft];
+        yield 'an offline holder group'       => ['holders', 'unpublish', null];
+        yield 'a published validator group'   => ['delegators', 'publish', GroupType::Validator];
+        yield 'an offline validator group'    => ['delegators', 'unpublish', null];
+        yield 'an offline system group'       => ['system', 'unpublish', null];
     }
 
     /**
-     * ⭐ An archived (unpublished) Hall resolves like a missing group, so
-     * every door by its id is a 404. Halls only: other groups are unchanged.
+     * ⭐ A group that is not published resolves like a missing group,
+     * whatever its kind, so every door by its id is a 404.
      */
     #[DataProvider('statuses')]
-    public function testAnUnpublishedHallHasNoContext(string $kind, string $status, ?GroupType $type): void
+    public function testAGroupThatIsNotPublishedHasNoContext(string $kind, string $status, ?GroupType $type): void
     {
         self::core(self::GROUP, $kind === '' ? [] : ['_bcc_group_kind' => [$kind]]);
         $GLOBALS['__f463_status'] = [self::GROUP => $status];
@@ -128,12 +137,26 @@ final class GroupMetaCoreReadTest extends TestCase
     }
 
     /** The batch path (lists) resolves through forGroup(), so it agrees. */
-    public function testTheBatchPathAgrees(): void
+    #[DataProvider('statuses')]
+    public function testTheBatchPathAgrees(string $kind, string $status, ?GroupType $type): void
     {
-        self::core(self::GROUP, ['_bcc_group_kind' => ['hall']]);
-        $GLOBALS['__f463_status'] = [self::GROUP => 'private'];
+        self::core(self::GROUP, $kind === '' ? [] : ['_bcc_group_kind' => [$kind]]);
+        $GLOBALS['__f463_status'] = [self::GROUP => $status];
 
-        self::assertSame([], array_filter((new GroupContextResolver())->forManyGroups([self::GROUP])));
+        $contexts = (new GroupContextResolver())->forManyGroups([self::GROUP]);
+
+        self::assertSame($type === null ? [] : [self::GROUP], array_keys($contexts));
+    }
+
+    /** Published again, the group resolves as it did before. */
+    public function testPublishingTheGroupAgainBringsItsContextBack(): void
+    {
+        self::core(self::GROUP, []);
+        $GLOBALS['__f463_status'] = [self::GROUP => 'unpublish'];
+        self::assertNull((new GroupContextResolver())->forGroup(self::GROUP));
+
+        $GLOBALS['__f463_status'] = [self::GROUP => 'publish'];
+        self::assertSame(GroupType::User, (new GroupContextResolver())->forGroup(self::GROUP)?->type);
     }
 
     // ── it delegates to core, never get_post_meta() ────────────────────

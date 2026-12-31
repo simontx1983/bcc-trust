@@ -8,6 +8,7 @@
  * Event sources:
  *   - bcc_trust_vote_changed       (VoteService)
  *   - bcc.trust.recalculate_score  (helpers.php / ModerationService)
+ *   - bcc_privacy_settings_changed (PrivacySettings)
  *   (attestation mutations enqueue directly via
  *   AttestationScoreSynthesis::recomputeFor → enqueueDirty)
  *
@@ -18,6 +19,8 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
+use BCC\Trust\Core\Repositories\WatchingRepository;
+use BCC\Trust\Core\Support\CountPrivacy;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -81,6 +84,7 @@ final class PageReadModelSync
         // recomputeFor → PageReadModelRepository::enqueueDirty — the legacy
         // bcc_trust_endorsement_* events no longer fire.)
         add_action('bcc_trust_vote_changed',          [self::class, 'onVoteChanged'], 20, 2);
+        add_action('bcc_privacy_settings_changed',    [self::class, 'onPrivacyChanged'], 20, 2);
 
         // ── Low-frequency events → IMMEDIATE sync ───────────────────────
         add_action('bcc.trust.recalculate_score',     [self::class, 'onScoreRecalculated'], 20, 1);
@@ -131,6 +135,21 @@ final class PageReadModelSync
         self::markDirty($pageId);
     }
 
+    /**
+     * The owner hid or showed their number of watchers, which their pages
+     * follow.
+     *
+     * @param list<string> $changed
+     */
+    public static function onPrivacyChanged(int $userId, array $changed): void
+    {
+        if ($userId <= 0 || !in_array(CountPrivacy::FLAG_FOLLOWERS, $changed, true)) {
+            return;
+        }
+        foreach ((new WatchingRepository())->findPageCandidatesByUserIds([$userId])[$userId] ?? [] as $page) {
+            self::markDirty((int) $page->page_id);
+        }
+    }
 
     /**
      * Score recalculated (cron, moderation) — sync immediately.

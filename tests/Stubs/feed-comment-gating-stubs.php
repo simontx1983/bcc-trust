@@ -18,6 +18,8 @@
  *   status_map  array<string, string|null>  "viewer:group" => status
  *   counts      array<int, int>              external_id => comment count
  *   calls       list<array{int,int}>         [viewerId, groupId] per getMembershipStatus
+ *   hides_for   list<int>                    whose blocks each count read applied (0 = nobody's)
+ *   admins      list<int>                    user_can('manage_options')
  */
 
 declare(strict_types=1);
@@ -77,6 +79,15 @@ namespace BCC\Core\Repositories {
     }
 }
 
+namespace {
+    if (!function_exists('user_can')) {
+        function user_can(int $userId, string $capability): bool
+        {
+            return $capability === 'manage_options' && in_array($userId, $GLOBALS['__bcc_gate_fixture']['admins'] ?? [], true);
+        }
+    }
+}
+
 namespace BCC\Trust\Core\Repositories {
     if (!class_exists(CommentRepository::class, false)) {
         class CommentRepository
@@ -85,8 +96,9 @@ namespace BCC\Trust\Core\Repositories {
              * @param list<int> $parentPostIds
              * @return array<int, int>
              */
-            public function countsByParentPostIds(array $parentPostIds): array
+            public function countsByParentPostIds(array $parentPostIds, int $hideBlockedFor = 0): array
             {
+                $GLOBALS['__bcc_gate_fixture']['hides_for'][] = $hideBlockedFor;
                 $out = [];
                 foreach ($parentPostIds as $pid) {
                     if (isset($GLOBALS['__bcc_gate_fixture']['counts'][$pid])) {

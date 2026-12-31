@@ -43,6 +43,9 @@ final class SuggestionsEndpoint
     private const DEFAULT_LIMIT   = 12;
     private const MAX_LIMIT       = 24;
 
+    /** GET /suggestions/users, per member and 60 s. */
+    private const RATE_LIMIT = 30;
+
     public static function register(): void
     {
         $instance = new self();
@@ -76,6 +79,13 @@ final class SuggestionsEndpoint
         $viewerId = get_current_user_id();
         if ($viewerId <= 0) {
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
+        }
+
+        if (!\BCC\Core\Security\Throttle::allow('suggestions_users', self::RATE_LIMIT, 60)) {
+            $response = ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+            $response->header('Cache-Control', 'no-store');
+
+            return $response;
         }
 
         $limit = (int) $request->get_param('limit');

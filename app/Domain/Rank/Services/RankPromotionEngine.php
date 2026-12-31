@@ -114,6 +114,7 @@ class RankPromotionEngine
      *     satisfied: array<string, bool>,
      *     target: string,
      *     suspension_unknown: bool,
+     *     banned_only: bool,
      *     findings_unknown: bool
      * }|null
      */
@@ -227,6 +228,11 @@ class RankPromotionEngine
         // DB blip must never do that. Read-only callers (progressionFor) still
         // get a full assessment.
         $suspension      = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
+        $bannedOnly      = false;
+        if ($suspension === true) {
+            $suspension = $this->suspendedByBcc($userId);
+            $bannedOnly = $suspension === false;
+        }
         $suspensionClear = $suspension === false;
 
         // §15.3 ceiling AND-term (mirrors $suspensionClear): any rung
@@ -285,8 +291,27 @@ class RankPromotionEngine
             'satisfied'          => $satisfied,
             'target'             => $target,
             'suspension_unknown' => $suspension === null,
+            'banned_only'        => $bannedOnly,
             'findings_unknown'   => $findingsUnknown,
         ];
+    }
+
+    /**
+     * Suspended by BCC itself, or only banned in PeepSo? A ban is lifted
+     * elsewhere and must leave nothing behind, so {@see evaluate()} lets the
+     * rank stand still while it lasts.
+     *
+     * @return bool|null null = could not be read
+     */
+    protected function suspendedByBcc(int $userId): ?bool
+    {
+        try {
+            $info = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->getByUserIdOrThrow($userId);
+        } catch (\BCC\Trust\Core\Exceptions\RepositoryException) {
+            return null;
+        }
+
+        return $info !== null && (int) $info->is_suspended === 1;
     }
 
     /**
@@ -322,7 +347,18 @@ class RankPromotionEngine
     public function evaluate(int $userId): void
     {
         $assessment = $this->assess($userId);
-        if ($assessment === null || self::skipForUnknownInputs($userId, $assessment)) {
+        if ($assessment === null) {
+            return;
+        }
+        if ($assessment['banned_only']) {
+            // The rank stands still during a PeepSo ban: no promotion, no
+            // demotion, no recovery, no notice. A running recovery waits.
+            if (!$this->rankState->pauseRecovery($userId)) {
+                self::logPersistFailure($userId, 'pause_recovery'); // the next run catches up
+            }
+            return;
+        }
+        if (self::skipForUnknownInputs($userId, $assessment)) {
             return;
         }
 
@@ -445,6 +481,9 @@ class RankPromotionEngine
      * grace; recovery_status clears. When the target holds the current
      * rung (or exceeds it) this delegates to the ordinary evaluate()
      * semantics.
+     *
+     * It works during a PeepSo ban too: a severe finding is a decision by
+     * staff, and lifting the ban does not undo it.
      */
     public function evaluateImmediate(int $userId): void
     {

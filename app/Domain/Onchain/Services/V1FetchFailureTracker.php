@@ -16,9 +16,10 @@ if (!defined('ABSPATH')) {
  * already on the R/Y/G card.
  *
  * Storage model:
- *   - Two rolling counters per chain in `wp_cache` (group `bcc_v1_fetch`),
- *     TTL = WINDOW_SECONDS. Restarts on cache flush — that's the right
- *     semantic for "in the last hour."
+ *   - Two counters per chain and UTC hour in `wp_cache` (group
+ *     `bcc_v1_fetch`). The hour is part of the key, as in DegradationMetrics,
+ *     because LiteSpeed's incr drops a key's lifetime. They start at zero on
+ *     the hour and on a cache flush.
  *   - One consolidated `bcc_v1_fetch_last_errors` option (autoload=false)
  *     keyed by chain_id with the most recent error message + timestamp
  *     per chain. Bounded (~10 chains, single short error string each).
@@ -58,12 +59,17 @@ final class V1FetchFailureTracker
      *  pathological error body doesn't blow up the option payload. */
     private const ERROR_TRUNCATE_BYTES = 250;
 
+    private static function hourKey(string $prefix, int $chainId): string
+    {
+        return $prefix . $chainId . ':' . gmdate('YmdH', time());
+    }
+
     public static function recordAttempt(int $chainId): void
     {
         if ($chainId <= 0) {
             return;
         }
-        $key = self::KEY_ATTEMPTS_PREFIX . $chainId;
+        $key = self::hourKey(self::KEY_ATTEMPTS_PREFIX, $chainId);
         $r = wp_cache_incr($key, 1, self::CACHE_GROUP);
         if ($r === false) {
             wp_cache_set($key, 1, self::CACHE_GROUP, self::WINDOW_SECONDS);
@@ -75,7 +81,7 @@ final class V1FetchFailureTracker
         if ($chainId <= 0) {
             return;
         }
-        $key = self::KEY_FAILURES_PREFIX . $chainId;
+        $key = self::hourKey(self::KEY_FAILURES_PREFIX, $chainId);
         $r = wp_cache_incr($key, 1, self::CACHE_GROUP);
         if ($r === false) {
             wp_cache_set($key, 1, self::CACHE_GROUP, self::WINDOW_SECONDS);
@@ -103,7 +109,7 @@ final class V1FetchFailureTracker
     }
 
     /**
-     * Read per-chain rolling-window counters.
+     * Read a chain's counters of the current hour.
      *
      * @return array{attempts: int, failures: int}
      */
@@ -112,8 +118,8 @@ final class V1FetchFailureTracker
         if ($chainId <= 0) {
             return ['attempts' => 0, 'failures' => 0];
         }
-        $attempts = (int) (wp_cache_get(self::KEY_ATTEMPTS_PREFIX . $chainId, self::CACHE_GROUP) ?: 0);
-        $failures = (int) (wp_cache_get(self::KEY_FAILURES_PREFIX . $chainId, self::CACHE_GROUP) ?: 0);
+        $attempts = (int) (wp_cache_get(self::hourKey(self::KEY_ATTEMPTS_PREFIX, $chainId), self::CACHE_GROUP) ?: 0);
+        $failures = (int) (wp_cache_get(self::hourKey(self::KEY_FAILURES_PREFIX, $chainId), self::CACHE_GROUP) ?: 0);
         return ['attempts' => $attempts, 'failures' => $failures];
     }
 

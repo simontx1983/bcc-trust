@@ -21,13 +21,13 @@ others are **manual**: run them when you change the code they cover.
 
 | Script | Covers | Needs DB | CI |
 |---|---|---|---|
-| `endpoint-redaction-mutation-controls.sh` | credential redaction is deny-by-default (#267) | no | `php` job |
-| `alchemy-credential-mutation-controls.sh` | one secure Alchemy credential source (#267) | no | `php` job |
-| `operator-authority-mutation-controls.sh` | the authoritative validator-page operator check (§4.32.2) | no | `php` job |
-| `announcement-capability-mutation-controls.sh` | who may do what with announcements (§4.32.11) | no | `php` job |
-| `announcement-endpoint-mutation-controls.sh` | announcement read routes and the feature switch | no | `php` job |
-| `announcement-read-mutation-controls.sh` | announcement visibility predicates (§4.32.1) | no | `php` job |
-| `announcement-reporting-mutation-controls.sh` | reporting does not disclose drafts or author ids | no | `php` job |
+| `endpoint-redaction-mutation-controls.sh` | credential redaction is deny-by-default (#267) | no | `php-static` job |
+| `alchemy-credential-mutation-controls.sh` | one secure Alchemy credential source (#267) | no | `php-static` job |
+| `operator-authority-mutation-controls.sh` | the authoritative validator-page operator check (§4.32.2) | no | `php-static` job |
+| `announcement-capability-mutation-controls.sh` | who may do what with announcements (§4.32.11) | no | `php-static` job |
+| `announcement-endpoint-mutation-controls.sh` | announcement read routes and the feature switch | no | `php-static` job |
+| `announcement-read-mutation-controls.sh` | announcement visibility predicates (§4.32.1) | no | `php-static` job |
+| `announcement-reporting-mutation-controls.sh` | reporting does not disclose drafts or author ids | no | `php-static` job |
 | `operator-resolver-meta-leg-mutation-controls.sh` | the verified-operator resolver's post_meta leg | yes | `mutation-controls-db` job |
 | `pr714-mutation-controls.sh` | NFT holder-community membership revocation fails safe (access control) | yes | `mutation-controls-revocation` job |
 
@@ -111,7 +111,7 @@ once.
 
 ## Promoting a manual script into CI
 
-Only do this once it is green on main. Unit-only scripts go in the `php` job
+Only do this once it is green on main. Unit-only scripts go in the `php-static` job
 in `.github/workflows/ci.yml`. A script that runs `phpunit-integration.xml.dist`
 needs a MySQL service, so it goes in `mutation-controls-db`. Promote one only
 when a silent regression in what it guards would be a security or privacy

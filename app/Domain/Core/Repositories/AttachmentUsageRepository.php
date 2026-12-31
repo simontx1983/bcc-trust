@@ -11,7 +11,9 @@
  *   - an operator profile's logo (`bcc_operator_profiles.logo_attachment_id`);
  *   - the text of any post or comment that spells the file's name (a picture
  *     pasted into a body or an excerpt by its address). Every status counts: a
- *     draft and a trashed post can come back.
+ *     draft and a trashed post can come back;
+ *   - a dispute's evidence link (`bcc_disputes.evidence_url`) that spells the
+ *     file's name. Every status counts: a closed dispute keeps its record.
  *
  * Callers remove the pointer of the item being deleted BEFORE asking, so a pointer
  * that is still there belongs to something that stays. The text of a post cannot be
@@ -27,6 +29,7 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -84,6 +87,13 @@ final class AttachmentUsageRepository
         $queries[] = $wpdb->prepare(
             "SELECT user_id FROM {$profiles} WHERE logo_attachment_id = %d LIMIT 1",
             $attachmentId
+        );
+
+        // A dispute's evidence link that spells the file's name.
+        $disputes  = DisputeRepository::disputes_table();
+        $queries[] = $wpdb->prepare(
+            "SELECT id FROM {$disputes} WHERE evidence_url LIKE %s LIMIT 1",
+            $named
         );
 
         foreach ($queries as $sql) {

@@ -42,6 +42,8 @@ namespace {
         public static array $held = [];
         /** @var array<string, string> what fails: a step's own name => 'false' or 'throw' */
         public static array $fails = [];
+        /** @var array<string, \Closure> what somebody else does right after a place answered */
+        public static array $meanwhile = [];
         /** @var list<string> everything that happened, in order */
         public static array $events = [];
 
@@ -200,6 +202,17 @@ namespace BCC\Core\Log {
         public static function error(string $message, array $context = []): void
         {
             \ErasureWorld::$log[] = ['error', $message, $context];
+        }
+    }
+}
+
+namespace BCC\Core\Media {
+    /** Not proven gone: the clean-up of watches leaves at once. Their own tests run it. */
+    final class MemberFolders
+    {
+        public static function isGone(int $userId): bool
+        {
+            return false;
         }
     }
 }
@@ -421,6 +434,14 @@ namespace BCC\Trust\Core\Repositories {
         }
     }
 
+    final class FeedbackRepository
+    {
+        public function deleteForMember(int $userId): bool
+        {
+            return true;
+        }
+    }
+
     class ScoreRepository
     {
         public function deleteSelfPage(int $pageId): void
@@ -474,6 +495,11 @@ namespace BCC\Trust\Core {
         {
             return \ErasureWorld::touch('attestations', $userId);
         }
+
+        public function deleteOperatorProfileOf(int $userId): bool
+        {
+            return \ErasureWorld::touch('operator', $userId);
+        }
     }
 }
 
@@ -520,6 +546,7 @@ namespace BCC\Trust\Onchain\Repositories {
             if (\ErasureWorld::touch(static::table(), $userId)) {
                 unset(\ErasureWorld::$held[static::table() . '.user_id.' . $userId]);
             }
+            (\ErasureWorld::$meanwhile[static::table()] ?? static fn () => null)();
         }
     }
 

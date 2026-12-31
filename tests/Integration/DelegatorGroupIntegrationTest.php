@@ -23,6 +23,7 @@ use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\Support\ValidatorStatusProjection;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -301,6 +302,34 @@ final class DelegatorGroupIntegrationTest extends TestCase
                 $this->cardForPage($page, self::OPERATOR)['group']['validator']['name']
             );
         }
+    }
+
+    /**
+     * No name and a page titled by the address: every place a member reads the
+     * group's validator says the same, and never the address as a name.
+     */
+    public function testAnUnnamedValidatorIsShownByItsShortAddressEverywhere(): void
+    {
+        $address = self::VALOPER . 'unnamed';
+        $shown   = 'Unnamed validator ' . substr($address, 0, 6) . '...' . substr($address, -4);
+        $page    = self::PAGE + 20;
+        $this->insertPage($page, $address);
+        $validatorId = $this->insertValidator($this->cosmosChain, null, $address, '');
+        $this->bindPlaceholder($page, $validatorId);
+        $this->insertClaim(self::OPERATOR, $validatorId);
+
+        self::assertSame($shown, $this->cardForPage($page, self::OPERATOR)['options'][0]['name'], 'the offer to create');
+        self::assertSame(201, $this->post($page, $validatorId, '1')->get_status());
+        $group = $this->cardForPage($page, self::OPERATOR)['group'];
+        self::assertSame($shown, $group['validator']['name'], 'the card');
+
+        $row = ValidatorRepository::findCommunityStatsByIds([$validatorId])[$validatorId];
+        self::assertSame($shown, ValidatorGroupsEndpoint::composeValidatorStats($row, null)['moniker'] ?? null, 'the community');
+
+        $endpoint = (new \ReflectionClass(ValidatorGroupsEndpoint::class))->newInstanceWithoutConstructor();
+        $refusal  = (new \ReflectionMethod(ValidatorGroupsEndpoint::class, 'translateFailure'))
+            ->invoke($endpoint, JoinResult::notEligible(5, 0), (int) $group['id']);
+        self::assertStringContainsString($shown, $refusal->get_data()['error']['message'], 'the refusal');
     }
 
     // ── POST: refusals ──────────────────────────────────────────────────
@@ -965,6 +994,41 @@ final class DelegatorGroupIntegrationTest extends TestCase
         self::assertSame('bcc_upstream_unavailable', $response->get_data()['error']['code']);
         self::assertSame(['cosmos1outage'], $GLOBALS['__bcc_lcd_calls'], 'the outage must have been reached');
         self::assertNull($this->memberStatus(701, $groupId));
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function notPublished(): array
+    {
+        // `unpublish` is the status PeepSo's bulk action writes.
+        return ['unpublish' => ['unpublish'], 'trash' => ['trash'], 'private' => ['private'], 'draft' => ['draft']];
+    }
+
+    /**
+     * On real rows, through the route: a community that is not published
+     * answers a delegator who qualifies exactly like an id that is no
+     * community, without asking the chain. The status is read at the
+     * moment, so publishing it again lets them in at once.
+     */
+    #[DataProvider('notPublished')]
+    public function testJoiningACommunityThatIsNotPublishedAnswersLikeAMissingOne(string $status): void
+    {
+        global $wpdb;
+        $groupId = $this->createdGroup('1');
+        $this->giveWalletDelegating(701, 5.0);
+        $GLOBALS['__bcc_current_user'] = 701;
+        $missing = $this->join(987654321);
+        self::assertSame(400, $missing->get_status(), 'control');
+
+        self::assertSame(1, $wpdb->update($wpdb->posts, ['post_status' => $status], ['ID' => $groupId]));
+        $refused = $this->join($groupId);
+        self::assertSame($missing->get_status(), $refused->get_status());
+        self::assertSame($missing->get_data()['error'], $refused->get_data()['error']);
+        self::assertNull($this->memberStatus(701, $groupId));
+        self::assertSame([], $GLOBALS['__bcc_lcd_calls'], 'the chain is not asked');
+
+        self::assertSame(1, $wpdb->update($wpdb->posts, ['post_status' => 'publish'], ['ID' => $groupId]));
+        self::assertSame(200, $this->join($groupId)->get_status(), 'published again');
+        self::assertSame('member', $this->memberStatus(701, $groupId));
     }
 
     /**

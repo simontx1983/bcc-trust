@@ -616,4 +616,15 @@ namespace {
     // cannot win a class_exists race against the richer fakes above, and
     // every Solana readiness path needs it.
     require_once __DIR__ . '/nft-capability-stubs.php';
+
+    // The page also draws the pasted-list box; nobody has a list here.
+    defined('BCC_TRUST_URL') || define('BCC_TRUST_URL', 'https://example.test/plugin/');
+    defined('BCC_TRUST_PATH') || define('BCC_TRUST_PATH', dirname(__DIR__, 2) . '/');
+    defined('BCC_TRUST_VERSION') || define('BCC_TRUST_VERSION', 'test');
+    if (!function_exists('get_user_meta')) {
+        function get_user_meta(int $userId, string $key, bool $single): mixed { return ''; }
+    }
+    if (!function_exists('wp_enqueue_script')) {
+        function wp_enqueue_script(string $handle, string $src = '', array $deps = [], string $version = '', bool $footer = false): void {}
+    }
 }
