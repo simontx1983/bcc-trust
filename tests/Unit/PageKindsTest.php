@@ -100,6 +100,17 @@ final class PageKindsTest extends TestCase
         self::assertEqualsCanonicalizing([...array_keys(PageTypeMap::PAGE_TYPE_TO_KIND), ''], array_keys(BCC_TRUST_PAGE_KINDS), 'every kind the site knows');
     }
 
+    public function testSortingAndClearKeepTheKind(): void
+    {
+        $html = self::html(['kind' => 'nft', 'filter' => 'no_votes']);
+        preg_match_all('~<a href="([^"]*)"[^>]*>(Score|Votes|Endorse|Flags|Updated|Clear)~', $html, $links, PREG_SET_ORDER);
+
+        self::assertCount(6, $links);
+        foreach ($links as [, $url, $label]) {
+            self::assertMatchesRegularExpression('~&(amp;|#038;)?kind=nft\b~', $url, $label);
+        }
+    }
+
     /** @return array<string, array{array<string, mixed>, string, list<mixed>, string}> address, condition, values, kind that stays in the form */
     public static function lists(): array
     {

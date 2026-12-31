@@ -50,6 +50,7 @@ final class PageKindsIntegrationTest extends TestCase
             939005 => ['peepso-page', 'publish', ['']],
             939006 => ['peepso-page', 'publish', ['dao-x']],
             939007 => ['post', 'publish', ['nft']],
+            939008 => ['peepso-page', 'publish', ['Validator']], // not the word the site knows
         ] as $id => [$type, $status, $kinds]) {
             self::assertNotFalse($wpdb->query($wpdb->prepare(
                 "INSERT INTO {$wpdb->posts} (ID, post_title, post_type, post_status, post_author) VALUES (%d, %s, %s, %s, 0)",
@@ -96,18 +97,18 @@ final class PageKindsIntegrationTest extends TestCase
             }
         }
         ksort($added);
-        self::assertSame(['' => 2, 'builder' => 1, 'dao-x' => 1, 'validator' => 2], $added);
+        self::assertSame(['' => 2, 'Validator' => 1, 'builder' => 1, 'dao-x' => 1, 'validator' => 2], $added);
     }
 
     /** @return array<string, array{string, list<string>, array<int, string>}> condition, values, the kind on each row */
     public static function lists(): array
     {
         return [
-            'every page'          => ['1=1', [], [939001 => 'validator', 939002 => 'validator', 939003 => 'builder', 939004 => '', 939005 => '', 939006 => 'dao-x']],
+            'every page'          => ['1=1', [], [939001 => 'validator', 939002 => 'validator', 939003 => 'builder', 939004 => '', 939005 => '', 939006 => 'dao-x', 939008 => 'Validator']],
             'validators'          => ['page_kind = %s', ['validator'], [939001 => 'validator', 939002 => 'validator']],
             'the second word'     => ['page_kind = %s', ['nft'], []],
             'no kind stored'      => ['page_kind = %s', [''], [939004 => '', 939005 => '']],
-            'a word nobody knows' => ['page_kind NOT IN (%s,%s,%s,%s)', ['validator', 'builder', 'nft', ''], [939006 => 'dao-x']],
+            'a word nobody knows' => ['page_kind NOT IN (%s,%s,%s,%s)', ['validator', 'builder', 'nft', ''], [939006 => 'dao-x', 939008 => 'Validator']],
         ];
     }
 

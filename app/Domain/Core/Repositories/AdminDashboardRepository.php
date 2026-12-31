@@ -1340,13 +1340,14 @@ class AdminDashboardRepository
     /**
      * A page's stored kind: its first `_bcc_page_type`, as the site reads it,
      * '' without one. Not the read model's `page_type`, which stores a page
-     * without a kind as a project page.
+     * without a kind as a project page. As bytes: PHP compares the word exactly,
+     * and the column would take `Validator` for `validator`.
      */
     private function pageKindSql(): string
     {
         global $wpdb;
 
-        return "COALESCE((SELECT pt.meta_value FROM {$wpdb->postmeta} pt
+        return "COALESCE((SELECT CAST(pt.meta_value AS BINARY) FROM {$wpdb->postmeta} pt
                            WHERE pt.post_id = p.ID AND pt.meta_key = '_bcc_page_type'
                            ORDER BY pt.meta_id ASC LIMIT 1), '')";
     }
