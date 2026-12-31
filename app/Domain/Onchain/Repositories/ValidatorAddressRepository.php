@@ -37,10 +37,10 @@ final class ValidatorAddressRepository
     private const MAX_ROWS = 20;
 
     /**
-     * @return list<int> page ids; none when $text is no whole address, when
-     *                   nothing carries it, or when the read failed (logged)
+     * @return list<int>|null page ids; none when $text is no whole address or
+     *                        nothing carries it, null when a read failed (logged)
      */
-    public static function pageIdsFor(string $text): array
+    public static function pageIdsFor(string $text): ?array
     {
         $text  = trim($text);
         $small = strtolower($text);
@@ -57,10 +57,13 @@ final class ValidatorAddressRepository
 
         try {
             $ids = self::validatorIds($text, $names);
+            if ($ids === null) {
+                return null;
+            }
 
             return array_values(array_column(ValidatorPeerRepository::pagesForValidators($ids), 'page_id'));
         } catch (RepositoryReadFailure) {
-            return [];
+            return null;
         }
     }
 
@@ -68,9 +71,9 @@ final class ValidatorAddressRepository
      * The column compares without case, so each row is compared again here.
      *
      * @param  list<string> $names the text as an address may be stored
-     * @return list<int> none when the read failed
+     * @return list<int>|null null when the read failed
      */
-    private static function validatorIds(string $text, array $names): array
+    private static function validatorIds(string $text, array $names): ?array
     {
         global $wpdb;
         $table  = DB::table('onchain_validators');
@@ -99,7 +102,7 @@ final class ValidatorAddressRepository
         if ($rows === null) {
             Logger::error('[ValidatorAddressRepository] the address lookup failed', ['db_error' => (string) $wpdb->last_error]);
 
-            return [];
+            return null;
         }
 
         $ids = [];

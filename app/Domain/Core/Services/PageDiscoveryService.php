@@ -106,6 +106,14 @@ class PageDiscoveryService {
         // result, so a hit reports the path that filled it.
         $result['chain_applied'] = $chain_slug !== '' && $usesReadModel;
 
+        // A failed read is no answer (F-275): this caller gets what there is,
+        // the next one reads again. The repository logged the failure.
+        $complete = $result['complete'];
+        unset($result['complete']);
+        if (!$complete) {
+            return $result;
+        }
+
         /** @var int $ttl Filterable cache TTL. */
         $ttl = (int) apply_filters('bcc_discovery_cache_ttl', self::DEFAULT_TTL);
 
@@ -209,7 +217,7 @@ class PageDiscoveryService {
 
         $rows = $result['rows'];
         if (empty($rows)) {
-            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page];
+            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page, 'complete' => $result['complete']];
         }
 
         $post_ids = array_map(fn($r) => (int) $r->ID, $rows);
@@ -223,10 +231,11 @@ class PageDiscoveryService {
         }
 
         return [
-            'results' => $pages_list,
-            'total'   => $result['total'],
-            'pages'   => $result['pages'],
-            'page'    => $page,
+            'results'  => $pages_list,
+            'total'    => $result['total'],
+            'pages'    => $result['pages'],
+            'page'     => $page,
+            'complete' => $result['complete'],
         ];
     }
 
@@ -308,7 +317,7 @@ class PageDiscoveryService {
 
         $rows = $result['rows'];
         if (empty($rows)) {
-            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page];
+            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page, 'complete' => $result['complete']];
         }
 
         $this->primeCaches($rows);
@@ -322,10 +331,11 @@ class PageDiscoveryService {
         }
 
         return [
-            'results' => $pages_list,
-            'total'   => $result['total'],
-            'pages'   => $result['pages'],
-            'page'    => $page,
+            'results'  => $pages_list,
+            'total'    => $result['total'],
+            'pages'    => $result['pages'],
+            'page'     => $page,
+            'complete' => $result['complete'],
         ];
     }
 
