@@ -14,13 +14,17 @@ use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\AttestationScoreSynthesis;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\PageOwnerResolver;
+use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
+use BCC\Trust\Rank\Support\RankScoringConfig;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
 
 /**
  * The first review, bonus or vouch of a page somebody owns creates its score
@@ -38,6 +42,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(AttestationScoreSynthesis::class)]
 final class FirstScoreRowIntegrationTest extends TestCase
 {
+    use PeepSoUsersTableFixture;
+
     private const PAGE   = 986701;
     private const NOBODY = 986702;
     private const OWNER  = 986711;
@@ -55,6 +61,7 @@ final class FirstScoreRowIntegrationTest extends TestCase
         }
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->clearFaultInjection();
+        $this->ensurePeepSoUsersTable();
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', TableRegistry::trustAttestations())) !== TableRegistry::trustAttestations()) {
             require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
             bcc_trust_create_trust_attestations_table();
@@ -80,6 +87,7 @@ final class FirstScoreRowIntegrationTest extends TestCase
         unset($GLOBALS['__bcc_test_ext_object_cache']);
         $GLOBALS['__bcc_test_object_cache'] = [];
         $this->purge();
+        $this->dropPeepSoUsersTable();
     }
 
     private function purge(): void
@@ -110,7 +118,7 @@ final class FirstScoreRowIntegrationTest extends TestCase
             'weight_at_time'   => 1.0,
         ]), $wpdb->last_error);
         $scores = new ScoreRepository();
-        (new AttestationScoreSynthesis(new AttestationRepository(), new ReputationRepository(), $scores, new MemberSelfPageService($scores)))
+        (new AttestationScoreSynthesis(new AttestationRepository(), new ReputationRepository(), $scores, new MemberSelfPageService($scores), new VoteWeightCalculator(RankScoringConfig::fromDefaultFile())))
             ->recomputeFor($targetKind, $targetId);
     }
 
