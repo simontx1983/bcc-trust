@@ -29,24 +29,11 @@ final class ProviderEmailAsSentTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/provider-email-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         $GLOBALS['__bcc_routes'] = [];
         $GLOBALS['__bcc_ph'] = ['users' => [], 'meta' => [], 'transients' => [], 'mail' => [], 'actions' => []];
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
-
-            /** @param mixed ...$args */
-            public function prepare(string $sql, ...$args): string
-            {
-                return $sql;
-            }
-
-            /** @return list<string> */
-            public function get_col(string $sql): array
-            {
-                return [];
-            }
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
 
             /** @param array<int, mixed> $args */
             public function __call(string $name, array $args): never
