@@ -53,6 +53,9 @@ final class OnchainCircuitBreaker
     // authoritatively reset by recordSuccess() so a longer TTL does not
     // extend actual cooldowns — it just prevents premature amnesia.
     const CACHE_TTL         = 21600;        // 6 hours
+    // How long a stored "last successful fetch" stays good enough. Its readers
+    // ask in hours and days (the shortest window is 48 hours).
+    private const SUCCESS_STAMP_SECONDS = 60;
 
     /**
      * Check if the circuit breaker is OPEN for a chain.
@@ -336,6 +339,10 @@ final class OnchainCircuitBreaker
         // that stale value instead of 1. DELETE is sufficient because
         // recordFailure()'s INSERT … ON DUPLICATE KEY UPDATE re-creates
         // the row from 1 on the next failure.
+        //
+        // Called on every success, also when `$state` shows no failures:
+        // another worker may have counted some since this one last looked.
+        // The repository checks the row and writes only if there is one.
         OnchainCircuitBreakerRepository::deleteCounter(self::counterOptionName($chainId));
 
         // Release the probe lock so subsequent traffic flows freely.
@@ -344,8 +351,26 @@ final class OnchainCircuitBreaker
         // succeeded quickly.
         self::releaseProbe($chainId);
 
-        // Track last successful fetch time (persists across cache flushes)
-        update_option('bcc_onchain_last_success_' . $chainId, time(), false);
+        self::stampSuccess($chainId);
+    }
+
+    /**
+     * Track the last successful fetch time (persists across cache flushes).
+     *
+     * A stamp younger than {@see SUCCESS_STAMP_SECONDS} stays as it is. One
+     * that is missing, unreadable or in the future is replaced.
+     */
+    private static function stampSuccess(int $chainId): void
+    {
+        $option = 'bcc_onchain_last_success_' . $chainId;
+        $now    = time();
+        $age    = $now - (int) get_option($option, 0);
+
+        if ($age >= 0 && $age < self::SUCCESS_STAMP_SECONDS) {
+            return;
+        }
+
+        update_option($option, $now, false);
     }
 
     /**

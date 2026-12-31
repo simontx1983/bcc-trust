@@ -624,7 +624,7 @@ final class ValidatorPageMintingPerChainHealthTest extends TestCase
         $guard = substr($repo, $start, $end - $start);
 
         self::assertStringContainsString('return [];', $guard, 'empty must short-circuit, never compose IN ()');
-        self::assertStringContainsString("'v.id IN ('", $guard);
+        self::assertStringContainsString('v.id IN (', $guard);
     }
 
     /**

@@ -21,14 +21,15 @@ namespace {
             {
             }
 
-            public function member_leave(): void
+            public function member_leave(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->query($wpdb->prepare(
+
+                return $wpdb->query($wpdb->prepare(
                     'DELETE FROM `' . $wpdb->prefix . 'peepso_group_members` WHERE gm_group_id = %d AND gm_user_id = %d',
                     $this->groupId,
                     $this->userId
-                ));
+                )) !== false;
             }
         }
     }

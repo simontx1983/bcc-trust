@@ -53,13 +53,12 @@ final class PendingEmailService
     private const META_WELCOME_DUE = '_bcc_welcome_due';
 
     /**
-     * F-294: the address a WALLET sign-up typed, held pending until it is
-     * verified (user_email keeps the wallet placeholder meanwhile). An
-     * unverified address used to go straight into user_email, where it
-     * reserved the address against its real owner (user_email is UNIQUE)
-     * and nothing could reclaim it. Verified through the ordinary sign-up
-     * code and link (POST /auth/verify-email), which apply it with
-     * applyPendingSignupEmail().
+     * F-294: the address somebody typed while signing up with a wallet, or
+     * with a provider that confirmed no address (X, a GitHub account without
+     * a confirmed one). It is held pending until it is verified; user_email
+     * keeps a stand-in address meanwhile, so the typed one stays free for its
+     * owner. Verified through the ordinary sign-up code and link (POST
+     * /auth/verify-email), which apply it with applyPendingSignupEmail().
      */
     public const META_PENDING_SIGNUP_EMAIL = 'bcc_pending_signup_email';
 
@@ -74,12 +73,13 @@ final class PendingEmailService
 
     /**
      * The accounts whose pending sign-up address is $email, oldest first, at
-     * most MAX_PENDING_SIGNUP_HOLDERS. More than one can hold it: two wallet
+     * most MAX_PENDING_SIGNUP_HOLDERS. More than one can hold it: two
      * sign-ups can type the same address (one of them perhaps not its
      * owner), and none owns it until one proves the inbox. A holder past the
-     * bound can still verify with its emailed link, which names it.
+     * bound can still verify with its emailed link, which names it, or while
+     * signed in, when the code is tried on that account first.
      *
-     * Only a sign-up whose user_email is still the wallet placeholder holds
+     * Only a sign-up whose user_email is still the stand-in address holds
      * it: that is when the pending address is the one its verification
      * proves (AuthSupport::verificationAddress()). A sign-up that moved off
      * the placeholder may keep a leftover pending address, but it is no
@@ -125,7 +125,7 @@ final class PendingEmailService
 
     /**
      * applyPendingSignupEmail() outcome (H1): a pending address was held but
-     * user_email is no longer the wallet placeholder, because it was changed
+     * user_email is no longer the stand-in address, because it was changed
      * outside BCC meanwhile. The code or link proved the PENDING inbox, not
      * the address now in user_email, so the caller must not finalise. The
      * pending one is dropped.
@@ -135,9 +135,12 @@ final class PendingEmailService
     /**
      * On a proven inbox (a correct sign-up code, or the link): move the
      * pending sign-up address into user_email. Only while user_email is
-     * still the wallet placeholder; the address is re-checked first, and if
-     * another account holds it now the pending one is dropped. Does NOT set
-     * the verified flag: the caller's finalizeVerification() does.
+     * still the stand-in address; the address is re-checked first, and if
+     * another account holds it now the pending one is dropped. Check and
+     * write are one step (whileHoldingAddress()), so of two accounts
+     * confirming the same address at the same moment one gets it and the
+     * other is told it is taken. Does NOT set the verified flag: the caller's
+     * finalizeVerification() does.
      */
     public static function applyPendingSignupEmail(int $userId): string
     {
@@ -154,26 +157,68 @@ final class PendingEmailService
             delete_user_meta($userId, self::META_PENDING_SIGNUP_EMAIL);
             return self::SIGNUP_EMAIL_REFUSED;
         }
-        $holder = email_exists($pending);
-        if ($holder !== false && (int) $holder !== $userId) {
-            delete_user_meta($userId, self::META_PENDING_SIGNUP_EMAIL);
-            return self::SIGNUP_EMAIL_CONFLICT;
-        }
-        // The old address is the placeholder: WordPress core's "Email
+        // The old address is the stand-in one: WordPress core's "Email
         // Changed" mail would go to a dead inbox, so it is off for this write.
-        $result = self::writeEmail($userId, $pending);
-        if (is_wp_error($result)) {
-            return self::SIGNUP_EMAIL_FAILED;
+        $outcome = self::takeAddress($userId, $pending);
+        if ($outcome !== self::SIGNUP_EMAIL_FAILED) {
+            delete_user_meta($userId, self::META_PENDING_SIGNUP_EMAIL);
         }
-        delete_user_meta($userId, self::META_PENDING_SIGNUP_EMAIL);
-        return self::SIGNUP_EMAIL_APPLIED;
+        return $outcome;
+    }
+
+    /** How long a request waits for another one that is giving the same address away (seconds). */
+    private const ADDRESS_LOCK_WAIT = 5;
+
+    /**
+     * Runs $work while no other request can give $email to an account.
+     *
+     * WordPress keeps no unique key on user_email: it only looks before it
+     * writes. So whoever writes a real address looks AND writes in here. The
+     * lock is the database's, one per address, and ends with the request.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @param callable(): T $busy the answer when the address stays busy; $work has not run
+     * @return T
+     */
+    public static function whileHoldingAddress(string $email, callable $work, callable $busy)
+    {
+        $key = 'bcc_address_' . substr(hash('sha256', strtolower(trim($email))), 0, 32);
+        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::ADDRESS_LOCK_WAIT)) {
+            return $busy();
+        }
+        try {
+            return $work();
+        } finally {
+            \BCC\Core\DB\AdvisoryLock::release($key);
+        }
+    }
+
+    /**
+     * Gives the PROVEN address to $userId, unless another account has it.
+     *
+     * @return self::SIGNUP_EMAIL_APPLIED|self::SIGNUP_EMAIL_CONFLICT|self::SIGNUP_EMAIL_FAILED
+     */
+    private static function takeAddress(int $userId, string $email): string
+    {
+        return self::whileHoldingAddress(
+            $email,
+            static function () use ($userId, $email): string {
+                $holder = email_exists($email);
+                if ($holder !== false && (int) $holder !== $userId) {
+                    return self::SIGNUP_EMAIL_CONFLICT;
+                }
+                return is_wp_error(self::writeEmail($userId, $email)) ? self::SIGNUP_EMAIL_FAILED : self::SIGNUP_EMAIL_APPLIED;
+            },
+            static fn (): string => self::SIGNUP_EMAIL_FAILED
+        );
     }
 
     /** confirm() outcomes other than success. */
     public const ERR_NONE         = 'none';          // nothing pending for this purpose (or expired)
     public const ERR_BAD_CODE     = 'bad_code';      // wrong code — pending kept for a retry
     public const ERR_CONFLICT     = 'conflict';      // address taken meanwhile — pending dropped
-    public const ERR_WRITE_FAILED = 'write_failed';  // wp_update_user failed — pending kept
+    public const ERR_WRITE_FAILED = 'write_failed';  // member not readable, or wp_update_user failed — pending kept
 
     /**
      * Stage $email as the account's pending address. Returns the plain OTP
@@ -223,21 +268,26 @@ final class PendingEmailService
             return ['ok' => false, 'error' => self::ERR_BAD_CODE];
         }
 
-        // Re-check the conflict that was clear at request time (race window).
-        $existingId = email_exists($pending['email']);
-        if ($existingId !== false && (int) $existingId !== $userId) {
+        // The caller tells the old address about the change, so nothing is
+        // written while that address can't be read: a member who can't be
+        // read is not a member without an old address. The code stays valid.
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User) {
+            return ['ok' => false, 'error' => self::ERR_WRITE_FAILED];
+        }
+        $oldEmail = (string) $user->user_email;
+
+        // The conflict that was clear at request time is checked again, in
+        // one step with the write. The old address gets BCC's own notice (the
+        // caller's job). WordPress core would send a second "Email Changed"
+        // mail from the same update (F-294), so its notice is switched off
+        // for THIS write only.
+        $outcome = self::takeAddress($userId, $pending['email']);
+        if ($outcome === self::SIGNUP_EMAIL_CONFLICT) {
             delete_transient(self::PENDING_PREFIX . $userId);
             return ['ok' => false, 'error' => self::ERR_CONFLICT];
         }
-
-        $user     = get_userdata($userId);
-        $oldEmail = $user instanceof \WP_User ? (string) $user->user_email : '';
-
-        // The old address gets BCC's own notice (the caller's job). WordPress
-        // core would send a second "Email Changed" mail from the same update
-        // (F-294), so its notice is switched off for THIS write only.
-        $result = self::writeEmail($userId, $pending['email']);
-        if (is_wp_error($result)) {
+        if ($outcome === self::SIGNUP_EMAIL_FAILED) {
             return ['ok' => false, 'error' => self::ERR_WRITE_FAILED];
         }
 

@@ -224,6 +224,12 @@ final class LegacyAliasRouteCompatibilityTest extends TestCase
      * `findTokenStandardOrThrow()` (same query, a failed read throws instead
      * of returning null). The inventory covers both names, so moving a caller
      * between them is still visible here.
+     *
+     * CommunityRequestService and GatedGroupProvisioningService read it to
+     * refuse a standard that gets no holder community. No alias reaches the
+     * lookup from there: both resolve the row's identity first, stop when it is
+     * not accepted, and pass the canonical address. Neither decides ownership
+     * with the answer, and a failed read refuses.
      */
     public function testTheTokenStandardCallerInventoryIsUnchanged(): void
     {
@@ -240,7 +246,11 @@ final class LegacyAliasRouteCompatibilityTest extends TestCase
         self::assertSame(
             [
                 '::findTokenStandard('        => ['app/Domain/Core/Services/wallet/BlockchainQueryService.php'],
-                '::findTokenStandardOrThrow(' => ['app/Domain/Onchain/Services/HoldingsService.php'],
+                '::findTokenStandardOrThrow(' => [
+                    'app/Domain/Onchain/Services/CommunityRequestService.php',
+                    'app/Domain/Onchain/Services/GatedGroupProvisioningService.php',
+                    'app/Domain/Onchain/Services/HoldingsService.php',
+                ],
             ],
             $inventory,
             'a new caller of findTokenStandard() must be assessed for legacy-alias exposure'

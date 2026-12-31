@@ -114,6 +114,8 @@ return [
         // otherwise report a one-shot as permanently MISSING. Carries no
         // args, so wp_clear_scheduled_hook() alone clears it.
         'bcc_trust_digest_run_now',
+        // The mail for one feedback message. Fire-once, with the entry's number.
+        'bcc_feedback_mail',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.
@@ -123,6 +125,9 @@ return [
         // wp_unschedule_hook() for it (wp_clear_scheduled_hook() without
         // args leaves events that have args).
         'bcc_gated_group_member_recheck',
+        // The clean-up after a member removed a wallet (WalletRemovalCleanup).
+        // Fire-once, scheduled WITH args.
+        'bcc_wallet_removal_cleanup',
         // F-14: same-tick continuation of a budget-cut claim re-verify sweep.
         'bcc_onchain_claim_reverify_continue',
         // Validator relationships: the one-off align of one page a minute

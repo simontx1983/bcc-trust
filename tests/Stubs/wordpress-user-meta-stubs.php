@@ -17,6 +17,23 @@
 
 declare(strict_types=1);
 
+namespace BCC\Core\DB {
+    // Creating an account with a real address takes that address's lock.
+    if (!class_exists(AdvisoryLock::class, false)) {
+        final class AdvisoryLock
+        {
+            public static function acquire(string $key, int $timeout = 0): bool
+            {
+                return true;
+            }
+
+            public static function release(string $key): void
+            {
+            }
+        }
+    }
+}
+
 namespace {
     if (!defined('ABSPATH')) {
         define('ABSPATH', __DIR__ . '/');
@@ -38,6 +55,12 @@ namespace {
             public function __construct(public int $ID = 0)
             {
             }
+        }
+    }
+    if (!function_exists('is_email')) {
+        function is_email(string $email): string|false
+        {
+            return str_contains($email, '@') ? $email : false;
         }
     }
     if (!function_exists('is_wp_error')) {

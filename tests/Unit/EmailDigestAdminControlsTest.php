@@ -275,6 +275,52 @@ final class EmailDigestAdminControlsTest extends TestCase
         );
     }
 
+    /**
+     * A wallet sign-up's stand-in address is no inbox: nothing is mailed, the
+     * member counts under "no email", and their window is still theirs once
+     * they add an address.
+     */
+    public function testTheStandInAddressOfAWalletSignUpGetsNoDigest(): void
+    {
+        self::member(1);
+        $GLOBALS['__dg_users'][1] = 'wallet-ab12cd34@noreply.bcc.local';
+
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        self::assertSame([], self::recipients());
+        self::assertSame(
+            ['sent' => 0, 'no_email' => 1, 'failed' => 0],
+            array_intersect_key(DigestSettings::runs()[0], array_flip(['sent', 'no_email', 'failed']))
+        );
+
+        $GLOBALS['__dg_users'][1] = 'm1@example.test';
+        self::assertSame(1, self::service()->sendWeeklyDigest(), 'the window was not spent');
+    }
+
+    /** @return array<string, array{?bool, int, int}> */
+    public static function whyThereIsNoMemberRow(): array
+    {
+        return [
+            'the account is gone'                 => [false, 1, 0],
+            'the account is there, its row not'   => [true, 0, 1],
+            'the read did not run at all'         => [null, 0, 1],
+        ];
+    }
+
+    /** "Could not read" is a fault an operator sees, never "no email". */
+    #[\PHPUnit\Framework\Attributes\DataProvider('whyThereIsNoMemberRow')]
+    public function testAMemberWhoCouldNotBeReadIsFailedNotWithoutAnEmail(?bool $exists, int $noEmail, int $failed): void
+    {
+        self::member(1);
+        unset($GLOBALS['__dg_users'][1]);
+        $GLOBALS['__dg_account'] = $exists;
+
+        self::assertSame(0, self::service()->sendWeeklyDigest());
+        self::assertSame(
+            ['no_email' => $noEmail, 'failed' => $failed],
+            array_intersect_key(DigestSettings::runs()[0], array_flip(['no_email', 'failed']))
+        );
+    }
+
     public function testRecipientsArePagedPastOneBatchNotSilentlyCapped(): void
     {
         for ($id = 1; $id <= 1203; $id++) {
