@@ -22,10 +22,10 @@ if (!defined('ABSPATH')) {
  *     i n", "sup port") are read together.
  *
  * Both are compared after letters and digits that are drawn alike are read
- * as the plain letter. The table covers the letters these words need, not
- * every look-alike. SolanaValidatorNames has a table too, but for another
- * question (are two names the same?): it drops the spaces between words and
- * reads "i" as "l", so it can't answer this one.
+ * as the plain letter. The table covers the letters these words need.
+ * SolanaValidatorNames has a table too, but for another question (are two
+ * names the same?): it drops the spaces between words and reads "i" as "l",
+ * so it can't answer this one.
  *
  * Pure: the callers decide who is staff and what a refusal says.
  */
