@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Repositories\UserMiniRepository;
 use BCC\Trust\Core\Services\MessagesService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -34,6 +35,7 @@ final class DeletedMemberThreadTest extends TestCase
 
     protected function setUp(): void
     {
+        require_once CoreSibling::require('src/Feed/ActivityFeedService.php');
         require_once __DIR__ . '/../Stubs/deleted-member-thread-stubs.php';
         \DmWorld::reset();
         \DmWorld::$participants = [self::VIEWER, self::PEER];
