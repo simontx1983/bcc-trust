@@ -187,6 +187,7 @@ final class SolanaGateIdentityManifestTest extends TestCase
      */
     public function testManifestAgreesWithTheAuditFidelityPairs(): void
     {
+        require_once __DIR__ . '/AuditMetaRepairFidelityTest.php';
         $pairs = AuditMetaRepairFidelityTest::repairPairs();
 
         self::assertCount(

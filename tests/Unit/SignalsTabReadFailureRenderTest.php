@@ -35,8 +35,10 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class SignalsTabReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
+    protected function setUp(): void
     {
+        // Here and not in setUpBeforeClass(): PHPUnit runs that one in the shared
+        // process too, and these stand-ins would stay there for every later test.
         require_once __DIR__ . '/../Stubs/signals-tab-render-stubs.php';
         $tabs = __DIR__ . '/../../includes/admin/tabs/';
         require_once $tabs . 'tab-fraud.php';
@@ -44,10 +46,7 @@ final class SignalsTabReadFailureRenderTest extends TestCase
         require_once $tabs . 'tab-rings.php';
         require_once $tabs . 'tab-ml.php';
         require_once __DIR__ . '/../../includes/admin/moderation-device.php';
-    }
 
-    protected function setUp(): void
-    {
         SignalsRenderWorld::reset();
     }
 

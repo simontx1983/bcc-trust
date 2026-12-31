@@ -35,17 +35,16 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class ListTabsReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
+    protected function setUp(): void
     {
+        // Here and not in setUpBeforeClass(): PHPUnit runs that one in the shared
+        // process too, and these stand-ins would stay there for every later test.
         require_once __DIR__ . '/../Stubs/list-tabs-render-stubs.php';
         $tabs = __DIR__ . '/../../includes/admin/tabs/';
         require_once $tabs . 'tab-pages.php';
         require_once $tabs . 'tab-users.php';
         require_once $tabs . 'tab-activity.php';
-    }
 
-    protected function setUp(): void
-    {
         ListRenderWorld::reset();
     }
 
