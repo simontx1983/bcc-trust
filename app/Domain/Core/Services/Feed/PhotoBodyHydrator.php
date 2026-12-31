@@ -87,16 +87,16 @@ final class PhotoBodyHydrator
     }
 
     /**
-     * Read the caption for a photo post from `wp_posts.post_content`.
-     * PeepSo's add_post stores the user's caption text there; the
-     * writer pads with a single space when empty (see PeepSoPhotoWriter
+     * Read the caption for a photo post from its `wp_posts` row.
+     * PeepSo's add_post stores the user's caption text in
+     * `post_content`; the writer pads with a single space when empty (see PeepSoPhotoWriter
      * docblock) so the field is never NULL on the DB side. We collapse
      * a whitespace-only post_content back to null at this layer so
      * the frontend treats photo-only posts as caption-less.
      *
-     * PeepSo stores a web address as an `<a>` element and a typed `<` as an
-     * entity, so the stored value goes through the same bcc-core clean-up a
-     * status post's text does.
+     * The text is read by the same bcc-core method as a status post's: a web
+     * address and a typed `<` read as typed, and `post_content` decides what
+     * there is to read.
      *
      * ⚠ The result is PLAIN TEXT, not HTML, and may contain a literal `<`.
      * Every reader must keep treating it as text and never print it as
@@ -111,7 +111,7 @@ final class PhotoBodyHydrator
         if (!($post instanceof \WP_Post)) {
             return null;
         }
-        $caption = trim(ActivityFeedService::plainTextFromStoredContent((string) $post->post_content));
+        $caption = trim(ActivityFeedService::plainTextOfPost($post));
         return $caption === '' ? null : $caption;
     }
 }

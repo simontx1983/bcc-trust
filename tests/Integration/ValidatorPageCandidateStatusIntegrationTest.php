@@ -176,6 +176,35 @@ final class ValidatorPageCandidateStatusIntegrationTest extends TestCase
         self::assertCount(2, $ids);
     }
 
+    /** On THORChain a row gets its page in the run in which the node list returns it. */
+    public function testAThorchainRowWaitsForTheNodeList(): void
+    {
+        $this->useChainOfType("= 'thorchain'");
+        $row = $this->seedValidator('thor1fixture', 'inactive', $this->seedWallet(self::MEMBER, 'thor1fixture'));
+        $this->assertPageless([]);
+
+        self::assertTrue(ValidatorRepository::markIndexed($this->chainId, ['thor1fixture'], '2026-06-01 08:00:00'));
+
+        $this->assertPageless([$row]);
+    }
+
+    /** Every other network: the page doesn't wait for a list. */
+    public function testARowOfAnotherNetworkDoesNotWait(): void
+    {
+        $this->useChainOfType("<> 'thorchain'");
+        $row = $this->seedValidator('fixturevaloper1fixture', 'inactive', $this->seedWallet(self::MEMBER, 'fixture1fixture'));
+
+        $this->assertPageless([$row]);
+    }
+
+    private function useChainOfType(string $condition): void
+    {
+        global $wpdb;
+
+        $this->chainId = (int) $wpdb->get_var("SELECT id FROM `{$wpdb->prefix}bcc_chains` WHERE chain_type {$condition} ORDER BY id LIMIT 1");
+        self::assertGreaterThan(0, $this->chainId, 'the bootstrap must seed this network');
+    }
+
     /** The status is still carried to the caller, it just does not filter. */
     public function testTheStatusIsReturnedButDoesNotFilter(): void
     {

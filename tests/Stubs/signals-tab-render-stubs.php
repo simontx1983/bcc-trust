@@ -41,6 +41,18 @@ namespace {
             return 'https://example.test/wp-admin/' . $path;
         }
     }
+    // Only the device investigation page calls these two.
+    if (!function_exists('add_query_arg')) {
+        function add_query_arg(array $args, string $url = ''): string
+        {
+            return $url . '?' . http_build_query($args);
+        }
+    }
+    if (!function_exists('wp_nonce_field')) {
+        function wp_nonce_field(string $action = ''): void
+        {
+        }
+    }
     if (!function_exists('human_time_diff')) {
         function human_time_diff(int $from, int $to = 0): string
         {
@@ -127,7 +139,8 @@ namespace BCC\Trust\Core {
             return (object) [
                 'id' => 1, 'user_id' => 951, 'fingerprint' => 'sig-fp-0001',
                 'automation_score' => 95, 'automation_color' => '#f44336',
-                'ip_address' => '203.0.113.7',
+                // As stored: the first 16 characters of the address's hash.
+                'ip_address' => '3f9a0c55d2e1b746',
                 'first_seen' => '2026-10-01 00:00:00', 'last_seen' => '2026-10-11 00:00:00',
                 'display_name' => 'Signals Fixture', 'risk_level' => 'high',
                 'user_count' => 1,
@@ -158,6 +171,17 @@ namespace BCC\Trust\Core {
         public function getDevicesData(): array
         {
             return SignalsRenderWorld::$devices;
+        }
+
+        /** @return list<object> the device rows as the investigation page reads them */
+        public function getFingerprintRecords(string $fingerprint): array
+        {
+            return array_map(static function (object $row): object {
+                $row = clone $row;
+                $row->user_name   = $row->display_name;
+                $row->fraud_score = 90;
+                return $row;
+            }, SignalsRenderWorld::$devices['devices']);
         }
 
         /** @return array<string, mixed> */
