@@ -48,6 +48,7 @@ final class AccountPreHijackTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         require_once __DIR__ . '/../Stubs/current-user-stub.php';
         $GLOBALS['__bcc_ph'] = [
             'users'      => [],
@@ -61,35 +62,7 @@ final class AccountPreHijackTest extends TestCase
         // resolveInGoodStanding). A $wpdb double that throws on every query
         // exercises exactly that branch without a database.
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
-
-            /** @param mixed ...$args */
-            public function prepare(string $sql, ...$args): string
-            {
-                return $sql;
-            }
-
-            /**
-             * The connections store: members holding a connection of the type
-             * WITH the bound marker (OAuthIdentityRepository), set per test
-             * in `conn_holders`, and members with ANY active connection row
-             * in `conn_rows`; `conn_error` makes the read fail.
-             *
-             * @return list<string>|null
-             */
-            public function get_col(string $sql): ?array
-            {
-                $GLOBALS['__bcc_ph']['conn_reads'] = ($GLOBALS['__bcc_ph']['conn_reads'] ?? 0) + 1;
-                if (!empty($GLOBALS['__bcc_ph']['conn_error'])) {
-                    $this->last_error = 'simulated read failure';
-                    return null;
-                }
-                // The sign-in query joins the bound marker; the claimant query does not.
-                $key = str_contains($sql, 'JOIN') ? 'conn_holders' : 'conn_rows';
-                return array_map('strval', $GLOBALS['__bcc_ph'][$key] ?? []);
-            }
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
 
             /** @param array<int, mixed> $args */
             public function __call(string $name, array $args): never
@@ -660,6 +633,84 @@ final class AccountPreHijackTest extends TestCase
         $data = $res->get_data();
         self::assertIsArray($data);
         self::assertArrayNotHasKey('token', (array) ($data['data'] ?? []));
+    }
+
+    public function testASignInLinkThatCannotBeReadRefusesWithRetry(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::link(self::OWNER, 'google', 'g-1');
+        $GLOBALS['__bcc_ph']['link_error'] = true;
+
+        // Google has no connection store: this is the only read that can tell.
+        $res = self::signInRes('google', 'g-1', 'new@example.test', true);
+
+        self::assertSame(503, $res->get_status(), 'unknown is never "nobody has it"');
+        self::assertSame('bcc_unavailable', self::errorOf($res)['code']);
+    }
+
+    // ── an account a former member has disconnected ──
+
+    /** @return array<string, array{string, string, mixed}> */
+    public static function signInsByAnotherPerson(): array
+    {
+        return [
+            'nobody has that email'           => ['github', 'new@example.test', true],
+            'the email of another account'    => ['github', 'o@example.test', true],
+            'X, which sends no email'         => ['twitter', '', null],
+        ];
+    }
+
+    #[DataProvider('signInsByAnotherPerson')]
+    public function testASuspendedMembersDisconnectedAccountOpensNoOtherAccount(string $provider, string $email, mixed $claim): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_former']  = [self::ATTACKER];
+        $GLOBALS['__bcc_susp'][self::ATTACKER] = true;
+
+        $res = self::signInRes($provider, '4242', $email, $claim);
+
+        self::assertSame(409, $res->get_status());
+        self::assertSame(
+            ['bcc_conflict', 'That account is already linked to a member. Sign in to that member first.'],
+            [self::errorOf($res)['code'], self::errorOf($res)['message']],
+            'the same answer as for any account that is taken'
+        );
+        self::assertSame('', self::linkOf(self::OWNER, $provider));
+        self::assertArrayNotHasKey('released', $GLOBALS['__bcc_ph']);
+
+        $GLOBALS['__bcc_susp'][self::ATTACKER] = null; // can't be read
+        $res = self::signInRes($provider, '4242', $email, $claim);
+        self::assertSame(503, $res->get_status());
+        self::assertSame('', self::linkOf(self::OWNER, $provider));
+    }
+
+    public function testADisconnectedAccountIsOfferedANewOneOrLinkedByItsProvenEmail(): void
+    {
+        self::addUser(self::OWNER, 'o@example.test', '1');
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_ph']['conn_former'] = [self::ATTACKER];
+
+        $data = self::signInRes('github', '4242', 'new@example.test', true)->get_data();
+        self::assertIsArray($data);
+        self::assertSame('handle_required', $data['data']['status'] ?? null);
+        self::assertArrayNotHasKey('released', $GLOBALS['__bcc_ph'], 'nothing is given up before there is an account');
+
+        self::assertSame(200, self::signInRes('github', '4242', 'o@example.test', true)->get_status());
+        self::assertSame('4242', self::linkOf(self::OWNER, 'github'));
+        self::assertSame([self::ATTACKER], $GLOBALS['__bcc_ph']['released']);
+    }
+
+    public function testASuspendedMemberStillSignsInToTheirOwnAccount(): void
+    {
+        self::addUser(self::ATTACKER, 'a@example.test', '1');
+        $GLOBALS['__bcc_susp'][self::ATTACKER] = true;
+        self::link(self::ATTACKER, 'github', '4242'); // made with it, disconnected later
+        $GLOBALS['__bcc_ph']['conn_former'] = [self::ATTACKER];
+
+        $data = self::signInRes('github', '4242')->get_data();
+        self::assertIsArray($data);
+        self::assertSame([self::ATTACKER, true], [$data['data']['user_id'], $data['data']['suspended']]);
     }
 
     // ── connected GitHub earlier (a row with no marker), then "Continue with GitHub" ──

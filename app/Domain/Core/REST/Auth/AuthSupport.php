@@ -33,6 +33,7 @@ use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\JwtToken;
+use BCC\Trust\Core\Support\ReservedWords;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use WP_REST_Response;
 
@@ -55,14 +56,20 @@ final class AuthSupport
      *     "name";
      *   - internal-login-shaped values ('u_' prefix, §B3): the login is
      *     internal by design and must never render publicly.
+     * And when it holds a word that says "staff" (ReservedWords), unless
+     * $mayUseReservedWords: a new account never is staff, and the profile
+     * PATCH decides that itself, with an answer of its own.
      *
      * Pure static (unit-tested). Callers sanitize/trim before or after;
      * this only decides accept-vs-fallback.
      */
-    public static function sanitizePublicDisplayName(string $name): string
+    public static function sanitizePublicDisplayName(string $name, bool $mayUseReservedWords = false): string
     {
         $name = trim($name);
         if ($name === '' || str_contains($name, '@') || str_starts_with($name, 'u_')) {
+            return '';
+        }
+        if (!$mayUseReservedWords && ReservedWords::inName($name)) {
             return '';
         }
         return $name;
