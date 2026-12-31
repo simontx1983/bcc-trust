@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -180,6 +181,33 @@ final class ClaimRevokeAllTest extends TestCase
         $logged         = array_values(array_column(array_column($revokeFailures, 1), 'claim_id'));
         self::assertSame([42], $logged, 'the failed claim is logged by id');
         self::assertContains(['claims_purged_without_revoke', 5, ['count' => 1, 'read_failed' => false], 'user', 0], \ClaimRevokeWorld::$audits, 'L3: the purge without a revoke is on the record');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function whatCannotBeEnded(): iterable
+    {
+        yield 'the claims could not be read' => [true];
+        yield 'one claim could not be ended' => [false];
+    }
+
+    /** While the account exists the deletion may stop, so such a claim stays and the step is not done. */
+    #[DataProvider('whatCannotBeEnded')]
+    public function testNothingIsPurgedWhileTheAccountExistsAndAClaimCouldNotBeEnded(bool $read): void
+    {
+        \ClaimRevokeWorld::$userClaimIds = [41, 42, 43];
+        if ($read) {
+            \ClaimRevokeWorld::$idsThrow = new \RuntimeException('read failed');
+        } else {
+            \ClaimRevokeWorld::$throw       = new \RuntimeException('COMMIT failed');
+            \ClaimRevokeWorld::$throwOnCall = 2;
+        }
+
+        self::assertFalse(ClaimService::purgeForDeletedUser(5, 'member', 5, true));
+
+        self::assertSame($read ? [] : [41, 42, 43], \ClaimRevokeWorld::$revokeCalls, 'the others are still ended');
+        self::assertSame([], \ClaimRevokeWorld::$deletedFor);
+        self::assertNotContains('claims_purged_without_revoke', array_column(\ClaimRevokeWorld::$audits, 0), 'nothing was purged');
+        self::assertNotSame([], \ClaimRevokeWorld::$errors, 'the failure is logged');
     }
 
     public function testAFailedDeletionReadIsOnTheRecord(): void
