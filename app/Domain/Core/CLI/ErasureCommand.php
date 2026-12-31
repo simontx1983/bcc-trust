@@ -95,12 +95,12 @@ final class ErasureCommand
         $repository = new MemberErasureRepository();
         $total      = 0;
         try {
-            foreach (MemberErasureSteps::places() as [$table, $column]) {
+            foreach (MemberErasureSteps::places($userId) as [$table, $column, $number]) {
                 if (TableRegistry::existsOrUnknown($table) === false) {
                     WP_CLI::log("{$table}.{$column}: no such table");
                     continue;
                 }
-                $rows   = $repository->countRows($table, $column, $userId);
+                $rows   = $repository->countRows($table, $column, $number);
                 $total += $rows;
                 WP_CLI::log("{$table}.{$column}: {$rows}");
             }

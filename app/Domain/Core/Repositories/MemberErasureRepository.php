@@ -211,34 +211,47 @@ class MemberErasureRepository
     }
 
     /**
-     * Delete one batch of the rows in which $column holds the member.
+     * Delete one batch of the rows in which $column holds this number: the
+     * member's, or that of their own score page.
      *
      * $table and $column come from MemberErasureSteps only, never from input.
      *
      * @return int|null rows deleted (fewer than $limit: none are left), or
      *                  null when the statement did not run
      */
-    public function deleteBatch(string $table, string $column, int $userId, int $limit): ?int
+    public function deleteBatch(string $table, string $column, int $number, int $limit): ?int
     {
         global $wpdb;
 
         $deleted = $wpdb->query($wpdb->prepare(
             "DELETE FROM `{$table}` WHERE `{$column}` = %d LIMIT %d",
-            $userId,
+            $number,
             $limit
         ));
 
         return is_int($deleted) ? $deleted : null;
     }
 
+    /** The last known state of the member's own profile, kept to notice a change. */
+    public function deleteDivergenceRow(int $userId): bool
+    {
+        global $wpdb;
+
+        return $wpdb->delete(
+            TableRegistry::targetDivergenceState(),
+            ['target_kind' => 'user_profile', 'target_id' => $userId],
+            ['%s', '%d']
+        ) !== false;
+    }
+
     /** @throws RepositoryReadFailure when the read did not run */
-    public function countRows(string $table, string $column, int $userId): int
+    public function countRows(string $table, string $column, int $number): int
     {
         global $wpdb;
 
         return (int) self::runReadVar((string) $wpdb->prepare(
             "SELECT COUNT(*) FROM `{$table}` WHERE `{$column}` = %d",
-            $userId
+            $number
         ), __FUNCTION__, true);
     }
 

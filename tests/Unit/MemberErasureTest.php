@@ -63,6 +63,11 @@ final class MemberErasureTest extends TestCase
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
             'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10',
+            'divergence:10', 'scoreVelocity.page_id:10', 'scoreEvents.page_id:10', 'pageFlags.page_id:10', 'dirtyQueue.page_id:10',
+            'attestorReliabilityCache.user_id:10',
+            'rankState.user_id:10', 'rankPending.user_id:10', 'rankEvents.subject_user_id:10', 'tierDays.user_id:10', 'loginDays.user_id:10',
+            'pageWatches:10', 'watchMeta:10', 'watchBatches.user_id:10', 'stokes.user_id:10', 'helpfulMarks.user_id:10',
+            'photoAlts.owner_id:10', 'collectionSignal.user_id:10', 'validatorStepUps.user_id:10', 'validatorStepUps.target_user_id:10',
         ], array_slice($events, 13));
 
         self::assertArrayNotHasKey(self::ALICE, \ErasureWorld::$users);
@@ -291,6 +296,23 @@ final class MemberErasureTest extends TestCase
             yield $step => [$step, $table . '.user_id', 'false'];
         }
         yield 'score events'          => ['score_events', 'scoreEvents.actor_user_id', 'false'];
+        yield 'divergence row'        => ['own_score_rows', 'divergence', 'false'];
+        yield 'page watches'          => ['page_watches', 'pageWatches', 'false'];
+        yield 'watch details'         => ['watch_batches', 'watchMeta', 'false'];
+        foreach ([
+            'own_score_rows'   => ['scoreVelocity.page_id', 'scoreEvents.page_id', 'pageFlags.page_id', 'dirtyQueue.page_id'],
+            'reliability'      => ['attestorReliabilityCache.user_id'],
+            'rank'             => ['rankState.user_id', 'rankPending.user_id', 'rankEvents.subject_user_id', 'tierDays.user_id', 'loginDays.user_id'],
+            'watch_batches'    => ['watchBatches.user_id'],
+            'reactions'        => ['stokes.user_id', 'helpfulMarks.user_id'],
+            'photo_texts'      => ['photoAlts.owner_id'],
+            'collection_votes' => ['collectionSignal.user_id'],
+            'staff_checks'     => ['validatorStepUps.user_id', 'validatorStepUps.target_user_id'],
+        ] as $step => $places) {
+            foreach ($places as $place) {
+                yield "{$step}: {$place}" => [$step, $place, 'false'];
+            }
+        }
     }
 
     #[DataProvider('failures')]
@@ -669,6 +691,24 @@ final class MemberErasureTest extends TestCase
         self::assertSame(0, \ErasureWorld::$held['edges.source_user_id.10']);
     }
 
+    public function testManyWatchDetailsGoInBatchesAndStopWhenTheTimeIsUp(): void
+    {
+        self::due(self::ALICE, ['watch_batches' => 'open']);
+        \ErasureWorld::$held['watchMeta.pb-10-'] = 100_000;
+        \ErasureWorld::$tick                     = 1.0;
+
+        MemberErasureJob::run();
+        self::assertSame(['watch_batches' => 'more'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertGreaterThan(0, \ErasureWorld::$held['watchMeta.pb-10-']);
+        self::assertLessThan(100_000, \ErasureWorld::$held['watchMeta.pb-10-']);
+
+        \ErasureWorld::$tick = 0.0;
+        \ErasureWorld::$now += 60;
+        MemberErasureJob::run();
+        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertSame(0, \ErasureWorld::$held['watchMeta.pb-10-']);
+    }
+
     public function testABatchThatRunsOutOfTimeGoesOnNextMinute(): void
     {
         self::due(self::ALICE, ['edges' => 'open']);
@@ -871,7 +911,7 @@ final class MemberErasureTest extends TestCase
     /** What the check command counts: no step's table is left out. */
     public function testTheCheckLooksEverywhereAStepDeletes(): void
     {
-        $places = array_map(static fn (array $place): string => implode('.', $place), MemberErasureSteps::places());
+        $places = array_map(static fn (array $place): string => $place[0] . '.' . $place[1], MemberErasureSteps::places(self::ALICE));
 
         MemberErasure::deleteAccount(self::ALICE);
         $emptied = [];

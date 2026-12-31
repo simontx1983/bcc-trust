@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Support;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Onchain\Repositories\CollectionSignalRepository;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use PHPUnit\Framework\Assert;
 
@@ -27,6 +28,15 @@ final class MemberErasureTables
             [TableRegistry::pageFollows(), static fn () => WatcherTables::ensure()],
             [$wpdb->prefix . 'peepso_user_followers', static fn () => WatcherTables::ensure()],
             [TableRegistry::watchMeta(), static fn () => $schema('watch-meta', 'bcc_trust_create_watch_meta_table')],
+            [TableRegistry::watchBatches(), static fn () => $schema('watch-batches', 'bcc_trust_create_watch_batches_table')],
+            [TableRegistry::attestorReliabilityCache(), static fn () => $schema('attestor-reliability-cache', 'bcc_trust_create_attestor_reliability_cache_table')],
+            [TableRegistry::targetDivergenceState(), static fn () => $schema('target-divergence-state', 'bcc_trust_create_target_divergence_state_table')],
+            [TableRegistry::rankEvents(), static fn () => $schema('rank-events', 'bcc_trust_create_rank_events_table')],
+            [TableRegistry::tierDays(), static fn () => $schema('tier-days', 'bcc_trust_create_tier_days_table')],
+            [TableRegistry::loginDays(), static fn () => $schema('login-days', 'bcc_trust_create_login_days_table')],
+            [TableRegistry::helpfulMarks(), static fn () => $schema('helpful-marks', 'bcc_trust_create_helpful_marks_table')],
+            [TableRegistry::photoAlts(), static fn () => $schema('photo-alts', 'bcc_trust_create_photo_alts_table')],
+            [CollectionSignalRepository::table(), static fn () => $schema('collection-signals', 'bcc_onchain_create_collection_signals_table')],
             [TableRegistry::memberErasures(), static fn () => $schema('member-erasures', 'bcc_trust_create_member_erasures_table')],
             [TableRegistry::userVerifications(), static fn () => $schema('user-verifications', 'bcc_trust_create_user_verifications_table')],
             [TableRegistry::trustAttestations(), static fn () => $schema('trust-attestations', 'bcc_trust_create_trust_attestations_table')],

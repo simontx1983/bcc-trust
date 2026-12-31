@@ -2,7 +2,8 @@
 /**
  * What a deleted account leaves in our tables, step by step. The ONE list:
  * a delete that belongs to an account's deletion goes here, not on a hook of
- * its own. Two still have one, in UserLifecycleService: watches and feedback.
+ * its own. Two still have one, in UserLifecycleService: the details of
+ * watches, which are found only until WordPress's event is over, and feedback.
  *
  * It is for deleted accounts only. Every step may run again after it is done
  * or was stopped halfway, and answers whether it is finished: a database
@@ -21,9 +22,11 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PushSubscriptionRepository;
+use BCC\Trust\Core\Repositories\WatchMetaRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\CollectionSignalRepository;
 use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
@@ -81,6 +84,15 @@ final class MemberErasureSteps
         'attestations',
         'disputes',
         'reports',
+        'own_score_rows',
+        'reliability',
+        'rank',
+        'page_watches',
+        'watch_batches',
+        'reactions',
+        'photo_texts',
+        'collection_votes',
+        'staff_checks',
     ];
 
     private const BATCH = 1000;
@@ -147,11 +159,14 @@ final class MemberErasureSteps
     /**
      * Every place the steps empty, for the read-only check.
      *
-     * @return list<array{0: string, 1: string}> table and column
+     * Not on it, because no number column says whose they are: the divergence
+     * row of the member's profile, and the details of watches.
+     *
+     * @return list<array{0: string, 1: string, 2: int}> table, column and the number to look for
      */
-    public static function places(): array
+    public static function places(int $userId): array
     {
-        return array_merge(array_merge(...array_values(self::tables())), [
+        $places = array_merge([
             [TableRegistry::userInfo(), 'user_id'],
             [TableRegistry::pushSubscriptions(), 'user_id'],
             [TableRegistry::trustAttestations(), 'attestor_user_id'],
@@ -159,14 +174,29 @@ final class MemberErasureSteps
             [UserReportRepository::user_reports_table(), 'reported_id'],
             [TableRegistry::operatorProfiles(), 'user_id'],
             [TableRegistry::operatorProfileOverrides(), 'user_id'],
+            [TableRegistry::pageFollows(), 'user_id'],
         ], self::walletPlaces());
+
+        return array_merge(
+            array_merge(...array_values(self::tables($userId))),
+            array_map(static fn (array $place): array => [$place[0], $place[1], $userId], $places)
+        );
     }
 
     private static function perform(string $step, int $userId, string $startedBy, float $deadline): string
     {
-        $tables = self::tables();
+        if ($step === 'own_score_rows' && !(new MemberErasureRepository())->deleteDivergenceRow($userId)) {
+            return self::FAILED;
+        }
+        if ($step === 'watch_batches') {
+            $details = self::batchedWatchDetails($userId, $deadline);
+            if ($details !== self::DONE) {
+                return $details;
+            }
+        }
+        $tables = self::tables($userId);
         if (isset($tables[$step])) {
-            return self::emptyTables($tables[$step], $userId, $deadline);
+            return self::emptyTables($tables[$step], $deadline);
         }
 
         return match ($step) {
@@ -180,19 +210,22 @@ final class MemberErasureSteps
             'attestations' => self::answer(Plugin::instance()->userLifecycleService()->purgeAttestationsFor($userId)),
             'disputes'     => self::answer(self::closeDisputes($userId)),
             'reports'      => self::answer(DisputeRepository::deleteForUser($userId)),
+            'page_watches' => Plugin::instance()->userLifecycleService()->removePageWatchesOf($userId, $deadline),
             // A name an older version wrote: nothing to do for it any more.
             default        => self::DONE,
         };
     }
 
     /**
-     * Steps that are nothing but rows with the member's number in a column.
+     * Steps that are rows with the member's number, or the number of their
+     * own score page, in a column.
      *
-     * @return array<string, list<array{0: string, 1: string}>> step => table and column
+     * @return array<string, list<array{0: string, 1: string, 2: int}>> step => table, column and number
      */
-    private static function tables(): array
+    private static function tables(int $userId): array
     {
-        return [
+        $selfPage = MemberSelfPageService::selfPageId($userId);
+        $columns  = [
             'fingerprints'   => [[TableRegistry::fingerprints(), 'user_id']],
             'fraud_analysis' => [[TableRegistry::fraudAnalysis(), 'user_id']],
             'edges'          => [
@@ -207,18 +240,72 @@ final class MemberErasureSteps
             'digest_sends'   => [[TableRegistry::digestSends(), 'user_id']],
             // Identity verifications (github / x / wallet).
             'verifications'  => [[TableRegistry::userVerifications(), 'user_id']],
+            // What was recorded about their own score.
+            'own_score_rows' => [
+                [TableRegistry::scoreVelocity(), 'page_id', $selfPage],
+                [TableRegistry::scoreEvents(), 'page_id', $selfPage],
+                [TableRegistry::pageFlags(), 'page_id', $selfPage],
+                [TableRegistry::dirtyQueue(), 'page_id', $selfPage],
+            ],
+            'reliability'    => [[TableRegistry::attestorReliabilityCache(), 'user_id']],
+            // The state goes first: the daily run takes its members from it.
+            'rank'           => [
+                [TableRegistry::rankState(), 'user_id'],
+                [TableRegistry::rankPending(), 'user_id'],
+                [TableRegistry::rankEvents(), 'subject_user_id'],
+                [TableRegistry::tierDays(), 'user_id'],
+                [TableRegistry::loginDays(), 'user_id'],
+            ],
+            'watch_batches'  => [[TableRegistry::watchBatches(), 'user_id']],
+            // Without the event of an un-mark: the author keeps their rank.
+            'reactions'      => [
+                [TableRegistry::stokes(), 'user_id'],
+                [TableRegistry::helpfulMarks(), 'user_id'],
+            ],
+            'photo_texts'      => [[TableRegistry::photoAlts(), 'owner_id']],
+            'collection_votes' => [[CollectionSignalRepository::table(), 'user_id']],
+            'staff_checks'     => [
+                [TableRegistry::validatorStepUps(), 'user_id'],
+                [TableRegistry::validatorStepUps(), 'target_user_id'],
+            ],
         ];
+
+        return array_map(static fn (array $places): array => array_map(
+            static fn (array $place): array => [$place[0], $place[1], $place[2] ?? $userId],
+            $places
+        ), $columns);
     }
 
-    /** @param list<array{0: string, 1: string}> $places */
-    private static function emptyTables(array $places, int $userId, float $deadline): string
+    /**
+     * The details of their watches whose batch names them. UserLifecycleService
+     * removes the details of every watch, but gets one try. What it left
+     * without such a batch says nothing about them once the watch is gone.
+     */
+    private static function batchedWatchDetails(int $userId, float $deadline): string
+    {
+        $repository = new WatchMetaRepository();
+        do {
+            $deleted = $repository->deleteByBatchPrefix(WatchBatchAggregator::batchPrefix($userId), self::BATCH);
+            if ($deleted === null) {
+                return self::FAILED;
+            }
+            if ($deleted === self::BATCH && microtime(true) >= $deadline) {
+                return self::MORE;
+            }
+        } while ($deleted === self::BATCH);
+
+        return self::DONE;
+    }
+
+    /** @param list<array{0: string, 1: string, 2: int}> $places */
+    private static function emptyTables(array $places, float $deadline): string
     {
         $repository = new MemberErasureRepository();
         $failed     = false;
 
-        foreach ($places as [$table, $column]) {
+        foreach ($places as [$table, $column, $number]) {
             do {
-                $deleted = $repository->deleteBatch($table, $column, $userId, self::BATCH);
+                $deleted = $repository->deleteBatch($table, $column, $number, self::BATCH);
                 if ($deleted === null) {
                     // A table this site doesn't have holds nothing.
                     $failed = $failed || TableRegistry::existsOrUnknown($table) !== false;

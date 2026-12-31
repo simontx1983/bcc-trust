@@ -69,7 +69,6 @@ class UserLifecycleService
         // Priority 10 is the order: bcc-core removes the follow rows of a
         // deleted account at 20, and the watch details are found through them.
         add_action('deleted_user', [$this, 'onUserDeletedWatchDetails'], 10);
-        add_action('deleted_user', [$this, 'onUserDeletedPageWatches'], 10);
         add_action('deleted_user', [$this, 'onUserDeletedFeedback']);
 
         // JWT revocation on credential change outside the BCC REST
@@ -440,40 +439,29 @@ class UserLifecycleService
     }
 
     /**
-     * WP `deleted_user`: the pages this member watched are watched by one
-     * member less.
+     * Account deletion: the pages this member watched are watched by one
+     * member less. A step of MemberErasureSteps, which tries again.
      *
-     * The account is already deleted, so a failure is logged and stops
-     * nothing.
+     * @return string an answer of MemberErasureSteps
+     * @throws RepositoryReadFailure when a read did not run
      */
-    public function onUserDeletedPageWatches(int $userId): void
+    public function removePageWatchesOf(int $userId, float $deadline): string
     {
-        $answer = 'refused';
         // The account must be PROVEN gone; a lookup that failed is not proof.
-        if ($userId > 0 && MemberFolders::isGone($userId)) {
-            $until      = microtime(true) + self::WATCH_DETAILS_SECONDS;
-            $repository = new PageFollowRepository();
-            try {
-                do {
-                    $pages   = $repository->findRowsOfMember($userId);
-                    $deleted = $repository->deleteByIds(array_keys($pages));
-                    if ($deleted === false) {
-                        break;
-                    }
-                    array_map(PageReadModelSync::markDirty(...), $pages);
-                } while (count($pages) === PageFollowRepository::DELETE_BATCH && microtime(true) < $until);
-                $answer = match (true) {
-                    $deleted === false                                  => 'failed',
-                    count($pages) === PageFollowRepository::DELETE_BATCH => 'more',
-                    default                                             => 'done',
-                };
-            } catch (RepositoryReadFailure) {
-                $answer = 'failed';
+        if ($userId <= 0 || !MemberFolders::isGone($userId)) {
+            return MemberErasureSteps::FAILED;
+        }
+        $repository = new PageFollowRepository();
+        do {
+            $pages = $repository->findRowsOfMember($userId);
+            if ($repository->deleteByIds(array_keys($pages)) === false) {
+                return MemberErasureSteps::FAILED;
             }
-        }
-        if ($answer !== 'done') {
-            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s page watches were not all removed', ['answer' => $answer]);
-        }
+            array_map(PageReadModelSync::markDirty(...), $pages);
+            $more = count($pages) === PageFollowRepository::DELETE_BATCH;
+        } while ($more && microtime(true) < $deadline);
+
+        return $more ? MemberErasureSteps::MORE : MemberErasureSteps::DONE;
     }
 
     /**

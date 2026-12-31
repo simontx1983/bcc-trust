@@ -430,9 +430,29 @@ namespace BCC\Trust\Core\Repositories {
             return $deleted;
         }
 
+        public function deleteDivergenceRow(int $userId): bool
+        {
+            return \ErasureWorld::touch('divergence', $userId);
+        }
+
         public function countRows(string $table, string $column, int $userId): int
         {
             return \ErasureWorld::$held["{$table}.{$column}.{$userId}"] ?? 0;
+        }
+    }
+
+    final class WatchMetaRepository
+    {
+        public function deleteByBatchPrefix(string $prefix, int $limit): ?int
+        {
+            $key = 'watchMeta.' . $prefix;
+            if (!\ErasureWorld::touch('watchMeta', (int) explode('-', $prefix)[1])) {
+                return null;
+            }
+            $held = \ErasureWorld::$held[$key] ?? 0;
+            \ErasureWorld::$held[$key] = max(0, $held - $limit);
+
+            return min($held, $limit);
         }
     }
 
@@ -514,6 +534,11 @@ namespace BCC\Trust\Core {
             return \ErasureWorld::touch('attestations', $userId);
         }
 
+        public function removePageWatchesOf(int $userId, float $deadline): string
+        {
+            return \ErasureWorld::touch('pageWatches', $userId) ? 'done' : 'failed';
+        }
+
         public function deleteOperatorProfileOf(int $userId): bool
         {
             return \ErasureWorld::touch('operator', $userId);
@@ -572,6 +597,10 @@ namespace BCC\Trust\Onchain\Repositories {
     }
 
     final class ClaimRepository extends ErasureWalletTable
+    {
+    }
+
+    final class CollectionSignalRepository extends ErasureWalletTable
     {
     }
 
