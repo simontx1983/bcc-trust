@@ -1794,6 +1794,9 @@ final class FeedRankingService
      * One activity read per member and no further pages, and the settings and
      * filters once for all of them: for a handful of members at a time.
      *
+     * The caller has already checked that the viewer may see these members;
+     * that check of the activity route is not repeated here.
+     *
      * @param list<int> $authorIds
      * @return array<int, int|null> member id => module id
      * @throws ActivityReadFailedException when a list, the posts or a filter's own read could not be read: never "nothing visible"
