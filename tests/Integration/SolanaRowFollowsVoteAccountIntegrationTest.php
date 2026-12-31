@@ -187,8 +187,9 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
      * What the index run does with a list.
      *
      * @param list<array<string, mixed>> $list
+     * @return bool did the gate brake?
      */
-    private function run_(array $list, bool $clean = true, bool $addNew = true): void
+    private function run_(array $list, bool $clean = true, bool $addNew = true): bool
     {
         $gate = SolanaVoteGate::pass($this->chainId, $list, $clean, $addNew, $this->now);
         ValidatorRepository::bulkUpsert($gate->validators(), 3600);
@@ -196,6 +197,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
             ValidatorIndexCleanRuns::record($this->chainId, $this->now);
         }
         $gate->settle();
+
+        return $gate->braked();
     }
 
     /** @return array{0: string, 1: string|null, 2: string, 3: float} identity, vote account, name, stake; addresses by letter */
@@ -410,7 +413,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         }
         $GLOBALS['wpdb']->query('UPDATE `' . ValidatorRepository::table() . '` SET wallet_link_id = id WHERE chain_id = ' . $this->chainId);
 
-        $this->run_($list);
+        self::assertTrue($this->run_($list));
 
         self::assertSame($this->now, get_option(SolanaVoteGate::BRAKE_OPTION)['since'] ?? null);
         self::assertSame([], $GLOBALS['__vote_reads']);
@@ -418,7 +421,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $health = SolanaVoteGate::contributeHealth([])['solana_vote_accounts'];
         self::assertSame([0, 10, 0, 0, $this->now], [$health['waiting'], $health['suspected'], $health['held'], $health['unclear'], $health['brake_since']]);
 
-        $this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::HISTORY] + $e, $list));
+        self::assertFalse($this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::HISTORY] + $e, $list)));
         self::assertNull(get_option(SolanaVoteGate::BRAKE_OPTION, null));
         foreach ($ids as $id) {
             self::assertSame([[null, null], 200.0], [self::case_($id), $this->row($id)[3]], 'nobody is left behind');

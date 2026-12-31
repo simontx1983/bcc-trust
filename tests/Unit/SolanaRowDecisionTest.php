@@ -247,6 +247,35 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertArrayHasKey(1, $moved->ask);
     }
 
+    /** A question that stays open keeps its first day: staff see the old ones. */
+    public function testAnOpenQuestionKeepsItsFirstDay(): void
+    {
+        $late = [[1135, 900, 800], [1136, 950, 900]];
+        $d    = self::run_([self::entry('I', 'V', $late)], [self::row(1, 'I', 'V', ['unclear_since' => self::OLD])]);
+
+        self::assertArrayHasKey(1, $d->ask);
+        self::assertSame([], $d->states);
+    }
+
+    /** The list can still call an epoch running that is stored as finished: what is stored never goes back. */
+    public function testAStoredEpochNeverGoesBack(): void
+    {
+        $d = self::run_([self::entry('I', 'V')], [self::row(1, 'I', 'V', ['epoch' => 1129, 'credits' => 750])]);
+
+        self::assertArrayHasKey('I', self::writes($d));
+        self::assertSame([], $d->states);
+    }
+
+    /** What is stored for another vote account says nothing about this one. */
+    public function testAStoredHistoryOfAnotherAccountIsNotCompared(): void
+    {
+        $d = self::run_([self::entry('I', 'V', [[1128, 90, 40], [1129, 95, 90]])], [self::row(1, 'I', 'V', ['vote_account' => 'Z'])]);
+
+        self::assertArrayHasKey('I', self::writes($d));
+        self::assertSame([null, null, null, null], self::case_($d, 1));
+        self::assertSame(['V', 1128, 90], [$d->states[1]['vote_account'], $d->states[1]['epoch'], $d->states[1]['credits']]);
+    }
+
     public function testAChangedIdentityWithNothingStoredWaitsAndStoresNothing(): void
     {
         $d = self::run_([self::entry('N', 'V')], [self::row(1, 'I', 'V', D::EMPTY_STATE)]);
@@ -297,6 +326,10 @@ final class SolanaRowDecisionTest extends TestCase
         $other = self::run_([self::entry('I', 'V', self::OTHER_HISTORY)], [self::row(1, 'I', 'V')], loose: [1]);
         self::assertArrayHasKey('I', self::writes($other));
         self::assertNull($other->states[1]['epoch'], 'the stored history belongs to the other one');
+
+        $moved = self::run_([self::entry('N', 'V', self::OTHER_HISTORY)], [self::row(1, 'I', 'V')], loose: [1]);
+        self::assertSame([], $moved->writes, 'another history and another identity: nothing is left that says it is the same');
+        self::assertSame([D::HISTORY, D::SUSPECTED, 'N', 'V'], self::case_($moved, 1));
 
         $several = self::run_([self::entry('I', 'W'), self::entry('I', 'W2')], [self::row(1, 'I', 'V')], loose: [1]);
         self::assertSame([[], []], [$several->writes, $several->states]);
