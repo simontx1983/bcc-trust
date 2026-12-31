@@ -12,6 +12,7 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Security\DeviceFingerprinter;
 use BCC\Trust\Core\Support\FraudClassification;
 
 if (!defined('ABSPATH')) {
@@ -22,6 +23,15 @@ class AdminDashboardRepository
 {
     private const CACHE_GROUP = 'bcc_trust_admin';
     private const CACHE_TTL   = 300; // 5 minutes
+
+    /**
+     * The `details` column of both activity lists, in one place.
+     *
+     * It is the stored `meta` as it is: AuditMeta masked and shortened it when
+     * it was written, and it is at most 4 KB a row. One action is left out: a
+     * member's vote choice in a dispute stays in the ballot.
+     */
+    private const ACTIVITY_DETAILS_SQL = "CASE WHEN a.action = 'dispute_vote_cast' THEN NULL ELSE a.meta END AS details";
 
     /**
      * Persistent fallback for the overview aggregate snapshot (F4(c)).
@@ -570,6 +580,8 @@ class AdminDashboardRepository
     /**
      * Get recent activity/audit log entries.
      *
+     * `details` is ACTIVITY_DETAILS_SQL.
+     *
      * @return array<string, mixed> Activity data.
      */
     public function getActivityData(): array
@@ -583,7 +595,7 @@ class AdminDashboardRepository
         $this->readFailed = false;
 
         $activity = $wpdb->get_results($wpdb->prepare(
-            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, u.display_name as user_name
+            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, " . self::ACTIVITY_DETAILS_SQL . ", u.display_name as user_name
              FROM {$auditTable} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID
              ORDER BY a.created_at DESC
@@ -1176,6 +1188,9 @@ class AdminDashboardRepository
     /**
      * Get device fingerprints associated with an IP address.
      *
+     * The device table holds no address, only a hash, so the address is
+     * hashed the same way before the search.
+     *
      * @param string $ipBin Binary IP address.
      * @return array<string, mixed>
      */
@@ -1184,15 +1199,22 @@ class AdminDashboardRepository
         global $wpdb;
         $table = TableRegistry::fingerprints();
 
+        $ipHash = DeviceFingerprinter::storedIpHash((string) inet_ntop($ipBin));
+        if ($ipHash === null) {
+            return [];
+        }
+
+        // The highest risk by its meaning, not by the alphabet.
         return $wpdb->get_results($wpdb->prepare(
             "SELECT fingerprint, COUNT(*) AS device_count,
                     MAX(automation_score) AS max_automation,
-                    MAX(risk_level) AS risk_level, MAX(last_seen) AS last_seen
+                    ELT(MAX(FIELD(risk_level, 'low', 'medium', 'high', 'critical')), 'low', 'medium', 'high', 'critical') AS risk_level,
+                    MAX(last_seen) AS last_seen
              FROM {$table}
              WHERE ip_address = %s
              GROUP BY fingerprint
              ORDER BY last_seen DESC",
-            $ipBin
+            $ipHash
         )) ?: [];
     }
 
@@ -1551,7 +1573,7 @@ class AdminDashboardRepository
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT a.id, a.user_id, a.action, a.target_id, a.target_type,
-                    a.ip_address, a.created_at,
+                    a.ip_address, a.created_at, " . self::ACTIVITY_DETAILS_SQL . ",
                     u.display_name AS user_name
              FROM {$table} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID

@@ -620,7 +620,7 @@ final class HolderGroupsEndpoint
                 // for logs and support without widening the code vocabulary.
                 return ApiResponse::error(
                     'bcc_gate_not_configured',
-                    'This community is not fully set up yet, so we could not check your access. An administrator has been notified.',
+                    'This community is not fully set up yet, so we could not check your access.',
                     503,
                     ['reason' => JoinResult::CODE_IDENTITY_UNRESOLVED]
                 );

@@ -100,31 +100,15 @@ final class RepostReadSide
             return $items;
         }
 
-        $links = $this->source->linksFor(array_values($candidates));
+        $links = $this->linksOrUnknown($candidates, $viewerId);
         if ($links === null) {
-            // ⚠ Viewer 0 is the shared, cached hot build (and any anonymous
-            // read): a page built WITHOUT the repost fields would be stored
-            // for everyone, a plain repost showing as the empty card it was
-            // before this stage. Rethrow, so it answers 503 and is not cached,
-            // exactly as a failed root read does.
-            if ($viewerId <= 0) {
-                throw new ActivityReadFailedException(
-                    '[bcc-trust] RepostReadSide: which items of the page are reposts could not be read. An empty answer would cache a page without its repost fields.'
-                );
-            }
             // A signed-in page is built for one reader and never cached: add
             // nothing, so an unreadable lookup never presents as "not a
             // repost" with fields that claim to know.
             return $items;
         }
 
-        $rootIds = [];
-        foreach ($candidates as $actId) {
-            if (isset($links[$actId])) {
-                $rootIds[$links[$actId]['root']] = $links[$actId]['root'];
-            }
-        }
-        $roots = $rootIds === [] ? [] : $this->loadRoots(array_values($rootIds), $viewerId);
+        $roots = $this->rootsOf($links, $candidates, $viewerId);
 
         // The ids whose counts the page shows: an ordinary post's own id,
         // and the ROOT of every repost whose root is readable.
@@ -263,6 +247,80 @@ final class RepostReadSide
         }
 
         return $out;
+    }
+
+    /**
+     * The page without the plain reposts {@see apply()} drops, and with each
+     * readable root in `repost_of`: which posts are shown, without the counts
+     * and buttons.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     * @throws ActivityReadFailedException only for viewer 0, see the class docblock
+     */
+    public function withoutUnreadable(array $items, int $viewerId): array
+    {
+        $candidates = self::candidateActIds($items);
+        $links      = $candidates === [] ? [] : $this->linksOrUnknown($candidates, $viewerId);
+        if ($links === null || $links === []) {
+            return $items;
+        }
+
+        $roots = $this->rootsOf($links, $candidates, $viewerId);
+        $out   = [];
+        foreach ($items as $idx => $item) {
+            $link = $links[$candidates[$idx] ?? 0] ?? null;
+            if ($link !== null) {
+                $item['repost_of'] = $roots[$link['root']] ?? null;
+                if ($item['repost_of'] === null && $link['plain']) {
+                    continue; // rule 2
+                }
+            }
+            $out[] = $item;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Which of these are reposts; null when that could not be read.
+     *
+     * ⚠ Viewer 0 is the shared, cached hot build (and any anonymous read): a
+     * page built WITHOUT the repost fields would be stored for everyone, a
+     * plain repost showing as the empty card it was before this stage.
+     * Rethrow, so it answers 503 and is not cached, exactly as a failed root
+     * read does.
+     *
+     * @param array<int, int> $candidates
+     * @return array<int, array{root: int, plain: bool}>|null
+     */
+    private function linksOrUnknown(array $candidates, int $viewerId): ?array
+    {
+        $links = $this->source->linksFor(array_values($candidates));
+        if ($links === null && $viewerId <= 0) {
+            throw new ActivityReadFailedException(
+                '[bcc-trust] RepostReadSide: which items of the page are reposts could not be read. An empty answer would cache a page without its repost fields.'
+            );
+        }
+
+        return $links;
+    }
+
+    /**
+     * @param array<int, array{root: int, plain: bool}> $links
+     * @param array<int, int> $candidates
+     * @return array<int, array<string, mixed>|null>
+     */
+    private function rootsOf(array $links, array $candidates, int $viewerId): array
+    {
+        $rootIds = [];
+        foreach ($candidates as $actId) {
+            if (isset($links[$actId])) {
+                $rootIds[$links[$actId]['root']] = $links[$actId]['root'];
+            }
+        }
+
+        return $rootIds === [] ? [] : $this->loadRoots(array_values($rootIds), $viewerId);
     }
 
     /**

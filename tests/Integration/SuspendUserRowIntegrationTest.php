@@ -2,31 +2,14 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Core\Repositories {
-    // Namespace-scoped so they bind ONLY for UserInfoRepository (which calls
-    // both unqualified) and cannot collide with a global shim another
-    // integration suite installs. Same isolation as AuditLoggerMetaWriteIntegrationTest.
-    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
-        function do_action(string $hook, ...$args): void
-        {
-            $GLOBALS['bcc_itest_suspend_actions'][] = $hook;
-        }
-    }
-    if (!function_exists(__NAMESPACE__ . '\\wp_next_scheduled')) {
-        /** @param list<mixed> $args */
-        function wp_next_scheduled(string $hook, array $args = []): bool
-        {
-            return false;
-        }
-    }
-}
-
 namespace BCC\Trust\Tests\Integration {
 
     use BCC\Trust\Core\Database\TableRegistry;
     use BCC\Trust\Core\Exceptions\RepositoryException;
     use BCC\Trust\Core\Repositories\UserInfoRepository;
     use PHPUnit\Framework\TestCase;
+
+    require_once __DIR__ . '/repository-hooks-stub.php';
 
     /**
      * F-112: UserInfoRepository::suspendUser() against REAL MySQL.

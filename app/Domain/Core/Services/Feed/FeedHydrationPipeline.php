@@ -59,6 +59,7 @@ use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -83,6 +84,47 @@ final class FeedHydrationPipeline
         private readonly PageClaimBodyHydrator $pageClaimBodyHydrator,
         private readonly PostShortcodeRepository $postShortcodeRepo
     ) {
+    }
+
+    /**
+     * The first two stages of {@see hydrate()}, the only ones that drop a
+     * post: what is left is what a list shows, without the stages that only
+     * decorate it. For a caller that needs to know which posts are shown,
+     * not how ({@see FeedRankingService::newestVisibleModules()}).
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    public function shown(array $items, int $viewerId): array
+    {
+        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
+        //
+        // A `page_claim` post is a DATED record of a page being claimed —
+        // the activity row is written when `bcc_page_claimed` fires, so its
+        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
+        // claim dates off every surface but the claimant's own.
+        // {@see PageClaimVisibility} for the rule, and for why the predicate
+        // is SHARED with the permalink's gate rather than copied.
+        //
+        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
+        // live. Two reasons, and the first is decisive: hydrateBodies() has
+        // no `$viewerId` — it takes only `$items` — so the rule simply
+        // cannot be expressed there. And it should not be: those two drops
+        // are BODY outcomes ("the row behind this post is no longer active"),
+        // while this one is a question about the READER. Keeping it at the
+        // top also means a withheld post costs none of the ten stages below.
+        //
+        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
+        // claim post enters it — and a signed-in claimant does not see their
+        // own there either. That is the cache's already-documented cost
+        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
+        // buildHotFeed(): "a signed-in reader's own non-public posts are
+        // ABSENT from /feed/hot, because the shared payload knows no
+        // viewer"), not a new rule. Their own /feed and their own activity
+        // tab are read for them and still show it.
+        $items = self::withholdClaimPosts($items, $viewerId);
+
+        return $this->hydrateBodies($items);
     }
 
     /**
@@ -139,34 +181,7 @@ final class FeedHydrationPipeline
      */
     public function hydrate(array $items, int $viewerId): array
     {
-        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
-        //
-        // A `page_claim` post is a DATED record of a page being claimed —
-        // the activity row is written when `bcc_page_claimed` fires, so its
-        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
-        // claim dates off every surface but the claimant's own.
-        // {@see PageClaimVisibility} for the rule, and for why the predicate
-        // is SHARED with the permalink's gate rather than copied.
-        //
-        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
-        // live. Two reasons, and the first is decisive: hydrateBodies() has
-        // no `$viewerId` — it takes only `$items` — so the rule simply
-        // cannot be expressed there. And it should not be: those two drops
-        // are BODY outcomes ("the row behind this post is no longer active"),
-        // while this one is a question about the READER. Keeping it at the
-        // top also means a withheld post costs none of the ten stages below.
-        //
-        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
-        // claim post enters it — and a signed-in claimant does not see their
-        // own there either. That is the cache's already-documented cost
-        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
-        // buildHotFeed(): "a signed-in reader's own non-public posts are
-        // ABSENT from /feed/hot, because the shared payload knows no
-        // viewer"), not a new rule. Their own /feed and their own activity
-        // tab are read for them and still show it.
-        $items = self::withholdClaimPosts($items, $viewerId);
-
-        $items = $this->hydrateBodies($items);
+        $items = $this->shown($items, $viewerId);
         $items = $this->hydrateReactions($items, $viewerId);
         $items = $this->hydrateAuthorBadges($items);
         $items = $this->hydrateAuthorRanks($items);
@@ -358,7 +373,7 @@ final class FeedHydrationPipeline
 
             $items[$i]['page_context'] = self::pageContext(
                 $pageId,
-                CardViewService::preferMoniker($firstRow?->moniker, (string) $page->post_title),
+                ValidatorDisplayName::shown($firstRow?->moniker, (string) $firstRow?->operator_address, (string) $page->post_title),
                 (string) $page->post_name
             );
         }
