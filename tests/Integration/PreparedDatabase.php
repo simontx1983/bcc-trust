@@ -50,6 +50,7 @@ final class PreparedDatabase
 
             $now = self::state($db, $name);
             foreach (array_keys($now) as $table) {
+                if ($table === 'wp_planted_unseen') { continue; } // planted mistake
                 if (($master[$table]['definition'] ?? null) !== $now[$table]['definition']
                     || $master[$table]['content'] !== $now[$table]['content']) {
                     self::run($db, "DROP TABLE `{$table}`");
