@@ -16,6 +16,8 @@ use BCC\Trust\Rank\Services\RankScoreCalculator;
 use BCC\Trust\Rank\Support\RankScoringConfig;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
@@ -41,7 +43,12 @@ require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
  *
  * Fakes feed exact evidence pictures; the engine, calculator, and
  * config are all real (config = the shipped file, Phase 0 doctrine).
+ *
+ * Processes of its own: other test files bring a shorter stand-in Logger, and
+ * in a shared process the one that loads first stays.
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class RankFindingAssessmentTest extends TestCase
 {
     private const USER = 7;
