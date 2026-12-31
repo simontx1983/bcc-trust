@@ -41,14 +41,13 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class RingsTabRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
-    {
-        require_once __DIR__ . '/../Stubs/rings-tab-render-stubs.php';
-        require_once __DIR__ . '/../../includes/admin/tabs/tab-rings.php';
-    }
-
     protected function setUp(): void
     {
+        // Here and not in setUpBeforeClass(): PHPUnit runs that one in the shared
+        // process too, and these stand-ins would stay there for every later test.
+        require_once __DIR__ . '/../Stubs/rings-tab-render-stubs.php';
+        require_once __DIR__ . '/../../includes/admin/tabs/tab-rings.php';
+
         RingsRenderWorld::reset();
     }
 
