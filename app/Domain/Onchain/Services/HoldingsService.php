@@ -6,6 +6,7 @@ use BCC\Trust\Onchain\Contracts\CountsErc1155Holdings;
 use BCC\Trust\Onchain\Contracts\CountsHoldingsWithCompleteness;
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Factories\FetcherFactory;
+use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use BCC\Trust\Onchain\Repositories\ChainCheckpointRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
@@ -53,6 +54,13 @@ final class HoldingsService
 
     /** Defensive ceiling on pagination loop iterations. */
     private const PER_WALLET_PAGE_CAP = 10;
+
+    /**
+     * How long the member's own refresh may ask Cosmos networks for lists, in
+     * seconds, all wallets together. The host ends a request after about 30.
+     * What is not read by then counts as not read.
+     */
+    private const REFRESH_SECONDS = 20;
 
     /**
      * PR 7.14 — the oldest a cached POSITIVE may be and still keep or grant
@@ -481,6 +489,7 @@ final class HoldingsService
      */
     public static function getForUser(int $userId, bool $force = false): array
     {
+        $freshUntil = $force ? time() + self::REFRESH_SECONDS : null;
         $readFailed = false;
         try {
             $wallets = WalletRepository::getForUserOrThrow($userId, null, true);
@@ -547,7 +556,8 @@ final class HoldingsService
                 $walletLinkId,
                 $w->wallet_address,
                 $chain,
-                $force
+                $force,
+                $freshUntil
             );
 
             if ($walletCache === null) {
@@ -1003,7 +1013,8 @@ final class HoldingsService
         int $walletLinkId,
         string $walletAddress,
         object $chain,
-        bool $force
+        bool $force,
+        ?int $freshUntil = null
     ): ?array {
         $cacheKey = self::cacheKey($walletLinkId);
 
@@ -1059,7 +1070,11 @@ final class HoldingsService
         $servedFromCache = false;
 
         for ($pageNum = 0; $pageNum < self::PER_WALLET_PAGE_CAP; $pageNum++) {
-            $lastResult = $fetcher->list_holdings($walletAddress, $cursor);
+            // Only Cosmos keeps the chain's pages for itself, so only there a
+            // refresh has to say that it wants new ones, and by when.
+            $lastResult = $freshUntil !== null && $fetcher instanceof CosmosFetcher
+                ? $fetcher->list_holdings($walletAddress, $cursor, $freshUntil)
+                : $fetcher->list_holdings($walletAddress, $cursor);
             $items      = $lastResult['items'] ?? [];
 
             // Fail CLOSED on a missing flag. Every driver in the tree sets

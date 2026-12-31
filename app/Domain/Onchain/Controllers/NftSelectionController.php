@@ -98,14 +98,16 @@ final class NftSelectionController
 
     public static function rest_picker(\WP_REST_Request $req): \WP_REST_Response
     {
+        // The window's refresh is the refresh: same work, same limit.
+        if ((bool) $req->get_param('force')) {
+            return self::rest_refresh($req);
+        }
+
         if (!\BCC\Core\Security\Throttle::allow('nft_picker', 10, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
         }
 
-        $userId = get_current_user_id();
-        $force  = (bool) $req->get_param('force');
-
-        return self::holdingsResponse(NftSelectionService::buildPickerData($userId, $force));
+        return self::holdingsResponse(NftSelectionService::buildPickerData(get_current_user_id()));
     }
 
     /**

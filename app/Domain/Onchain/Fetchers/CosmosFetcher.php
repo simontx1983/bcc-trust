@@ -750,9 +750,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * list or a contract could not be read, false when only collections beyond
      * the cap or contracts that refuse the question are left out.
      *
+     * `$freshUntil` is for the member's own refresh, and no part of
+     * {@see FetcherInterface}: every page is asked from the LCD, whatever the
+     * object cache holds, and no page is asked after that instant. A page not
+     * read by then is a failed read. Names and pictures have no such end: a
+     * list stored without them would show none for a day.
+     *
      * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, served_from_cache: bool, read_failed: bool}
      */
-    public function list_holdings(string $wallet, ?string $cursor = null): array
+    public function list_holdings(string $wallet, ?string $cursor = null, ?int $freshUntil = null): array
     {
         // A definite empty: no wallet to ask about / no verified collection
         // to ask about. Nothing was read, so nothing failed to read.
@@ -806,7 +812,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // and we WRITE each success back to the shared cw721_tokens cache
         // so warm gallery loads and the single-path count_holdings stay
         // consistent. Cache HITS are served locally and never batched.
-        $firstPages = $this->discoverFirstPages($known, $wallet);
+        $firstPages = $this->discoverFirstPages($known, $wallet, $freshUntil);
 
         $items     = [];
         $truncated = false;
@@ -857,8 +863,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // omit fail-open semantics stay byte-identical to the old
                 // sequential path. When the first page is short (< page
                 // size) it IS the complete set — no walk needed.
+                // A refresh hands that page over instead of asking twice.
                 if (count($firstPage) >= self::TOKENS_PAGE_SIZE) {
-                    $walked = $this->cw721AllTokensForOwner($contract, $wallet);
+                    $walked = $freshUntil === null
+                        ? $this->cw721AllTokensForOwner($contract, $wallet)
+                        : $this->cw721AllTokensForOwner($contract, $wallet, false, $freshUntil, $firstPage);
                     if ($walked === null) {
                         // A page of the walk failed. We already know this
                         // wallet holds at least one token here (the first
@@ -941,14 +950,16 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * Cache HITS are served without a network call; MISSES are batched and
      * each SUCCESS is written back to the same cw721_tokens key + TTL
      * (empty cached, null NOT cached) so warm loads and count_holdings read
-     * identical rows.
+     * identical rows. With `$freshUntil` nothing is served from the cache, and
+     * the batch ends by that instant ({@see list_holdings()}); a page that
+     * could not be read leaves the cached one as it is.
      *
      * @param array<int, object> $known collection rows (contract_address, …)
      * @return array<string, list<string>|null> keyed by contract_address
      *
      * @phpstan-impure Network and cache I/O; counts cache hits in $tokensCacheHits.
      */
-    private function discoverFirstPages(array $known, string $wallet): array
+    private function discoverFirstPages(array $known, string $wallet, ?int $freshUntil = null): array
     {
         /** @var array<string, list<string>|null> $result */
         $result = [];
@@ -963,7 +974,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             }
 
             $cacheKey = $this->cw721TokensCacheKey($contract, $wallet, null);
-            $cached   = wp_cache_get($cacheKey, 'bcc_onchain');
+            $cached   = $freshUntil === null ? wp_cache_get($cacheKey, 'bcc_onchain') : false;
             if (is_array($cached)) {
                 /** @var list<string> $cached */
                 $result[$contract] = $cached;
@@ -988,7 +999,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // preserved by iterating the ordered contract → path map.
         $contracts = array_keys($missPaths);
         $refused   = [];
-        $decoded   = $this->lcdGetBatch(array_values($missPaths), $refused);
+        $decoded   = $this->lcdGetBatch(array_values($missPaths), $refused, $freshUntil);
 
         foreach ($contracts as $i => $contract) {
             // lcdGetBatch returns the FULL decoded LCD JSON (or null); the
@@ -1192,11 +1203,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      *     "unknown," never as "owns none."
      *
      * `$readCache = false` always asks the LCD (the ownership evidence path);
-     * a successful page is still written to the cache.
+     * a successful page is still written to the cache. `$deadlineAt` as in
+     * {@see lcdGet()}.
      *
      * @return list<string>|null
      */
-    private function cw721Tokens(string $contract, string $owner, ?string $startAfter = null, int $limit = self::TOKENS_PAGE_SIZE, bool $readCache = true): ?array
+    private function cw721Tokens(string $contract, string $owner, ?string $startAfter = null, int $limit = self::TOKENS_PAGE_SIZE, bool $readCache = true, ?int $deadlineAt = null): ?array
     {
         if ($contract === '' || $owner === '') {
             return [];
@@ -1225,7 +1237,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // that as a failed page so the page-walk can distinguish "couldn't
         // verify" from "verified empty," and do NOT cache it (caching a
         // failed query would poison the TTL window with a false empty).
-        $out = self::parseCw721TokensData($this->wasmSmartQuery($contract, $query));
+        $out = self::parseCw721TokensData($this->wasmSmartQuery($contract, $query, false, $deadlineAt));
         if ($out === null) {
             return null;
         }
@@ -1251,18 +1263,23 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * BEFORE any later-page failure can matter — once we know the owner
      * holds at least the cap, the gate verdict is already decided.
      *
-     * `$readCache` is passed to every page read — see {@see cw721Tokens()}.
+     * `$readCache` and `$deadlineAt` are passed to every page read — see
+     * {@see cw721Tokens()}. `$firstPage` is a first page the caller has just
+     * read; it is then not asked for again.
      *
+     * @param list<string>|null $firstPage
      * @return list<string>|null
      *
      * @phpstan-impure Network and cache I/O; counts cache hits in $tokensCacheHits.
      */
-    private function cw721AllTokensForOwner(string $contract, string $owner, bool $readCache = true): ?array
+    private function cw721AllTokensForOwner(string $contract, string $owner, bool $readCache = true, ?int $deadlineAt = null, ?array $firstPage = null): ?array
     {
         $all       = [];
         $cursor    = null;
         for ($page = 0; $page < ceil(self::PER_CONTRACT_TOKEN_CAP / self::TOKENS_PAGE_SIZE); $page++) {
-            $pageResult = $this->cw721Tokens($contract, $owner, $cursor, self::TOKENS_PAGE_SIZE, $readCache);
+            $pageResult = $page === 0 && $firstPage !== null
+                ? $firstPage
+                : $this->cw721Tokens($contract, $owner, $cursor, self::TOKENS_PAGE_SIZE, $readCache, $deadlineAt);
             if ($pageResult === null) {
                 // LCD query failed mid-walk — cannot complete verification.
                 return null;
@@ -2564,6 +2581,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * 30s hard cap. Kept as a constant so the tuning is one grep away. */
     private const BATCH_LCD_TIMEOUT = 10;
 
+    /** How many of a batch are asked at once: the wave of
+     * {@see \BCC\Core\Http\SafeHttpClient::getBatchSameHost()}. Only used to
+     * share a deadline between the waves. */
+    private const BATCH_WAVE_SIZE = 12;
+
     /**
      * Concurrent same-host LCD GET for N paths on THIS chain.
      *
@@ -2582,9 +2604,13 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * @param array<int, true> $refused set to the indexes whose null is the
      *        contract's own refusal ({@see isContractAnswer()}), not an unread one
      * @param-out array<int, true> $refused
+     * @param int|null $deadlineAt the instant the whole batch has to end by; the
+     *        waves share the time that is left. When a wave would get less than a
+     *        fair attempt needs, nothing is asked: a node is not to be blamed
+     *        (breaker) for a limit of ours.
      * @return array<int, array<string, mixed>|null> index-aligned with $paths
      */
-    private function lcdGetBatch(array $paths, array &$refused = []): array
+    private function lcdGetBatch(array $paths, array &$refused = [], ?int $deadlineAt = null): array
     {
         $refused = [];
         if ($paths === []) {
@@ -2617,6 +2643,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return array_fill(0, count($paths), null);
         }
 
+        $timeout = self::BATCH_LCD_TIMEOUT;
+        if ($deadlineAt !== null) {
+            $perWave = intdiv($deadlineAt - time(), (int) ceil(count($paths) / self::BATCH_WAVE_SIZE));
+            if ($perWave < ApiRetry::MIN_ATTEMPT_BUDGET) {
+                return array_fill(0, count($paths), null);
+            }
+            $timeout = min($timeout, $perWave);
+        }
+
         $urls = [];
         foreach ($paths as $path) {
             $urls[] = $this->rest_url . $path;
@@ -2625,7 +2660,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $responses = ApiRetry::getBatchSameHost(
             $urls,
             [
-                'timeout' => self::BATCH_LCD_TIMEOUT,
+                'timeout' => $timeout,
                 'headers' => ['Accept' => 'application/json'],
             ],
             [
@@ -2639,7 +2674,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         foreach (array_keys($urls) as $i) {
             $res = $responses[$i] ?? null;
             $out[$i] = $this->decodeBatchEntry($res);
-            if (is_array($res) && $res['code'] !== 200 && self::isContractAnswer($res['body'], $res['code'])) {
+            if (is_array($res) && self::isContractAnswer($res['body'], $res['code'])) {
                 $refused[$i] = true;
             }
         }

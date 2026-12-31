@@ -149,6 +149,39 @@ final class HoldingsRefreshKeepsTheListTest extends TestCase
         self::assertSame('private, no-store', $r->headers['Cache-Control'] ?? null, 'an answer about this moment is not kept');
     }
 
+    // ── how often ───────────────────────────────────────────────────────
+
+    /** Two buttons, one limit: a refresh costs the node the same from both. */
+    public function testAFourthRefreshInAMinuteIsRefusedWhicheverButtonWasUsed(): void
+    {
+        $this->wallet(1, self::COSMOS);
+        foreach (['1', '2', '3'] as $id) {
+            $this->answers([$id]);
+        }
+        $this->shown($this->refresh());
+        $this->shown($this->picker(true));
+        $this->shown($this->refresh());
+
+        foreach ([$this->refresh(), $this->picker(true)] as $refused) {
+            self::assertSame(429, $refused->get_status());
+            self::assertSame('bcc_rate_limited', ((array) $refused->get_data())['error']['code'] ?? null);
+        }
+        self::assertCount(3, $this->listCalls(), 'a refused refresh asks nobody');
+
+        // It doesn't cost the member the list, nor the window.
+        self::assertSame(['3'], $this->stored(1));
+        self::assertSame(['3'], $this->shown($this->picker()));
+    }
+
+    public function testOpeningKeepsItsOwnLimit(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->shown($this->picker());
+        }
+        self::assertSame(429, $this->picker()->get_status());
+        $this->shown($this->picker(true));
+    }
+
     // ── a list read in full ─────────────────────────────────────────────
 
     public function testAListReadInFullReplacesTheStoredOne(): void

@@ -90,6 +90,19 @@ namespace {
             /** False for a driver that cannot list a wallet at all. */
             public static bool $canList = true;
 
+            /**
+             * Builds the fetcher for a chain; null = the scripted one.
+             *
+             * @var null|callable(object): object
+             */
+            public static $fetcherFor = null;
+
+            /** @var list<object> the verified collections of every chain */
+            public static array $verified = [];
+
+            /** @var array<string, int> how often each limit was asked */
+            public static array $throttled = [];
+
             public static function reset(): void
             {
                 self::$transients      = [];
@@ -102,6 +115,9 @@ namespace {
                 self::$wallets         = [];
                 self::$walletReadFails = false;
                 self::$canList         = true;
+                self::$fetcherFor      = null;
+                self::$verified        = [];
+                self::$throttled       = [];
             }
         }
     }
@@ -351,7 +367,9 @@ namespace BCC\Trust\Onchain\Factories {
 
             public static function make_for_chain(object $chain): object
             {
-                return new \BCC\Trust\Onchain\Fetchers\BccScriptedFetcher();
+                return \BccHoldingsWorld::$fetcherFor !== null
+                    ? (\BccHoldingsWorld::$fetcherFor)($chain)
+                    : new \BCC\Trust\Onchain\Fetchers\BccScriptedFetcher();
             }
         }
     }
@@ -476,6 +494,12 @@ namespace BCC\Trust\Onchain\Repositories {
                 return array_fill_keys($contracts, true);
             }
 
+            /** @return array<int, object> */
+            public static function listVerifiedByChainOrThrow(int $chainId, int $limit): array
+            {
+                return array_slice(\BccHoldingsWorld::$verified, 0, $limit);
+            }
+
             public static function findTokenStandardOrThrow(int $chainId, string $contract): ?string
             {
                 return null;
@@ -510,7 +534,9 @@ namespace BCC\Core\Security {
         {
             public static function allow(string $action, int $limit = 10, int $window = 60, ?string $key = null): bool
             {
-                return true;
+                \BccHoldingsWorld::$throttled[$action] = (\BccHoldingsWorld::$throttled[$action] ?? 0) + 1;
+
+                return \BccHoldingsWorld::$throttled[$action] <= $limit;
             }
         }
     }

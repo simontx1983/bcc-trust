@@ -189,6 +189,7 @@ final class CosmosFetcherListHoldingsTest extends TestCase
             'a message that is not text'        => [500, '{"message":["unknown variant"]}', true],
             'too many requests'                 => [429, $body('rate limit exceeded'), true],
             'a page that is not JSON'           => [200, '<html></html>', true],
+            'an answer that only talks of one'  => [200, $body('unknown variant `tokens`: query wasm contract failed'), true],
             'an answer without tokens'          => [200, '{"data":{"unexpected":true}}', true],
         ];
     }
