@@ -194,6 +194,46 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame(self::RETIRED, $this->row());
         }
 
+        /** `retired` with no figure beside it, as THORChain's reader passes it on. */
+        private function readRetiredOnly(): bool
+        {
+            return ValidatorRepository::enrichByOperator(
+                ['chain_id' => self::OTHER, 'operator_address' => self::STASH, 'retired' => true],
+                3600
+            );
+        }
+
+        public function testARetiredAnswerWithoutFiguresIsASuccessAndKeepsAListedValidator(): void
+        {
+            $this->store(self::NEWEST_RUN, 'active', self::OTHER);
+
+            self::assertTrue($this->readRetiredOnly(), 'the read is a success: the row is not retried');
+
+            self::assertSame(self::STORED, $this->row());
+        }
+
+        public function testARetiredAnswerWithoutFiguresTakesAnUnlistedValidatorOff(): void
+        {
+            $this->store(self::OLDER_RUN, 'active', self::OTHER);
+
+            self::assertTrue($this->readRetiredOnly());
+
+            self::assertSame(['inactive', null, null, null, 3.0], $this->row());
+        }
+
+        public function testAnAnswerWithNothingInItIsStillAFailure(): void
+        {
+            $this->store(self::OLDER_RUN, 'active', self::OTHER);
+
+            foreach ([[], ['retired' => false], ['retired' => 1]] as $extra) {
+                self::assertFalse(ValidatorRepository::enrichByOperator(
+                    ['chain_id' => self::OTHER, 'operator_address' => self::STASH] + $extra,
+                    3600
+                ));
+            }
+            self::assertSame(self::STORED, $this->row());
+        }
+
         /** @return iterable<string, array{0: string}> */
         public static function wordsThatAreNotRetired(): iterable
         {

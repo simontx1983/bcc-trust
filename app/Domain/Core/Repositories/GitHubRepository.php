@@ -62,11 +62,15 @@ class GitHubRepository {
     */
 
     /**
+     * With $onlyIfConnected (a refresh) nothing is written unless the member
+     * has the account connected at that moment: they may have disconnected it
+     * while GitHub was being asked.
+     *
      * @param array<string, mixed> $githubData
      * @throws \RuntimeException     if encryption is unavailable
      * @throws RepositoryException   on database failure
      */
-    public function saveConnection(int $userId, array $githubData, string $accessToken): void {
+    public function saveConnection(int $userId, array $githubData, string $accessToken, bool $onlyIfConnected = false): void {
 
         global $wpdb;
 
@@ -121,13 +125,13 @@ class GitHubRepository {
             $userId
         ));
 
-        if ($exists) {
+        if ($exists || $onlyIfConnected) {
             $result = $wpdb->update(
                 $this->table,
                 $data,
-                ['user_id' => $userId, 'type' => 'github'],
+                ['user_id' => $userId, 'type' => 'github'] + ($onlyIfConnected ? ['status' => 'active'] : []),
                 ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'],
-                ['%d', '%s']
+                ['%d', '%s', '%s']
             );
         } else {
             $result = $wpdb->insert(
@@ -379,6 +383,10 @@ class GitHubRepository {
     */
 
     /**
+     * The row stays, as 'revoked' and with the account's id only: the id is
+     * what tells who had this account before (see OAuthIdentity::bindLink()).
+     * The tokens and everything GitHub told us about the person go.
+     *
      * @throws RepositoryException on database failure
      */
     public function disconnect(int $userId): void {
@@ -388,13 +396,18 @@ class GitHubRepository {
         $result = $wpdb->update(
             $this->table,
             [
-                'status'          => 'revoked',
-                'access_token'    => null,
-                'trust_boost'     => 0,
-                'fraud_reduction' => 0,
+                'status'            => 'revoked',
+                'access_token'      => null,
+                'refresh_token'     => null,
+                'token_expires_at'  => null,
+                'provider_username' => null,
+                'provider_avatar'   => null,
+                'meta'              => null,
+                'trust_boost'       => 0,
+                'fraud_reduction'   => 0,
             ],
             ['user_id' => $userId, 'type' => 'github'],
-            ['%s', '%s', '%f', '%d'],
+            ['%s', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%d'],
             ['%d', '%s']
         );
 

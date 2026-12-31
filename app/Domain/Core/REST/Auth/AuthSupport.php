@@ -927,9 +927,9 @@ final class AuthSupport
     }
 
     /**
-     * H1: the address a verification of $userId would prove NOW: the wallet
-     * sign-up's pending address while user_email is still the wallet
-     * placeholder (applyPendingSignupEmail then moves it into user_email),
+     * H1: the address a verification of $userId would prove NOW: the
+     * sign-up's pending address while user_email is still the stand-in one
+     * (applyPendingSignupEmail then moves it into user_email),
      * and user_email in every other case, including a pending address left
      * behind after user_email changed. '' when there is no such user.
      *
@@ -1378,6 +1378,20 @@ final class AuthSupport
 
         return 'wallet-' . substr(hash_hmac('sha256', strtolower($walletAddress), $salt), 0, 16)
             . '@' . \BCC\Trust\Core\Services\AccountRecoveryService::PLACEHOLDER_EMAIL_DOMAIN;
+    }
+
+    /**
+     * A stand-in address for an account whose typed address still waits for
+     * its owner, and which has no wallet to derive one from (a sign-up with a
+     * provider that confirmed no address). Random, so it says nothing about
+     * the provider account. It needs no fixed value: a second sign-up with the
+     * same provider account is refused by that account (OAuthIdentity), not by
+     * the address.
+     */
+    public static function newPlaceholderEmail(): string
+    {
+        return 'signup-' . bin2hex(random_bytes(16))
+            . '@' . AccountRecoveryService::PLACEHOLDER_EMAIL_DOMAIN;
     }
 
     // ── 2FA OTP / challenge-token helpers ─────────────────────────────

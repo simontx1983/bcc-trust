@@ -39,6 +39,11 @@
  *     so a forwarded email can't be replayed as proof of address
  *     ownership. The IP + timestamp are the actionable context.
  *
+ *   - **Only to an inbox.** A member who joined with a wallet and confirmed
+ *     no email has a stand-in address nobody reads, so no mail goes there
+ *     (AccountRecoveryService::isPlaceholderEmail()). A member who could not
+ *     be read is a failed notice, never "has no address".
+ *
  *   - **Email-change special case.** Send to BOTH the old AND new
  *     address. The old gets the canary signal (user-detected
  *     compromise); the new gets the confirmation. If a single send
@@ -102,10 +107,10 @@ final class AccountSecurityMailer
      */
     public static function emailChanged(int $userId, string $oldEmail, string $newEmail): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User) {
-            return;
-        }
+        // Both addresses are given, so a member who cannot be read costs the
+        // name in the greeting and not the mail (as recoveryEmailConfirmed()).
+        $user        = get_userdata($userId);
+        $displayName = $user instanceof \WP_User ? PlainTextFields::forMail($user->display_name) : 'there';
 
         $siteName = get_bloginfo('name') ?: 'BCC';
         $ip       = self::clientIp();
@@ -122,7 +127,7 @@ final class AccountSecurityMailer
             . "If you made this change, no action is needed — this is the last email you'll receive at this address.\n\n"
             . "If you did NOT make this change, your account may be compromised. Reply to this email immediately or contact support; we can help you recover the account.\n\n"
             . "— The %s Team",
-            PlainTextFields::forMail($user->display_name),
+            $displayName,
             $siteName,
             $when,
             $ip,
@@ -140,7 +145,7 @@ final class AccountSecurityMailer
             . "IP:   %s\n\n"
             . "If you did not initiate this change, contact support immediately.\n\n"
             . "— The %s Team",
-            PlainTextFields::forMail($user->display_name),
+            $displayName,
             $siteName,
             $when,
             $ip,
@@ -156,8 +161,8 @@ final class AccountSecurityMailer
      */
     public static function passwordChanged(int $userId): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'password_changed_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -275,8 +280,8 @@ final class AccountSecurityMailer
      */
     public static function walletLinked(int $userId, string $chainSlug, string $walletAddress): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'wallet_linked_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -329,6 +334,9 @@ final class AccountSecurityMailer
     public static function signInMethodAdded(int $userId, string $provider, bool $removableInSettings): void
     {
         $user = get_userdata($userId);
+        if (!$user instanceof \WP_User && self::memberCouldNotBeRead($userId, 'sign_in_method_added_send_failed')) {
+            return;
+        }
         if (!$user instanceof \WP_User || !$user->user_email) {
             self::noticeOutcome($userId, $provider, 'skipped', self::NOTICE_NO_ADDRESS);
             return;
@@ -417,8 +425,8 @@ final class AccountSecurityMailer
      */
     public static function walletUnlinked(int $userId, string $chainSlug, string $walletAddress): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'wallet_unlinked_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -459,8 +467,8 @@ final class AccountSecurityMailer
      */
     public static function validatorOwnerReplaced(int $userId, int $pageId): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'validator_owner_replaced_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -509,8 +517,8 @@ final class AccountSecurityMailer
             if ($actorId === $ownerId && $event !== 'permissions_changed') {
                 return;
             }
-            $user = get_userdata($ownerId);
-            if (!$user instanceof \WP_User || !$user->user_email) {
+            $user = self::recipient($ownerId, 'validator_team_changed_send_failed');
+            if ($user === null) {
                 return;
             }
             PrivacySettings::prime($actorKind === 'member' ? [$actorId, $memberId] : [$memberId]);
@@ -578,8 +586,9 @@ final class AccountSecurityMailer
             return;
         }
         try {
-            $user = get_userdata($inviteeId);
-            if (!$user instanceof \WP_User || !$user->user_email) {
+            // Before the throttle: a member without an inbox uses up no slot.
+            $user = self::recipient($inviteeId, 'validator_team_changed_send_failed');
+            if ($user === null) {
                 return;
             }
             $pageKey = 'validator_team_invite_mail:p' . $inviteeId . ':' . $pageId;
@@ -659,8 +668,8 @@ final class AccountSecurityMailer
      */
     public static function sessionsRevokedAll(int $userId): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'sessions_revoked_all_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -702,8 +711,8 @@ final class AccountSecurityMailer
      */
     public static function passwordResetRequested(int $userId, string $resetUrl): void
     {
-        $user = get_userdata($userId);
-        if (!$user instanceof \WP_User || !$user->user_email) {
+        $user = self::recipient($userId, 'password_reset_requested_send_failed');
+        if ($user === null) {
             return;
         }
 
@@ -736,12 +745,76 @@ final class AccountSecurityMailer
     // ── internals ─────────────────────────────────────────────────────
 
     /**
+     * The member a notice goes to, or null when there is nobody to write to:
+     *
+     *   - the member has no inbox: no address, or the stand-in address a
+     *     wallet sign-up gets. One log line, nothing is sent or counted;
+     *   - the member could not be read: a notice that failed, logged and
+     *     counted as one. "Could not read" is never "has no address";
+     *   - the account is gone.
+     *
+     * An address that is not well formed is left to send(), which logs it.
+     */
+    private static function recipient(int $userId, string $failureEvent): ?\WP_User
+    {
+        $user = get_userdata($userId);
+        if (!$user instanceof \WP_User) {
+            self::memberCouldNotBeRead($userId, $failureEvent);
+            return null;
+        }
+
+        return self::hasNoInbox((string) $user->user_email, $failureEvent, $userId) ? null : $user;
+    }
+
+    /**
+     * get_userdata() answered nothing: is the account gone (false), or could
+     * it not be read (true)? The second is a notice nobody gets, so it is
+     * logged and counted like a failed send. Never throws.
+     */
+    private static function memberCouldNotBeRead(int $userId, string $failureEvent): bool
+    {
+        try {
+            if (!ClaimRepository::accountExistsStrict($userId)) {
+                return false;
+            }
+        } catch (\Throwable) {
+            // The strict read did not run either.
+        }
+
+        \BCC\Core\Log\Logger::error('[bcc-trust] AccountSecurityMailer could not read the member; notice not sent', [
+            'event'   => $failureEvent,
+            'user_id' => $userId,
+        ]);
+        \BCC\Core\Observability\DegradationMetrics::record('account_security_mail', $failureEvent);
+
+        return true;
+    }
+
+    /** No address, or a wallet sign-up's stand-in address: nobody reads mail there. */
+    private static function hasNoInbox(string $email, string $failureEvent, int $userId): bool
+    {
+        if ($email !== '' && !AccountRecoveryService::isPlaceholderEmail($email)) {
+            return false;
+        }
+
+        \BCC\Core\Log\Logger::info('[bcc-trust] AccountSecurityMailer: the member has no inbox, no mail sent', [
+            'event'   => $failureEvent,
+            'user_id' => $userId,
+        ]);
+
+        return true;
+    }
+
+    /**
      * Send wrapper. Never throws; logs + records DegradationMetric on
      * failure. Caller's mutation has already committed.
      */
     private static function send(string $to, string $subject, string $body, string $failureEvent, int $userId): bool
     {
-        if ($to === '' || !is_email($to)) {
+        if (self::hasNoInbox($to, $failureEvent, $userId)) {
+            return false;
+        }
+        if (!is_email($to)) {
             // Nothing was handed to the mail function, and an address that cannot receive
             // mail is not a mail-system fault: one line for triage (no address), no counter.
             if (class_exists('\\BCC\\Core\\Log\\Logger')) {

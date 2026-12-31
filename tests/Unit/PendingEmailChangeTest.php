@@ -53,6 +53,7 @@ final class PendingEmailChangeTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/../Stubs/pending-email-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
 
         $GLOBALS['__bcc_ph'] = [
             'users'        => [],
@@ -67,7 +68,7 @@ final class PendingEmailChangeTest extends TestCase
             'passwords'    => [self::USER => self::PASSWORD],
         ];
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
 
             /** @param array<int, mixed> $args */
             public function __call(string $name, array $args): never
@@ -289,6 +290,28 @@ final class PendingEmailChangeTest extends TestCase
         [$status] = self::verify($code);
         self::assertSame(200, $status);
         self::assertSame('new@example.com', self::email(self::USER));
+    }
+
+    /** ⭐ A member who can't be read is not a member without an old address: nothing changes, and the code still works. */
+    public function testAMemberWhoCannotBeReadKeepsTheirAddressAndTheCode(): void
+    {
+        self::patch('new@example.com');
+        $code = self::lastCodeTo('new@example.com');
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [self::USER];
+        [$status, $body] = self::verify($code);
+
+        self::assertSame(500, $status);
+        self::assertSame('Could not update email. Please try again.', $body['error']['message'] ?? null);
+        self::assertSame(self::OLD, self::email(self::USER));
+        self::assertSame([], $GLOBALS['__bcc_ph']['canary']);
+        self::assertNotContains('account_email_changed', $GLOBALS['__bcc_ph']['audit']);
+
+        $GLOBALS['__bcc_ph']['unreadable'] = [];
+        [$status] = self::verify($code);
+
+        self::assertSame(200, $status);
+        self::assertSame(['emailChanged:' . self::OLD . '>new@example.com'], $GLOBALS['__bcc_ph']['canary']);
     }
 
     public function testANewRequestSupersedesTheOldOne(): void

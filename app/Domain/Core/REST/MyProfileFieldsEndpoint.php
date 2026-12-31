@@ -14,6 +14,10 @@
  * fields — we read PeepSo's catalogue and expose it 1:1, so admins
  * can add/rename/reorder fields without a code change here.
  *
+ * One field is left out: the About text. That is the member's bio. It is
+ * edited by PATCH /me/profile, and who sees it is decided by one switch,
+ * `show_about_on_profile` on PATCH /me/profile-prefs.
+ *
  * Storage:
  *   - Value      → user_meta `peepso_user_field_{key}` (or wp_users
  *                  column for is_core=1 fields, handled by PeepSo).
@@ -58,6 +62,9 @@ final class MyProfileFieldsEndpoint
      * narrows further.
      */
     private const TEXT_FIELD_MAX_LENGTH = 5000;
+
+    /** PeepSo's field for the bio, which has a route and a switch of its own. */
+    private const BIO_FIELD = 'description';
 
     /**
      * Visibility tokens exposed to the frontend, mapped to PeepSo's
@@ -326,7 +333,8 @@ final class MyProfileFieldsEndpoint
             return null;
         }
 
-        // Block hidden / admin-only fields from self-edit (defense in depth).
+        // Block hidden / admin-only fields from self-edit (defense in depth),
+        // and the bio, however the request names it (by name or post number).
         if (self::fieldIsHidden($field)) {
             return null;
         }
@@ -639,9 +647,12 @@ final class MyProfileFieldsEndpoint
         return substr($s, 0, $max);
     }
 
-    /** Field is hidden from self-edit entirely (registration-only or admin-only). */
+    /** Field is hidden from self-edit entirely (the bio, registration-only or admin-only). */
     private static function fieldIsHidden(\PeepSoField $field): bool
     {
+        if (self::trimKey($field->key) === self::BIO_FIELD) {
+            return true;
+        }
         if (self::propInt($field, 'meta', 'user_registration_only') === 1) {
             return true;
         }
