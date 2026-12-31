@@ -358,6 +358,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Repositories\\PublicIndexRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/PublicIndexRepository.php',
         'BCC\\Trust\\Core\\Repositories\\PushSubscriptionRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/PushSubscriptionRepository.php',
         'BCC\\Trust\\Core\\Repositories\\QuestProgressRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/QuestProgressRepository.php',
+        'BCC\\Trust\\Core\\Repositories\\QuietReads' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/QuietReads.php',
         'BCC\\Trust\\Core\\Repositories\\RateLimitRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/RateLimitRepository.php',
         'BCC\\Trust\\Core\\Repositories\\ReadModelHealthRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/ReadModelHealthRepository.php',
         'BCC\\Trust\\Core\\Repositories\\ReputationRepository' => __DIR__ . '/../..' . '/app/Domain/Core/Repositories/ReputationRepository.php',
