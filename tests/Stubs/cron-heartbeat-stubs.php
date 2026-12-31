@@ -162,7 +162,7 @@ namespace BCC\Trust\Core {
                 'getDriftedPageIds' => [],
                 'runConfirmationSweep', 'runDailyEvaluate', 'closeDuePolls',
                 'run', 'runDailySnapshot',
-                'runDecaySweep', 'syncAll' => \HeartbeatWorld::finish(),
+                'runDecaySweep', 'runFullSync' => \HeartbeatWorld::finish(),
                 'notificationRepository' => new \BCC\Trust\Core\Repositories\NotificationRepository(),
                 'digestService' => new \BCC\Trust\Core\Services\DigestService(
                     new \BCC\Trust\Core\Repositories\NotificationRepository()

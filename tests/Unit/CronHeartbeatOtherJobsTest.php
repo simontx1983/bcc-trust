@@ -100,6 +100,35 @@ final class CronHeartbeatOtherJobsTest extends TestCase
         return ['created' => 0, 'skipped' => 0, 'failed' => count($errors), 'contended' => $contended, 'errors' => $errors, 'available' => $available];
     }
 
+    // ── the daily page sync ─────────────────────────────────────────
+
+    public function testADailySyncWhosePageListFailedIsAFailedRunUntilTheNextGoodOne(): void
+    {
+        $hook = 'bcc_trust_daily_maintenance';
+        \HeartbeatWorld::$options[$hook . '_last_success'] = self::OLD;
+
+        \HeartbeatWorld::$ending = ['synced' => 200, 'list_read' => false]; // a later part of the list
+        do_action($hook);
+        self::assertKept($hook, failed: true);
+        self::assertCount(0, \HeartbeatWorld::$logs, 'the sync wrote its own line');
+
+        \HeartbeatWorld::$ending = ['synced' => 0, 'list_read' => true]; // no pages at all
+        do_action($hook);
+        self::assertStamped($hook);
+    }
+
+    /** The first sync after activation is the same job under another hook. */
+    public function testTheFirstSyncReportsAnUnreadableListUnderTheDailyJob(): void
+    {
+        $hook = 'bcc_trust_daily_maintenance';
+        \HeartbeatWorld::$options[$hook . '_last_success'] = self::OLD;
+        \HeartbeatWorld::$ending = ['synced' => 0, 'list_read' => false];
+
+        do_action('bcc_trust_initial_read_model_sync');
+
+        self::assertKept($hook, failed: true);
+    }
+
     // ── another run holds the lock ──────────────────────────────────
 
     /** @return array<string, array{string, mixed, int}> hook, a good ending, log lines of a skip */
@@ -107,7 +136,7 @@ final class CronHeartbeatOtherJobsTest extends TestCase
     {
         return [
             'PeepSo upkeep'    => ['bcc_trust_peepso_upkeep', null, 0],
-            'daily read model' => ['bcc_trust_daily_maintenance', 3, 0],
+            'daily read model' => ['bcc_trust_daily_maintenance', ['synced' => 3, 'list_read' => true], 0],
             'read model queue' => ['bcc_trust_deferred_rm_sync', null, 0],
             'weekly digest'    => ['bcc_trust_weekly_digest', null, 1], // its own line, as before
         ];
