@@ -129,6 +129,9 @@ final class IndexRunPartialSkipsDestructiveStepsTest extends TestCase
         self::assertSame([self::CHAIN_A], \IndexRunRecorder::callsOf('breaker.recordSuccess'));
         // A clean run clears the cached figures behind the validator pages.
         self::assertCount(1, \IndexRunRecorder::callsOf('pageFacts.bumpGeneration'));
+        // The page job asks for the stamp (THORChain), so the stamp comes first.
+        $order = array_column(\IndexRunRecorder::$calls, 0);
+        self::assertLessThan(array_search('mintMissing', $order, true), array_search('validators.markIndexed', $order, true));
     }
 
     /**

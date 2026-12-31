@@ -876,7 +876,8 @@ final class ValidatorRepository
             $sets[] = "{$col} = NULL";
         }
 
-        if (empty($sets)) {
+        // `retired` is an answer of its own, also without a figure beside it.
+        if ($sets === [] && ($data['retired'] ?? false) !== true) {
             return false;
         }
 
@@ -2089,6 +2090,11 @@ final class ValidatorRepository
      *
      * A stopped network's pages stay, but it gets no new ones.
      *
+     * THORChain only: a row gets a page once the network's node list has
+     * returned it (`last_indexed_at`, stamped before the page job of the same
+     * run). There a node and an ordinary wallet have the same kind of address,
+     * so the list is what says that a row is a node.
+     *
      * Aliases: v = the validator, c = its chain. The params go first.
      *
      * @param bool $unclear the cases that can't be told, instead of the rest
@@ -2146,6 +2152,7 @@ final class ValidatorRepository
                       FROM {$wpdb->postmeta} pm
                      WHERE pm.meta_key = '_bcc_onchain_validator_id' AND pm.meta_value IS NOT NULL)
                 AND NOT " . StoppedNetworks::stoppedSql('v.operator_address') . "
+                AND NOT (c.chain_type = 'thorchain' AND v.last_indexed_at IS NULL)
                 AND {$case}";
 
         return $chainId === null
