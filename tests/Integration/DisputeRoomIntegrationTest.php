@@ -412,6 +412,31 @@ final class DisputeRoomIntegrationTest extends TestCase
         self::assertSame([0, null], [$state['viewer']['changes_left'], $state['viewer']['next_action_at']]);
     }
 
+    /** Staff read the activity log while the vote is open. */
+    #[TestWith(['uphold', 'for'])]
+    #[TestWith(['reject', 'against'])]
+    public function testTheLogsSayWhoVotedButNotHow(string $choice, string $stored): void
+    {
+        if (!function_exists('wp_salt')) { // a real vote reads the device
+            eval('function wp_salt(string $scheme = "auth"): string { return "test-salt-" . $scheme; }');
+        }
+        $wpdb = $GLOBALS['wpdb'];
+        $id   = $this->dispute(self::PAGE, 1);
+        \BCC\Core\Log\Logger::reset();
+
+        self::assertSame($choice, $this->votes()->castOrChange($id, self::VIEWER, $choice)['viewer']['my_choice']);
+
+        self::assertSame($stored, $wpdb->get_var('SELECT choice FROM `' . TableRegistry::ballots() . '` WHERE voter_user_id = ' . self::VIEWER));
+        self::assertEquals(
+            [(object) ['action' => 'dispute_vote_cast', 'target_type' => 'dispute', 'target_id' => (string) $id, 'meta' => null]],
+            $wpdb->get_results('SELECT action, target_type, target_id, meta FROM `' . TableRegistry::activity() . '` WHERE user_id = ' . self::VIEWER)
+        );
+        self::assertSame(
+            [['level' => 'audit', 'message' => 'dispute_vote_cast', 'context' => ['dispute_id' => $id, 'user_id' => self::VIEWER]]],
+            \BCC\Core\Log\Logger::$lines
+        );
+    }
+
     public function testAVoteOnAPageThatBecameSecretCanBeTakenBack(): void
     {
         $id = $this->dispute(self::PAGE, 1);
@@ -900,6 +925,7 @@ final class DisputeRoomIntegrationTest extends TestCase
             [$wpdb->users, "ID IN ({$users})"],
             [$wpdb->usermeta, "user_id IN ({$users})"],
             [TableRegistry::votes(), "voter_user_id IN ({$users})"],
+            [TableRegistry::activity(), "user_id IN ({$users})"],
             [TableRegistry::rankState(), "user_id IN ({$users})"],
             [TableRegistry::scores(), "page_owner_id IN ({$users})"],
         ] as [$table, $where]) {

@@ -328,8 +328,8 @@ final class DisputeRoomTest extends TestCase
         self::assertNull($this->see(self::MEMBER)['viewer']['my_choice']);
 
         self::assertSame([
-            ['dispute_vote_cast', self::DISPUTE, self::MEMBER, ['choice' => 'uphold']],
-            ['dispute_vote_withdrawn', self::DISPUTE, self::MEMBER, []],
+            ['dispute_vote_cast', self::DISPUTE, self::MEMBER],
+            ['dispute_vote_withdrawn', self::DISPUTE, self::MEMBER],
         ], $this->service->audited);
     }
 

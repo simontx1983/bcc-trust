@@ -180,7 +180,7 @@ class DisputeVoteService
             throw $this->mapEngineFailure($e);
         }
         // Before the answer's last read: that read can fail, the vote is stored.
-        $this->audit('dispute_vote_cast', $disputeId, $voterId, ['choice' => $choice]);
+        $this->audit('dispute_vote_cast', $disputeId, $voterId);
 
         return $this->mapViewerState($dispute, $voterId, $this->engineState($pollId, $voterId), $canVote, $case);
     }
@@ -877,11 +877,11 @@ class DisputeVoteService
 
     // ── delegate seams (overridden by unit tests) ────────────────────
 
-    /** @param array{choice?: string} $details */
-    protected function audit(string $action, int $disputeId, int $voterId, array $details = []): void
+    /** Who did it and when. How somebody voted stands only in the ballot row, sealed until the vote closes. */
+    protected function audit(string $action, int $disputeId, int $voterId): void
     {
-        \BCC\Core\Log\Logger::audit($action, ['dispute_id' => $disputeId, 'user_id' => $voterId] + $details);
-        AuditLogger::log($action, $disputeId, $details, 'dispute', $voterId);
+        \BCC\Core\Log\Logger::audit($action, ['dispute_id' => $disputeId, 'user_id' => $voterId]);
+        AuditLogger::log($action, $disputeId, [], 'dispute', $voterId);
     }
 
     /** @throws RepositoryReadFailure */
