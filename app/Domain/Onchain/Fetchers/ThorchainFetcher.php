@@ -98,7 +98,8 @@ class ThorchainFetcher implements FetcherInterface
      * Fetch a single node by address.
      *
      * An address counts as a node only when the network reports it as one
-     * (NODE_STATUSES); anything else is an empty answer.
+     * (NODE_STATUSES), under the address that was asked for; anything else is
+     * an empty answer.
      *
      * @return array<string, mixed>
      */
@@ -106,19 +107,33 @@ class ThorchainFetcher implements FetcherInterface
     {
         $node = $this->apiGet("/thorchain/node/{$address}");
 
-        return $node !== null && self::isNode($node) ? $this->mapSingleNode($node) : [];
+        return $node !== null && self::isNode($node, $address) ? $this->mapSingleNode($node) : [];
     }
 
     /**
-     * Is this single answer a node of the network?
+     * Is this single answer the node behind the address we asked about?
      *
      * @param array<string, mixed> $node
      */
-    private static function isNode(array $node): bool
+    private static function isNode(array $node, string $address): bool
     {
-        return is_string($node['node_address'] ?? null)
-            && $node['node_address'] !== ''
+        return self::isAnswerFor($node, $address)
             && in_array($node['status'] ?? null, self::NODE_STATUSES, true);
+    }
+
+    /**
+     * Does this single answer speak about the address we asked about?
+     *
+     * Without case: an address in capitals is the same address, and the
+     * network answers in small letters.
+     *
+     * @param array<string, mixed> $node
+     */
+    private static function isAnswerFor(array $node, string $address): bool
+    {
+        $answered = $node['node_address'] ?? null;
+
+        return is_string($answered) && strcasecmp($answered, $address) === 0;
     }
 
     /**
@@ -219,9 +234,10 @@ class ThorchainFetcher implements FetcherInterface
 
         $results = [];
         foreach ($valid as $rank => $node) {
-            // Skip disabled nodes — they've left the network.
+            // Skip disabled nodes — they've left the network — and records
+            // the network itself gives as no node (`Unknown`).
             $status = $node['status'] ?? '';
-            if ($status === 'Disabled') {
+            if ($status === 'Disabled' || $status === 'Unknown') {
                 continue;
             }
 
@@ -249,10 +265,10 @@ class ThorchainFetcher implements FetcherInterface
         if ($node === null) {
             return [];
         }
-        if (self::isNode($node)) {
+        if (self::isNode($node, $address)) {
             return $this->mapSingleNode($node);
         }
-        if (($node['status'] ?? null) !== 'Unknown' || ($node['node_address'] ?? null) !== $address) {
+        if (($node['status'] ?? null) !== 'Unknown' || !self::isAnswerFor($node, $address)) {
             return [];
         }
 

@@ -102,6 +102,7 @@ final class ThorchainNodeStatusTest extends TestCase
         yield 'an empty address'      => [['node_address' => '']];
         yield 'no address'            => [['node_address' => null]];
         yield 'an address as a list'  => [['node_address' => ['x']]];
+        yield 'a node with another address' => [['node_address' => 'thor1another']];
     }
 
     /** @param array<string, mixed> $over */
@@ -135,6 +136,7 @@ final class ThorchainNodeStatusTest extends TestCase
     {
         yield 'a refused request'          => [['status' => 'Unknown'], 503];
         yield 'another address'            => [['status' => 'Unknown', 'node_address' => 'thor1another'], 200];
+        yield 'a node with another address' => [['node_address' => 'thor1another'], 200];
         yield 'Unknown without an address' => [['status' => 'Unknown', 'node_address' => null], 200];
         yield 'a word not in the list'     => [['status' => 'Paused'], 200];
         yield 'no status'                  => [['status' => null], 200];
@@ -147,6 +149,33 @@ final class ThorchainNodeStatusTest extends TestCase
         self::answer($over, $code);
 
         self::assertSame([], self::thor()->enrich_validator(self::ADDRESS));
+    }
+
+    public function testAnAddressInCapitalsIsTheSameAddress(): void
+    {
+        $capitals = strtoupper(self::ADDRESS);
+        self::answer([]);
+        self::answer([]);
+        self::noNode();
+
+        self::assertSame(self::ADDRESS, self::thor()->fetch_validator($capitals)['operator_address'] ?? null);
+        self::assertSame(self::ADDRESS, self::thor()->enrich_validator($capitals)['operator_address'] ?? null);
+        self::assertTrue(self::thor()->enrich_validator($capitals)['retired'] ?? false);
+    }
+
+    /** The list follows the same rule, and a word we don't know drops nobody. */
+    public function testTheNodeListLeavesOutARecordThatIsNoNode(): void
+    {
+        $item = static fn (string $address, string $status): array => [
+            'node_address' => $address, 'status' => $status, 'total_bond' => '300000000',
+            'node_operator_address' => 'thor1operator',
+            'bond_providers' => ['node_operator_fee' => '0', 'providers' => []],
+        ];
+        ApiRetry::$queue[] = ['code' => 200, 'body' => (string) json_encode([
+            $item('thor1active', 'Active'), $item('thor1none', 'Unknown'), $item('thor1gone', 'Disabled'), $item('thor1new', 'Paused'),
+        ])];
+
+        self::assertSame(['thor1active', 'thor1new'], array_column(self::thor()->fetch_all_validators(), 'operator_address'));
     }
 
     public function testALaterReadAsksTheNetworkOnce(): void
