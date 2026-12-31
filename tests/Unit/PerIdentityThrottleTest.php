@@ -46,6 +46,7 @@ final class PerIdentityThrottleTest extends TestCase
         require_once __DIR__ . '/../Stubs/wallet-signup-stubs.php';
         require_once __DIR__ . '/../Stubs/wallet-login-throttle-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         $GLOBALS['__bcc_ph'] = [
             'users'             => [],
             'meta'              => [],
@@ -60,19 +61,8 @@ final class PerIdentityThrottleTest extends TestCase
         // no account is linked, so it ends 404 bcc_wallet_not_linked;
         // linkedAccount() makes the lookup find one.
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
-            /** @return list<string> the connections store: nobody holds the identity */
-            public function get_col(string $sql): array
-            {
-                return [];
-            }
-            /** @param mixed ...$args */
-            public function prepare(string $sql, ...$args): string
-            {
-                return $sql;
-            }
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
+
             /** @return string|null */
             public function get_var(string $sql)
             {
