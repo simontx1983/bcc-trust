@@ -32,9 +32,10 @@ if (!defined('ABSPATH')) {
  *   - **Always returns 200** regardless of signature validity to avoid
  *     leaking secret state through response behavior. This is a
  *     crypto-facing endpoint and WILL be probed. The single exception
- *     (F-67) is a 503 for an AUTHENTICATED delivery whose dedupe write
- *     failed, so Helius redelivers it; an unauthenticated request can
- *     never reach that branch.
+ *     is a 503 for an AUTHENTICATED delivery of which nothing was stored
+ *     because a database write failed (the dedupe write, F-67, or the
+ *     holdings write), so Helius redelivers it; an unauthenticated
+ *     request can never reach those branches.
  *   - Signature failures are logged via a per-source-IP rate-limited
  *     bucket (60s window): only the first failure in a window writes
  *     a detailed log row; subsequent failures bump a counter.
@@ -43,6 +44,12 @@ if (!defined('ABSPATH')) {
  *   - Helius does NOT include verifiable timestamps in payloads.
  *     Replay protection comes from `tx_signature` LRU dedupe via
  *     HeliusSeenSignaturesRepository::markSeen.
+ *
+ * Redelivery: Helius resends a failed delivery up to three times, one
+ * second apart, then drops it, and switches a webhook off when nearly all
+ * deliveries of a longer window fail. A 503 therefore means "the database
+ * did not take it, ask again", never "this delivery is bad": a row the
+ * table cannot hold is passed over by NftHoldingsRepository, not thrown.
  *
  * Always-200 + dedupe = an attacker who steals the auth header can
  * only re-deliver real Helius events (which we already processed) or
@@ -205,8 +212,8 @@ final class HeliusWebhookEndpoint
                 // closed for the whole delivery: ingest nothing, reopen the
                 // signatures this delivery already marked (the failed-ingest
                 // path's reopen), and answer 503 so Helius REDELIVERS the
-                // batch. The only non-200 this endpoint sends, and only
-                // after auth passed, so it reveals nothing about the secret.
+                // batch. Only after auth passed, so it reveals nothing
+                // about the secret.
                 \BCC\Core\Log\Logger::error('[HeliusWebhookEndpoint] dedupe write failed — delivery not ingested; answering 503 so Helius redelivers; signatures this delivery marked are reopened', [
                     'transactions'  => count($transactions),
                     'marked_before' => count($markedThisDelivery),
@@ -259,8 +266,20 @@ final class HeliusWebhookEndpoint
                 // redelivery can re-process the batch. Without this the
                 // markSeen rows (committed above) would refuse the resend
                 // as a replay — permanent loss, since Solana has no polling
-                // walker. Always-200 posture is unchanged (below).
+                // walker.
                 self::reopenDedupe($markedThisDelivery);
+                // Then ask for that redelivery: a reopened signature nobody
+                // sends again is as lost as a marked one. The holdings write
+                // is one transaction, so nothing of this delivery was kept.
+                HeliusDeliveryLog::record([
+                    'outcome'     => HeliusDeliveryLog::OUTCOME_INGEST_FAILED,
+                    'auth_passed' => true,
+                    'tx_count'    => count($transactions),
+                    'events'      => 0,
+                    'replays'     => $totalReplays,
+                    'ip'          => $clientIp,
+                ]);
+                return self::retryLater();
             }
         }
 
@@ -329,8 +348,9 @@ final class HeliusWebhookEndpoint
     }
 
     /**
-     * F-67: the ONE non-200. Sent only for an authenticated delivery whose
-     * dedupe write failed, so Helius redelivers it. Same minimal body shape.
+     * The ONE non-200. Sent only for an authenticated delivery of which
+     * nothing was stored because a database write failed (dedupe, F-67, or
+     * holdings), so Helius redelivers it. Same minimal body shape.
      */
     private static function retryLater(): WP_REST_Response
     {

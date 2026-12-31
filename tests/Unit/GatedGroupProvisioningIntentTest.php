@@ -586,4 +586,41 @@ final class GatedGroupProvisioningIntentTest extends TestCase
         self::assertSame('failed', $result['status']);
         self::assertSame(ProvisioningFailureCode::PEEPSO_ABSENT, $result['failure_code']);
     }
+
+    // ── Gate 3b: the standard, re-checked at the moment of creation ─────
+
+    /** A request from before the rule, or a standard that was learned later. */
+    public function testARequestedErc1155CollectionGetsNoCommunity(): void
+    {
+        $this->seed();
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$rows[self::CID]->token_standard = 'ERC-1155';
+
+        $result = $this->service->provisionOne(self::CID);
+
+        self::assertSame('failed', $result['status']);
+        self::assertSame(ProvisioningFailureCode::STANDARD_UNSUPPORTED, $result['failure_code'] ?? null);
+        self::assertSame(ProvisioningState::FAILED, $this->state(), 'it leaves the queue');
+        self::assertSame(0, \BccPeepSoSpy::$created);
+    }
+
+    public function testAnUnreadableStandardCreatesNothingAndConcludesNothing(): void
+    {
+        $this->seed();
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$standardReadFails = true;
+
+        $result = $this->service->provisionOne(self::CID);
+
+        self::assertSame('unavailable', $result['status']);
+        self::assertSame(ProvisioningState::REQUESTED, $this->state(), 'the request is still there for the next run');
+        self::assertSame(0, \BccPeepSoSpy::$created);
+        self::assertSame([], \BCC\Trust\Core\Security\AuditLogger::$rows);
+    }
+
+    public function testAnUnknownStandardStillGetsItsCommunity(): void
+    {
+        $this->seed();
+        \BCC\Trust\Onchain\Repositories\CollectionRepository::$rows[self::CID]->token_standard = null;
+
+        self::assertSame('created', $this->service->provisionOne(self::CID)['status']);
+    }
 }

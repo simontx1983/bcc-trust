@@ -280,7 +280,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
                 'chain_slug' => 'cosmos', 'chain_name' => 'Cosmos Hub',
             ];
             $stats = static fn (?string $at, string $status = 'active'): object => (object) [
-                'moniker' => 'Validator One', 'status' => $status, 'commission_rate' => '5.00', 'total_stake' => '1000',
+                'moniker' => 'Validator One', 'operator_address' => 'cosmosvaloper1one', 'status' => $status, 'commission_rate' => '5.00', 'total_stake' => '1000',
                 'delegator_count' => '12', 'native_token' => 'atom', 'chain_name' => 'Cosmos Hub', 'page_slug' => null,
                 'chain_id' => self::CHAIN, 'last_indexed_at' => $at,
             ];

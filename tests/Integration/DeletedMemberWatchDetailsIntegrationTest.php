@@ -116,10 +116,15 @@ final class DeletedMemberWatchDetailsIntegrationTest extends TestCase
         \do_action('deleted_user', $userId);
     }
 
-    /** @return list<array{level: string, message: string, context: array<string, mixed>}> */
+    /**
+     * About the details. The pages a member watched have a hook and a test of
+     * their own (PageWatchesDeletionIntegrationTest).
+     *
+     * @return list<array{level: string, message: string, context: array<string, mixed>}>
+     */
     private static function warnings(): array
     {
-        return array_values(array_filter(Logger::$lines, static fn (array $line): bool => $line['level'] === 'warning'));
+        return array_values(array_filter(Logger::$lines, static fn (array $line): bool => $line['level'] === 'warning' && str_contains($line['message'], 'watch details')));
     }
 
     /** @return iterable<string, array{bool}> */

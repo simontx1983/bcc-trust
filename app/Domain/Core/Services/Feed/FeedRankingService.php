@@ -42,11 +42,13 @@ use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
+use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
+use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -54,6 +56,7 @@ use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\ValueObjects\GroupContext;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -145,7 +148,8 @@ final class FeedRankingService
         private readonly GroupContextResolver $groupContextResolver,
         private readonly FeedHydrationPipeline $hydrationPipeline,
         private ?FeedItemReportVisibility $reportVisibility = null,
-        private ?RepostEngagementSource $repostSource = null
+        private ?RepostEngagementSource $repostSource = null,
+        private ?PageFollowRepository $pageFollows = null
     ) {
     }
 
@@ -486,7 +490,8 @@ final class FeedRankingService
     /**
      * The events that call forgetHotFeed() (through $forget, which the
      * caller wraps in its own error handling): an account deleted, a handle
-     * changed, a privacy write that touched `real_name_hidden`, a profile
+     * changed, a display name changed (wherever it is saved), a profile
+     * picture removed, a privacy write that touched `real_name_hidden`, a profile
      * visibility that changed (MyProfilePrefsEndpoint), and a suspension or
      * unsuspension (UserInfoRepository::notifySuspensionChanged, after the
      * commit), an account kept off public surfaces, and a community that
@@ -503,6 +508,16 @@ final class FeedRankingService
         }, 30, 1);
         add_action('bcc_handle_changed', static function ($userId) use ($forget): void {
             $forget('handle_changed', (int) $userId);
+        }, 30, 1);
+        // WordPress fires this for every save of a member, so compare.
+        add_action('profile_update', static function ($userId, $before) use ($forget): void {
+            $now = get_userdata((int) $userId);
+            if ($before instanceof \WP_User && $now !== false && $now->display_name !== $before->display_name) {
+                $forget('display_name_changed', (int) $userId);
+            }
+        }, 30, 2);
+        add_action('bcc_avatar_removed', static function ($userId) use ($forget): void {
+            $forget('avatar_removed', (int) $userId);
         }, 30, 1);
         add_action('bcc_privacy_settings_changed', static function ($userId, $keys) use ($forget): void {
             if (is_array($keys) && in_array('real_name_hidden', $keys, true)) {
@@ -965,6 +980,8 @@ final class FeedRankingService
         // ProfileAccess::postVisibilityArgs().
         [$friendIds, $enforceF02] = ProfileAccess::postVisibilityArgs($viewerId);
 
+        $watched = $scope === 'following' ? $this->watchedPages($viewerId) : [];
+
         // ⚠ F-54: EXACT mutual-block filter over each page's authors. The
         // `$excluded` list above is a cheap pre-filter and is NOT sufficient
         // — see keepUnblockedOrNull(). F-297: a page it empties is
@@ -977,6 +994,7 @@ final class FeedRankingService
                 $limit,
                 $excluded === [] ? null : $excluded,
                 $hidden === []   ? null : $hidden,
+                ...$watched,
                 viewerFriendIds: $friendIds,
                 enforcePostVisibility: $enforceF02
             ),
@@ -986,6 +1004,38 @@ final class FeedRankingService
 
         $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
+    }
+
+    /**
+     * The pages whose own posts belong in the viewer's "Following", as the
+     * argument bcc-core's getFeed() takes: the pages they watch and may
+     * open, whoever runs them. A page's own posts are its announcements and
+     * the posts written for it. What the person who runs it writes elsewhere
+     * takes a follow of that person.
+     *
+     * Empty when the viewer watches no such page, and when this bcc-core
+     * does not read watched pages yet: an unknown named argument would end
+     * every feed read in a fatal.
+     *
+     * @return array{watchedPageIds?: list<int>}
+     * @throws ActivityReadFailedException when the watched pages could not be read
+     */
+    private function watchedPages(int $viewerId): array
+    {
+        $max = ActivityFeedService::class . '::WATCHED_PAGES_MAX';
+        if ($viewerId <= 0 || !defined($max)) {
+            return [];
+        }
+
+        try {
+            $pageIds = ($this->pageFollows ??= new PageFollowRepository())
+                ->findPageIdsForUser($viewerId, (int) constant($max));
+        } catch (RepositoryReadFailure) {
+            throw new ActivityReadFailedException('[bcc-trust] FeedRankingService: the watched pages could not be read.');
+        }
+        $pageIds = PageAccess::openableAmong($pageIds, $viewerId);
+
+        return $pageIds === [] ? [] : ['watchedPageIds' => $pageIds];
     }
 
     /**

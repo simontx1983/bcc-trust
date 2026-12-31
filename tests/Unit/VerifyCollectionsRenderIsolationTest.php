@@ -291,6 +291,17 @@ final class VerifyCollectionsRenderIsolationTest extends TestCase
         );
     }
 
+    /** A stored Solana row, however large its number, neither shows a count nor moves its row up. */
+    public function testAStoredSolanaRowNeitherCountsNorRanks(): void
+    {
+        \BccRenderWorld::$index[] = (object) ['chain_id' => '20', 'contract_address' => self::SOLANA_MINT, 'wallets' => '9'];
+
+        $cells = self::linkedHolderCells($this->render());
+
+        self::assertSame('Not calculated', $cells[104]);
+        self::assertSame([102, 104, 103, 101], array_keys($cells), 'the same order as without that row');
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     //  1. NOTHING LEAVES
     // ═══════════════════════════════════════════════════════════════════
@@ -370,7 +381,7 @@ final class VerifyCollectionsRenderIsolationTest extends TestCase
         self::assertSame('Not calculated', $cells[101], 'Cosmos Hub is never counted');
         self::assertSame('3', $cells[102], 'an indexed count is shown');
         self::assertSame('None indexed', $cells[103], 'a complete read with no entry says so in words');
-        self::assertSame('None indexed', $cells[104], 'Solana is an indexed chain type');
+        self::assertSame('Not calculated', $cells[104], 'a stored Solana row names one NFT, no collection');
     }
 
     /** ⚠ The failure that must never render as nobody-holds-it. */
@@ -383,7 +394,7 @@ final class VerifyCollectionsRenderIsolationTest extends TestCase
         self::assertSame('Not calculated', $cells[101]);
         self::assertSame('Unavailable', $cells[102], 'even a row that WOULD have a count is unknown when the read failed');
         self::assertSame('Unavailable', $cells[103]);
-        self::assertSame('Unavailable', $cells[104]);
+        self::assertSame('Not calculated', $cells[104], 'Solana is never counted, so no read can fail for it');
     }
 
     public function testNoLinkedHoldersCellIsEverABareZeroOrDash(): void

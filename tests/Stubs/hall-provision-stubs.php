@@ -170,9 +170,11 @@ namespace {
                 }
             }
 
-            public function member_leave(): void
+            public function member_leave(): bool
             {
                 \FakePeepSoLedger::remove((int) $this->userId, $this->groupId);
+
+                return true;
             }
         }
     }

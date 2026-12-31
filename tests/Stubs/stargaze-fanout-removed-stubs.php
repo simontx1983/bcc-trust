@@ -651,6 +651,9 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(__NAMESPACE__ . '\\WalletRepository', false)) {
         final class WalletRepository
         {
+            /** Makes getForUserOrThrow() throw, for the test that sets it. */
+            public static bool $readFails = false;
+
             /** @var array<int, list<object>> userId → wallet rows */
             public static array $byUser = [];
 
@@ -659,6 +662,7 @@ namespace BCC\Trust\Onchain\Repositories {
 
             public static function reset(): void
             {
+                self::$readFails = false;
                 self::$byUser    = [];
                 self::$byProject = [];
             }
@@ -677,6 +681,10 @@ namespace BCC\Trust\Onchain\Repositories {
              */
             public static function getForUserOrThrow(int $userId, ?string $type = null, bool $withChain = false): array
             {
+                if (self::$readFails) {
+                    throw new RepositoryReadFailure('WalletRepository', 'getForUserOrThrow', 'stub');
+                }
+
                 return self::getForUser($userId, $type, $withChain);
             }
 
@@ -945,7 +953,7 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(__NAMESPACE__ . '\\SignalRepository', false)) {
         final class SignalRepository
         {
-            public static function get_permanent(string $address, string $chain): ?object { return null; }
+            public static function get_permanent(int $userId, string $address, string $chain): ?array { return null; }
         }
     }
 

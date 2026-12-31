@@ -23,6 +23,7 @@ use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Onchain\Repositories\ValidatorGroupRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\REST\ValidatorGroupsEndpoint;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -68,7 +69,7 @@ final class DelegatorGroupView {
             }
             $options[] = [
                 'validator_id' => (int) $row->validator_id,
-                'name'         => self::validatorName((string) $row->moniker, $pageId),
+                'name'         => self::validatorName($row, $pageId),
                 'chain_slug'   => (string) $row->chain_slug,
                 'chain_name'   => (string) $row->chain_name,
                 'native_token' => self::nativeToken($row),
@@ -159,7 +160,7 @@ final class DelegatorGroupView {
                 ),
                 'validator'         => [
                     'id'         => (int) $validator->validator_id,
-                    'name'       => self::validatorName((string) $validator->moniker, $pageId),
+                    'name'       => self::validatorName($validator, $pageId),
                     'chain_slug' => (string) $validator->chain_slug,
                     'chain_name' => (string) $validator->chain_name,
                 ],
@@ -206,10 +207,7 @@ final class DelegatorGroupView {
                 continue;
             }
 
-            $name = trim((string) $row->moniker);
-            if ($name === '') {
-                $name = trim((string) $row->page_title);
-            }
+            $name = trim(ValidatorDisplayName::shown($row->moniker, $row->operator_address, (string) $row->page_title));
             $minimum = ValidatorGroupsEndpoint::formatMinStakeDisplay($config->minStake, $row->native_token);
             if ($name === '' || $minimum === null) {
                 continue;
@@ -230,17 +228,17 @@ final class DelegatorGroupView {
     }
 
     /**
-     * The moniker, falling back to the page title.
+     * @phpstan-param ValidatorCardRow $row
      */
-    private static function validatorName(string $moniker, int $pageId): string {
-        $name = trim($moniker);
+    private static function validatorName(object $row, int $pageId): string {
+        $name = ValidatorDisplayName::stored($row->moniker, $row->operator_address);
         if ($name !== '') {
             return $name;
         }
 
         $post = get_post($pageId);
 
-        return $post instanceof \WP_Post ? trim($post->post_title) : '';
+        return trim(ValidatorDisplayName::shown(null, $row->operator_address, $post instanceof \WP_Post ? $post->post_title : ''));
     }
 
     /**
