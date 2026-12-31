@@ -1620,8 +1620,9 @@ class UserInfoRepository {
     }
 
     /**
-     * EVERY suspended member's id, or NULL when that could not be READ: for
-     * a count over the whole site, which has no id list to ask about.
+     * EVERY member who is suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ: for a count over the whole site, which has no
+     * id list to ask about. The same rule as suspendedAmongOrUnknown() above.
      *
      * Read SUSPENDED_BATCH rows at a time until a batch comes back short, so
      * each query is bounded and nobody is cut off. Paged on the row id: the
@@ -1664,7 +1665,13 @@ class UserInfoRepository {
             }
         } while (count($rows) === self::SUSPENDED_BATCH && $last > $before);
 
-        return $ids;
+        try {
+            $banned = (new MemberBanRepository())->allBanned();
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique([...$ids, ...$banned]));
     }
 
     /**

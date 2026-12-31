@@ -211,10 +211,36 @@ final class UserInfoReadFailureTest extends TestCase
         ];
 
         self::assertSame([...range(1001, 1000 + 2 * $n), 2 * $n + 1007], (new UserInfoRepository())->allSuspendedOrUnknown());
+        self::assertCount(4, $wpdb->statements, 'three batches, then the bans');
         self::assertSame(
             array_map(static fn (int $after): string => "WHERE is_suspended = 1 AND id > {$after} ORDER BY id ASC LIMIT {$n}", [0, $n, 2 * $n]),
-            array_map(static fn (string $sql): string => (string) preg_replace(['/\s+/', '/^.*(?=WHERE)/'], [' ', ''], $sql), $wpdb->statements)
+            array_map(static fn (string $sql): string => (string) preg_replace(['/\s+/', '/^.*(?=WHERE)/'], [' ', ''], $sql), array_slice($wpdb->statements, 0, 3))
         );
+    }
+
+    /** Banned in PeepSo counts as suspended, each member once, whatever the number of bans. */
+    public function testEveryBannedMemberIsInTheList(): void
+    {
+        global $wpdb;
+        $bans = static fn (int $from, int $to): array => ['rows' => array_map(static fn (int $id): object => (object) ['usr_id' => (string) $id], range($from, $to))];
+        // The ban repository reads 200 rows at a time.
+        $wpdb->script = [['rows' => self::suspendedRows(1, 1)], $bans(1001, 1200), $bans(1201, 1400), $bans(1407, 1407)];
+
+        self::assertSame([...range(1001, 1400), 1407], (new UserInfoRepository())->allSuspendedOrUnknown());
+        self::assertSame(
+            [0, 1200, 1400],
+            array_map(static fn (string $sql): int => preg_match('/usr_id > (\d+) AND/', $sql, $m) === 1 ? (int) $m[1] : -1, array_slice($wpdb->statements, 1))
+        );
+    }
+
+    /** @param array<string, mixed> $failure */
+    #[\PHPUnit\Framework\Attributes\DataProvider('banReadFailures')]
+    public function testAllSuspendedIsUnknownWhenTheBansCannotBeRead(array $failure): void
+    {
+        global $wpdb;
+        $wpdb->script = [['rows' => self::suspendedRows(1, 1)], $failure, ['rows' => [(object) ['Tables' => 'wp_peepso_users']]]];
+
+        self::assertNull((new UserInfoRepository())->allSuspendedOrUnknown());
     }
 
     /** Exactly one full batch: one more read, which is empty, and it ends. */
@@ -225,7 +251,7 @@ final class UserInfoReadFailureTest extends TestCase
         $wpdb->script = [['rows' => self::suspendedRows(1, $n)], ['rows' => []]];
 
         self::assertCount($n, (new UserInfoRepository())->allSuspendedOrUnknown() ?? []);
-        self::assertSame(2, $wpdb->queries);
+        self::assertSame(3, $wpdb->queries, 'with the read of the bans');
     }
 
     public function testNobodySuspendedIsAnEmptyListNotUnknown(): void
@@ -253,9 +279,9 @@ final class UserInfoReadFailureTest extends TestCase
     {
         global $wpdb;
         $repo = new UserInfoRepository();
-        $wpdb->script = [['rows' => self::suspendedRows(1, 1)], ['rows' => self::suspendedRows(1, 2)]];
+        $wpdb->script = [['rows' => self::suspendedRows(1, 1)], ['rows' => []], ['rows' => self::suspendedRows(1, 2)], ['rows' => [(object) ['usr_id' => '7']]]];
         self::assertSame([1001], $repo->allSuspendedOrUnknown());
-        self::assertSame([1001, 1002], $repo->allSuspendedOrUnknown());
+        self::assertSame([1001, 1002, 7], $repo->allSuspendedOrUnknown());
 
         $wpdb->script = [['rows' => [(object) ['user_id' => '5']]], ['rows' => [(object) ['user_id' => '5'], (object) ['user_id' => '6']]]];
         self::assertSame([5], PublicExclusionRepository::excludedAuthorIds());

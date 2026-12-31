@@ -148,7 +148,8 @@ final class HashtagsEndpoint
      *   - the hidden posts and the limited-reach authors (what
      *     FeedRankingService::viewerExclusions() holds for viewer 0, who
      *     blocks nobody);
-     *   - every suspended member (the flag the feeds' suspension filter reads);
+     *   - every member suspended by BCC or banned in PeepSo (the rule of the
+     *     feeds' suspension filter);
      *   - the accounts staff keep off public surfaces, as the signed-out home
      *     feed does (FeedRankingService::buildHotFeed()).
      *

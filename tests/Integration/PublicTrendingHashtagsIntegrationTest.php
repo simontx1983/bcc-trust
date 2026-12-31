@@ -234,6 +234,8 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
         yield 'a hidden post'             => ['hidden', false];
         yield 'a suspended author'        => ['suspended', false];
         yield 'a caution-tier author'     => ['caution', false];
+        yield 'an author banned in PeepSo' => ['banned', false];
+        yield 'an author whose ban is over' => ['ban over', true];
     }
 
     /**
@@ -305,6 +307,7 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     public static function readsThatFail(): iterable
     {
         yield 'the suspended members'                => ['/WHERE is_suspended = 1/'];
+        yield 'the members banned in PeepSo'         => ["/usr_role = 'ban'/"];
         yield 'the limited-reach authors'            => ["/reputation_tier IN \\('caution', 'risky'\\)/"];
         yield 'the hidden posts'                     => ['/bcc_hidden_activities WHERE act_id </'];
         yield 'the accounts kept off public surfaces' => ['/_bcc_excluded_from_public/'];
@@ -344,8 +347,12 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
     private function do(string $what, int $postId, int $author): void
     {
         global $wpdb;
+        if ($what === 'ban over') {
+            self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $author, 'meta_key' => 'peepso_ban_user_date', 'meta_value' => (string) (time() - 60)]), $wpdb->last_error);
+        }
         $sql = match ($what) {
             'nothing' => null,
+            'banned', 'ban over' => $wpdb->prepare("UPDATE {$wpdb->prefix}peepso_users SET usr_role = 'ban' WHERE usr_id = %d", $author),
             'hidden' => $wpdb->prepare(
                 "INSERT INTO {$wpdb->prefix}bcc_hidden_activities (act_id, reason_code) SELECT act_id, 'spam' FROM {$wpdb->prefix}peepso_activities WHERE act_external_id = %d",
                 $postId
@@ -471,6 +478,7 @@ final class PublicTrendingHashtagsIntegrationTest extends TestCase
             self::assertNotFalse($wpdb->query(
                 "CREATE TABLE {$users} (
                     usr_id BIGINT UNSIGNED NOT NULL,
+                    usr_role VARCHAR(32) NOT NULL DEFAULT 'member',
                     usr_profile_acc TINYINT NOT NULL DEFAULT 10,
                     PRIMARY KEY (usr_id)
                 ) DEFAULT CHARSET=utf8mb4"
